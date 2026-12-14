@@ -65,12 +65,15 @@
 //! |                         |             | — as-child layered 拒否は確定 class-C の期待値   |
 //! |                         |             | として note 級記録（Issue #917）                 |
 //! | `real-dcomp-rasterfix`  | `RealOs`    | `Pass`/`Fail`/`NotRun`/`Unsupported` — fix oracle: |
-//! |                         |             | baseline → pump(`UpdateWindow`+bounded `WM_PAINT`   |
-//! |                         |             | dispatch)→ reparent-to-desktop+drain → top-level    |
-//! |                         |             | layered の各 arm で raster(window DC)+screen green |
-//! |                         |             | を採取し検証付き復元。`Pass` はいずれかの arm の   |
-//! |                         |             | screen green ≥ 0.5 + 実行+復元+lifecycle — arm     |
-//! |                         |             | 成功だけで緑なしなら正直な `Fail`                  |
+//! |                         |             | baseline hit-test の外部遮蔽は `NotRun`、遮蔽なし  |
+//! |                         |             | では read-only bounded first-frame baseline（25ms  |
+//! |                         |             | 間隔、最大 48 sample/1200ms、連続 2 sample）→      |
+//! |                         |             | pump(`UpdateWindow`+bounded `WM_PAINT` dispatch)→  |
+//! |                         |             | reparent-to-desktop+drain → top-level layered の各  |
+//! |                         |             | arm で raster(window DC)+screen green を採取し検証  |
+//! |                         |             | 付き復元。`Pass` はいずれかの arm の screen green   |
+//! |                         |             | ≥ 0.5 + 実行+復元+lifecycle — arm 成功だけで緑なし  |
+//! |                         |             | なら正直な `Fail`                                  |
 //! | `real-multiwindow-focus`| `RealOs`    | `Pass`/`Fail`/`NotRun` — 2 window の `request_focus` |
 //! |                         |             | → `window_focused` 観測による focus 移譲            |
 //! | `real-os-input`         | `RealOs`    | `Pass`/`Fail`/`NotRun`/`Unsupported` — preflight     |
@@ -5058,10 +5061,11 @@ fn restore_json(outcome: &osmut::RestoreOutcome) -> Value {
 
 /// One per-child re-observation at one probe stage — `WindowFromPoint`
 /// hit-test roles plus the screen-composited green fraction. Both are
-/// `note`-level bisect *data*: they never feed the case verdict. The
-/// stage name distinguishes baseline/raise/foreground/topmost/restore.
-/// Returns the queried [`osoccl::OcclusionFacts`] so callers can derive
-/// further facts (e.g. the uncovered check) without re-probing.
+/// `note`-level bisect *data*; the rows never feed a case verdict by
+/// themselves. The stage name distinguishes baseline/raise/foreground/
+/// topmost/restore. Returns the queried [`osoccl::OcclusionFacts`] so
+/// callers can derive further facts (e.g. the uncovered check or an
+/// environmental validity gate) without re-probing.
 fn record_foreground_observation(
     stage: &str,
     index: usize,
@@ -8697,6 +8701,16 @@ const RF_LABELS: ProbeLabels = ProbeLabels {
     artifact: "real-dcomp-rasterfix",
 };
 
+/// Bounded first-frame/convergence window for the rasterfix baseline.
+/// The case body runs on the scenario caller thread while GPUI's app
+/// thread continues to pump, so read-only polling does not repair the
+/// presentation path; it only declines to judge the volatile instant
+/// immediately after `session.open`.
+const RF_BASELINE_WAIT_ATTEMPTS: u32 = 48;
+const RF_BASELINE_WAIT_INTERVAL: Duration = Duration::from_millis(25);
+const RF_BASELINE_WAIT_DEADLINE: Duration = Duration::from_millis(1200);
+const RF_BASELINE_CONFIRM_SAMPLES: u32 = 2;
+
 /// Step-row names for the reparent stage's four
 /// `osmut::reparent_to_desktop` ops, in issue order.
 const RF_REPARENT_OPS: [&str; 4] = [
@@ -8810,6 +8824,165 @@ fn rf_drain_row(steps: &mut Vec<Value>, stage: &str, drain: &osmut::PaintDrainOu
     }));
 }
 
+/// Captures the child's screen rectangle once and computes its green
+/// fraction without recording a step row. The capture is read-only:
+/// polling it never pumps, repaints, promotes, or otherwise repairs
+/// the measured presentation path.
+fn capture_screen_green_frame(hwnd: u64) -> (Result<ospix::PixelCapture, String>, Option<f64>) {
+    let result = ospix::window_screen_rect(hwnd).and_then(ospix::capture_screen_rect);
+    let fraction = result.as_ref().ok().map(|capture| {
+        let (green, total) = editor_color_stats(&capture.rgba, is_editor_green);
+        editor_color_fraction(green, total)
+    });
+    (result, fraction)
+}
+
+/// Read-only diagnostic green fraction of the child's own window DC.
+/// `(fraction, error)` keeps an unavailable read distinct from an
+/// observed zero in the baseline-wait evidence.
+fn capture_windowdc_green(hwnd: u64) -> (Option<f64>, Option<String>) {
+    match ospix::capture_window_dc(hwnd) {
+        Ok(capture) => {
+            let (green, total) = editor_color_stats(&capture.rgba, is_editor_green);
+            (Some(editor_color_fraction(green, total)), None)
+        }
+        Err(error) => (None, Some(error)),
+    }
+}
+
+/// Read-only pending-update diagnostic for the baseline wait.
+fn update_pending_state(hwnd: u64) -> Option<bool> {
+    ospres::attributes(hwnd)
+        .update
+        .as_ref()
+        .map(|update| update.has_update)
+}
+
+/// The settled baseline sample plus the bounded read-only polling
+/// evidence that produced it. `result` is the final capture, so the
+/// ordinary `rf_screen` row and the oracle read exactly the same
+/// frame.
+struct RasterfixBaseline {
+    result: Result<ospix::PixelCapture, String>,
+    green: Option<f64>,
+    ready: bool,
+    attempts: u32,
+    consecutive: u32,
+    fractions: Vec<Option<f64>>,
+    first_error: Option<String>,
+    elapsed_ms: u64,
+    update_before: Option<bool>,
+    update_after: Option<bool>,
+    raster_before: Option<f64>,
+    raster_before_error: Option<String>,
+    raster_after: Option<f64>,
+    raster_after_error: Option<String>,
+}
+
+/// Waits for the first screen-composited editor color to arrive and
+/// confirm on a second consecutive read-only sample. This separates
+/// ordinary first-frame/composition latency from a persistent absence
+/// before the oracle chooses `baseline` or a mutation arm. No sample
+/// performs `UpdateWindow`, message dispatch, z-order mutation, or a
+/// GPUI redraw.
+fn wait_for_rasterfix_baseline(hwnd: u64) -> RasterfixBaseline {
+    let started = Instant::now();
+    let mut update_before = None;
+    let mut raster_before = None;
+    let mut raster_before_error = None;
+    let mut latest;
+    let mut fractions = Vec::new();
+    let mut first_error = None;
+    let mut consecutive = 0u32;
+    let mut attempts = 0u32;
+
+    loop {
+        attempts += 1;
+        if attempts > 1 {
+            std::thread::sleep(RF_BASELINE_WAIT_INTERVAL);
+        }
+        let (result, green) = capture_screen_green_frame(hwnd);
+        if attempts == 1 {
+            // Keep the first screen sample at the same post-open
+            // point the old oracle judged; the slower window-DC
+            // diagnostic starts only after that sample is secured.
+            update_before = update_pending_state(hwnd);
+            let (fraction, error) = capture_windowdc_green(hwnd);
+            raster_before = fraction;
+            raster_before_error = error;
+        }
+        if first_error.is_none()
+            && let Err(error) = &result
+        {
+            first_error = Some(error.clone());
+        }
+        consecutive = if green.is_some_and(|f| f >= EDITOR_COLOR_VISIBLE_FRACTION) {
+            consecutive + 1
+        } else {
+            0
+        };
+        fractions.push(green);
+        let ready = consecutive >= RF_BASELINE_CONFIRM_SAMPLES;
+        latest = Some((result, green, ready, consecutive));
+        if ready
+            || attempts >= RF_BASELINE_WAIT_ATTEMPTS
+            || started.elapsed() >= RF_BASELINE_WAIT_DEADLINE
+        {
+            break;
+        }
+    }
+
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let (result, green, ready, consecutive) =
+        latest.expect("the bounded baseline loop always samples once");
+    let update_after = update_pending_state(hwnd);
+    let (raster_after, raster_after_error) = capture_windowdc_green(hwnd);
+    RasterfixBaseline {
+        result,
+        green,
+        ready,
+        attempts,
+        consecutive,
+        fractions,
+        first_error,
+        elapsed_ms,
+        update_before,
+        update_after,
+        raster_before,
+        raster_before_error,
+        raster_after,
+        raster_after_error,
+    }
+}
+
+/// One `rf_baseline_wait` row — the bounded read-only convergence
+/// evidence behind the baseline sample. The fractions are the exact
+/// sample series; `ready` means the editor color arrived and remained
+/// for [`RF_BASELINE_CONFIRM_SAMPLES`] consecutive captures inside
+/// the bound.
+fn rasterfix_baseline_wait_row(baseline: &RasterfixBaseline) -> Value {
+    json!({
+        "step": "rf_baseline_wait",
+        "verdict": "note",
+        "attempts": baseline.attempts,
+        "max_attempts": RF_BASELINE_WAIT_ATTEMPTS,
+        "interval_ms": RF_BASELINE_WAIT_INTERVAL.as_millis(),
+        "deadline_ms": RF_BASELINE_WAIT_DEADLINE.as_millis(),
+        "confirmed_samples": RF_BASELINE_CONFIRM_SAMPLES,
+        "ready": baseline.ready,
+        "consecutive": baseline.consecutive,
+        "fractions": baseline.fractions,
+        "first_error": baseline.first_error,
+        "elapsed_ms": baseline.elapsed_ms,
+        "update_pending_initial": baseline.update_before,
+        "update_pending_final": baseline.update_after,
+        "windowdc_green_initial": baseline.raster_before,
+        "windowdc_green_initial_error": baseline.raster_before_error,
+        "windowdc_green_final": baseline.raster_after,
+        "windowdc_green_final_error": baseline.raster_after_error,
+    })
+}
+
 /// One `rf_screen` capture row at `stage` — the screen-composited
 /// green fraction, returned for the fix oracle (`None` when the
 /// capture failed; the row records the error honestly either way).
@@ -8820,11 +8993,7 @@ fn rf_screen_green(
     hwnd: u64,
     artifacts: Option<&Path>,
 ) -> Option<f64> {
-    let result = ospix::window_screen_rect(hwnd).and_then(ospix::capture_screen_rect);
-    let fraction = result.as_ref().ok().map(|capture| {
-        let (green, total) = editor_color_stats(&capture.rgba, is_editor_green);
-        editor_color_fraction(green, total)
-    });
+    let (result, fraction) = capture_screen_green_frame(hwnd);
     record_present_capture(
         steps,
         "rf_screen",
@@ -8876,10 +9045,16 @@ fn rf_raster_green(
 /// editor child, owned by this caller thread). Sequence:
 ///
 /// 1. `rf_baseline_state` + baseline observation — container/child/
-///    root snapshots and the baseline screen green. A baseline that
-///    already meets [`EDITOR_COLOR_VISIBLE_FRACTION`] means the fix under
-///    test (private container class) reached the screen unaided —
-///    the arms are skipped, `fix_arm = "baseline"`.
+///    root snapshots, then a bounded read-only wait for the first
+///    screen-composited editor color. A baseline hit test that resolves
+///    to an external top-level window is environmental occlusion and
+///    makes the probe `NotRun` rather than a pass or a composition
+///    failure. Native child openings reach the composed screen
+///    asynchronously, so the volatile instant immediately after
+///    `session.open` is not a valid baseline judgment. A confirmed
+///    baseline at or above [`EDITOR_COLOR_VISIBLE_FRACTION`] means the
+///    fix under test reached the screen unaided — the arms are skipped,
+///    `fix_arm = "baseline"`.
 /// 2. Arm `pump` (a2) — `osmut::drain_paint` (`UpdateWindow` +
 ///    bounded caller-thread `WM_PAINT` dispatch) while still
 ///    docked, then raster + screen evidence. Discriminates the
@@ -8956,13 +9131,58 @@ fn rasterfix_probe_children(
         fix_arm: None,
         greens: Map::new(),
     };
-    observe_all_children("baseline", observation, token, artifacts, steps, RF_LABELS);
-    let baseline_green = rf_screen_green(steps, "baseline", 0, child.hwnd, artifacts);
+    let baseline_facts =
+        observe_all_children("baseline", observation, token, artifacts, steps, RF_LABELS);
+    if let Some(facts) = baseline_facts.first() {
+        let mut occluded_points = 0usize;
+        let mut covering = None;
+        for hit in &facts.hits {
+            let Some(row) = &hit.window else {
+                continue;
+            };
+            if occlusion_role(row.hwnd, child.hwnd, token, facts.root) == "other" {
+                occluded_points += 1;
+                covering.get_or_insert_with(|| {
+                    format!(
+                        "hwnd {} class {}",
+                        row.hwnd,
+                        row.class_name.as_deref().unwrap_or("unknown")
+                    )
+                });
+            }
+        }
+        if occluded_points > 0 {
+            return RasterfixProbeOutcome::not_evaluable(
+                steps,
+                &format!(
+                    "baseline hit test is externally occluded: {occluded_points} \
+                     point(s) resolve outside the measured hierarchy ({}) — \
+                     environmental occlusion is neither Pass nor a composition failure",
+                    covering.unwrap_or_else(|| "unknown window".to_string())
+                ),
+            );
+        }
+    }
+    let baseline = wait_for_rasterfix_baseline(child.hwnd);
+    steps.push(rasterfix_baseline_wait_row(&baseline));
+    let baseline_green = baseline.green;
+    record_present_capture(
+        steps,
+        "rf_screen",
+        0,
+        "editor_child",
+        child.hwnd,
+        "screen",
+        None,
+        &baseline.result,
+        artifacts,
+        "real-dcomp-rasterfix-screen-baseline-c0",
+    );
     outcome
         .greens
         .insert("baseline".to_string(), json!(baseline_green));
 
-    if baseline_green.is_some_and(|f| f >= EDITOR_COLOR_VISIBLE_FRACTION) {
+    if baseline.ready {
         outcome.fix_arm = Some("baseline");
         steps.push(json!({
             "step": "rf_arms",
@@ -9256,9 +9476,9 @@ fn rasterfix_observe(
 }
 
 /// `real-dcomp-rasterfix`: the same real attach path plus the
-/// raster-fix oracle — baseline screen green, the bounded
-/// update/pump arm, the desktop-reparent + raster-present arm, the
-/// top-level layered arm, and a verified restore. `Pass` requires
+/// raster-fix oracle — a read-only bounded first-frame baseline, the
+/// bounded update/pump arm, the desktop-reparent + raster-present arm,
+/// the top-level layered arm, and a verified restore. `Pass` requires
 /// one arm to produce user-visible screen green with lifecycle +
 /// restore verified; a clean probe with no green is an honest
 /// `Fail` — the hypotheses are rejected, never upgraded.
@@ -18464,15 +18684,15 @@ mod tests {
             .iter()
             .map(|spec| {
                 let position = spec.position.expect("explicit position");
-                let right = position.x + spec.logical_size.width as i32;
-                let bottom = position.y + spec.logical_size.height as i32;
+                let right = position.x + spec.logical_size.width.cast_signed();
+                let bottom = position.y + spec.logical_size.height.cast_signed();
                 (position.x, position.y, right, bottom)
             })
             .collect();
         for &(left, top, right, bottom) in &rects {
             assert!(left >= 0 && top >= 0);
             assert!(right <= 1920 && bottom <= 1080);
-            assert!((left + right) / 2 < 1920 && (top + bottom) / 2 < 1080);
+            assert!(i32::midpoint(left, right) < 1920 && i32::midpoint(top, bottom) < 1080);
         }
         for (index, &(left, top, right, bottom)) in rects.iter().enumerate() {
             for &(other_left, other_top, other_right, other_bottom) in &rects[index + 1..] {
