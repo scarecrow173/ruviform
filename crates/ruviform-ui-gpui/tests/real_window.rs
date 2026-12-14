@@ -2493,3 +2493,207 @@ fn real_os_input_button_table_keyboard() {
         record("environment_blocked", &format!("session unavailable: {e}"));
     }
 }
+
+/// Native-only lane. Each measurement has its own verdict; a missing IME,
+/// second DPI or framebuffer must not be counted as a passing check.
+#[cfg(windows)]
+#[test]
+fn real_os_input_text_area() {
+    let _guard = real_os_input_lock();
+    let view = ViewInstanceId::new(1352).unwrap();
+    let mut epochs = AttachEpochAllocator::new();
+    let mounts = (0..2)
+        .map(|index| {
+            let mut host = ViewHost::new(view, epochs.mint());
+            host.mount(
+                serde_json::from_value(json!({"root":{
+                   "type":"text_area","key":"body","document_id":"doc","revision":1,
+                   "text":"A😀\nあ","target":"doc","action":"write","read_only":false,
+                   "label":"Script","a11y":{},"max_bytes":128,"history_bytes":1024
+                }}))
+                .unwrap(),
+            )
+            .unwrap();
+            host.drain_events();
+            RealWindowMount {
+                window: WindowSpec {
+                    title: format!("TextArea {index}"),
+                    ..WindowSpec::default()
+                },
+                view: ViewMount { host, theme: None },
+            }
+        })
+        .collect();
+    let result = RealOsGuiTest::run(mounts, RealWindowOptions::default(), move |gui| {
+        let windows = gui.windows();
+        assert_eq!(windows.len(), 2);
+        let targets = windows
+            .iter()
+            .map(|w| gui.resolve_target(&TargetQuery::new(*w, view)).unwrap())
+            .collect::<Vec<_>>();
+        let saved = os_input::cursor_position().ok();
+        let result = drive_text_area(gui, &targets);
+        if let Some((x, y)) = saved {
+            let _ = os_input::move_to(x, y);
+        }
+        match result {
+            Ok(()) => text_area_evidence(
+                "keyboard",
+                "pass",
+                "two pinned windows; physical selection and exact Ctrl+Enter action",
+            ),
+            Err(note) => text_area_evidence("keyboard", "not_run", &note),
+        }
+    });
+    if let Err(error) = result {
+        text_area_evidence("keyboard", "environment_blocked", &error.to_string());
+    }
+}
+
+#[cfg(windows)]
+fn text_area_evidence(leg: &str, verdict: &str, note: &str) {
+    driver_lab::emit_evidence(
+        &format!("rf1352-text-area-{leg}"),
+        "real-os",
+        "pass",
+        verdict,
+        OS_INPUT_MECHANISM,
+        note,
+    );
+}
+
+#[cfg(windows)]
+fn area_injected(outcome: Result<OsInputOutcome, ScenarioError>) -> Result<(), String> {
+    match outcome.expect("OS input transport") {
+        OsInputOutcome::Injected { .. } => Ok(()),
+        other => Err(format!("OS input unavailable: {other:?}")),
+    }
+}
+
+#[cfg(windows)]
+fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Result<(), String> {
+    let key = ComponentKey::from("body");
+    let mut scales = Vec::new();
+    for target in targets {
+        if !acquire_os_foreground(gui, target.window).is_ok_and(|s| s.is_target)
+            || !gui
+                .os_input_preflight(PreflightScope::PointerAndKeyboard)
+                .effective
+        {
+            return Err("foreground or input preflight unavailable".into());
+        }
+        gui.settle().unwrap();
+        scales.push(
+            gui.window_geometry(target.window)
+                .map_err(|e| e.to_string())?
+                .scale_factor,
+        );
+        // Right of the last glyph on the first row must collapse at byte 5.
+        area_injected(gui.os_pointer_move_to(target, &key, (0.75, 0.06)))?;
+        area_injected(gui.os_mouse_down(target))?;
+        area_injected(gui.os_mouse_up(target))?;
+        assert!(
+            try_settle_until(
+                gui,
+                |g| g
+                    .text_area_state(target, &key)
+                    .map(|state| state.is_some_and(|s| s.painted
+                        && s.selection == ruviform_ui::text_edit::TextSelection::caret(5))),
+                40
+            )
+            .unwrap(),
+            "pointer did not select first-line end"
+        );
+    }
+    if scales[0].to_bits() == scales[1].to_bits() {
+        text_area_evidence(
+            "multi-dpi",
+            "not_run",
+            &format!("same measured scale: {scales:?}"),
+        );
+    } else {
+        text_area_evidence(
+            "multi-dpi",
+            "pass",
+            &format!("both measured selections at {scales:?}"),
+        );
+    }
+    let (sibling, target) = (&targets[0], &targets[1]);
+    let before = gui
+        .text_area_state(sibling, &key)
+        .unwrap()
+        .expect("sibling");
+    let frame = gui.capture_frame(target).unwrap();
+    area_injected(gui.os_press_key(target, OsKey::Enter))?;
+    assert!(
+        try_settle_until(
+            gui,
+            |g| g
+                .text_area_state(target, &key)
+                .map(|s| s.is_some_and(|s| s.text == "A😀\n\nあ" && s.selection.head == 6)),
+            40
+        )
+        .unwrap(),
+        "Enter must add a newline"
+    );
+    let (outcome, delivery) = gui.os_compose_input(target, "漢").unwrap();
+    let (text, caret) = if matches!(
+        outcome,
+        ruviform_ui_gpui::os_ime::OsImeOutcome::Injected { .. }
+    ) {
+        assert!(delivery.commit_confirmed(), "{delivery:?}");
+        assert!(
+            try_settle_until(
+                gui,
+                |g| g
+                    .text_area_state(target, &key)
+                    .map(|s| s.is_some_and(|s| s.painted
+                        && s.marked_updates > 0
+                        && !s.composing
+                        && s.text == "A😀\n漢\nあ"
+                        && s.selection.head == 9)),
+                40
+            )
+            .unwrap(),
+            "composition and final draft not both observed"
+        );
+        text_area_evidence(
+            "ime",
+            "pass",
+            "marked update, IMM32 delivery, committed draft and byte caret",
+        );
+        ("A😀\n漢\nあ", 9)
+    } else {
+        text_area_evidence("ime", "not_run", &format!("{outcome:?}"));
+        ("A😀\n\nあ", 6)
+    };
+    gui.settle().unwrap();
+    if let (CaptureOutcome::Captured(a), CaptureOutcome::Captured(b)) =
+        (frame, gui.capture_frame(target).unwrap())
+    {
+        assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+        assert_ne!(a.pixels(), b.pixels(), "no visual change");
+        text_area_evidence(
+            "pixels",
+            "pass",
+            "equal-sized before/after frames differ; text and selection checked separately",
+        );
+    } else {
+        text_area_evidence("pixels", "not_run", "one or both real captures unavailable");
+    }
+    assert!(gui.drain_intents().is_empty(), "input must not submit");
+    area_injected(gui.os_commit_text_area(target))?;
+    gui.settle().unwrap();
+    gui.settle().unwrap();
+    let intents = gui.drain_intents();
+    assert_eq!(intents.len(), 1);
+    assert!(intents[0].expect_receipt);
+    let intent = serde_json::to_value(&intents[0].intent).unwrap();
+    assert_eq!(intent["action"], "write");
+    assert_eq!(
+        intent["params"],
+        json!({"document_id":"doc","base_revision":"1","text":text,"anchor":caret,"head":caret})
+    );
+    assert_eq!(gui.text_area_state(sibling, &key).unwrap(), Some(before));
+    Ok(())
+}

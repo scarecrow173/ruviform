@@ -224,6 +224,21 @@ pub fn paste() -> Result<(), UiError> {
     imp::paste()
 }
 
+#[cfg(feature = "real-scenario")]
+pub(super) fn commit_text_area() -> Result<(), UiError> {
+    #[cfg(windows)]
+    {
+        imp::commit_text_area()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(UiError::unsupported(
+            "os_input",
+            "Ctrl+Enter is implemented for Windows only",
+        ))
+    }
+}
+
 /// Reports the cursor position in physical screen pixels
 /// (virtual-desktop coordinates — negative values are valid on
 /// secondary monitors left of/above the primary).
@@ -668,15 +683,28 @@ mod imp {
     }
 
     pub(super) fn paste() -> Result<(), UiError> {
+        control_chord(VK_V, "Ctrl+V")
+    }
+
+    #[cfg(feature = "real-scenario")]
+    pub(super) fn commit_text_area() -> Result<(), UiError> {
+        let vk = OsKey::Enter.vk();
+        if key_held(VK_CONTROL) || key_held(vk) {
+            return Err(UiError::host("Ctrl or Enter is already held"));
+        }
+        control_chord(vk, "Ctrl+Enter")
+    }
+
+    fn control_chord(vk: u16, label: &str) -> Result<(), UiError> {
         let inputs = [
             keyboard_input(VK_CONTROL, 0),
-            keyboard_input(VK_V, 0),
-            keyboard_input(VK_V, KEYEVENTF_KEYUP),
+            keyboard_input(vk, 0),
+            keyboard_input(vk, KEYEVENTF_KEYUP),
             keyboard_input(VK_CONTROL, KEYEVENTF_KEYUP),
         ];
-        let result = send(&inputs, 4, "Ctrl+V");
+        let result = send(&inputs, 4, label);
         if result.is_err() {
-            let _ = send(&inputs[2..], 2, "Ctrl+V release");
+            let _ = send(&inputs[2..], 2, &format!("{label} release"));
         }
         result
     }

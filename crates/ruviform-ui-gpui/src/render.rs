@@ -15,6 +15,7 @@
 
 mod actions;
 mod appearance;
+mod text_area;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -568,6 +569,7 @@ fn painted_bounds_targetable(spec: &ComponentSpec) -> bool {
             | ComponentSpec::Table(_)
             | ComponentSpec::Button(_)
             | ComponentSpec::Input(_)
+            | ComponentSpec::TextArea(_)
             | ComponentSpec::Spectrogram(_)
             | ComponentSpec::NativeSlot(_)
     )
@@ -652,6 +654,7 @@ pub struct RvfView {
     /// (Issue #479).
     control_focus: BTreeMap<ComponentKey, FocusHandle>,
     inputs: BTreeMap<ComponentKey, InputEditor>,
+    areas: BTreeMap<ComponentKey, text_area::Area>,
     actions: BTreeMap<ComponentKey, actions::ActionFocus>,
     subscriptions: Vec<Subscription>,
 }
@@ -712,6 +715,7 @@ impl RvfView {
             tab_focus: BTreeMap::new(),
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            areas: BTreeMap::new(),
             actions: BTreeMap::new(),
             subscriptions: Vec::new(),
         };
@@ -758,10 +762,16 @@ impl RvfView {
             tab_focus: BTreeMap::new(),
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            areas: BTreeMap::new(),
             actions: BTreeMap::new(),
             subscriptions: vec![cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.cancel_active_drags(cx);
+                    for area in this.areas.values_mut() {
+                        if area.cancel() {
+                            cx.notify();
+                        }
+                    }
                     for editor in this.inputs.values_mut() {
                         if editor.cancel_composition() {
                             cx.notify();
@@ -971,6 +981,7 @@ impl RvfView {
         self.control_focus.remove(key);
         self.drags.remove(key);
         self.inputs.remove(key);
+        self.areas.remove(key);
         self.actions.remove(key);
     }
 
@@ -1004,6 +1015,7 @@ impl RvfView {
 
     /// Deliver intent notifications once, then repaint.
     pub(crate) fn flush_events(&mut self, cx: &mut Context<Self>) {
+        self.reconcile_areas();
         for event in self.host.drain_events() {
             match event {
                 ViewEvent::Intent {
@@ -1027,6 +1039,7 @@ impl RvfView {
             self.control_focus.clear();
             self.drags.clear();
             self.inputs.clear();
+            self.areas.clear();
             self.actions.clear();
         }
         cx.notify();
@@ -1830,6 +1843,7 @@ impl RvfView {
             ComponentSpec::Table(t) => self.measured_table_element(t, window, cx),
             ComponentSpec::Button(b) => self.measured_button_element(b, window, cx),
             ComponentSpec::Input(i) => self.input_element(i, window, cx).into_any_element(),
+            ComponentSpec::TextArea(i) => self.area_element(i, window, cx).into_any_element(),
             ComponentSpec::Spectrogram(s) => self.spectrogram_element(s).into_any_element(),
             ComponentSpec::NativeSlot(n) => self.native_slot_element(n),
             other => div()
@@ -1955,6 +1969,7 @@ impl Render for RvfView {
         // since the last paint project into the host before the
         // element tree is built from it.
         self.drain_inbox();
+        self.reconcile_areas();
         // Painted-bounds frame boundary: entries for components absent
         // from this active render tree become Hidden rather than serving
         // stale geometry. The registry still covers inactive tab children
@@ -1989,6 +2004,9 @@ impl Render for RvfView {
         };
         // Hidden tabs and tables that lost selection or their last row
         // must not retain a focus handle or a stale cursor.
+        for area in self.areas.values_mut() {
+            area.visible = false;
+        }
         for state in self.actions.values_mut() {
             state.visible = false;
         }
@@ -1996,6 +2014,7 @@ impl Render for RvfView {
             Some(spec) => root.child(self.element_for(&spec, window, cx)),
             None => root,
         };
+        self.areas.retain(|_, area| area.visible);
         self.actions.retain(|_, state| state.visible);
         self.suppress_unpainted_slots();
         tree
@@ -2009,6 +2028,9 @@ impl EntityInputHandler for RvfView {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if self.focused_area(window).is_some() {
+            return self.area_selection(window);
+        }
         let end = self.input_editor_mut(window)?.text.encode_utf16().count();
         Some(UTF16Selection {
             range: end..end,
@@ -2021,6 +2043,9 @@ impl EntityInputHandler for RvfView {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
+        if self.focused_area(window).is_some() {
+            return self.area_mark(window);
+        }
         self.inputs
             .values()
             .find(|editor| editor.focus.is_focused(window))?
@@ -2034,6 +2059,11 @@ impl EntityInputHandler for RvfView {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
+        if self.focused_area(window).is_some() {
+            let value = self.area_text(window, range.clone())?;
+            *adjusted_range = Some(range);
+            return Some(value);
+        }
         let text: Vec<u16> = self.input_editor_mut(window)?.text.encode_utf16().collect();
         let result = String::from_utf16(text.get(range.clone())?).ok()?;
         *adjusted_range = Some(range);
@@ -2047,6 +2077,10 @@ impl EntityInputHandler for RvfView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.focused_area(window).is_some() {
+            self.area_replace(window, range, text, false, None, cx);
+            return;
+        }
         if self
             .input_editor_mut(window)
             .is_some_and(|editor| editor.replace_suffix(range, text, false))
@@ -2059,10 +2093,14 @@ impl EntityInputHandler for RvfView {
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
-        _new_selected_range: Option<Range<usize>>,
+        new_selected_range: Option<Range<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.focused_area(window).is_some() {
+            self.area_replace(window, range, text, true, new_selected_range, cx);
+            return;
+        }
         if self
             .input_editor_mut(window)
             .is_some_and(|editor| editor.replace_suffix(range, text, true))
@@ -2071,7 +2109,11 @@ impl EntityInputHandler for RvfView {
         }
     }
 
-    fn unmark_text(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_area(window).is_some() {
+            self.area_unmark(window, cx);
+            return;
+        }
         if let Some(editor) = self.input_editor_mut(window) {
             editor.marked_start = None;
         }
@@ -2079,21 +2121,24 @@ impl EntityInputHandler for RvfView {
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
+        range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if self.focused_area(window).is_some() {
+            return self.area_bounds(window, range_utf16);
+        }
         self.input_editor_mut(window).map(|_| element_bounds)
     }
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
-        _window: &mut Window,
+        point: Point<Pixels>,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        None
+        self.area_index(window, point)
     }
 }
 
