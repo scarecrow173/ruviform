@@ -61,6 +61,8 @@ struct DiskFull<'a> {
     inner: &'a mut StagedFile,
     capacity: u64,
     written: u64,
+    failed: bool,
+    io_after_failure: usize,
 }
 
 impl DiskFull<'_> {
@@ -69,14 +71,18 @@ impl DiskFull<'_> {
             inner,
             capacity,
             written: 0,
+            failed: false,
+            io_after_failure: 0,
         }
     }
 }
 
 impl Write for DiskFull<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.io_after_failure += usize::from(self.failed);
         let remaining = self.capacity.saturating_sub(self.written);
         if remaining == 0 {
+            self.failed = true;
             return Err(std::io::Error::new(
                 std::io::ErrorKind::StorageFull,
                 "injected disk full",
@@ -90,12 +96,14 @@ impl Write for DiskFull<'_> {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        self.io_after_failure += usize::from(self.failed);
         self.inner.flush()
     }
 }
 
 impl Seek for DiskFull<'_> {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.io_after_failure += usize::from(self.failed);
         self.inner.seek(pos)
     }
 }
@@ -220,10 +228,8 @@ fn finalize_backpatch_write_failure_is_io() {
     assert_eq!(children(dir.path()).len(), 0);
 }
 
-/// Disk full *mid-stream*: `write_packet` gets `ErrorKind::Io`, the
-/// payload counter is untouched, and a follow-up `finalize` fails
-/// the same way — an honest "not completed", never a partial
-/// receipt.
+/// Only the original storage failure is I/O. A poisoned muxer must
+/// reject reuse without touching the sink, even for cleanup on drop.
 #[test]
 fn disk_full_during_packet_write_is_io_and_never_publishes() {
     let dir = TestDir::new("wav-write-fail");
@@ -234,21 +240,31 @@ fn disk_full_during_packet_write_is_io_and_never_publishes() {
     let capacity = 44 + 8;
 
     let mut staged = StagedFile::create(&dest).expect("stage");
+    let mut sink = DiskFull::new(&mut staged, capacity);
     {
-        let mut muxer = WavMuxer::new(DiskFull::new(&mut staged, capacity), &[spec.stream_info()])
-            .expect("muxer");
+        let mut muxer = WavMuxer::new(&mut sink, &[spec.stream_info()]).expect("muxer");
         let err = muxer
             .write_packet(packet(0, 4, payload))
             .expect_err("disk full must fail the packet write");
         assert_eq!(err.kind(), ErrorKind::Io);
-        let err = muxer
-            .finalize()
-            .expect_err("finalize cannot succeed on a full disk");
-        assert_eq!(err.kind(), ErrorKind::Io);
+        assert_eq!(
+            std::error::Error::source(&err)
+                .and_then(|e| e.downcast_ref::<std::io::Error>())
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::StorageFull)
+        );
         assert!(muxer.receipt().is_none());
-        // Drop runs best-effort finalize — its failure is silent by
-        // design and must not be mistaken for completion.
+        let retry = muxer
+            .write_packet(packet(0, 4, s16_payload(1, 2)))
+            .expect_err("no further packets after a partial write");
+        assert_eq!(retry.kind(), ErrorKind::InvalidData);
+        let err = muxer.finalize().expect_err("the muxer remains poisoned");
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+        assert!(muxer.receipt().is_none());
     }
+    assert_eq!(sink.written, capacity);
+    assert!(sink.failed);
+    assert_eq!(sink.io_after_failure, 0, "no sink retry, including Drop");
     staged.abort().expect("abort");
     assert!(!exists(&dest));
     assert_eq!(children(dir.path()).len(), 0);
