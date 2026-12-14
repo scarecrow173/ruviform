@@ -3,25 +3,13 @@
 //!
 //! This crate holds no media-specific concepts, I/O, or threads.
 //!
-//! ## Allowed dependency layers
+//! No dependencies on other workspace crates. SIMD backends are private
+//! implementation details of [`dsp`].
 //!
-//! None (std only). Safe-SIMD backend crates and similar external
-//! dependencies are implementation details; their types must not appear in
-//! the public API.
-//!
-//! ## RT constraints
-//!
-//! All public functions are designed to be RT-suitable: allocation-free and
-//! bounded (this crate is a target of the RT contract). The scalar reference
-//! implementation is mandatory; SIMD paths are validated against it per
-//! kernel.
-//!
-//! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
-//! (crate table A.2, "DSP／SIMD 設計"). Phase 1 skeleton — the public API is
-//! not yet defined and is fixed by later implementation issues.
-
-// Issue #19 DSP/SIMD PoC experiment bridge — see the module docs. Not part
-// of the public API contract; may be promoted or removed by the PoC ADR.
+//! Prepare a [`dsp::SimdToken`] before RT processing. Under their input
+//! preconditions the production kernels are allocation-free and bounded by
+//! buffer sizes. The hidden `simd_poc` module includes allocating test
+//! helpers and is not part of that RT contract.
 #[doc(hidden)]
 pub mod simd_poc;
 

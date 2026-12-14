@@ -8,7 +8,7 @@
 //! the number of in-flight jobs. Job bodies share the
 //! [`OfflineJob`](crate::OfflineJob) signature —
 //! `FnOnce(&JobScope) -> Result<T, E>` — and the
-//! [`QueuedJob`](QueuedJob) handle mirrors `OfflineJob`'s
+//! [`QueuedJob`] handle mirrors `OfflineJob`'s
 //! observe/cancel/join surface (`state`/`is_finished`/`cancel`/
 //! `cancel_token`/`progress`/`events`/`try_wait`/`wait`/`detach`).
 //!
@@ -22,7 +22,7 @@
 //!   stealing.** `ExecutorConfig` fixes both bounds at construction
 //!   (YAGNI — revisit when a consumer asks).
 //! - **Forced preemption.** Cancellation is cooperative only: a body
-//!   that never observes its [`CancellationToken`](crate::CancellationToken)
+//!   that never observes its [`CancellationToken`]
 //!   keeps `shutdown` waiting, exactly like `std::thread` join
 //!   semantics. Safe forced interruption of arbitrary Rust code is not
 //!   provided.

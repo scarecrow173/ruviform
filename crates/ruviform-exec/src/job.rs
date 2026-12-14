@@ -203,6 +203,7 @@ impl<E: std::error::Error + 'static> std::error::Error for JobError<E> {
 ///
 /// **Lifetime:** the scope is valid only inside the body closure.
 ///
+/// [`OfflineDriver::run`]: crate::OfflineDriver::run
 /// [`run_parallel`]: crate::OfflineDriver::run_parallel
 #[derive(Debug)]
 pub struct JobScope {

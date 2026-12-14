@@ -9,35 +9,21 @@
 //! the shared bounded pool — job registries, scheduling policy and
 //! persistence remain application concerns.
 //!
-//! Holds no RT primitives. As part of its "hide OS thread details"
-//! responsibility it owns the thread-priority mechanism —
-//! [`promote_current_thread_to_realtime`],
-//! [`demote_current_thread_from_realtime`], [`ThreadPriorityParams`],
-//! [`ThreadPriorityGuard`] and [`PriorityError`] — exposing OS-provided
-//! real-time scheduling (Windows MMCSS, macOS time-constraint policy,
-//! Linux `SCHED_FIFO`) as a `non-RT only` self-promotion API.
+//! ## Execution boundaries
 //!
-//! ## Allowed dependency layers
+//! [`OfflineDriver::run`] retains processor state across sequential chunks.
+//! Use [`OfflineDriver::run_parallel`] for independent chunks only: output
+//! order is preserved, but worker assignment is not deterministic. Both
+//! reuse `ruviform-rt` processor traits and mint `RtContext` offline; this
+//! does not provide real-time scheduling or deadline guarantees.
 //!
-//! Primitives (`ruviform-math`, `ruviform-rt`). No `path` dependencies are
-//! declared yet; they are added by later implementation issues once the APIs
-//! are fixed. `audio_thread_priority` is a private crates.io implementation
-//! detail — no type, error or feature name of it appears in the public API.
-//! `ruviform-exec` and `ruviform-media-core` must not depend on each other
-//! (same-tier dependency is prohibited).
+//! Offline driving, job management and OS thread-priority operations are
+//! non-RT only. Call [`promote_current_thread_to_realtime`] before entering
+//! the RT interval and drop [`ThreadPriorityGuard`] or explicitly demote
+//! only after leaving it. The OS backend (`audio_thread_priority`) is
+//! private. See individual APIs for RT suitability of pure value types.
 //!
-//! ## RT constraints
-//!
-//! Non-RT only. Calling this crate from an RT path is a contract violation.
-//! In particular `promote_*` / `demote_*` and `ThreadPriorityGuard`
-//! creation / destruction perform OS syscalls: promotion must run before the
-//! RT contract interval begins (before `RtContext` is minted and before the
-//! first `process` call). Every public API carries an explicit
-//! `**RT contract:**` label — `RT-suitable` for the pure value types and
-//! `non-RT only` for the promotion mechanism — mirroring the RT ADR rule
-//! that the guaranteed scope is defined per API. [`OfflineDriver`] is the
-//! non-RT driver that mints `RtContext` tokens to batch- and parallel-drive
-//! `Processor` kernels offline (Issue #24).
+//! `ruviform-exec` and `ruviform-media-core` must not depend on each other.
 //!
 //! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table A.2, "RT／非 RT の分離方式") and

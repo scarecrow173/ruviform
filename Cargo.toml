@@ -8,7 +8,7 @@ exclude = ["vendor/cpal-0.18.2", "vendor/win-sys-0.3.1"]
 # → バックエンド PoC（io-symphonia）→ Adapters（audio-device）→ 拡張層（plugin-*）。実装状態: Issue #18 で
 # media-core・audio-core・video-core のデータモデル API、Issue #21 で rt・
 # exec の RT 基盤 API、Issue #26 で video-proc の色変換カーネル、Issue #20 で
-# media-io の抽象境界、Issue #29 で plugin 系の規格中立基盤と CLAP/VST3 アダプタが確定・実装済み。math は引き続きスケルトン。クレート間の
+# media-io の抽象境界、Issue #29 で plugin 系の規格中立基盤と CLAP/VST3 アダプタが確定・実装済み。クレート間の
 # path 依存は API 確定に伴い段階追加（Issue #18 で audio-core・video-core →
 # media-core、Issue #26 で video-proc → video-core・media-core、Issue #20 で
 # media-io → domain 3 クレート、io-symphonia → media-io + domain クレート、Issue #29 で

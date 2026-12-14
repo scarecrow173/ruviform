@@ -1,7 +1,7 @@
 //! 複素 STFT と派生スペクトル（Issue #153）。
 //!
 //! `AudioLens` `al-analysis::stft` の `stft`/`StftMatrix`/`envelope` の移植。
-//! [`FftPlan`](crate::fft::FftPlan)・[`Window`](crate::window::Window) の
+//! [`FftPlan`]・[`Window`] の
 //! 上に plan/workspace 構造で構築する。
 //!
 //! # 規約
@@ -644,7 +644,7 @@ impl StftMatrix {
         vec::mag_sq(&self.re, &self.im, out)
     }
 
-    /// [`power_into`] の所有版。
+    /// [`Self::power_into`] の所有版。
     ///
     /// **RT 契約:** non-RT only — 確保する。
     #[must_use]
@@ -671,7 +671,7 @@ impl StftMatrix {
         Ok(())
     }
 
-    /// [`magnitude_into`] の所有版。
+    /// [`Self::magnitude_into`] の所有版。
     ///
     /// **RT 契約:** non-RT only — 確保する。
     #[must_use]
@@ -700,7 +700,7 @@ impl StftMatrix {
         Ok(())
     }
 
-    /// [`psd_into`] の所有版。
+    /// [`Self::psd_into`] の所有版。
     ///
     /// **RT 契約:** non-RT only — 確保する。
     #[must_use]
