@@ -1,7 +1,7 @@
 //! RF#1242 C3 Lifecycle / Isolation lane (`plugin-dock-c3-lifecycle`
 //! bin — feature `c2-poc`, test-only).
 //!
-//! Measures the Phase 3 entry cases C3.1–C3.4 of
+//! Measures the Phase 3 entry cases C3.1–C3.4 and C3.9 of
 //! `evidence/rf1242/poc-phase0-plan.md` §7 on this machine's real
 //! Windows session against the production `PluginHost` driving a
 //! dedicated out-of-process L1 `test_editor` VST3 child — the same
@@ -672,7 +672,7 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
     let (dock_hwnd, dock_stop, dock_join) = match spawn_dock_ui() {
         Ok(parts) => parts,
         Err(error) => {
-            for case in ["C3.1", "C3.2", "C3.3", "C3.4"] {
+            for case in ["C3.1", "C3.2", "C3.3", "C3.4", "C3.9"] {
                 row(
                     &mut rec,
                     case,
@@ -710,7 +710,7 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
             fixture_path.display(),
             runner_path.display(),
         );
-        for case in ["C3.1", "C3.2", "C3.3", "C3.4"] {
+        for case in ["C3.1", "C3.2", "C3.3", "C3.4", "C3.9"] {
             row(
                 &mut rec,
                 case,
@@ -728,7 +728,7 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
     let library = match Vst3Library::load(&fixture_path) {
         Ok(l) => l,
         Err(e) => {
-            for case in ["C3.1", "C3.2", "C3.3", "C3.4"] {
+            for case in ["C3.1", "C3.2", "C3.3", "C3.4", "C3.9"] {
                 row(
                     &mut rec,
                     case,
@@ -750,7 +750,7 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
         .find(|d| d.name == "test_editor")
         .copied()
     else {
-        for case in ["C3.1", "C3.2", "C3.3", "C3.4"] {
+        for case in ["C3.1", "C3.2", "C3.3", "C3.4", "C3.9"] {
             row(
                 &mut rec,
                 case,
@@ -771,7 +771,7 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
     spec.isolation = OutOfProcessIsolation::Dedicated;
     spec.command_timeout = COMMAND_TIMEOUT;
     if let Err(e) = host.register_out_of_process(spec) {
-        for case in ["C3.1", "C3.2", "C3.3", "C3.4"] {
+        for case in ["C3.1", "C3.2", "C3.3", "C3.4", "C3.9"] {
             row(
                 &mut rec,
                 case,
@@ -825,6 +825,17 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
     }
     if super::capture::ensure_clean().is_ok() {
         case_c3_4(&mut host, &mut rec, dock_hwnd, descriptor.id);
+        case_c3_9(&mut host, &mut rec, descriptor.id);
+    } else {
+        row(
+            &mut rec,
+            "C3.9",
+            "explicit-floating-fallback",
+            "NotRun",
+            None,
+            json!({"reason":"previous capture failed to shut down"}),
+            "do not start another instance after a cleanup failure",
+        );
     }
 
     // -- lane teardown ----------------------------------------------------
@@ -838,7 +849,7 @@ fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
         "Pass",
         None,
         json!({}),
-        "C3.1–C3.4 sequence finished; verdicts are per-case rows",
+        "C3.1–C3.4 and C3.9 sequence finished; verdicts are per-case rows",
     );
     Ok(0)
 }
@@ -2413,6 +2424,98 @@ fn case_c3_4(host: &mut PluginHost, rec: &mut Recorder, _dock_hwnd: u64, plugin_
         serde_json::Value::Object(metrics),
         "attached() refused via RVF_TEST_EDITOR_ATTACH_FAIL → OpenGui Err(PluginFailed), \
          session Failed{PluginFailed}; audio/instance/sibling unaffected, zero orphans",
+    );
+}
+
+// C3.9 uses an independent healthy child and a fresh session, never the
+// attach-failure injection of C3.4. Native Dock remains unverified.
+fn case_c3_9(host: &mut PluginHost, rec: &mut Recorder, plugin_id: &str) {
+    use ruviform_plugin_host::EditorSessionOps;
+    let sub = "explicit-floating-fallback";
+    let (handle, baseline, pid) = match prepare_instance(host, plugin_id, &[]) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            row(
+                rec,
+                "C3.9",
+                sub,
+                "Fail",
+                None,
+                json!({"reason":error}),
+                "healthy dedicated child could not start",
+            );
+            return;
+        }
+    };
+    let size = editor_size();
+    let mask = host.negotiated_gui_capabilities(handle).ok();
+    let expected_caps = mask.is_some_and(|bits| {
+        bits & wire::WIRE_CAPABILITY_GUI_FLOATING != 0
+            && bits & wire::WIRE_CAPABILITY_GUI_DOCKED == 0
+    });
+    let gate = host.execute(HostCommand::OpenGuiWithMode {
+        handle,
+        mode: wire::OpenGuiMode::Docked,
+        parent: ParentLease::new(0, 0),
+        size: GuiSize {
+            width: size.width,
+            height: size.height,
+        },
+    });
+    let gate_ok = matches!(gate, Err(HostError::Unsupported));
+    let mut metrics = json!({"runner_pid":pid,"baseline_matched":baseline,
+        "expected_capabilities":expected_caps,"negotiated_mask":mask,
+        "gate":format!("{gate:?}"),"wire_version":wire::WIRE_VERSION,
+        "native_dock_pass":false});
+    let mut session_ok = false;
+    let mut runtime = None;
+    let mut sessions = PluginEditorSessions::new();
+    if gate_ok
+        && expected_caps
+        && let Ok(id) = sessions.begin_session(handle)
+        && let Some(session) = sessions.session_mut(id)
+    {
+        let mut ops = L1EditorOps::new(host, handle);
+        let observation = crate::dock_fallback::observe(session, |sid, lease, geometry, mode| {
+            ops.open(sid, lease, geometry, mode)
+        });
+        let pair = if observation.degraded {
+            runtime = Some("Degraded");
+            observe_editor_windows(pid)
+        } else {
+            None
+        };
+        let close = session.close(&mut ops);
+        let terminal = session.drain_events();
+        let closed = close.is_ok()
+            && session_closed_concluded(&sessions, id)
+            && terminal == [EditorSessionEvent::Closed];
+        let ended = sessions.end_session(id).is_ok();
+        session_ok = observation.valid && closed && ended && pair.is_some();
+        metrics["fallback"] = observation.metrics;
+        metrics["window_pair"] = json!(pair);
+        metrics["close"] = json!(format!("{close:?}"));
+        metrics["close_events"] = json!(events_debug(&terminal));
+        metrics["closed"] = json!(closed);
+        metrics["retired"] = json!(ended);
+    }
+    let destroyed = destroy_instance(host, handle);
+    let orphans =
+        fixture_windows(CONTAINER_CLASS, pid).len() + fixture_windows(EDITOR_CLASS, pid).len();
+    metrics["destroyed"] = json!(destroyed);
+    metrics["orphans"] = json!(orphans);
+    row(
+        rec,
+        "C3.9",
+        sub,
+        if gate_ok && expected_caps && session_ok && destroyed && orphans == 0 {
+            "Pass"
+        } else {
+            "Fail"
+        },
+        runtime,
+        metrics,
+        "typed Docked refusal and one explicit Floating fallback only; not a Native Dock acceptance",
     );
 }
 
