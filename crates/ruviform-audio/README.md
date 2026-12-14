@@ -1,38 +1,17 @@
 # ruviform-audio
 
-Ruviform メディア基盤の音声エンジン（Issue #25）: pull ベース処理グラフ、
-planar-f32 ミキサー、デバイスセッション調停。
-`ruviform-audio-core` のデバイスポート trait（`ruviform_audio_core::device`）と
-`ruviform-rt` の `Processor`/`RtContext` 契約の上に RT 出力パスを重ねる。
+新しいルーティングには [`typed`](src/typed/mod.rs) を使います。
+[準備、実行、回収の責務](src/lib.rs)は処理の種類で異なります。
 
-## 責務
+- **リアルタイム**：計画のコンパイルと公開は非 RT で行います。公開はコールバックが
+  新しい計画を使い始めたことを意味しません。処理は `RtRuntime` の所有者に任せ、
+  使い終えた資源は制御側で回収します。
+- **オフライン**：状態を引き継ぐ処理は [`render::PreparedRender`](src/render.rs)
+  で順番に進めます。並列化は[独立して処理できる解析窓](../ruviform-cli-sample/examples/spectrum_recipe.rs)
+  などに限ります。レンダリングの進捗と出力ファイルの公開完了は別です。
+- **従来の pull 経路**：`Session` は `Graph`、`GraphPlan`、`PlanSwap` を使います。
+  typed への自動移行も、typed が失敗したときの pull への自動切り替えもありません。
+  従来の経路はロックフリーではありません。
 
-- `Graph` — 順序付き `AudioNode` リスト、ブロックごと pull 駆動
-- `Mixer` — planar f32 加算ノード
-- `DenormalFlush` — denormal を ±0 へ正規化するエンジン層ソフトウェア flush
-  ノード（Issue #54）
-- `GraphPlan` / `PlanSwap` / `RtPlan` — 不変スナップショット +
-  `RwLock`/`try_read` スワップ
-- `Session` — `OutputStream` を所有。デバイスコールバックがブロックごとに
-  `RtContext` を mint してアクティブプランを駆動する。stream 準備時に確定した
-  非有限 PCM policy を terminal device output へ適用し、atomic counter と
-  bounded fixed-size event ring で非 RT 側へ通知する
-- `TerminalNonFiniteBoundary` / `TerminalNonFiniteProcessor` — `Session` が
-  compose する terminal non-finite output seam の再利用形。typed consumer graph
-  では prepare-time scratch を持つ processor を device sink 直前へ挿入し、
-  scan/apply・frame accounting・bounded notification を共通機構として使う。
-  非 RT reconfiguration の次 generation は branch prepare で cumulative
-  counter と output-frame cursor を引き継ぐ
-
-## 層・許可依存
-
-- 層: Engines（設計ベースライン）
-- 許可依存: Domain foundations（`ruviform-audio-core`, `ruviform-dsp`）+ Primitives
-  （`ruviform-rt`, `ruviform-media-core`）。`ruviform-audio-device` はアダプタ —
-  エンジンはその型を名指さず、セッションはポート trait のみで会話する。
-
-## RT 契約
-
-デバイスコールバックパス（`Session` の内部コールバックとそれが駆動する全
-`AudioNode::pull`）はバックエンド RT スレッド上で動く: アロケーション・
-ブロッキング・OS 呼び出しは契約違反。全ての構築/変更 API は `non-RT only`。
+デバイスは [`ruviform-audio-core` のポート](../ruviform-audio-core/src/device.rs)
+を介して扱います。音声コールバックには確保、待機、OS 呼び出しを持ち込みません。

@@ -12,7 +12,7 @@ Ruviform ワークスペースのクレート別資料。メンバーは [worksp
 | [`ruviform`](ruviform/README.md) | 本番用の選択的な再公開 |
 | [`ruviform-test`](ruviform-test/README.md) | dev-dependencies 専用のテスト入口 |
 
-## Primitives（最下位・相互依存なし）
+## 基盤・観測
 
 | クレート | 責務 |
 | --- | --- |
@@ -57,10 +57,10 @@ Ruviform ワークスペースのクレート別資料。メンバーは [worksp
 | クレート | 責務 |
 | --- | --- |
 | [`ruviform-media-io`](ruviform-media-io/README.md) | メディア I/O 抽象境界（demux/mux・decode/encode の4系統 trait） |
-| [`ruviform-io-symphonia`](ruviform-io-symphonia/README.md) | symphonia バックエンド（demux + decode。feature `mp4`/`aac` で ISOBMFF/AAC を opt-in） |
+| [`ruviform-io-symphonia`](ruviform-io-symphonia/README.md) | コンテナ分離と音声復号。`mp4` 単独では AAC を有効にせず、`opus-decode` は未トリムの専用経路 |
 | [`ruviform-io-avi`](ruviform-io-avi/README.md) | pure-Rust AVI バックエンド（RIFF/AVI demux + PCM audio + DIB video decode） |
 | [`ruviform-io-smf`](ruviform-io-smf/README.md) | SMF の制限付き読取・原本保持・編集書出し |
-| [`ruviform-io-wav`](ruviform-io-wav/README.md) | pure-Rust PCM WAV バックエンド（RIFF/WAVE encode + mux。Issue #191） |
+| [`ruviform-io-wav`](ruviform-io-wav/README.md) | 既定の RIFF/WAVE 出力、明示的な RF64 出力、独立した f64 出力。`rf64-read` は生パケット入力 |
 
 ## メディア Reader / Prefetch（mixed-RT）
 
@@ -73,7 +73,7 @@ Ruviform ワークスペースのクレート別資料。メンバーは [worksp
 | クレート | 責務 |
 | --- | --- |
 | [`ruviform-audio-device`](ruviform-audio-device/README.md) | cpal アダプタ（`audio-core` device ポートの `Box<dyn>` 実装） |
-| [`ruviform-midi-device`](ruviform-midi-device/README.md) | OS MIDI input アダプタ（`audio-core` midi_input ポートの `Box<dyn>` 実装 — Windows=WinMM、macOS/Linux=Unsupported 境界。Issue #253） |
+| [`ruviform-midi-device`](ruviform-midi-device/README.md) | OS MIDI 入出力。Windows は既定で WinMM、隔離した仮想ペア用の Windows MIDI Services は明示選択 |
 
 ## 拡張層（Plugin）
 
@@ -101,7 +101,7 @@ Ruviform ワークスペースのクレート別資料。メンバーは [worksp
 
 | クレート | 責務 |
 | --- | --- |
-| [`ruviform-audio`](ruviform-audio/README.md) | オーディオエンジン（pull 型グラフ・`Mixer`・`GraphPlan`/`PlanSwap`・`Session`） |
+| [`ruviform-audio`](ruviform-audio/README.md) | 新規ルーティングは `typed`、状態を引き継ぐ逐次レンダリングは `render`。`Session` は従来の pull 経路 |
 | [`ruviform-video`](ruviform-video/README.md) | ビデオエンジン（`FramePipeline`・A/V sync・seek 仲介） |
 
 ## 利用側層（engine と同順位・engine ではない）

@@ -12,7 +12,7 @@
 //!
 //! ## Platform boundary
 //!
-//! - **Windows**: `WinMM` (`winmm.dll`) via `windows-sys`. Input
+//! - **Windows default**: `WinMM` (`winmm.dll`) via `windows-sys`. Input
 //!   enumerates `midiIn*` devices, opens a `CALLBACK_FUNCTION |
 //!   MIDI_IO_STATUS` subscription, decodes channel-voice messages,
 //!   optionally includes clock, transport and song position in that same queue,
@@ -29,6 +29,9 @@
 //!   `midiOutLongMsg` with `MM_MOM_DONE` completion — on the fallback
 //!   path `MM_MOM_DONE` never arrives, so `send_sysex` reports
 //!   `Unsupported` while `send` is unaffected.
+//! - **Windows opt-in**: `windows-midi-services` exposes `wms` for isolated
+//!   virtual pairs, not a replacement for `backend()`. Qualification sends
+//!   test traffic in both directions before either connection is exposed.
 //! - **macOS / Linux**: not implemented in this slice — the same
 //!   [`SystemBackend`] type returns `DeviceError::Unsupported` so
 //!   consumers compile and fail honestly on every target.
@@ -42,7 +45,7 @@
 //!   (input); synchronous driver send with `MM_MOM_DONE` completion
 //!   for `SysEx` (output — `Unsupported` on ports whose driver
 //!   rejected `MIDI_IO_STATUS`).
-//! - Honest capability declaration: MIDI 1.0 bytes only
+//! - `WinMM` capability declaration: MIDI 1.0 bytes only
 //!   (`supports_ump = false`); input preserves driver timestamps
 //!   (`provides_timestamps = true`), output declares none
 //!   (`provides_timestamps = false`, `clock_domain = None`); origin
@@ -52,8 +55,8 @@
 //! ## Allowed dependency layers
 //!
 //! `ruviform-audio-core` (the ports) and `ruviform-media-core` (event
-//! and stamp types), plus the OS binding (`windows-sys`, Windows only,
-//! confined). Adapters never depend on the engine crate
+//! and stamp types), plus private Windows bindings for the selected
+//! backend. Adapters never depend on the engine crate
 //! (`ruviform-audio`) nor on other adapters.
 //!
 //! ## RT contract

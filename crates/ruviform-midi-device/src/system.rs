@@ -1,10 +1,9 @@
 //! The OS MIDI backend entry point.
 //!
-//! [`SystemBackend`] is the single public adapter type on every
+//! [`SystemBackend`] is the default adapter type on every
 //! platform: on Windows it wraps the `WinMM` input and output
 //! implementations, on unsupported platforms every call returns
-//! [`DeviceError::Unsupported`]. Keeping one type means consumers never
-//! carry `cfg` for MIDI.
+//! [`DeviceError::Unsupported`](ruviform_audio_core::device::DeviceError::Unsupported).
 
 use ruviform_audio_core::device::DeviceResult;
 use ruviform_audio_core::midi_input::{MidiInputEnumerator, MidiInputPort};
@@ -23,7 +22,7 @@ pub struct SystemBackend;
 
 impl MidiInputEnumerator for SystemBackend {
     /// Input ports currently present — an empty `Vec` when none, or
-    /// [`DeviceError::Unsupported`] on platforms without a backend.
+    /// [`DeviceError::Unsupported`](ruviform_audio_core::device::DeviceError::Unsupported) on platforms without a backend.
     ///
     /// **RT contract:** non-RT only — calls OS APIs and allocates.
     fn input_ports(&self) -> DeviceResult<Vec<Box<dyn MidiInputPort>>> {
@@ -40,7 +39,7 @@ impl MidiInputEnumerator for SystemBackend {
 
 impl MidiOutputEnumerator for SystemBackend {
     /// Output ports currently present — an empty `Vec` when none, or
-    /// [`DeviceError::Unsupported`] on platforms without a backend.
+    /// [`DeviceError::Unsupported`](ruviform_audio_core::device::DeviceError::Unsupported) on platforms without a backend.
     ///
     /// **RT contract:** non-RT only — calls OS APIs and allocates.
     fn output_ports(&self) -> DeviceResult<Vec<Box<dyn MidiOutputPort>>> {
