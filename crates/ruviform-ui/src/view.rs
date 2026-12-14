@@ -13,6 +13,9 @@
 //!
 //! **RT contract:** non-RT only.
 
+mod accessibility;
+pub use accessibility::{VisibleA11yId, VisibleA11yNode};
+
 use std::collections::{HashMap, VecDeque};
 use std::fmt::{Display, Formatter};
 use std::ops::Range;
@@ -2454,6 +2457,17 @@ impl ViewHost {
                 .is_some_and(crate::behavior::InteractionControl::is_available),
             _ => false,
         })
+    }
+
+    /// The gesture currently owned by this mounted control, if any.
+    /// Drivers use this after reconciliation instead of duplicating the
+    /// host's control re-registration predicate.
+    #[must_use]
+    pub fn active_gesture_id(&self, key: &ComponentKey) -> Option<&crate::behavior::GestureId> {
+        let meta = self.mounted.get(key)?.control.as_ref()?;
+        self.dispatcher
+            .control(&meta.control_id)?
+            .active_gesture_id()
     }
 
     /// Current display snapshot for a mounted component.
