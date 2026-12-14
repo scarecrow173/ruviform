@@ -196,7 +196,7 @@ impl Tile {
     /// and neighbouring columns share frames. An empty tile yields
     /// empty frame ranges.
     pub fn columns(&self) -> impl Iterator<Item = TileColumn> + '_ {
-        let span = (self.frames.end - self.frames.start).max(1);
+        let span = self.frames.end.saturating_sub(self.frames.start);
         (0..self.cols).map(move |c| {
             let offsets = column_offsets(span, self.cols, c);
             let end = self.frames.end;
@@ -220,10 +220,15 @@ impl Tile {
 /// definition of the column rule, shared by [`Spectrogram::tile`] and
 /// [`Tile::columns`]. Every column covers at least one frame.
 fn column_offsets(span: u64, cols: usize, c: usize) -> Range<u64> {
-    let (c, cols) = (c as u64, cols as u64);
-    let cf0 = span * c / cols;
-    let cf1 = (span * (c + 1) / cols).max(cf0 + 1);
-    cf0..cf1
+    if span == 0 {
+        return 0..0;
+    }
+    // Boundaries lie in [0, span] even if the intermediate product
+    // exceeds u64. The first edge of a nonempty column is < span.
+    #[expect(clippy::cast_possible_truncation)]
+    let edge = |i: usize| (u128::from(span) * i as u128 / cols as u128) as u64;
+    let start = edge(c);
+    start..edge(c + 1).max(start + 1)
 }
 
 /// A bounded tile query: which source frames, at what output
@@ -466,6 +471,162 @@ impl Spectrogram {
     }
 }
 
+// Inverse of column_offsets. When upsampling, several consecutive
+// columns select the same frame; otherwise each frame has one owner.
+fn covering_columns(f: u64, span: u64, cols: usize) -> Range<usize> {
+    let edge = |i: u64| (u128::from(i) * cols as u128).div_ceil(u128::from(span)) as usize;
+    let end = edge(f + 1);
+    edge(f).min(end - 1)..end
+}
+
+fn filled<T: Copy>(size: usize, value: T) -> Result<Vec<T>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(size)
+        .map_err(|_| VizError::Invalid("tile size"))?;
+    out.resize(size, value);
+    Ok(out)
+}
+
+fn check_tile(read: &crate::SpectrumTile, frames: Range<u64>, bins: Range<usize>) -> Result<()> {
+    let n = u128::from(frames.end - frames.start) * bins.len() as u128;
+    let valid = match &read.data {
+        SpectrumData::Magnitude(v) => v.len() as u128 == n,
+        SpectrumData::Complex { re, im } => re.len() == im.len() && re.len() as u128 == n,
+    };
+    if !valid
+        || read.frame_start != frames.start
+        || read.bin_start != bins.start
+        || read.frames as u64 != frames.end - frames.start
+        || read.bins != bins.len()
+    {
+        return Err(VizError::Source("inconsistent spectrum rectangle".into()));
+    }
+    Ok(())
+}
+
+fn fold_stripe(
+    req: &TileRequest,
+    out: &mut Tile,
+    counts: &mut [u128],
+    stripe: &crate::SpectrumTile,
+) {
+    let span = out.frames.end - out.frames.start;
+    for f in 0..stripe.frames {
+        let cols = covering_columns(
+            (stripe.frame_start - out.frames.start) + f as u64,
+            span,
+            out.cols,
+        );
+        for (r, row) in req.rows.bins.iter().enumerate() {
+            let lo = row.start.max(stripe.bin_start);
+            let hi = row.end.min(stripe.bin_start + stripe.bins);
+            for b in lo..hi {
+                let i = f * stripe.bins + (b - stripe.bin_start);
+                let value = match &stripe.data {
+                    SpectrumData::Magnitude(v) => v[i],
+                    SpectrumData::Complex { re, im } => re[i].hypot(im[i]),
+                };
+                if !value.is_finite() {
+                    continue;
+                }
+                for c in cols.clone() {
+                    let j = r * out.cols + c;
+                    match req.aggregate {
+                        Aggregate::Max => out.values[j] = out.values[j].max(value),
+                        Aggregate::Mean => out.values[j] += value,
+                    }
+                    // At most u64::MAX frames * usize::MAX bins per cell.
+                    counts[j] += 1;
+                }
+            }
+        }
+    }
+}
+
+impl Spectrogram {
+    /// Same f64 values and global column boundaries as [`Self::tile`], but
+    /// requests at most `max_read_cells` frame/bin pairs per source read.
+    /// Auxiliary space is `O(max_read_cells + rows × cols)`.
+    /// **RT contract:** non-RT only.
+    #[expect(clippy::cast_precision_loss)]
+    pub fn tile_bounded(
+        &self,
+        req: &TileRequest,
+        max_read_cells: usize,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Tile> {
+        if max_read_cells == 0 {
+            return Err(VizError::Invalid("max_read_cells"));
+        }
+        if req.cols == 0 {
+            return Err(VizError::Invalid("cols"));
+        }
+        let rows = req.rows.rows();
+        if rows == 0 {
+            return Err(VizError::Invalid("rows"));
+        }
+        let size = rows
+            .checked_mul(req.cols)
+            .ok_or(VizError::Invalid("tile size"))?;
+        std::alloc::Layout::array::<u128>(size).map_err(|_| VizError::Invalid("tile size"))?;
+        let check = || {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                Err(VizError::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        let info = self.source.info();
+        let f0 = req.frames.start.min(info.frames);
+        let f1 = req.frames.end.min(info.frames).max(f0);
+        let covered = req.rows.covered();
+        let b0 = covered.start.min(info.bins);
+        let b1 = covered.end.min(info.bins).max(b0);
+        let mut out = Tile {
+            frames: f0..f1,
+            cols: req.cols,
+            rows,
+            values: filled(size, f64::NAN)?,
+        };
+        if f0 == f1 || b0 == b1 {
+            return Ok(out);
+        }
+        let mut counts = filled(size, 0u128)?;
+        if req.aggregate == Aggregate::Mean {
+            out.values.fill(0.0);
+        }
+        let step = (max_read_cells / (b1 - b0)).max(1) as u64;
+        let mut f = f0;
+        while f < f1 {
+            let end = f.saturating_add(step).min(f1);
+            let mut b = b0;
+            while b < b1 {
+                let limit = b.saturating_add(max_read_cells).min(b1);
+                let cells = usize::try_from(end - f)
+                    .ok()
+                    .and_then(|n| n.checked_mul(limit - b))
+                    .ok_or(VizError::Invalid("read size"))?;
+                std::alloc::Layout::array::<f64>(cells)
+                    .map_err(|_| VizError::Invalid("read size"))?;
+                check()?;
+                let stripe = self.source.read_tile(f..end, b..limit)?;
+                check()?;
+                check_tile(&stripe, f..end, b..limit)?;
+                fold_stripe(req, &mut out, &mut counts, &stripe);
+                b = limit;
+            }
+            f = end;
+        }
+        if req.aggregate == Aggregate::Mean {
+            for (v, n) in out.values.iter_mut().zip(counts) {
+                *v = if n == 0 { f64::NAN } else { *v / n as f64 };
+            }
+        }
+        check()?;
+        Ok(out)
+    }
+}
 #[cfg(test)]
 // テストはインデックス→値の変換を多用するため usize→f64 キャストを許容する。
 #[expect(clippy::cast_precision_loss)]

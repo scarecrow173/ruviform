@@ -92,7 +92,9 @@ pub use timeline::{
     FrameGrid, LaneAssignment, LaneItem, SampleTimebase, Selection, Viewport, assign_lanes,
     hit_test, items_in,
 };
-pub use waveform::{LodBucket, LodConfig, LodLevel, ViewBin, WaveformLod, WaveformSeries};
+pub use waveform::{
+    ExactViewBudget, LodBucket, LodConfig, LodLevel, ViewBin, WaveformLod, WaveformSeries,
+};
 
 /// Returns the crate version string.
 ///
