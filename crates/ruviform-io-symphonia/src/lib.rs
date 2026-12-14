@@ -79,6 +79,7 @@ mod flac;
 mod isobmff;
 mod map;
 mod matroska;
+mod opus;
 mod source;
 mod wav_observation;
 
@@ -86,6 +87,7 @@ pub use borrowed::with_borrowed_demuxer;
 pub use decoder::SymphoniaDecoder;
 pub use demuxer::SymphoniaDemuxer;
 pub use flac::{FlacBlock, FlacCheckedReader, FlacFacts, FlacIntegrity, FlacLength, FlacReceipt};
+pub use opus::{OpusHead, packet_frames_48k, parse_opus_head};
 
 use ruviform_media_io::{
     Capabilities, CodecId, Encoder, Error, ErrorKind, Features, MediaSource, Muxer, Result,
