@@ -9,9 +9,11 @@
 //! A matching result only covers these catalog rows. It never proves
 //! equal GPU/display sessions, pristine source, fresh builds, the origin of
 //! each measurement, adapter/link readiness or approval to migrate.
-use ruviform_plugin_dock_test::real_catalog::{
-    CLAP_RUN_ID, REAL_CATALOG, REAL_CLAP_CATALOG, RUN_ID, RealCatalogRow,
-};
+#[allow(dead_code)]
+#[path = "../src/real_catalog.rs"]
+mod real_catalog;
+
+use real_catalog::{CLAP_RUN_ID, REAL_CATALOG, REAL_CLAP_CATALOG, RUN_ID, RealCatalogRow};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
