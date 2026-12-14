@@ -160,7 +160,7 @@ mod gpui_driver {
         Create {
             id: WindowId,
             spec: WindowSpec,
-            mount: Option<Box<ViewMount>>,
+            mount: Option<Box<ViewContent>>,
         },
         Resize {
             id: WindowId,
@@ -219,6 +219,23 @@ mod gpui_driver {
         /// One-way [`ResolvedTheme`] consumption for the palette;
         /// `None` yields the literal fallback palette.
         pub theme: Option<ruviform_ui_theme::ResolvedTheme>,
+    }
+
+    /// Resolved alternatives for a window that follows GPUI-reported
+    /// appearance. The backend may report a default, not an OS preference.
+    pub struct AppearanceThemes {
+        /// Light and vibrant light.
+        pub light: ruviform_ui_theme::ResolvedTheme,
+        /// Dark and vibrant dark.
+        pub dark: ruviform_ui_theme::ResolvedTheme,
+    }
+
+    enum ViewContent {
+        Fixed(ViewMount),
+        Follow {
+            host: ruviform_ui::view::ViewHost,
+            themes: AppearanceThemes,
+        },
     }
 
     /// Live window slot. `handle` is `None` between `create_window`
@@ -546,7 +563,30 @@ mod gpui_driver {
             spec: &WindowSpec,
             mount: ViewMount,
         ) -> Result<WindowId, UiError> {
-            Ok(reserve_window(&self.inner, spec, Some(Box::new(mount))))
+            Ok(reserve_window(
+                &self.inner,
+                spec,
+                Some(Box::new(ViewContent::Fixed(mount))),
+            ))
+        }
+
+        /// Open a view that follows changes in the appearance reported
+        /// by GPUI. The same host, subscriptions and command bindings live
+        /// across changes; fixed mounts are unaffected.
+        ///
+        /// # Errors
+        /// Reservation follows the same contract as `create_view_window`.
+        pub fn create_appearance_view_window(
+            &mut self,
+            spec: &WindowSpec,
+            host: ruviform_ui::view::ViewHost,
+            themes: AppearanceThemes,
+        ) -> Result<WindowId, UiError> {
+            Ok(reserve_window(
+                &self.inner,
+                spec,
+                Some(Box::new(ViewContent::Follow { host, themes })),
+            ))
         }
 
         /// Replaces the mounted [`ViewSpec`] of `window` — the consumer
@@ -960,7 +1000,7 @@ mod gpui_driver {
     fn reserve_window(
         inner: &Rc<RefCell<Inner>>,
         spec: &WindowSpec,
-        mount: Option<Box<ViewMount>>,
+        mount: Option<Box<ViewContent>>,
     ) -> WindowId {
         let mut inner = inner.borrow_mut();
         let id = WindowId::new(inner.next).expect("counter nonzero");
@@ -1262,7 +1302,7 @@ mod gpui_driver {
         inner: &Rc<RefCell<Inner>>,
         driver: &GpuiDriver,
         id: WindowId,
-        mount: ViewMount,
+        mount: ViewContent,
         inbox: Rc<RefCell<Vec<Event>>>,
         window: &mut Window,
         cx: &mut App,
@@ -1287,9 +1327,13 @@ mod gpui_driver {
             Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default()));
         let view_bounds = bounds.clone();
         let view = cx.new(|cx| {
-            crate::render::RvfView::mounted(
-                mount.host,
-                mount.theme.as_ref(),
+            let (host, fixed, follow) = match mount {
+                ViewContent::Fixed(m) => (m.host, m.theme, None),
+                ViewContent::Follow { host, themes } => (host, None, Some(themes)),
+            };
+            let mut view = crate::render::RvfView::mounted(
+                host,
+                fixed.as_ref(),
                 &sink,
                 crate::render::ViewChannels {
                     inbox,
@@ -1298,7 +1342,11 @@ mod gpui_driver {
                 },
                 window,
                 cx,
-            )
+            );
+            if let Some(themes) = follow {
+                view.follow_appearance(&themes, window, cx);
+            }
+            view
         });
         (view, bounds)
     }
@@ -1401,7 +1449,7 @@ mod gpui_driver {
         cx: &mut App,
         id: WindowId,
         spec: &WindowSpec,
-        mount: Option<Box<ViewMount>>,
+        mount: Option<Box<ViewContent>>,
     ) {
         let options = spec_options(spec, cx);
         let inner2 = inner.clone();
@@ -1721,7 +1769,7 @@ pub use gpui_driver::surface::{GpuiSurfaceAdapter, SharedSurface};
 #[cfg(feature = "uitest")]
 pub use gpui_driver::windowed_io::{UiSide, WindowedIo};
 #[cfg(feature = "gpui")]
-pub use gpui_driver::{GpuiDriver, IntentSink, ViewMount};
+pub use gpui_driver::{AppearanceThemes, GpuiDriver, IntentSink, ViewMount};
 
 /// Issue #1245 painted-component oracle shared by the renderer and the
 /// public driver surface. The module is private so GPUI types never leak;

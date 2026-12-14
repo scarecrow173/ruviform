@@ -721,6 +721,11 @@ fn observes_job_command_receipt_phases_through_seam() {
 /// Fraction of `viewport` at which `at` falls — mirrors the renderer's
 /// `viewport_fraction` (f64 → f32 → f64) so expected values compare
 /// bit-exact against the observed `f64`s.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "mirror the renderer’s frame to f64 and position to f32 conversions exactly"
+)]
 fn viewport_frac(at: u64, start: u64, end: u64) -> f64 {
     let span = (end - start).max(1) as f64;
     f64::from(((at as f64 - start as f64) / span) as f32)
@@ -728,6 +733,10 @@ fn viewport_frac(at: u64, start: u64, end: u64) -> f64 {
 
 /// Spectrogram cell intensity for `magnitude` inside `lo..hi` — mirrors
 /// `spectrogram_cell_plan`: f64 math, clamp, then f32 → f64 widening.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the reference must include the actual f32 paint quantization"
+)]
 fn cell_intensity(magnitude: f64, lo: f64, hi: f64) -> f64 {
     f64::from(((magnitude - lo) / (hi - lo)).clamp(0.0, 1.0) as f32)
 }
@@ -735,10 +744,11 @@ fn cell_intensity(magnitude: f64, lo: f64, hi: f64) -> f64 {
 /// Top-down y span of `row` in a `rows`-high spectrogram — mirrors the
 /// plan's f32 arithmetic widened to f64.
 fn cell_y(row: usize, rows: usize) -> (f64, f64) {
-    let rows = rows.max(1) as f32;
+    let rows = f32::from(u16::try_from(rows.max(1)).unwrap());
+    let row = u16::try_from(row).unwrap();
     (
-        f64::from(1.0 - (row + 1) as f32 / rows),
-        f64::from(1.0 - row as f32 / rows),
+        f64::from(1.0 - f32::from(row + 1) / rows),
+        f64::from(1.0 - f32::from(row) / rows),
     )
 }
 
@@ -746,14 +756,14 @@ fn cell_y(row: usize, rows: usize) -> (f64, f64) {
 /// deterministic over-range value (`> 1.0`) every 53 bins so the seam
 /// reports the renderer's clamp.
 fn meter_peak(channel: usize, bin: usize) -> f64 {
-    if (channel + bin) % 53 == 0 {
+    if (channel + bin).is_multiple_of(53) {
         1.5
     } else {
-        ((channel * 31 + bin * 7) % 17) as f64 / 16.0
+        f64::from(u8::try_from((channel * 31 + bin * 7) % 17).unwrap()) / 16.0
     }
 }
 
-/// `MAX_WAVEFORM_BINS` is 16_384: 8 channels × 2_048 bins sits exactly on
+/// `MAX_WAVEFORM_BINS` is `16_384`: 8 channels × `2_048` bins sits exactly on
 /// the bound. Frame numbers beyond `u32::MAX` prove the u64 → f64 path
 /// keeps long-duration ranges bit-exact through the seam.
 #[test]
@@ -828,9 +838,9 @@ fn observes_waveform_at_bin_bound_with_long_frame_range() {
     }
 }
 
-/// `MAX_SPECTROGRAM_CELLS` is 65_536: 512 columns × 128 rows sits exactly
+/// `MAX_SPECTROGRAM_CELLS` is `65_536`: 512 columns × 128 rows sits exactly
 /// on the bound. The viewport keeps columns 128..=383 (256 columns), so
-/// 32_768 cells paint — column-major order, f32-exact geometry.
+/// `32_768` cells paint — column-major order, f32-exact geometry.
 #[test]
 fn observes_spectrogram_at_cell_bound_with_viewport_culling() {
     const ROWS: usize = 128;
@@ -840,8 +850,9 @@ fn observes_spectrogram_at_cell_bound_with_viewport_culling() {
 
     // Deterministic magnitudes in `[-60, 0)` — repeating-decimal
     // intensities exercise the f64 → f32 → f64 round-trip.
-    let magnitude =
-        |column: usize, row: usize| -> f64 { -60.0 + ((column * 31 + row * 17) % 61) as f64 };
+    let magnitude = |column: usize, row: usize| -> f64 {
+        -60.0 + f64::from(u8::try_from((column * 31 + row * 17) % 61).unwrap())
+    };
     let columns = Value::Array(
         (0..COLUMNS)
             .map(|i| {
@@ -881,7 +892,9 @@ fn observes_spectrogram_at_cell_bound_with_viewport_culling() {
         KEPT_COLUMNS * ROWS,
         "culled columns draw nothing"
     );
-    for (kept, column) in (VIEWPORT.0 as usize..VIEWPORT.1 as usize).enumerate() {
+    for (kept, column) in
+        (usize::try_from(VIEWPORT.0).unwrap()..usize::try_from(VIEWPORT.1).unwrap()).enumerate()
+    {
         for (row, cell) in cells[kept * ROWS..(kept + 1) * ROWS].iter().enumerate() {
             let (y0, y1) = cell_y(row, ROWS);
             assert_eq!(
@@ -902,7 +915,7 @@ fn observes_spectrogram_at_cell_bound_with_viewport_culling() {
     }
 }
 
-/// `MAX_METER_BINS` is 8_192: 16 channels × 512 bins sits exactly on the
+/// `MAX_METER_BINS` is `8_192`: 16 channels × 512 bins sits exactly on the
 /// bound. Bins fully outside the viewport are culled per channel — bin
 /// `i` covers `[i*16, (i+1)*16)`, so bins 62..=312 (251 per channel)
 /// intersect viewport `1000..5000`.
@@ -973,11 +986,8 @@ fn observes_meter_at_bin_bound_with_viewport_culling() {
                 bar.x1,
                 viewport_frac(start + BIN_SPAN, VIEWPORT.0, VIEWPORT.1).min(1.0)
             );
-            assert_eq!(bar.peak, f64::from(peak.clamp(0.0, 1.0) as f32));
-            assert_eq!(
-                bar.rms,
-                Some(f64::from((peak * 0.5).clamp(0.0, 1.0) as f32))
-            );
+            assert_eq!(bar.peak, cell_intensity(peak, 0.0, 1.0));
+            assert_eq!(bar.rms, Some(cell_intensity(peak * 0.5, 0.0, 1.0)));
         }
     }
 }
@@ -1108,7 +1118,7 @@ fn observes_committed_value_at_f64_precision() {
             .clone()
     };
 
-    let plain = -33.333333333333336;
+    let plain = -33.333_333_333_333_336;
     observer
         .dispatch_input(
             window,
@@ -1135,7 +1145,7 @@ fn observes_committed_value_at_f64_precision() {
     );
     assert_eq!(s.display.map(|v| v.plain.to_bits()), Some(plain.to_bits()));
 
-    let n = 0.7543210987654321;
+    let n = 0.754_321_098_765_432_1;
     observer
         .dispatch_input(
             window,
@@ -1269,7 +1279,7 @@ fn tab_and_shift_tab_traverse_window_tab_stops() {
 
     // Focus traversal is not selection: no command intent is minted.
     observer.settle(|_, _| {});
-    assert!(command_kinds(&observer).is_empty());
+    assert_eq!(command_kinds(&observer), [] as [String; 0]);
 }
 
 /// Issue #479: each fixture key step pressed on the focused control
@@ -1383,7 +1393,7 @@ fn tab_traversal_reaches_value_controls() {
 
     // Traversal itself mints no command intent.
     observer.settle(|_, _| {});
-    assert!(command_kinds(&observer).is_empty());
+    assert_eq!(command_kinds(&observer), [] as [String; 0]);
 }
 
 /// Issue #314 slice 6: the AudioLens-shaped semantic oracle fixture —
@@ -1400,10 +1410,10 @@ fn observes_viz_semantic_audiolens_oracle_through_seam() {
     let mut observer = GpuiObserver::new();
     let window = mount_parity(&mut observer, &fx);
 
-    let observed = observer.observe(window).expect("view observed");
+    let snapshot = observer.observe(window).expect("view observed");
     for k in strings(&fx["expect"]["mountedKeys"]) {
         assert!(
-            observed
+            snapshot
                 .components
                 .iter()
                 .any(|c| c.key == key(&k) && c.snapshot.mounted),
@@ -1452,7 +1462,7 @@ fn observes_viz_semantic_audiolens_oracle_through_seam() {
     // The Seek control keeps its domain value: committed plain is the
     // consumer-domain position (seconds), normalized the [0, 1]
     // fraction of the declared descriptor range.
-    let seek = observed
+    let seek = snapshot
         .components
         .iter()
         .find(|c| c.key == key("seek"))
@@ -1487,10 +1497,10 @@ fn observes_viz_semantic_synvelis_oracle_through_seam() {
     let mut observer = GpuiObserver::new();
     let window = mount_parity(&mut observer, &fx);
 
-    let observed = observer.observe(window).expect("view observed");
+    let snapshot = observer.observe(window).expect("view observed");
     for k in strings(&fx["expect"]["mountedKeys"]) {
         assert!(
-            observed
+            snapshot
                 .components
                 .iter()
                 .any(|c| c.key == key(&k) && c.snapshot.mounted),

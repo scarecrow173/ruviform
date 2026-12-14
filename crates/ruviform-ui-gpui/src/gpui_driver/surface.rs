@@ -386,7 +386,7 @@ impl GpuiSurfaceAdapter {
     /// `None` when unclipped or unknown. Renderer/test visibility
     /// into port-side clip state (the registry ledger does not carry
     /// clip, so `spec()` alone cannot prove it).
-    #[cfg(all(test, feature = "gpui-test"))]
+    #[cfg(all(test, feature = "gpui-test", windows))]
     pub(crate) fn clip_of(&self, slot: SurfaceSlotId) -> Option<LogicalRect> {
         self.bindings.get(&slot.index()).and_then(|b| b.clip)
     }
@@ -971,7 +971,7 @@ impl SharedSurface {
 
     /// The explicit clip recorded for `slot` — test visibility into
     /// port-side clip state.
-    #[cfg(all(test, feature = "gpui-test"))]
+    #[cfg(all(test, feature = "gpui-test", windows))]
     pub(crate) fn clip_of(&self, slot: SurfaceSlotId) -> Result<Option<LogicalRect>, SlotError> {
         Ok(self.read()?.clip_of(slot))
     }

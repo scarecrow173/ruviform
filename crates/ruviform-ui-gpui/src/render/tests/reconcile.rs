@@ -50,7 +50,7 @@ fn full_delta_releases_evicted_removals_and_bounds_the_registry(cx: &mut TestApp
     for i in 0..100 {
         let name = format!("control{i}");
         view.update(cx, |v, cx| {
-            v.update_spec(tree(vec![fader_spec(&name)]), cx).unwrap()
+            v.update_spec(tree(vec![fader_spec(&name)]), cx).unwrap();
         });
         cx.run_until_parked();
         view.update(cx, |v, _| {
@@ -74,7 +74,7 @@ fn only_the_live_gesture_survives_spec_updates(cx: &mut TestAppContext) {
     let sink = log.clone();
     let (view, cx) = cx.add_window_view(|_, _| {
         RvfView::new(host_with_fader(), ViewPalette::fallback(), move |i| {
-            sink.borrow_mut().push(i)
+            sink.borrow_mut().push(i);
         })
     });
     cx.run_until_parked();
