@@ -212,7 +212,7 @@ use ruviform_ui_test::{
     CaseId, MintedIntent, RunId, ScenarioCapability, ScenarioDriver, ScenarioEntry, ScenarioError,
     ScenarioId, ScenarioOutcome, ScenarioReport, ScenarioSpec, ScenarioSpecExtras, ScenarioTarget,
     ScenarioVerdict, SemanticGuiTest, TargetQuery, parity_gesture_scenario, run_entries,
-    run_scenario, settle_until, sv_fader_dock_fixture,
+    run_scenario, settle_until, sv_fader_dock_fixture, try_settle_until,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -1330,15 +1330,12 @@ fn real_slot_spec(window: WindowId, view: ViewInstanceId) -> SlotSpec {
 /// `true` once the renderer's per-frame projection has published a
 /// `Visible` spec with non-empty geometry for `slot` — the
 /// precondition `lease_parent` needs for a real container rect.
-fn slot_projected(gui: &RealOsGuiTest, slot: SurfaceSlotId) -> bool {
-    gui.native_slot_spec(slot)
-        .ok()
-        .flatten()
-        .is_some_and(|spec| {
-            matches!(spec.visibility, SlotVisibility::Visible)
-                && spec.geometry.rect.width > 0.0
-                && spec.geometry.rect.height > 0.0
-        })
+fn slot_projected(gui: &RealOsGuiTest, slot: SurfaceSlotId) -> Result<bool, ScenarioError> {
+    Ok(gui.native_slot_spec(slot)?.is_some_and(|spec| {
+        matches!(spec.visibility, SlotVisibility::Visible)
+            && spec.geometry.rect.width > 0.0
+            && spec.geometry.rect.height > 0.0
+    }))
 }
 
 /// Runs `op`, pushes a `pass`/`fail` step row into `steps`, and
@@ -1460,7 +1457,7 @@ fn lease_real_slot(
         bail_slot(gui, window, &key, slot, None);
         return Err(detail);
     }
-    let projected = match settle_until(gui, |g| slot_projected(g, slot), 120) {
+    let projected = match try_settle_until(gui, |g| slot_projected(g, slot), 120) {
         Ok(projected) => projected,
         Err(error) => {
             steps.push(json!({

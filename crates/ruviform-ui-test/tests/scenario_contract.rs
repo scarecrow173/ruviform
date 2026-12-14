@@ -670,3 +670,138 @@ fn plugin_dock_spec_declares_native_slot_and_required_capabilities() {
         "digest lands verbatim"
     );
 }
+
+#[test]
+fn wait_observation_errors_keep_the_original_pin_failure() {
+    use ruviform_ui_test::try_settle_until;
+    let (mut gui, window, view, target) = mounted();
+    let observe = |g: &FakeGuiTest| g.observe(&target, &key("fader-ch1")).map(|_| false);
+    assert!(matches!(
+        try_settle_until(
+            &mut gui,
+            |g| g.observe(&target, &key("missing")).map(|_| true),
+            3
+        ),
+        Err(ScenarioError::UnknownComponent { .. })
+    ));
+    gui.detach_view(window, view, "test").unwrap();
+    assert!(matches!(
+        try_settle_until(&mut gui, observe, 3),
+        Err(ScenarioError::StaleGeneration { .. })
+    ));
+    gui.mount_view(window, view, fader_view()).unwrap();
+    assert!(matches!(
+        try_settle_until(&mut gui, observe, 3),
+        Err(ScenarioError::StaleEpoch { .. })
+    ));
+}
+
+#[test]
+fn golden_retries_preserve_first_failure_and_scenario_verdict() {
+    use ruviform_ui_test::{GoldenLogError, GoldenStepLog};
+    let (mut gui, ..) = mounted();
+    let spec = ScenarioSpec::new(RunId::new("trial"), ScenarioId::new("retries"));
+    let first = sample(GoldenVerdict::Fail, "first", "idle");
+    let last = sample(GoldenVerdict::Pass, "second", "idle");
+    let log = || {
+        let mut log = GoldenStepLog::default();
+        log.push(&first);
+        log.push(&last);
+        log
+    };
+    let from_runner = run_scenario(&mut gui, &spec, |_| {
+        let mut outcome = ScenarioOutcome::new(ScenarioVerdict::Fail);
+        outcome.observed = Some(json!({"semantic": true}));
+        log().attach_outcome(&mut outcome).unwrap();
+        Ok(outcome)
+    });
+    let mut report = ScenarioReport::new(
+        RunId::new("trial"),
+        ScenarioId::new("retries"),
+        None,
+        ScenarioDriver::Fake,
+    );
+    report.observed = Some(json!({"semantic": true}));
+    report.verdict = ScenarioVerdict::Fail;
+    log().attach_report(&mut report).unwrap();
+    assert_eq!(from_runner.observed, report.observed);
+    assert_eq!(from_runner.evidence, report.evidence);
+    assert_eq!(from_runner.verdict, ScenarioVerdict::Fail);
+    assert_eq!(
+        report.evidence,
+        vec![format!("golden:{}", golden_key().canonical()); 2]
+    );
+    let val = report.observed.as_ref().unwrap();
+    assert_eq!(val["semantic"], true);
+    assert_eq!(val["golden_steps"][0]["result"]["reason"], "first");
+    assert_eq!(val["golden_steps"][1]["result"]["reason"], "second");
+    assert_eq!(val["golden_steps"][1]["index"], 1);
+    assert_eq!(val["golden"], val["golden_steps"][1]["result"]);
+    assert_eq!(
+        log().attach_report(&mut report),
+        Err(GoldenLogError::ReservedKey)
+    );
+    assert_eq!(report.observed, from_runner.observed);
+    assert_eq!(report.evidence, from_runner.evidence);
+    for (observed, expected) in [
+        (json!([]), GoldenLogError::NonObject),
+        (json!(12), GoldenLogError::NonObject),
+        (json!({"golden":null}), GoldenLogError::ReservedKey),
+        (json!({"golden_steps":[]}), GoldenLogError::ReservedKey),
+    ] {
+        report.observed = Some(observed.clone());
+        assert_eq!(log().attach_report(&mut report), Err(expected));
+        assert_eq!(report.observed, Some(observed));
+        assert_eq!(report.evidence, from_runner.evidence);
+        assert_eq!(report.verdict, ScenarioVerdict::Fail);
+    }
+    report.observed = None;
+    assert_eq!(
+        GoldenStepLog::default().attach_report(&mut report),
+        Err(GoldenLogError::Empty)
+    );
+    assert!(report.observed.is_none());
+    let mut distinct = GoldenStepLog::default();
+    let variants = [
+        (GoldenVerdict::NotRun, "one"),
+        (GoldenVerdict::Unsupported, "two"),
+        (GoldenVerdict::Blocked, "three"),
+    ];
+    report.evidence.clear();
+    for (v, s) in variants {
+        distinct.push(&sample(v, s, s));
+    }
+    distinct.attach_report(&mut report).unwrap();
+    let steps = &report.observed.as_ref().unwrap()["golden_steps"];
+    for (i, (v, s)) in variants.into_iter().enumerate() {
+        assert_eq!(steps[i]["result"]["verdict"], v.as_str());
+        assert_eq!(steps[i]["result"]["reason"], s);
+        assert_eq!(
+            report.evidence[i],
+            format!("golden:{}", sample(v, s, s).report.key.canonical())
+        );
+    }
+    let mut single = GoldenStepLog::default();
+    single.push(&first);
+    report.observed = None;
+    single.attach_report(&mut report).unwrap();
+    let expected = report.observed.take().unwrap()["golden"].clone();
+    record_golden_step(&mut report, &first);
+    assert_eq!(expected, report.observed.unwrap()["golden"]);
+}
+
+fn sample(
+    verdict: GoldenVerdict,
+    reason: &str,
+    state: &str,
+) -> ruviform_ui_test::golden::GoldenComparison {
+    use ruviform_ui_test::golden::{self, GoldenComparison};
+    let mut key = golden_key();
+    key.state = state.into();
+    let mut report = golden::unsupported(&key, None, reason);
+    report.verdict = verdict;
+    GoldenComparison {
+        report,
+        diff_image: None,
+    }
+}

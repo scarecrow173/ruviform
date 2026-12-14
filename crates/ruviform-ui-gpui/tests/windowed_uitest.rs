@@ -7,10 +7,10 @@
 //! `evidence/issue-313-windowed-uitest/`.
 //!
 //! This is a **manual/interactive-desktop lane**: it opens real OS
-//! windows, so it runs only when `RVF_WINDOWED_UITEST=1` is set
-//! (the `test-ui-windowed-uitest` mise task sets it). Without the
-//! gate the test body is a no-op — a skipped lane writes no verdict
-//! and never pretends to have run.
+//! windows. Run with `mise run test-ui-windowed-uitest` (both
+//! `--ignored` and exactly `RVF_WINDOWED_UITEST=1`). Otherwise libtest
+//! marks the lane ignored, or a malformed explicit selection fails
+//! before opening a desktop window or writing evidence.
 //!
 //! Verdict honesty: spawn/handshake/early-exit failures are
 //! `environment_blocked` (no desktop session), an `unavailable`
@@ -21,6 +21,7 @@
 
 #![cfg(feature = "uitest")]
 
+use std::ffi::OsStr;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,19 @@ use serde_json::{Value, json};
 
 /// Runtime gate — the lane only runs on an interactive desktop.
 const ENV_GATE: &str = "RVF_WINDOWED_UITEST";
+
+fn enabled(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("1"))
+}
+
+#[test]
+fn accepts_exact_desktop_opt_in_only() {
+    assert!(!enabled(None));
+    for value in ["", "0", "true", " 1", "1 "] {
+        assert!(!enabled(Some(OsStr::new(value))));
+    }
+    assert!(enabled(Some(OsStr::new("1"))));
+}
 /// Upper bound for a real window's `Ready` — a stalled loop is an
 /// environment failure, not a hang.
 const READY_WAIT: Duration = Duration::from_secs(15);
@@ -188,11 +202,12 @@ fn proto_err(r: Result<Value, DriverError>) -> ruviform_ui::ErrorBody {
 }
 
 #[test]
+#[ignore = "interactive desktop: mise run test-ui-windowed-uitest"]
 fn windowed_uitest_lane() {
-    if std::env::var_os(ENV_GATE).is_none() {
-        eprintln!("windowed uitest lane skipped — set {ENV_GATE}=1 on an interactive desktop");
-        return;
-    }
+    assert!(
+        enabled(std::env::var_os(ENV_GATE).as_deref()),
+        "interactive desktop required: set {ENV_GATE}=1 via mise run test-ui-windowed-uitest"
+    );
     let mut v = Verdict::new();
     let lane = format!("{}-gpui-uitest", std::env::consts::OS);
 
@@ -581,11 +596,12 @@ fn op_shutdown(d: &mut TestDriver, v: &mut Verdict) {
 }
 
 #[test]
+#[ignore = "interactive desktop: mise run test-ui-windowed-uitest"]
 fn windowed_fail_init_reports_failed_handshake() {
-    if std::env::var_os(ENV_GATE).is_none() {
-        eprintln!("windowed uitest lane skipped — set {ENV_GATE}=1 on an interactive desktop");
-        return;
-    }
+    assert!(
+        enabled(std::env::var_os(ENV_GATE).as_deref()),
+        "interactive desktop required: set {ENV_GATE}=1 via mise run test-ui-windowed-uitest"
+    );
     match spawn(&["--fail-init"]) {
         Err(DriverError::Handshake(m)) => assert!(m.contains("not ready"), "{m}"),
         // No desktop → the AUT dies before hello — an environment

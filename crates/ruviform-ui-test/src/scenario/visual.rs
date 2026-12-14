@@ -246,6 +246,79 @@ fn golden_observed_entry(golden: &GoldenReport) -> serde_json::Value {
     })
 }
 
+/// Why the caller's existing observations could not accept a golden log.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoldenLogError {
+    /// No comparisons have been recorded.
+    Empty,
+    /// A scalar or array would be lost by attaching this log.
+    NonObject,
+    /// Existing single-step evidence or a previously attached log.
+    ReservedKey,
+}
+
+/// One ordered comparison log per report. Does not store image buffers or
+/// infer a verdict. Attach once, instead of using the single-step helpers.
+#[derive(Default)]
+pub struct GoldenStepLog {
+    entries: Vec<serde_json::Value>,
+}
+
+impl GoldenStepLog {
+    /// Append a comparison without deduplicating repeated baseline keys.
+    pub fn push(&mut self, comparison: &GoldenComparison) {
+        self.entries.push(serde_json::json!({
+            "index": self.entries.len(),
+            "key": comparison.report.key.canonical(),
+            "result": golden_observed_entry(&comparison.report)
+        }));
+    }
+
+    /// Append evidence without overriding the caller's scenario verdict.
+    ///
+    /// # Errors
+    /// Empty or conflicting observations leave the report unchanged.
+    pub fn attach_report(self, report: &mut ScenarioReport) -> Result<(), GoldenLogError> {
+        self.attach(&mut report.observed, &mut report.evidence)
+    }
+
+    /// Record comparison results inside a scenario body.
+    ///
+    /// # Errors
+    /// Empty or conflicting observations leave the outcome unchanged.
+    pub fn attach_outcome(self, outcome: &mut ScenarioOutcome) -> Result<(), GoldenLogError> {
+        self.attach(&mut outcome.observed, &mut outcome.evidence)
+    }
+
+    fn attach(
+        self,
+        observed: &mut Option<serde_json::Value>,
+        evidence: &mut Vec<String>,
+    ) -> Result<(), GoldenLogError> {
+        let last = self.entries.last().ok_or(GoldenLogError::Empty)?;
+        let map = observed
+            .get_or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or(GoldenLogError::NonObject)?;
+        if map.contains_key("golden") || map.contains_key("golden_steps") {
+            return Err(GoldenLogError::ReservedKey);
+        }
+        evidence.extend(self.entries.iter().map(|e| {
+            format!(
+                "golden:{}",
+                e["key"].as_str().expect("canonical golden key")
+            )
+        }));
+        map.insert("golden".into(), last["result"].clone());
+        map.insert(
+            "golden_steps".into(),
+            serde_json::Value::Array(self.entries),
+        );
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

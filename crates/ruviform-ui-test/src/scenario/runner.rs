@@ -328,13 +328,27 @@ pub fn settle_until<G: SemanticGuiTest + ?Sized>(
     mut ready: impl FnMut(&G) -> bool,
     max_settles: usize,
 ) -> Result<bool, ScenarioError> {
+    try_settle_until(gui, |g| Ok(ready(g)), max_settles)
+}
+
+/// Bounded readiness checks that distinguish observation failure from
+/// a condition that was never met. Even a zero budget gives one check.
+/// No sleep or wall-clock cancellation is performed.
+///
+/// # Errors
+/// The first observation or settle error is returned without retrying.
+pub fn try_settle_until<G: SemanticGuiTest + ?Sized>(
+    gui: &mut G,
+    mut ready: impl FnMut(&G) -> Result<bool, ScenarioError>,
+    max_settles: usize,
+) -> Result<bool, ScenarioError> {
     for _ in 0..max_settles {
-        if ready(gui) {
+        if ready(gui)? {
             return Ok(true);
         }
         gui.settle()?;
     }
-    Ok(ready(gui))
+    ready(gui)
 }
 
 // ---------------------------------------------------------------------
@@ -656,5 +670,47 @@ mod tests {
         let err = settle_until(&mut gui, |_| false, 3).expect_err("settle error");
         assert!(matches!(err, ScenarioError::Driver(_)));
         assert_eq!(gui.settles, 1, "stops at the first failing settle");
+    }
+
+    #[test]
+    fn fallible_wait_preserves_first_error_and_exact_budget() {
+        for (budget, script, settles, expected) in [
+            (0, "y", 0, Ok(true)),
+            (0, "n", 0, Ok(false)),
+            (0, "e", 0, Err("observe")),
+            (2, "nny", 2, Ok(true)),
+            (2, "nnn", 2, Ok(false)),
+            (2, "nne", 2, Err("observe")),
+            (2, "ney", 1, Err("observe")),
+            (2, "y", 0, Ok(true)),
+            (2, "ny", 1, Err("settle")),
+        ] {
+            let mut gui = MockGui::new(&[]);
+            gui.settle_error = expected == Err("settle");
+            let mut calls = 0;
+            let result = try_settle_until(
+                &mut gui,
+                |_| {
+                    let op = script.as_bytes()[calls];
+                    calls += 1;
+                    match op {
+                        b'e' => Err(ScenarioError::Driver("observe".into())),
+                        b'y' => Ok(true),
+                        _ => Ok(false),
+                    }
+                },
+                budget,
+            );
+            assert_eq!(gui.settles, settles);
+            assert_eq!(calls, settles + usize::from(!gui.settle_error));
+            if gui.settle_error {
+                assert!(matches!(result, Err(ScenarioError::Driver(_))));
+            } else {
+                assert_eq!(
+                    result,
+                    expected.map_err(|s| ScenarioError::Driver(s.into()))
+                );
+            }
+        }
     }
 }

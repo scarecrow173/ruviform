@@ -184,3 +184,5 @@ PR #477 で main 入りした Scenario Contract（`SemanticGuiTest`/
   Scenario Contract 全体の正本 spec。
 - `docs/specs/issue-314-golden-scenario.md`: slice 分割と
   capability 契約接続の先例。
+
+観測可能なら `try_settle_until(gui, |g| g.window_os_foreground(window), 120)?` は未成立を `Ok(false)`、観測不能を `Err` として返す。timeout_ms は事後測定であり呼出しを中断しない。

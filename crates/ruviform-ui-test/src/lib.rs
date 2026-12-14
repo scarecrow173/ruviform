@@ -82,10 +82,11 @@ pub use scenario::plugin_dock::{
     plugin_dock_view_spec,
 };
 pub use scenario::runner::{
-    ScenarioOutcome, ScenarioSpec, ScenarioTimeout, run_scenario, settle_until,
+    ScenarioOutcome, ScenarioSpec, ScenarioTimeout, run_scenario, settle_until, try_settle_until,
 };
 pub use scenario::visual::{
-    CaptureOutcome, VisualGuiTest, record_golden_outcome, record_golden_step,
+    CaptureOutcome, GoldenLogError, GoldenStepLog, VisualGuiTest, record_golden_outcome,
+    record_golden_step,
 };
 pub use scenario::{
     CaseId, GuiAction, MintedIntent, RunId, ScenarioCapability, ScenarioDriver, ScenarioError,
