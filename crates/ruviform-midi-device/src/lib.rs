@@ -104,5 +104,6 @@ mod os;
 #[cfg(any(windows, test))]
 mod queue;
 mod system;
+pub mod ump;
 
 pub use system::{SystemBackend, backend};

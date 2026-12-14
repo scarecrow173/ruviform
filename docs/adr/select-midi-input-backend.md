@@ -4,7 +4,7 @@ type: "adr"
 status: "accepted"
 title: "Select MIDI input backend（Windows = raw WinMM / 他 OS = Unsupported 境界）"
 created: "2026-11-11"
-updated: "2026-11-11"
+updated: "2026-12-14"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -140,6 +140,26 @@ backend library を選定しなければならない。macOS/Linux は本 slice
 実装の詳細（module 構成・callback・queue・timestamp domain・
 port 型への additive 変更）は
 `docs/designs/issue-253-os-midi-backend.md` を正本とする。
+
+### UMP の独立した判定境界 (#1331)
+
+既定の WinMM は MIDI 1 のままで UMP は Unsupported。Windows MIDI Services
+のクライアント API とサービスを利用できる実 Windows と UMP 対応仮想 endpoint
+でのみ別途評価する。Linux の合成データ検証では **NotRun**、製品 port は未選択。
+
+- [Microsoft の endpoint selector](https://microsoft.github.io/MIDI/sdk-reference/MidiEndpointConnection/)
+  で列挙し、選択した device ID で [session](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/src/in-box/Client/WinRT/core/MidiSession.idl)
+  の接続を作成。受信 handler 登録後に Open、切断時は ConnectionId で解除し
+  decoder を reset。ID が違う端点へ自動で振り替えない。
+- [受信 FillWords](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/src/in-box/Client/WinRT/core/MidiMessageReceivedEventArgs.idl)
+  の返却語数のみ読み、[送信 SendSingleMessageWords](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/src/in-box/Client/WinRT/core/MidiEndpointConnection.idl)
+  の 2 語を別々に記録。両方向で非ゼロ group の MT 4、16 bit velocity、
+  32 bit bend の完全一致と、欠落・非対応の区別が実測されるまで能力を申告しない。
+  MT 2 の受信や WinMM 疎通を代用しない。
+- 受信 Timestamp は [MidiClock](https://microsoft.github.io/MIDI/sdk-reference/MidiClock/)
+  の domain を明示し、分解能を実行時の 1 / TimestampFrequency 秒とする。
+  JR は別の sender clock。実測時は送受の時刻、queue 深さ、drop、unsupported
+  を各方向別に保持し、混雑通知は欠落数に加算しない。
 
 ## Consequences
 
