@@ -2563,7 +2563,7 @@ fn text_area_evidence(leg: &str, verdict: &str, note: &str) {
 }
 
 #[cfg(windows)]
-fn area_injected(outcome: Result<OsInputOutcome, ScenarioError>) -> Result<(), String> {
+fn require_real_injection(outcome: Result<OsInputOutcome, ScenarioError>) -> Result<(), String> {
     match outcome.expect("OS input transport") {
         OsInputOutcome::Injected { .. } => Ok(()),
         other => Err(format!("OS input unavailable: {other:?}")),
@@ -2589,9 +2589,9 @@ fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Resul
                 .scale_factor,
         );
         // Right of the last glyph on the first row must collapse at byte 5.
-        area_injected(gui.os_pointer_move_to(target, &key, (0.75, 0.06)))?;
-        area_injected(gui.os_mouse_down(target))?;
-        area_injected(gui.os_mouse_up(target))?;
+        require_real_injection(gui.os_pointer_move_to(target, &key, (0.75, 0.06)))?;
+        require_real_injection(gui.os_mouse_down(target))?;
+        require_real_injection(gui.os_mouse_up(target))?;
         assert!(
             try_settle_until(
                 gui,
@@ -2624,7 +2624,7 @@ fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Resul
         .unwrap()
         .expect("sibling");
     let frame = gui.capture_frame(target).unwrap();
-    area_injected(gui.os_press_key(target, OsKey::Enter))?;
+    require_real_injection(gui.os_press_key(target, OsKey::Enter))?;
     assert!(
         try_settle_until(
             gui,
@@ -2682,7 +2682,7 @@ fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Resul
         text_area_evidence("pixels", "not_run", "one or both real captures unavailable");
     }
     assert!(gui.drain_intents().is_empty(), "input must not submit");
-    area_injected(gui.os_commit_text_area(target))?;
+    require_real_injection(gui.os_commit_text_area(target))?;
     gui.settle().unwrap();
     gui.settle().unwrap();
     let intents = gui.drain_intents();
@@ -2695,5 +2695,109 @@ fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Resul
         json!({"document_id":"doc","base_revision":"1","text":text,"anchor":caret,"head":caret})
     );
     assert_eq!(gui.text_area_state(sibling, &key).unwrap(), Some(before));
+    Ok(())
+}
+
+/// Retire and re-create a captured control before releasing the actual
+/// pointer. Semantic dispatch cannot prove focus traversal on the OS queue.
+#[cfg(windows)]
+#[test]
+fn real_os_input_reconcile_drag() {
+    let _guard = real_os_input_lock();
+    let view = ViewInstanceId::new(1399).unwrap();
+    let mut host = ViewHost::new(view, AttachEpochAllocator::new().mint());
+    host.mount(os_input_spec()).unwrap();
+    host.drain_events();
+    let record = |verdict: &str, note: &str| {
+        driver_lab::emit_evidence(
+            "rf1399-reconcile-drag",
+            "real-os",
+            "pass",
+            verdict,
+            OS_INPUT_MECHANISM,
+            note,
+        )
+    };
+    let result = RealOsGuiTest::run(
+        vec![RealWindowMount {
+            window: WindowSpec::default(),
+            view: ViewMount { host, theme: None },
+        }],
+        RealWindowOptions::default(),
+        move |gui| {
+            let window = gui.windows()[0];
+            if !acquire_os_foreground(gui, window).is_ok_and(|fg| fg.is_target)
+                || !gui
+                    .os_input_preflight(PreflightScope::PointerAndKeyboard)
+                    .effective
+            {
+                return record("not_run", "foreground or input preflight unavailable");
+            }
+            let target = gui.resolve_target(&TargetQuery::new(window, view)).unwrap();
+            gui.settle().unwrap();
+            let saved = os_input::cursor_position().ok();
+            let result = retire_during_pointer_capture(gui, &target);
+            if let Some((x, y)) = saved {
+                let _ = os_input::move_to(x, y);
+            }
+            match result {
+                Ok(()) => record(
+                    "pass",
+                    "gain: one drag begin; removed, restored, released without commit; one keyboard commit after Tab",
+                ),
+                Err(note) => record("not_run", &note),
+            }
+        },
+    );
+    if let Err(error) = result {
+        record("environment_blocked", &error.to_string());
+    }
+}
+
+#[cfg(windows)]
+fn retire_during_pointer_capture(
+    gui: &mut RealOsGuiTest,
+    target: &ScenarioTarget,
+) -> Result<(), String> {
+    let mut replacement = os_input_spec();
+    let ComponentSpec::Panel(panel) = &mut replacement.root else {
+        unreachable!()
+    };
+    panel.children.remove(0);
+    require_real_injection(gui.os_pointer_move_to(target, &key("gain"), (0.5, 0.6)))?;
+    require_real_injection(gui.os_mouse_down(target))?;
+    // Do not panic on a failed update/settle while the pointer is down.
+    let mutation = (|| -> Result<(), ScenarioError> {
+        gui.settle()?;
+        gui.update_view(target.window, replacement)?;
+        gui.settle()?;
+        gui.update_view(target.window, os_input_spec())?;
+        gui.settle()?;
+        Ok(())
+    })();
+    require_real_injection(gui.os_mouse_up(target))?;
+    mutation.expect("apply replacement and restore");
+    gui.settle().unwrap();
+    gui.settle().unwrap();
+    let gesture = gui.drain_intents();
+    let begins = begin_rows(&gesture);
+    assert_eq!(begins.len(), 1);
+    assert_eq!(begins[0].0, "gain");
+    assert!(!begins[0].2);
+    assert!(
+        commit_rows(&gesture).is_empty(),
+        "release revived stale drag"
+    );
+    require_real_injection(gui.os_press_key(target, OsKey::Tab))?;
+    gui.settle().unwrap();
+    require_real_injection(gui.os_press_key(target, OsKey::Right))?;
+    gui.settle().unwrap();
+    gui.settle().unwrap();
+    let keys = gui.drain_intents();
+    let commits = commit_rows(&keys);
+    assert_eq!(begin_rows(&keys).len(), 1);
+    assert_eq!(commits.len(), 1);
+    assert!(commits[0].2);
+    assert_eq!(commits[0].0, "gain");
     Ok(())
 }
