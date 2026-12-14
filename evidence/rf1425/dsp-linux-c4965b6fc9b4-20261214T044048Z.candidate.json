@@ -1,0 +1,26 @@
+{
+  "schema": "rvf.dsp-frozen-baseline/v1",
+  "issue": "https://github.com/scarecrow173/ruviform/issues/807",
+  "metric": "in_process_ab_ratio",
+  "a": "SimdToken::force_fallback()",
+  "b": "SimdToken::detect()",
+  "threshold_rule": "Retain the six #811 Windows minima unchanged; #1425 uses the first of three consecutive passing Linux runs, not a new half-advantage fit.",
+  "measured_env": {"os": "linux", "arch": "x86_64", "cpu": "AMD EPYC 9V74 80-Core Processor", "cores": 1, "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)", "repo_sha": "c4965b6fc9b409951117d495783d173be5d4c17f", "detected_level": "avx2"},
+  "cells": {
+    "dot/256": {"min_ratio": 1.3, "measured_ratio": 2.117, "measured_a_median_ns": 37.6, "measured_b_median_ns": 17.8, "errors": 0, "work_count": 146800640},
+    "dot/1024": {"min_ratio": 1.5, "measured_ratio": 2.385, "measured_a_median_ns": 221.0, "measured_b_median_ns": 92.6, "errors": 0, "work_count": 58720256},
+    "dot/4096": {"min_ratio": 1.5, "measured_ratio": 1.712, "measured_a_median_ns": 894.7, "measured_b_median_ns": 522.5, "errors": 0, "work_count": 58720256},
+    "fir/256": {"min_ratio": 1.2, "measured_ratio": 1.703, "measured_a_median_ns": 3746.0, "measured_b_median_ns": 2199.2, "errors": 0, "work_count": 917504},
+    "fir/1024": {"min_ratio": 1.3, "measured_ratio": 2.062, "measured_a_median_ns": 12655.8, "measured_b_median_ns": 6138.8, "errors": 0, "work_count": 917504},
+    "fir/4096": {"min_ratio": 1.3, "measured_ratio": 2.443, "measured_a_median_ns": 58074.3, "measured_b_median_ns": 23770.8, "errors": 0, "work_count": 917504}
+  },
+  "limiter": {
+    "dot/256": "compute-bound: fp mul+add throughput on ~1 KiB resident streams; dispatch cost amortized (no scalar-routing floor on this kernel)",
+    "dot/1024": "compute-bound: fp mul+add throughput on ~4 KiB resident streams; dispatch cost amortized (no scalar-routing floor on this kernel)",
+    "dot/4096": "compute-bound: fp mul+add throughput on ~16 KiB resident streams; dispatch cost amortized (no scalar-routing floor on this kernel)",
+    "fir/256": "compute-bound: len*64-tap MAC loop on ~1 KiB src (taps L1-resident); zero-history head is a fixed cost",
+    "fir/1024": "compute-bound: len*64-tap MAC loop on ~4 KiB src (taps L1-resident); zero-history head is a fixed cost",
+    "fir/4096": "compute-bound: len*64-tap MAC loop on ~16 KiB src (taps L1-resident); zero-history head is a fixed cost"
+  },
+  "approval": null
+}

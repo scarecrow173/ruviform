@@ -2,21 +2,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { baselines, read, verifyMeasurements, verifyPromotion } from "../frozen-provenance.mjs";
+import { baselines, read, verifyDspReceipts, verifyMeasurements, verifyPromotion } from "../frozen-provenance.mjs";
 
 for (const spec of baselines) {
   const pin = read(spec.path);
   const candidate = read(spec.source);
 
-  test(spec.name + ": check actual source, never treat an unverified pair as approved", t => {
-    // #1425: the historical DSP pair already differed in #811. It must be
-    // rejected. No other mismatch (or future change to either file) is exempt.
-    const fingerprint = createHash("sha256").update(JSON.stringify([pin, candidate])).digest("hex");
-    if (spec.name === "dsp" && fingerprint === "492e963138ba1e65f0ffbde01afdab37ebb5e4639c5441d8d9f10ba3f0f2a68c") {
-      assert.throws(() => verifyPromotion(spec, pin, candidate), /promotion mismatch: cells \/ dot\/1024/);
-      t.diagnostic("#1425: historical DSP provenance REJECTED; use node ci/summary/frozen-provenance.mjs");
-      return;
-    }
+  test(spec.name + ": check actual source, never treat an unverified pair as approved", () => {
     verifyPromotion(spec, pin, candidate);
   });
 
@@ -147,5 +139,61 @@ test("#1425: Linux DSP candidate is traceable to its own write receipt, not the 
     const invalid = structuredClone(first);
     mutate(invalid);
     assert.throws(() => checkReceipt(invalid));
+  }
+});
+
+test("#1425: re-certification cannot silently re-fit the minima or choose another run", () => {
+  const spec = baselines.find(item => item.name === "dsp");
+  const source = read(spec.source);
+  const { approval } = read(spec.path);
+  for (const mutate of [
+    x => { x.cells["dot/4096"].min_ratio = 1.2; },
+    x => { x.cells["fir/256"].measured_a_median_ns++; },
+    x => { x.cells["dot/256"].measured_ratio = 1.805; }, // run 2
+    x => { x.cells["fir/1024"].work_count++; },
+    x => { x.measured_env.os = "windows"; },
+    x => { x.threshold_rule = "recalculated"; },
+    x => { x.limiter["fir/256"] = "other"; },
+  ]) {
+    // A pure equality check would accept the same corruption on both sides.
+    const candidate = structuredClone(source);
+    mutate(candidate);
+    assert.throws(() => verifyPromotion(spec, { ...candidate, approval }, candidate));
+  }
+});
+
+test("#1425: reject a stale, incomplete, relabelled or contradictory receipt", () => {
+  const spec = baselines.find(item => item.name === "dsp");
+  const candidate = read(spec.source);
+  const previous = read(spec.previous);
+  const rows = readFileSync(new URL("../../../" + spec.receipt, import.meta.url), "utf8")
+    .trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const check = records => verifyDspReceipts(spec, candidate, previous, records);
+  check(rows);
+  for (const mutate of [
+    r => { r[0].repo_sha = "0".repeat(40); },
+    r => { r[1] = r[2]; },
+    r => { r[3].min_ratio = 1.2; },
+    r => { r[7].verdict = "fail"; },
+    r => { r[10].errors_a++; },
+    r => { r[18].ratio = 1; },
+    r => { r[24].injected = null; },
+    r => { r[25].reason = "output_mismatch"; },
+    r => { r.pop(); },
+  ]) {
+    const invalid = structuredClone(rows);
+    mutate(invalid);
+    assert.throws(() => check(invalid));
+  }
+});
+
+test("#1425: the old Windows pair is still a negative control, not a restored source", () => {
+  const dsp = baselines.find(item => item.name === "dsp");
+  const old = { ...dsp, source: "evidence/rf807/dsp_baseline.candidate.json" };
+  const previous = read(dsp.previous);
+  const recorded = read(old.source);
+  assert.throws(() => verifyPromotion(old, previous, recorded), /promotion mismatch: cells/);
+  for (const key of dsp.keys) {
+    assert.notEqual(previous.cells[key].min_ratio, recorded.cells[key].min_ratio);
   }
 });
