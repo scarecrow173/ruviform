@@ -7243,6 +7243,7 @@ name = "ruviform-video"
 version = "0.1.0"
 dependencies = [
  "ruviform-audio-core",
+ "ruviform-io-avi",
  "ruviform-media-core",
  "ruviform-media-io",
  "ruviform-rt",
