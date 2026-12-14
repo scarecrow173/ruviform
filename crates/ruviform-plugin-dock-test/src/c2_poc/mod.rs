@@ -96,7 +96,7 @@ impl Recorder {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
         }
-        let file = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
+        let file = File::create_new(path).map_err(|e| format!("create {}: {e}", path.display()))?;
         Ok(Self {
             out: BufWriter::new(file),
         })
@@ -897,8 +897,12 @@ fn audio_block(host: &mut PluginHost, handle: PluginHandle, call: u32) -> BlockO
 /// Never in practice — the `unwrap`s inside are on
 /// infallible-by-construction values (fixed buffer views,
 /// `ProcessConfig` bounds already validated).
-#[expect(clippy::too_many_lines)]
 pub fn run(evidence_path: &Path) -> Result<i32, String> {
+    capture::checked_run(evidence_path, run_capture)
+}
+
+#[expect(clippy::too_many_lines)]
+fn run_capture(evidence_path: &Path) -> Result<i32, String> {
     let mut rec = Recorder::create(evidence_path)?;
 
     // -- environment -----------------------------------------------------
@@ -1202,6 +1206,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
 
     // ================= C1.2 — capture → dock ==========================
     let mut capture = case_c1_2(&dock, container, editor, &mut rec);
+    capture::ensure_clean()?;
 
     // Fail-fast (§5.7): without a working capture path the pixel
     // cases cannot run — record NotRun, not fabricated verdicts.
@@ -1220,7 +1225,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         }
         teardown(&mut host, handle, &mut rec);
         if let Some(cap) = capture.take() {
-            cap.stop();
+            cap.stop()?;
         }
         return Ok(0);
     }
@@ -1290,6 +1295,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
 
     // ================= C1.3 — live update + latency ===================
     capture = case_c1_3(&mut host, handle, &dock, capture, &mut rec);
+    capture::ensure_clean()?;
 
     // ================= C1.4 — non-exposure ============================
     case_c1_4(
@@ -1303,9 +1309,10 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
 
     // ================= C1.5 — identity + stale ========================
     if let Some(cap) = capture.take() {
-        cap.stop();
+        cap.stop()?;
     }
     let capture = case_c1_5(&mut host, handle, &dock, gui_handle, &mut rec);
+    capture::ensure_clean()?;
     let container = win32::find_window_by_class(CONTAINER_CLASS).unwrap_or(container);
 
     // ================= C1.6 — resize ==================================
@@ -1357,7 +1364,7 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
 
     teardown(&mut host, handle, &mut rec);
     if let Some(cap) = capture {
-        cap.stop();
+        cap.stop()?;
     }
     rec.row_json(
         "lane",
@@ -1612,7 +1619,7 @@ fn case_c1_2(dock: &Dock, container: u64, editor: u64, rec: &mut Recorder) -> Op
             serde_json::json!({"error": err, "frames": sink.frame_count()}),
             "no WGC frame within 8s",
         );
-        capture.stop();
+        capture.stop().ok()?;
         return None;
     };
     let first_at = sink.first_frame_at.lock().ok().and_then(|f| *f);
@@ -2229,7 +2236,7 @@ fn case_c1_3(
     // capture-lifecycle constraint this case exists to surface.
     if resume.is_none() {
         if let Some(old) = capture.take() {
-            old.stop();
+            old.stop().ok()?;
         }
         if let Ok(nc) = WgcCapture::start(target_hwnd) {
             let nsink = Arc::clone(nc.sink());
@@ -2670,7 +2677,7 @@ fn case_c1_5(
                     overlay_clean = green_fraction(&captured_to_pixel(&fr)) > 0.4;
                     overlay_oracle = "wgc-fresh-frame";
                 }
-                tmp.stop();
+                tmp.stop().ok()?;
             }
             if overlay_oracle == "not-run"
                 && let Ok(px) = print_window_capture(cb)
@@ -2698,7 +2705,7 @@ fn case_c1_5(
         if let Some((fr, _)) = fframe {
             foreign_capture_clean = green_fraction(&captured_to_pixel(&fr)) < 0.1;
         }
-        fc.stop();
+        fc.stop().ok()?;
     }
     drop(foreign);
 

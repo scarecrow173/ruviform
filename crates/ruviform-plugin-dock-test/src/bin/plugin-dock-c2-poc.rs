@@ -9,6 +9,10 @@
 //! expected as siblings of this executable (the `cargo build
 //! --release` layout); `RVF_C2_PLUGIN_DIR` overrides the directory.
 
+#[cfg(not(windows))]
+include!("../c2_poc/not_run.rs");
+
+#[cfg(windows)]
 fn main() {
     let evidence = std::env::args().nth(1).map_or_else(
         || std::path::PathBuf::from("evidence/rf1242/phase1-c1-evidence.jsonl"),

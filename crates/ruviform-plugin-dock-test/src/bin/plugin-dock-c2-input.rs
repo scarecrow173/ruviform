@@ -20,9 +20,15 @@
 //!
 //! **RT contract:** non-RT only. **Test-only:** nothing here ships.
 
+#[cfg(windows)]
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::ExitCode;
 
+#[cfg(not(windows))]
+include!("../c2_poc/not_run.rs");
+
+#[cfg(windows)]
 fn main() -> ExitCode {
     let evidence = std::env::args_os().nth(1).map_or_else(
         || PathBuf::from("evidence/rf1242/phase2-c2-evidence.jsonl"),

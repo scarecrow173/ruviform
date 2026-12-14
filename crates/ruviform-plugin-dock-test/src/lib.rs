@@ -121,6 +121,9 @@
 pub mod artifact;
 #[cfg(feature = "c2-poc")]
 pub mod c2_poc;
+#[cfg(any(test, all(windows, feature = "c2-poc")))]
+#[path = "c2_poc/shutdown.rs"]
+mod dock_shutdown;
 pub mod jsonl;
 #[cfg(feature = "os-probe")]
 mod osgpu;
