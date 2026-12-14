@@ -32,7 +32,7 @@
 //!
 //! ## Completion contract
 //!
-//! [`WavMuxer::finalize`] is the **only** checked completion path:
+//! [`WavMuxer::finalize`] is the muxer completion path:
 //! pad → size backpatch → flush → [`WavReceipt`]. `Drop` is
 //! best-effort cleanup and never a receipt. Durability (sync + atomic
 //! publish + recovery) belongs to `ruviform-io-file`'s
@@ -60,10 +60,12 @@
 mod convert;
 mod encoder;
 mod muxer;
+mod native_f64;
 mod wav;
 
 pub use encoder::WavEncoder;
 pub use muxer::{BoxedWavMuxer, WavMuxer, WavReceipt, open_boxed_muxer};
+pub use native_f64::NativeF64WavWriter;
 
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_media_core::{Fact, StreamDescriptor, StreamId, StreamKind};
