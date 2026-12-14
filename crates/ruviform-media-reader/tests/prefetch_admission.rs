@@ -204,3 +204,34 @@ fn rt_manual_fill_after_admission_and_native_separation() {
     assert_eq!(frame.samples()[0].to_bits(), 16384_f64.to_bits());
     assert_eq!(frame.pts().ticks, 0);
 }
+
+#[test]
+fn manual_close_counts_each_admitted_block_once_with_a_partial_consumer() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (src, id, cfg) = fixture(&calls);
+    let reader = SourceReader::open(src, id, DecodeMode::Canonical).unwrap();
+    assert_eq!(cfg.validate_for(reader.metadata(), 8192).unwrap(), 8192);
+    let (handle, mut producer, mut consumer) = Prefetch::manual(reader, cfg).unwrap();
+    for _ in 0..4 {
+        producer.pump().unwrap();
+    }
+    let (mut left, mut right) = ([0.; 1], [0.; 1]);
+    let ctx = RtContext::mint();
+    let first = consumer.position();
+    let partial = assert_no_alloc::assert_no_alloc(|| {
+        consumer.fill(&mut [&mut left, &mut right], first, &ctx)
+    });
+    assert_eq!(partial.written, 1);
+    assert!(!partial.eof);
+    assert_eq!(
+        (left[0].to_bits(), right[0].to_bits()),
+        (0.5_f32.to_bits(), 0.25_f32.to_bits())
+    );
+    // Count free blocks before closing the consumer, so its returned
+    // current block is not counted again as part of the producer inbox.
+    let free = producer.close_audit().free_reclaimed;
+    let audit = handle.close(consumer);
+    assert!(!audit.worker_joined);
+    assert_eq!((free, audit.reclaimed, audit.dropped), (3, 1, 0));
+    assert_eq!(free + audit.reclaimed, audit.block_count);
+}

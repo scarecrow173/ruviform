@@ -31,6 +31,9 @@ enum Action {
     Normal,
     OnRead,
     OnFrame,
+    OnSend,
+    OnDrain,
+    OtherStream,
     BadPacket,
     BadDrain,
     WrongMode,
@@ -75,6 +78,7 @@ impl Demuxer for Adapter {
     fn read_packet(&mut self) -> Result<Option<Packet>> {
         let mut p = self.p.clone();
         match self.log.reads.fetch_add(1, Relaxed) {
+            _ if self.act == Action::OtherStream => p.stream = StreamId(999),
             0 | 1 => p.stream = StreamId(999),
             2 => (),
             _ => return Ok(None),
@@ -113,6 +117,9 @@ impl Decoder for Codec {
         self.inner.send_packet(p.clone())?;
         self.inner.send_packet(p.clone())?;
         self.last = Some(p);
+        if self.act == Action::OnSend {
+            self.log.cancel.store(true, Relaxed);
+        }
         Ok(())
     }
     fn receive_frame(&mut self) -> Result<Option<Frame>> {
@@ -129,6 +136,9 @@ impl Decoder for Codec {
             return Err(Error::from_kind(ErrorKind::Io));
         }
         self.inner.send_packet(self.last.take().unwrap())?;
+        if self.act == Action::OnDrain {
+            self.log.cancel.store(true, Relaxed);
+        }
         self.inner.drain()
     }
     fn flush(&mut self) -> Result<()> {
@@ -186,18 +196,28 @@ fn one_packet_per_demand_and_no_io_after_end() {
 }
 #[test]
 fn stop_and_discard_after_foreign_calls() {
-    for (act, count) in [(Action::OnRead, 1), (Action::OnFrame, 4)] {
+    for (act, count, drains) in [
+        (Action::OnRead, 1, 0),
+        (Action::OnFrame, 4, 0),
+        (Action::OnSend, 3, 0),
+        (Action::OnDrain, 6, 1),
+    ] {
         let log = Arc::new(Log::default());
         let mut p = pump(&log, act, LIMITS);
-        for _ in 1..count {
-            assert!(matches!(p.step(7, &log.cancel), Ok(AudioStep::Progress)));
+        for n in 1..count {
+            let step = p.step(7, &log.cancel).unwrap();
+            if n <= 3 {
+                assert!(matches!(step, AudioStep::Progress));
+            } else {
+                assert!(matches!(step, AudioStep::Frame { generation: 7, .. }));
+            }
         }
         for _ in 0..2 {
             assert!(matches!(p.step(7, &log.cancel), Ok(AudioStep::Cancelled)));
             log.cancel.store(false, Relaxed);
         }
         assert_eq!(log.receives.load(Relaxed), count);
-        assert_eq!(log.drains.load(Relaxed), 0);
+        assert_eq!(log.drains.load(Relaxed), drains);
     }
 }
 #[test]
@@ -311,4 +331,28 @@ fn real_flac_4096_frames_both_modes() {
             }
         }
     }
+}
+
+#[test]
+fn long_unselected_run_stops_between_any_two_packets() {
+    let log = Arc::new(Log::default());
+    let mut p = pump(
+        &log,
+        Action::OtherStream,
+        PumpLimits {
+            max_packets_without_output: 4096,
+            ..LIMITS
+        },
+    );
+    for n in 1..=4096 {
+        assert!(matches!(p.step(7, &log.cancel), Ok(AudioStep::Progress)));
+        assert!(matches!(p.step(6, &log.cancel), Ok(AudioStep::Stale)));
+        assert_eq!(log.reads.load(Relaxed), n);
+    }
+    log.cancel.store(true, Relaxed);
+    assert!(matches!(p.step(7, &log.cancel), Ok(AudioStep::Cancelled)));
+    assert_eq!(log.receives.load(Relaxed), 4096);
+    assert_eq!(log.reads.load(Relaxed), 4096);
+    assert_eq!(log.sends.load(Relaxed), 0);
+    assert_eq!(log.drains.load(Relaxed), 0);
 }
