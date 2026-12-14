@@ -286,14 +286,7 @@ impl SemanticGuiTest for FakeGuiTest {
         key: &ComponentKey,
         text: &str,
     ) -> Result<(), ScenarioError> {
-        self.check_target(target)?;
-        if self
-            .host(target.window, target.view)?
-            .observe(key)
-            .is_none()
-        {
-            return Err(ScenarioError::UnknownComponent { key: key.clone() });
-        }
+        self.observe(target, key)?;
         self.host_mut(target.window, target.view)?
             .submit_input(target.generation, key, text)?;
         self.absorb(target.window, target.view);
@@ -329,10 +322,9 @@ impl SemanticGuiTest for FakeGuiTest {
     }
 
     fn invoke(&mut self, target: &ScenarioTarget, key: &ComponentKey) -> Result<(), ScenarioError> {
-        self.check_target(target)?;
-        let generation = self.host(target.window, target.view)?.generation();
+        self.observe(target, key)?;
         self.host_mut(target.window, target.view)?
-            .invoke(generation, key)?;
+            .invoke(target.generation, key)?;
         self.absorb(target.window, target.view);
         Ok(())
     }

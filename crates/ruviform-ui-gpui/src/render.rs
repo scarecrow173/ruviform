@@ -2576,6 +2576,7 @@ fn collect_drawn(
 mod tests {
     mod reconcile;
     mod theme;
+    mod transport;
     use super::*;
     use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
     use ruviform_ui::behavior::{DetachPolicy, ValueDescriptor};

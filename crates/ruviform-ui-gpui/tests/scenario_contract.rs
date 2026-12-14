@@ -337,3 +337,41 @@ fn submit_text_reject_does_not_replace_pending() {
     let target = gui.resolve_target(&TargetQuery::new(window, view)).unwrap();
     text_fixture::exercise(&mut gui, &target);
 }
+
+#[path = "../../ruviform-ui-test/tests/support/transport.rs"]
+mod transport;
+
+#[test]
+fn transport_structure_and_semantic_command_are_reproducible() {
+    let run = |reject| {
+        let view = ViewInstanceId::new(7).unwrap();
+        let mut gui = GpuiGuiTest::new();
+        let mut host = ViewHost::new(view, AttachEpoch::new(1));
+        host.mount(transport::spec()).unwrap();
+        host.drain_events();
+        let spec = WindowSpec {
+            logical_size: ruviform_ui::LogicalSize::new(320, 200),
+            ..WindowSpec::default()
+        };
+        let w = gui
+            .observer_mut()
+            .driver_mut()
+            .create_view_window(&spec, ViewMount { host, theme: None })
+            .unwrap();
+        gui.settle().unwrap();
+        let q = TargetQuery::new(w, view);
+        let old = gui.resolve_target(&q).unwrap();
+        let trace = transport::exercise(&mut gui, &q, reject);
+        gui.observer().detach_view(w, "transfer").unwrap();
+        assert!(matches!(
+            gui.invoke(&old, &key("transport_play")),
+            Err(ScenarioError::StaleGeneration { .. })
+        ));
+        gui.settle().unwrap();
+        assert_eq!(gui.drain_intents().len(), 0);
+        trace
+    };
+    for reject in [false, true] {
+        assert_eq!(run(reject), run(reject));
+    }
+}
