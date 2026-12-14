@@ -70,9 +70,12 @@ def lock_guard(packages, candidate):
 
 def feature_guard(tree, target, profile):
     features = {}
+    threading = False
     for line in tree.splitlines():
         package, flags = line.removesuffix(" (*)").split("|", 1)
         name = package.split()[0]
+        if package.startswith("windows-sys v0.61."):
+            threading |= "Win32_System_Threading" in flags.split(",")
         if name == "gpui" or name.startswith(("gpui_", "gpui-")):
             features.setdefault(name, set()).update(flags.split(","))
     if not profile:
@@ -87,6 +90,7 @@ def feature_guard(tree, target, profile):
         require(not flags.intersection({"multithreaded", "screen-capture"}),
                 f"unexpected {name} features")
     if target == TARGETS[0]:
+        require(threading, "standalone IME path needs windows-sys/Win32_System_Threading")
         require("windows-manifest" in features["gpui"] and "gpui_renderer_d3d11" in features,
                 "missing manifest or D3D11")
     elif target == TARGETS[1]:
