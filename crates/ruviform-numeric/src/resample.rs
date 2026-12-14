@@ -25,6 +25,9 @@
 //! 担う。永続スキーマ・cache 鍵は内部表現（係数表）ではなくこの
 //! 正準表現へ依存させる（Issue #170、audio-lens #102 R4）。
 
+mod variable;
+pub use variable::{RatioSpan, VariableResampler};
+
 use crate::{Error, Result};
 use core::{fmt, str::FromStr};
 use std::f64::consts::PI;
