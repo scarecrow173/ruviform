@@ -71,6 +71,7 @@ mod error;
 mod fact;
 mod midi;
 mod midi2;
+mod midi_live;
 mod music;
 mod observe;
 mod stream;
@@ -94,6 +95,7 @@ pub use midi::{
     NoteExpressionKind, NoteExpressionValue, NoteId, NoteIdentity, NoteKey, NoteLedger,
     PerNoteController,
 };
+pub use midi_live::{MidiLive1, MidiSync1, SongPosition14, TimedMidiLive1};
 pub use midi2::{
     ChannelSet, ChannelSetIter, GroupDialectKind, MIDI_CONVERSION_LOSS_CAPACITY,
     MidiConversionLoss, MidiConversionReport, MidiFeature, MidiFeatureSet, MidiFidelity, MidiField,

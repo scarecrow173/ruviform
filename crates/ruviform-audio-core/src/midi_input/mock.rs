@@ -434,6 +434,10 @@ mod tests {
         port.inject_dropped(3);
 
         let ports = backend.input_ports().unwrap();
+        assert!(matches!(
+            ports[0].open_with_sync(),
+            Err(DeviceError::Unsupported)
+        ));
         let mut first = ports[0].open().unwrap();
         assert!(matches!(ports[0].open(), Err(DeviceError::DeviceBusy)));
 

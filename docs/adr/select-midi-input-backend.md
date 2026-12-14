@@ -71,7 +71,7 @@ backend library を選定しなければならない。macOS/Linux は本 slice
 - **喪失 signal の観測可能性**: `MidiReadStats`（`dropped`/本 slice
   追加の `unsupported`）で backend 側喪失を defined に報告する
   必要がある（spec R2/R5）。`MIM_MOREDATA`/`MIM_LONGERROR` は
-  WinMM 固有の喪失通知であり、wrapper が握りつぶすと契約を満たせない。
+  各々混雑と異常の通知。前者は[受信済み短文](https://learn.microsoft.com/en-us/windows/win32/multimedia/mim-moredata)で、旧設計の喪失扱いを撤回。
 - **callback 生 timestamp**: `dwParam2` の生値を `InputStamp` に
   そのまま載せる必要がある。wrapper が timestamp を捨てる/変換
   する場合は provenance が崩れる。
@@ -145,8 +145,7 @@ port 型への additive 変更）は
 
 ### Positive
 
-- `MIM_MOREDATA`/`MIM_LONGERROR`/`MIM_LONGDATA` を defined-drop/
-  unsupported として観測可能にできる。
+- `MIM_MOREDATA`/`MIM_LONGERROR`/`MIM_LONGDATA` を混雑と非対応に区別できる。
 - timestamp を `InputStamp` に `Carried` provenance で保持できる。
 - `windows-sys` feature 追加のみで依存木の増分を最小化できる。
 - open 失敗パスを deterministic に unit test できる。

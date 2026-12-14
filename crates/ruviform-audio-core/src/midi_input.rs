@@ -35,8 +35,7 @@ pub mod mock;
 use ruviform_media_core::{ClockDomainId, MidiEvent, TimedInputEvent};
 
 /// The channel-voice MIDI event envelope this port carries. Other
-/// payload kinds (system/SysEx) are additive future extensions —
-/// today's subscription yields this vocabulary only.
+/// payloads use the separate opt-in live subscription.
 pub type TimedMidiInput = TimedInputEvent<MidiEvent>;
 
 use crate::device::DeviceResult;
@@ -239,8 +238,7 @@ impl MidiInputInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MidiReadStats {
     /// Events the backend dropped before `read` could see them
-    /// (internal queue overflow, or a driver-level loss notification
-    /// such as `WinMM` `MIM_MOREDATA`). Nonzero is an observable
+    /// (e.g. internal queue overflow). Nonzero is an observable
     /// overload signal for the engine's control/status surface — the
     /// bridge reports it, the engine decides policy.
     pub dropped: u64,
@@ -251,6 +249,9 @@ pub struct MidiReadStats {
     /// design, not an overload signal — adapters must still count it
     /// so the loss is observable, never silent.
     pub unsupported: u64,
+    /// Slow-consumer notifications, not losses. The same message may be
+    /// delivered, unsupported or dropped. Never add to the event count.
+    pub pressure_notifications: u64,
 }
 
 impl MidiReadStats {
@@ -261,10 +262,7 @@ impl MidiReadStats {
     /// **RT contract:** RT-suitable — `const`, pure.
     #[must_use]
     pub const fn new(dropped: u64) -> Self {
-        Self {
-            dropped,
-            unsupported: 0,
-        }
+        Self::with_pressure(dropped, 0, 0)
     }
 
     /// Stats with both counters set — for backends that track
@@ -273,9 +271,20 @@ impl MidiReadStats {
     /// **RT contract:** RT-suitable — `const`, pure.
     #[must_use]
     pub const fn with_unsupported(dropped: u64, unsupported: u64) -> Self {
+        Self::with_pressure(dropped, unsupported, 0)
+    }
+
+    /// Independent missing, untranslatable and pressure counts since last read.
+    #[must_use]
+    pub const fn with_pressure(
+        dropped: u64,
+        unsupported: u64,
+        pressure_notifications: u64,
+    ) -> Self {
         Self {
             dropped,
             unsupported,
+            pressure_notifications,
         }
     }
 }
@@ -321,6 +330,24 @@ pub trait MidiInputPort {
     /// [`crate::device::DeviceError`] when the port vanished, is
     /// already open, or the backend refused the subscription.
     fn open(&self) -> DeviceResult<Box<dyn MidiInput>>;
+
+    /// Opt into a single ordered voice + sync subscription. Mutually
+    /// exclusive with `open` on the same handle. Non-RT.
+    fn open_with_sync(&self) -> DeviceResult<Box<dyn MidiLiveInput>> {
+        Err(crate::device::DeviceError::Unsupported)
+    }
+}
+
+/// Ordered short-message input. Control thread only, like [`MidiInput`].
+pub trait MidiLiveInput {
+    /// Append at most `max_events`; consume the counters even when zero.
+    fn read(
+        &mut self,
+        out: &mut Vec<ruviform_media_core::TimedMidiLive1>,
+        max_events: usize,
+    ) -> DeviceResult<MidiReadStats>;
+    /// Release the subscription. Idempotent.
+    fn close(&mut self);
 }
 
 /// An open input subscription — control-thread event drain.
