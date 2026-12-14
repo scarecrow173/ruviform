@@ -111,3 +111,39 @@ fn fake_cannot_certify_pixels_or_native_input() {
     }
     assert_eq!(ScenarioVerdict::Blocked.lane_status(), "not_run");
 }
+
+#[cfg(feature = "ui")]
+#[test]
+fn scenario_runs_and_reports_through_the_facade() {
+    use ruviform_test::ui::{
+        driver::FakeGuiTest,
+        scenario::{
+            CaseId, RunId, ScenarioCapability, ScenarioDriver, ScenarioId, ScenarioOutcome,
+            ScenarioSpec, ScenarioVerdict, run_scenario,
+        },
+    };
+
+    let mut gui = FakeGuiTest::new();
+    let spec = ScenarioSpec::new(RunId::new("run"), ScenarioId::new("scenario"))
+        .case(CaseId::new("case"))
+        .require(ScenarioCapability::SemanticAction);
+    let mut calls = 0;
+    for verdict in [ScenarioVerdict::Pass, ScenarioVerdict::Blocked] {
+        let report = run_scenario(&mut gui, &spec, |_| {
+            calls += 1;
+            Ok(ScenarioOutcome::new(verdict))
+        });
+        assert_eq!(report.run_id, spec.run_id);
+        assert_eq!(report.scenario, spec.scenario);
+        assert_eq!(report.case, spec.case);
+        assert_eq!(report.driver, ScenarioDriver::Fake);
+        assert_eq!(report.verdict, verdict);
+    }
+    assert_eq!(calls, 2);
+
+    let pixels = spec.require(ScenarioCapability::VisualCapture);
+    let report = run_scenario(&mut gui, &pixels, |_| {
+        panic!("capability preflight must reject pixel capture before running the body")
+    });
+    assert_eq!(report.verdict, ScenarioVerdict::Unsupported);
+}
