@@ -3878,6 +3878,20 @@ fn deocclusion_promote(
         "root": root,
         "snapshot": snapshot_json(&baseline),
     }));
+    // A migration measurement must not repair a hidden editor by
+    // changing the root's z order. Leave the existing screen capture
+    // and occlusion checks intact: an obstructed sample remains NotRun.
+    if std::env::var_os("RUVIFORM_DOCK_COMPARE_UNASSISTED").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        steps.push(json!({
+            "step": "deocclusion_unassisted",
+            "verdict": "note",
+            "root": root,
+            "mutation": false,
+        }));
+        return None;
+    }
     let raise = osmut::raise_to_top(root);
     steps.push(json!({
         "step": "deocclusion_apply_raise",
