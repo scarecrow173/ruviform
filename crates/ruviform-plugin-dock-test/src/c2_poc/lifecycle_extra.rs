@@ -10,9 +10,9 @@ use super::{
     HostCommand, HostReply, Instant, L1EditorOps, Ordering, ParentSlotLease, PluginEditorSession,
     PluginEditorSessionId, PluginEditorSessions, PluginHandle, PluginHost, Recorder,
     SessionFailCause, WgcCapture, arm_fault, c3_endpoint_pump, clean_matched, destroy_instance,
-    editor_size, eval_c3_audio_plane, fixture_windows, json, observe_editor_windows,
-    open_floating_session, prepare_instance, row, send_key, session_id_json, settle, thread,
-    wait_failed_and_notification, win32,
+    editor_size, ensure_container_visible, eval_c3_audio_plane, fixture_windows, json,
+    observe_editor_windows, open_floating_session, prepare_instance, row, send_key,
+    session_id_json, settle, thread, wait_failed_and_notification, win32,
 };
 use crate::c2_poc::{
     capture, captured_to_pixel, color_fraction, green_fraction, input, park_behind_dock,
@@ -75,6 +75,7 @@ impl Surface {
                 && win32::editor(container, pid) == Some(editor),
             "editor no longer belongs to dedicated child",
         )?;
+        ensure_container_visible(container)?;
         let dock = Dock::create(x, 60, 780, 604)?;
         park_behind_dock(container, &dock)?;
         let capture = dock.capture(handle, container)?;
