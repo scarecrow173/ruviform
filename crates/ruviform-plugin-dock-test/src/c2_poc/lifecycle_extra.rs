@@ -1,5 +1,8 @@
 //! Real C3 lifecycle cases. Only the test-owned window composites a
 //! floating child; none of these observations advertise `GUI_DOCKED`.
+#[path = "performance.rs"]
+pub(super) mod performance;
+
 use super::{
     Arc, AtomicBool, AtomicU64, AttachMode, BLOCK_FRAMES_U32, C3_PUMP_JOIN_BOUND, C3_PUMP_PERIOD,
     C3_READY_BOUND, C3AudioPlane, CONTAINER_CLASS, Dock, Duration, EDITOR_CLASS, EditorOpError,

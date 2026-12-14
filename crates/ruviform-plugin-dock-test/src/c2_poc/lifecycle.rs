@@ -31,6 +31,7 @@
 
 #[path = "lifecycle_extra.rs"]
 mod extra;
+pub use extra::performance::run as run_perf;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

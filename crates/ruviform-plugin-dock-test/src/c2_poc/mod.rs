@@ -32,6 +32,7 @@ mod win32;
 
 pub use input::run as run_input;
 pub use lifecycle::run as run_lifecycle;
+pub use lifecycle::run_perf;
 
 use crate::dock_routing::{Delivery, Registry, Route};
 use std::cell::{Cell, RefCell};
@@ -3527,6 +3528,7 @@ mod native_routes {
         };
         CapturedFrame {
             route: Some(route.clone()),
+            copied: Instant::now(),
             width: side,
             height: side,
             bgra: pixel.repeat((side * side) as usize),

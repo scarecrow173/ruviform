@@ -1072,3 +1072,69 @@ pub(crate) fn vk_to_unicode_char(vk: u16) -> Option<char> {
     }
     char::from_u32(u32::from(buf[0]))
 }
+
+/// C4: compare only this host and its own already identified fixture
+/// children. No arbitrary process, memory read or mutation.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Usage {
+    pub(super) cpu_100ns: u64,
+    pub(super) private: u64,
+    pub(super) working: u64,
+    pub(super) handles: u64,
+}
+
+pub(super) fn usage(children: &[u32]) -> Result<Usage, String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessHandleCount, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION,
+    };
+
+    let observed = fixture_runners()?;
+    if children.iter().any(|id| *id == 0 || !observed.contains(id)) {
+        return Err("fixture child absent from process snapshot".to_owned());
+    }
+    let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    let mut total = Usage::default();
+    for pid in std::iter::once(std::process::id()).chain(children.iter().copied()) {
+        let mut count = 0u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        let mut created = FILETIME::default();
+        let mut exited = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        // SAFETY: query-only process handle. All out parameters are live
+        // with a matching declared size. Close the handle on every path.
+        let ok = unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return Err(last_error("OpenProcess(query)"));
+            }
+            let read = GetProcessTimes(
+                handle,
+                &raw mut created,
+                &raw mut exited,
+                &raw mut kernel,
+                &raw mut user,
+            ) != 0
+                && GetProcessHandleCount(handle, &raw mut count) != 0
+                && K32GetProcessMemoryInfo(handle, (&raw mut counters).cast(), counters.cb) != 0;
+            CloseHandle(handle) != 0 && read
+        };
+        if !ok {
+            return Err(format!(
+                "process counters unavailable for fixture tree member {pid}"
+            ));
+        }
+        total.cpu_100ns += ticks(kernel) + ticks(user);
+        total.private += counters.PrivateUsage as u64;
+        total.working += counters.WorkingSetSize as u64;
+        total.handles += u64::from(count);
+    }
+    Ok(total)
+}
