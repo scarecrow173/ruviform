@@ -351,3 +351,108 @@ fn write_frames_declaration_bounds() {
         Err(RenderError::Unsupported { .. })
     ));
 }
+
+#[test]
+fn wav_s16_tpdf_once_and_unchanged_defaults() {
+    use ruviform_dsp::TpdfS16V1;
+    use ruviform_media_core::TickTimestamp;
+    use ruviform_media_io::{Decoder, Demuxer};
+    use std::io::Cursor;
+
+    const FRAMES: usize = 65_536;
+    for (sample_format, seed) in [
+        (SampleFormat::F32, None),
+        (SampleFormat::S16, None),
+        (SampleFormat::S16, Some(0)),
+        (SampleFormat::S16, Some(1)),
+    ] {
+        let info = WavOutputSpec {
+            sample_format,
+            ..wire()
+        }
+        .stream_info();
+        let mut mux =
+            ruviform_io_wav::open_muxer(Cursor::new(Vec::<u8>::new()), std::slice::from_ref(&info))
+                .unwrap();
+        let mut expected = vec![0i16; FRAMES * 2];
+        if let Some(seed) = seed {
+            // The integer samples are final: do not send them through WavEncoder.
+            TpdfS16V1::new(seed)
+                .quantize_into(0, 2, &vec![0.; FRAMES * 2], &mut expected)
+                .unwrap();
+            assert!(expected.iter().any(|&v| v != 0));
+            for (index, part) in expected.chunks(514).enumerate() {
+                mux.write_packet(Packet {
+                    stream: info.stream.id,
+                    index: index as u64,
+                    pts: Some(TickTimestamp::carried(i64::try_from(index * 257).unwrap())),
+                    dts: None,
+                    duration: Some((part.len() / 2) as u64),
+                    trim_start: 0,
+                    trim_end: 0,
+                    flags: PacketFlags::KEYFRAME,
+                    data: part.iter().flat_map(|v| v.to_le_bytes()).collect(),
+                })
+                .unwrap();
+            }
+        } else {
+            let mut encoder = ruviform_io_wav::make_encoder(&info).unwrap();
+            let pcm = AudioBuffer::new(BufferSpec {
+                layout: ChannelLayout::Stereo,
+                frames: FRAMES,
+                sample_rate: wire().sample_rate,
+            });
+            let pts = MediaTimestamp::derived(MediaTime::new(0, wire().sample_rate.time_base()));
+            encoder
+                .send_frame(Frame::Audio(AudioFrame::new(pcm, pts)))
+                .unwrap();
+            encoder.drain().unwrap();
+            while let Some(packet) = encoder.receive_packet().unwrap() {
+                mux.write_packet(packet).unwrap();
+            }
+        }
+        assert_eq!(mux.finalize().unwrap().total_frames, FRAMES as u64);
+        let bytes = mux.into_sink().into_inner();
+        if sample_format == SampleFormat::S16 {
+            let payload = expected
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>();
+            assert_eq!(&bytes[44..], payload);
+        } else {
+            assert_eq!(bytes.len(), 44 + FRAMES * 8);
+            assert!(bytes[44..].iter().all(|&byte| byte == 0));
+        }
+
+        let mut demux = ruviform_io_symphonia::open_demuxer(Cursor::new(bytes)).unwrap();
+        let id = demux.streams()[0].stream.id;
+        let mut decoder = demux.make_decoder(id).unwrap();
+        let mut offset = 0;
+        let mut take = |frame: Frame| {
+            let Frame::Audio(frame) = frame else {
+                panic!("audio expected")
+            };
+            let buffer = frame.buffer();
+            assert_eq!(buffer.channels(), 2);
+            assert_eq!(buffer.sample_rate(), wire().sample_rate);
+            for ch in 0..2 {
+                for (i, &actual) in buffer.channel(ch).unwrap().iter().enumerate() {
+                    let want = f32::from(expected[(offset + i) * 2 + ch]) / 32768.;
+                    assert_eq!(actual.to_bits(), want.to_bits());
+                }
+            }
+            offset += buffer.frames();
+        };
+        while let Some(packet) = demux.read_packet().unwrap() {
+            decoder.send_packet(packet).unwrap();
+            while let Some(frame) = decoder.receive_frame().unwrap() {
+                take(frame);
+            }
+        }
+        decoder.drain().unwrap();
+        while let Some(frame) = decoder.receive_frame().unwrap() {
+            take(frame);
+        }
+        assert_eq!(offset, FRAMES);
+    }
+}
