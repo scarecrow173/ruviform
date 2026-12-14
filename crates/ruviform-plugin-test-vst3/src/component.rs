@@ -215,6 +215,7 @@ pub(crate) struct TestComponent<P: PluginProcessor> {
     /// The class's input surface — `MidiTransport` only for
     /// `test_instrument`.
     input_surface: InputSurface,
+    probe_identity: bool,
 }
 
 /// `test_gain`'s component — the shared [`TestComponent`] shell over
@@ -258,6 +259,7 @@ impl<P: PluginProcessor> TestComponent<P> {
             controller_cid,
             state_surface: None,
             input_surface: InputSurface::ParamsOnly,
+            probe_identity: false,
         }
     }
 
@@ -279,6 +281,7 @@ impl<P: PluginProcessor> TestComponent<P> {
             controller_cid,
             state_surface: Some(Arc::new(surface)),
             input_surface: InputSurface::ParamsOnly,
+            probe_identity: false,
         }
     }
 
@@ -287,6 +290,8 @@ impl<P: PluginProcessor> TestComponent<P> {
     /// `ParamsOnly` default.
     pub(crate) fn with_surface(mut self, surface: InputSurface) -> Self {
         self.input_surface = surface;
+        self.probe_identity = surface == InputSurface::MidiTransport
+            && std::env::var_os("RUVIFORM_RF1332_PROBE").is_some();
         self
     }
 
@@ -903,7 +908,9 @@ impl<P: PluginProcessor> IAudioProcessorTrait for TestComponent<P> {
             return kResultFalse;
         }
 
+        // SAFETY: event lists and parameter changes are live for this process call.
         let Ok(events) = (unsafe {
+            crate::events::probe_identity(self.probe_identity, data);
             collect_block_events(
                 &mut state.event_scratch,
                 state.param_id,

@@ -4625,3 +4625,62 @@ fn real_test_plugin_l1_readonly_typed_reject_and_positive_control() {
     host.execute(HostCommand::Deactivate { handle }).unwrap();
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
+
+#[test]
+#[ignore = "requires the test_instrument cdylib and l1-runner"]
+fn real_vst3_raw_duplicate_pitch_refuses_unbound_expression() {
+    use ruviform_media_core::{NoteExpressionKind, NoteExpressionValue};
+    const FLAG: &str = "RUVIFORM_RF1332_PROBE";
+    if std::env::var_os(FLAG).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "real_vst3_raw_duplicate_pitch_refuses_unbound_expression",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(FLAG, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let expr = MidiKind::NoteExpression {
+        key: NoteKey::new(60).unwrap(),
+        note_id: None,
+        kind: NoteExpressionKind::Vibrato,
+        value: NoteExpressionValue::new(0.25).unwrap(),
+    };
+    let events = [
+        note_on(4, 60, u32::MAX),
+        note_on(4, 60, u32::MAX),
+        midi_event(4, expr),
+        midi_event(5, expr),
+        note_off(6, 60),
+        note_off(6, 60),
+        midi_event(8, expr),
+    ];
+    assert_fixture_present();
+    let (mut host, handle) = instrument_host();
+    let (result, deltas) = host_block_transport(
+        &mut host,
+        handle,
+        &mut [0.0; FRAMES],
+        &mut [0.0; FRAMES],
+        EventList::new(&events, FRAMES_U32).unwrap(),
+        None,
+    );
+    result.unwrap();
+    assert_eq!(deltas.dropped, 0);
+    let mut reports = Vec::new();
+    let until = Instant::now() + Duration::from_secs(2);
+    while reports.is_empty() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(10));
+        host.drain_output_reports(handle, &mut reports).unwrap();
+    }
+    assert_eq!(reports, [note_on(19, 62, u32::MAX)]);
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
