@@ -1158,7 +1158,7 @@ mod backend {
                     hInstance: hinstance,
                     hIcon: ptr::null_mut(),
                     hCursor: ptr::null_mut(),
-                    hbrBackground: GetStockObject(BLACK_BRUSH) as _,
+                    hbrBackground: GetStockObject(BLACK_BRUSH).cast(),
                     lpszMenuName: ptr::null(),
                     lpszClassName: name.as_ptr(),
                 };
