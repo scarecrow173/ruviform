@@ -1222,3 +1222,142 @@ fn of06_publish_lifecycle() {
         assert_no_output(&scratch, &dest);
     }
 }
+
+#[test]
+fn collect_plan_across_blocks() {
+    let (_scratch, dest) = Scratch::new("collect-many");
+    let c = chain();
+    let mut p = prepared(&c, OnePole::new(0));
+    let weak = Arc::downgrade(p.plan());
+    let mut t = transport::<u32>(4);
+    play_at(&mut t, 0);
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let progress = Progress::new();
+    let receipt = render(
+        &mut p,
+        &mut t,
+        &spec(&c, (0, 64), TailSpec::None, (0, 64), 64),
+        &mut SignalFeeder {
+            data: vec![vec![1.]; 2],
+        },
+        capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+        &progress,
+        &CancellationToken::new(),
+        &mut no_events,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            receipt.blocks_processed,
+            receipt.frames_emitted,
+            progress.completed()
+        ),
+        (16, 64, 64)
+    );
+    let out = captured.lock().unwrap();
+    assert_eq!(out.runs, (0..16).map(|i| (i * 4, 4)).collect::<Vec<_>>());
+    let expected = (0..64).map(|i| 0.5f32.powi(i)).collect::<Vec<_>>();
+    assert_eq!(out.planes, vec![expected; 2]);
+    drop(p);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn collect_plan_many_inputs() {
+    use common::{conn, node, port, pref, stereo};
+    use ruviform_graph::{Direction, GraphBuilder, NodeKind, PortRole};
+    let mut b = GraphBuilder::new();
+    let (sink, inputs) = b.add_node(&node(
+        NodeKind::Sink,
+        vec![port(Direction::Input, PortRole::Main, stereo())],
+    ));
+    for _ in 0..5 {
+        let (src, outputs) = b.add_node(&node(
+            NodeKind::Source,
+            vec![port(Direction::Output, PortRole::Main, stereo())],
+        ));
+        b.connect(&conn(pref(src, outputs[0]), pref(sink, inputs[0])));
+    }
+    let mut p = PreparedRender::compile(
+        &validate(&b.build()),
+        &mut MockFactory::default(),
+        config(4),
+        8,
+        8,
+    )
+    .unwrap();
+    assert_eq!(p.plan().inputs.len(), 5);
+    let weak = Arc::downgrade(p.plan());
+    let mut t = transport::<u32>(4);
+    play_at(&mut t, 0);
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let (_scratch, dest) = Scratch::new("collect-five");
+    let sp = RenderSpec {
+        output_port: inputs[0],
+        ..spec(&chain(), (0, 4), TailSpec::None, (0, 4), 4)
+    };
+    render(
+        &mut p,
+        &mut t,
+        &sp,
+        &mut SignalFeeder {
+            data: vec![vec![0.125; 4]; 2],
+        },
+        capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+        &Progress::new(),
+        &CancellationToken::new(),
+        &mut no_events,
+    )
+    .unwrap();
+    assert_eq!(captured.lock().unwrap().planes, vec![vec![0.625; 4]; 2]);
+    drop(p);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn collect_plan_on_abort() {
+    let c = chain();
+    for cancel_early in [true, false] {
+        let (scratch, dest) = Scratch::new("collect-abort");
+        let mut p = prepared(&c, OnePole::new(0));
+        let weak = Arc::downgrade(p.plan());
+        let mut t = transport::<u32>(if cancel_early { 4 } else { 128 });
+        play_at(&mut t, 0);
+        let cancel = CancellationToken::new();
+        let mut progress = Progress::new();
+        if cancel_early {
+            let token = cancel.clone();
+            progress.set_listener(move |n, _| {
+                if n == 8 {
+                    token.cancel();
+                }
+            });
+        }
+        let output = fail_output(&dest, wire_spec(), u64::MAX, true);
+        let err = render(
+            &mut p,
+            &mut t,
+            &spec(&c, (0, 512), TailSpec::None, (0, 512), 512),
+            &mut SignalFeeder {
+                data: signal(2, 512),
+            },
+            output,
+            &progress,
+            &cancel,
+            &mut no_events,
+        )
+        .unwrap_err();
+        if cancel_early {
+            assert!(matches!(err, RenderError::Cancelled { phase: "process" }));
+            assert_eq!(progress.completed(), 8);
+        } else {
+            assert!(matches!(
+                err,
+                RenderError::Output { .. } | RenderError::Finalize { .. }
+            ));
+        }
+        assert_no_output(&scratch, &dest);
+        drop(p);
+        assert!(weak.upgrade().is_none());
+    }
+}

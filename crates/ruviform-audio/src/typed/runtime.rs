@@ -347,7 +347,7 @@ struct RtState {
 }
 
 impl RtState {
-    /// Deactivates then retires a displaced processor — the `Box`
+    /// Retires an uninstalled or already deactivated processor — the `Box`
     /// destructor runs on the non-RT side via the retirer, never here.
     fn retire_processor(&mut self, status: &SharedStatus, processor: Box<dyn GraphProcessor>) {
         let before = self.procs_retirer.overflows();
@@ -375,6 +375,9 @@ impl RtState {
             };
             if !applies {
                 status.record_stale_commands();
+                if let RuntimeCommand::Install { processor, .. } = cmd {
+                    self.retire_processor(status, processor);
+                }
                 continue;
             }
             match cmd {
@@ -389,6 +392,9 @@ impl RtState {
                         if let Some(p) = self.processors[slot].as_mut() {
                             p.activate(ctx);
                         }
+                    } else {
+                        status.record_missing_processor();
+                        self.retire_processor(status, processor);
                     }
                 }
                 RuntimeCommand::Remove { slot, .. } => {
@@ -972,4 +978,61 @@ impl Drop for RtRuntime {
         // `arena`/`delays` are plain memory — bounded dealloc is a
         // teardown concern, not a callback destructor.
     }
+}
+
+#[test]
+fn stale_install_saturation_never_destroys_on_rt() {
+    struct Probe(Arc<AtomicU64>);
+    impl GraphProcessor for Probe {
+        fn activate(&mut self, _: &RtContext) {
+            panic!("not installed")
+        }
+        fn process(&mut self, _: &mut NodeIo<'_>, _: &RtContext) {
+            panic!("not installed")
+        }
+        fn deactivate(&mut self, _: &RtContext) {
+            panic!("not installed")
+        }
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let (mut graph, rt) = GraphRuntime::new(&CompilerConfig::default(), 2, 8);
+    let counters: [Arc<AtomicU64>; 6] = std::array::from_fn(|_| Arc::default());
+    for pair in counters.as_chunks::<2>().0 {
+        for counter in pair {
+            assert!(
+                graph
+                    .commands
+                    .try_push(RuntimeCommand::Install {
+                        generation: 1,
+                        slot: 0,
+                        processor: Box::new(Probe(Arc::clone(counter)))
+                    })
+                    .is_ok()
+            );
+        }
+        rt.state.borrow_mut().activate_generation(
+            graph.published_plan(),
+            &rt.arena,
+            &rt.delays,
+            &rt.status,
+            &RtContext::mint(),
+        );
+    }
+    let snap = graph.status().snapshot();
+    assert_eq!((snap.stale_commands, snap.retire_overflows), (6, 2));
+    assert_ne!(snap.fault_flags & RuntimeFault::RetireOverflow as u64, 0);
+    assert_eq!(
+        counters.each_ref().map(|n| n.load(Ordering::Relaxed)),
+        [0; 6]
+    );
+    graph.collect();
+    // The last two are deliberately forgotten by the existing saturation policy.
+    assert_eq!(
+        counters.each_ref().map(|n| n.load(Ordering::Relaxed)),
+        [1, 1, 1, 1, 0, 0]
+    );
 }
