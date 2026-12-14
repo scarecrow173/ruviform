@@ -1587,9 +1587,16 @@ mod attach_integration {
     /// `attach`es it with the MIDI input leg, and compiles the graph.
     fn build_rig() -> AttachRig {
         assert_fixture_present();
-        let (mut host, handle): (PluginHost, PluginHandle) = instrument_host();
-        let cfg = attach_config();
-        let attached = attach(&mut host, handle, &cfg).expect("attach");
+        let (host, handle) = instrument_host();
+        build_attached_rig(host, handle, &attach_config())
+    }
+
+    fn build_attached_rig(
+        mut host: PluginHost,
+        handle: PluginHandle,
+        cfg: &AttachConfig,
+    ) -> AttachRig {
+        let attached = attach(&mut host, handle, cfg).expect("attach");
         let input_tx = attached.input_tx.expect("input leg enabled");
 
         let mut b = GraphBuilder::new();
@@ -2425,6 +2432,24 @@ mod attach_integration {
 
     fn frame_indexed_host(window: u32) -> (PluginHost, PluginHandle) {
         let expected = super::INSTRUMENT_EXPECTED;
+        fixture_host(window, 1, expected)
+    }
+
+    fn gain_backend() -> ruviform_audio_plugin_bridge::Backend {
+        ruviform_audio_plugin_bridge::Backend::Clap
+    }
+
+    fn gain_descriptor() -> ruviform_plugin_core::PluginDescriptor {
+        super::EXPECTED
+    }
+
+    include!("../../ruviform-audio-plugin-bridge/tests/support/real_chunk_pcm.rs");
+
+    fn fixture_host(
+        window: u32,
+        min: u32,
+        expected: ruviform_plugin_core::PluginDescriptor,
+    ) -> (PluginHost, PluginHandle) {
         let mut host = PluginHost::new();
         host.register_out_of_process(ruviform_plugin_host::OutOfProcessSpec::new(
             expected,
@@ -2438,7 +2463,7 @@ mod attach_integration {
             handle,
             config: ruviform_plugin_core::ProcessConfig::new(
                 SampleRate::new(48_000).unwrap(),
-                1,
+                min,
                 window,
             )
             .unwrap(),
