@@ -88,6 +88,7 @@ mod container_observation;
 mod decode;
 mod demux;
 mod derived;
+mod edit_projection;
 mod encode;
 mod error;
 mod frame;
@@ -114,6 +115,10 @@ pub use demux::{
     StreamInfo, VideoStreamFacts,
 };
 pub use derived::{DerivedStreamProvenance, DerivedTransform, StreamDirection, StreamRef};
+pub use edit_projection::{
+    AppliedEdges, AudioEdit, AudioEditProjection, DecodedExtent, EditDisposition,
+    project_audio_edits,
+};
 pub use encode::Encoder;
 pub use error::{Error, ErrorKind, Result};
 pub use frame::{AudioFrame, Frame, NativeAudioFrame, PcmTransform};
