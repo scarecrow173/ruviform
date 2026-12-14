@@ -569,3 +569,95 @@ fn rt_pipeline_midi_collect_does_not_alloc() {
     assert_eq!(counters.delivered, 32);
     assert_eq!(leg.pending_count(), 168);
 }
+
+/// Virtual mono budget, not a Windows timing guarantee. Admission and plan
+/// construction stay outside the RT section; the input is never converted
+/// in place. The two pushes and tail are distinct calls with distinct bounds.
+#[test]
+fn rt_virtual_drift_budget_keeps_the_prepared_f64_path_bounded() {
+    use ruviform_audio::clock_sync::{Admission, BlockObservation, SyncGate, SyncStop};
+    use ruviform_media_core::{
+        ClockDomainId, ClockEvidence, ClockRateModel, ClockRelation, ClockSyncRequest,
+        RelationFloor, SyncDegradationPolicy, SyncResourceBudget,
+    };
+    use ruviform_numeric::resample::{RatioSpan, VariableResampler};
+
+    let domain = ClockDomainId::new(31);
+    let epoch = ClockEpochId::new(9);
+    let request = ClockSyncRequest {
+        required_relation: RelationFloor::EstimatedWithin {
+            max_error_frames: 2,
+        },
+        budget: SyncResourceBudget {
+            max_drift_ppm: 120,
+            max_error_frames: 2,
+            max_latency_frames: 64,
+            max_buffer_frames: 128,
+        },
+        on_degrade: SyncDegradationPolicy::FailStop,
+    };
+    let observation = BlockObservation {
+        domain,
+        epoch,
+        ticks: 0..128,
+        gap: None,
+        latency_frames: Some(64),
+        buffered_frames: 128,
+    };
+    for ppm in [-120, 0, 120] {
+        let model = ClockRateModel::tracked(0, 160, 147, ppm, 1, 0, 128).unwrap();
+        let measured = ClockRelation::estimated(
+            model,
+            1,
+            ClockEvidence::Measurement {
+                observations: 128,
+                span_ticks: 127,
+            },
+        )
+        .unwrap();
+        let gate = || SyncGate::new(domain, epoch, measured, request.clone(), ());
+        for (latency, buffered, expected) in
+            [(65, 128, SyncStop::Latency), (64, 129, SyncStop::Buffer)]
+        {
+            assert_eq!(
+                gate()
+                    .admit(&BlockObservation {
+                        latency_frames: Some(latency),
+                        buffered_frames: buffered,
+                        ..observation.clone()
+                    })
+                    .unwrap_err(),
+                expected
+            );
+        }
+        let mut approved = gate();
+        let Admission::Derived(block) = approved.admit(&observation).unwrap() else {
+            panic!()
+        };
+        let (n, d) = block.input_step().unwrap();
+        let span = RatioSpan {
+            output_end: 140,
+            input_num: u64::try_from(n).unwrap(),
+            input_den: u64::try_from(d).unwrap(),
+        };
+        let mut plan = VariableResampler::new((0, 1), &[span], 64, 8).unwrap();
+        assert_eq!(plan.output_capacity(), 128);
+        assert!(plan.memory_bytes() <= 525_344);
+        let native = [16_777_217.0_f64; 128];
+        let expected = native.map(f64::to_bits);
+        let mut derived = [0.; 128];
+        assert_no_alloc::assert_no_alloc(|| {
+            assert_eq!(plan.push_needed(32).unwrap(), 0);
+            assert_eq!(plan.push_needed(33).unwrap(), 2);
+            assert!(plan.push_needed(65).is_err());
+            // Independent ceil((N - lookahead) * 160/147 * (1 + ppm/1e6))
+            // gives 35 and 105; at finish ceil(128 * effective rate) = 140.
+            assert_eq!(plan.push(&native[..64], &mut derived).unwrap(), 35);
+            assert_eq!(plan.push(&native[64..], &mut derived).unwrap(), 70);
+            assert_eq!(plan.finish(&mut derived).unwrap(), 35);
+            assert_eq!(plan.output_len(), 140);
+            assert_eq!(plan.phase(), (140 * n, d));
+        });
+        assert_eq!(native.map(f64::to_bits), expected);
+    }
+}
