@@ -723,6 +723,17 @@ struct Shared {
     diag: Arc<diag::ActiveDiagnostics>,
 }
 
+impl Inner {
+    /// Removal must match this mint, not just a reusable numeric wire ID.
+    /// A retired facade can outlive its entry; conversely, clean shutdown
+    /// can stamp Destroyed while the original entry is still registered.
+    fn owns_mint(&self, instance: u32, mirror: &Arc<AtomicU8>) -> bool {
+        self.instances
+            .get(&instance)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.rt_state, mirror))
+    }
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner
@@ -3481,7 +3492,7 @@ impl L1Instance {
             let inner = self.shared.lock();
             (
                 inner.terminal.is_some(),
-                inner.instances.contains_key(&self.instance),
+                inner.owns_mint(self.instance, &self.rt_state),
             )
         };
         if registered {
@@ -6661,6 +6672,130 @@ mod tests {
         }
     }
 
+    #[test]
+    fn destroy_ipc_reclaims_once_and_stale_destroy_cannot_reclaim_a_remint() {
+        use ruviform_observability::source::SourceLifecycle;
+        let (child, driver_rx) = create_harness();
+        let diag = diag::DiagRegistry::new();
+        let registrar = sources::test_support::RecordingRegistrar::accepting(12);
+        let pump = thread::spawn({
+            let child = Arc::clone(&child);
+            move || {
+                let mut previous = None;
+                for create in [true, false] {
+                    if create {
+                        assert!(matches!(
+                            driver_rx.recv_timeout(Duration::from_secs(3)),
+                            Ok(DriverCmd::AddInstance { instance: 0, .. })
+                        ));
+                    }
+                    let DriverCmd::Command {
+                        seq,
+                        instance: 0,
+                        cmd,
+                    } = driver_rx.recv_timeout(Duration::from_secs(3)).unwrap()
+                    else {
+                        panic!("wrong order or instance");
+                    };
+                    assert_ne!(previous, Some(seq));
+                    previous = Some(seq);
+                    let reply = match (create, cmd) {
+                        (true, wire::Command::CreateInstance { .. }) => Ok(wire::Reply::Ok),
+                        (false, wire::Command::DestroyInstance) => Err(HostError::Ipc),
+                        _ => panic!("unexpected command"),
+                    };
+                    let waiter = child.shared.lock().waiters.remove(&seq).unwrap();
+                    waiter.tx.send(reply).unwrap();
+                }
+                driver_rx
+            }
+        });
+        let parts = child
+            .create_instance(&create_spec(), 3, &diag, Some(&registrar))
+            .unwrap();
+        let identities = parts.source_leases.registered_identities();
+        let mut old = L1Instance::from_parts(Arc::clone(&child), parts);
+        assert_eq!(child.live_count(), 1);
+        old.destroy();
+        old.destroy();
+        let rx = pump.join().unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(DriverCmd::RemoveInstance { instance: 0 })
+        ));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert_eq!(child.live_count(), 0);
+        assert_eq!(old.lifecycle_state(), LifecycleState::Destroyed);
+        assert!(
+            registrar
+                .states()
+                .iter()
+                .all(|s| s.lifecycle() == SourceLifecycle::Retiring)
+        );
+
+        let pump = reply_pump(&child, rx, 1);
+        let next = child
+            .create_instance(&create_spec(), 3, &diag, Some(&registrar))
+            .unwrap();
+        let rx = pump.join().unwrap();
+        assert!(
+            next.source_leases
+                .registered_identities()
+                .iter()
+                .all(|id| !identities.contains(id))
+        );
+        let mut current = L1Instance::from_parts(Arc::clone(&child), next);
+        assert_eq!(current.instance, old.instance);
+        assert_eq!(registrar.accepted(), 12);
+        assert!(
+            registrar.states()[6..]
+                .iter()
+                .all(|s| s.lifecycle() == SourceLifecycle::Active)
+        );
+
+        // Service exactly the next legal Destroy. A stale send must not steal it.
+        let pump = reply_pump(&child, rx, 1);
+        old.destroy();
+        let after_stale = (child.live_count(), current.lifecycle_state());
+        current.destroy();
+        let rx = pump.join().unwrap();
+        assert_eq!(after_stale, (1, LifecycleState::Created));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(DriverCmd::RemoveInstance { instance: 0 })
+        ));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn terminal_destroy_sends_only_the_outstanding_registry_removal() {
+        for (registered, clean) in [(true, false), (false, false), (true, true), (false, true)] {
+            let (child, rx) = create_harness();
+            let pump = reply_pump(&child, rx, 1);
+            let parts = child
+                .create_instance(&create_spec(), 3, &diag::DiagRegistry::new(), None)
+                .unwrap();
+            let mut current = L1Instance::from_parts(Arc::clone(&child), parts);
+            let rx = pump.join().unwrap();
+            child.shared.lock().shutdown_initiated = clean;
+            converge_child(&child.shared, None, FailureCause::ExitObserved);
+            if !registered {
+                remove_instance(&mut child.shared.lock(), current.instance);
+            }
+            current.destroy();
+            current.destroy();
+            if registered {
+                assert!(matches!(
+                    rx.try_recv(),
+                    Ok(DriverCmd::RemoveInstance { instance: 0 })
+                ));
+            }
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            assert_eq!(current.lifecycle_state(), LifecycleState::Destroyed);
+            assert_eq!(child.live_count(), 0);
+        }
+    }
+
     /// `CreateInstance` `Ok` reply correlates its waiter, then
     /// `converge_child` flips the still-`Creating` entry `Failed`
     /// *without* queuing a notification (`minted()` is false — the
@@ -7068,6 +7203,30 @@ mod tests {
             Ok(_) => panic!("a video create must not order AddInstance — Command comes first"),
             Err(error) => panic!("driver channel died before CreateVideoInstance: {error}"),
         }
+    }
+
+    #[test]
+    fn stale_video_destroy_cannot_reclaim_a_remint() {
+        let (child, rx) = create_harness();
+        let diag = diag::DiagRegistry::new();
+        let mint = || {
+            let parts = child
+                .create_video_instance(&video_spec().view(), video_config(64, 48), &diag)
+                .unwrap();
+            assert_eq!(parts.instance, 0);
+            VideoL1Instance::from_parts(Arc::clone(&child), parts, Duration::from_secs(3))
+        };
+        let pump = reply_pump(&child, rx, 4);
+        let mut old = mint();
+        old.destroy();
+        let mut current = mint();
+        old.destroy();
+        let after_stale = (child.live_count(), current.lifecycle_state());
+        current.destroy();
+        let rx = pump.join().unwrap();
+        assert_eq!(after_stale, (1, LifecycleState::Created));
+        assert_eq!(child.live_count(), 0);
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }
 
     /// The `Ok` half: the `Creating` video entry flips `Live`

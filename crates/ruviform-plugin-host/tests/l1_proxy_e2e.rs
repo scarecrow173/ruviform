@@ -3226,6 +3226,28 @@ mod composite_e2e {
             .unwrap();
         host.execute(HostCommand::Destroy { handle: l1 }).unwrap();
         assert_eq!(host.lifecycle_state(l1), None);
+
+        // A stale public generation is rejected before lifecycle or IPC,
+        // even if the current occupant would reject Destroy differently.
+        let next = instantiate(&mut host, WORKER_DESCRIPTOR.id);
+        assert_eq!(next.slot(), l1.slot());
+        assert_ne!(next.generation(), l1.generation());
+        assert_eq!(
+            host.execute(HostCommand::Destroy { handle: l1 }),
+            Err(HostError::InvalidHandle)
+        );
+        assert_eq!(host.lifecycle_state(next), Some(LifecycleState::Created));
+        drive_to_processing(&mut host, next);
+        assert_eq!(
+            host.execute(HostCommand::Destroy { handle: l1 }),
+            Err(HostError::InvalidHandle)
+        );
+        assert_eq!(host.lifecycle_state(next), Some(LifecycleState::Processing));
+        host.execute(HostCommand::StopProcessing { handle: next })
+            .unwrap();
+        host.execute(HostCommand::Deactivate { handle: next })
+            .unwrap();
+        host.execute(HostCommand::Destroy { handle: next }).unwrap();
     }
 
     /// `StopProcessing` is the one commit-then-advisory verb: the

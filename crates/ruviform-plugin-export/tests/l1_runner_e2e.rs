@@ -2366,7 +2366,6 @@ fn e2e_gui_destroy_during_wedged_open_defers_reply_until_teardown() {
 
 /// A unique temp-file path for the lifecycle fixture's hook log —
 /// removed first so a stale file never leaks into the assertion.
-#[cfg(windows)]
 fn lifecycle_log_path(tag: &str) -> std::path::PathBuf {
     let path =
         std::env::temp_dir().join(format!("rvpe-lifecycle-{}-{tag}.log", std::process::id()));
@@ -2376,13 +2375,74 @@ fn lifecycle_log_path(tag: &str) -> std::path::PathBuf {
 
 /// Reads the lifecycle fixture's hook-tag log after the child exited —
 /// every line the two faces appended, in write order.
-#[cfg(windows)]
 fn lifecycle_log(path: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(path)
         .expect("read lifecycle log")
         .lines()
         .map(str::to_owned)
         .collect()
+}
+
+// Never initialize the instance: on Windows the UI pump must not
+// exist yet, so both cases exercise command-thread destruction.
+fn command_drop_panics(tag: &str, switch: &str, reached: &str) {
+    let path = lifecycle_log_path(tag);
+    let key = unique_key(tag);
+    let _segment = create_segment(&key);
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[
+            ("RUVIFORM_LIFECYCLE_LOG", path.to_str().unwrap()),
+            (switch, "1"),
+        ],
+    );
+    host.expect_hello();
+    assert_eq!(
+        host.create_instance(0, "dev.ruviform.mock.lifecycle", &key),
+        Ok(WireReply::Ok)
+    );
+    let seq = host.send_command(0, WireCommand::DestroyInstance);
+    assert!(
+        !host.wait_exit().success(),
+        "command-thread Drop panic must be fatal"
+    );
+    let log = lifecycle_log(&path);
+    assert!(
+        log.iter().any(|line| line == reached),
+        "missing {reached}: {log:?}"
+    );
+    // The reader forwards every frame in order, then its terminal error.
+    // A false Ok cannot be hidden by the process exiting immediately.
+    loop {
+        match host
+            .inbound
+            .recv_timeout(TIMEOUT)
+            .expect("child stream must end")
+        {
+            Ok(Message::Reply {
+                seq: got,
+                instance: 0,
+                result: Err(_),
+            }) => assert_eq!(got, seq),
+            Ok(other) => panic!("unexpected child frame after Drop panic for seq {seq}: {other:?}"),
+            Err(_) => break,
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn command_audio_drop_panic_never_answers_success() {
+    command_drop_panics(
+        "panic-audio",
+        "RUVIFORM_LIFECYCLE_AUDIO_DROP_PANIC",
+        "a.drop",
+    );
+}
+
+#[test]
+fn command_control_drop_panic_never_answers_success() {
+    command_drop_panics("panic-control", "RUVIFORM_LIFECYCLE_DROP_PANIC", "c.drop");
 }
 
 /// A unique temp dir for the lifecycle gate rendezvous — the gated
@@ -3018,12 +3078,23 @@ fn expect_silence(host: &mut MiniHost, window: Duration) {
 #[test]
 #[cfg(windows)]
 fn e2e_destroy_reply_waits_for_ui_retire_ack() {
+    gated_destroy_ack("retire", false);
+}
+
+#[test]
+#[cfg(windows)]
+fn remint_only_after_ack_initializes_a_fresh_instance() {
+    gated_destroy_ack("remint", true);
+}
+
+#[cfg(windows)]
+fn gated_destroy_ack(tag: &str, remint: bool) {
     const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
-    let key = unique_key("lc-retire");
+    let key = unique_key(tag);
     let _segment = create_segment(&key);
-    let log_path = lifecycle_log_path("retire");
+    let log_path = lifecycle_log_path(tag);
     let log_env = log_path.to_str().expect("log path is UTF-8").to_owned();
-    let gate = gate_dir("retire");
+    let gate = gate_dir(tag);
     let gate_env = gate.to_str().expect("gate path is UTF-8").to_owned();
     let mut host = MiniHost::spawn_with_env(
         &[],
@@ -3076,13 +3147,27 @@ fn e2e_destroy_reply_waits_for_ui_retire_ack() {
         Ok(WireReply::Ok),
         "destroy answers Ok only after the UI retire acknowledges"
     );
+    if remint {
+        assert_eq!(
+            host.create_instance(instance, LIFECYCLE_ID, &key),
+            Ok(WireReply::Ok)
+        );
+        assert_eq!(
+            host.command(instance, WireCommand::Initialize),
+            Ok(WireReply::Ok)
+        );
+        assert_eq!(
+            host.command(instance, WireCommand::DestroyInstance),
+            Ok(WireReply::Ok)
+        );
+    }
 
     host.send(&Message::Shutdown);
     assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
 
     // Both halves of teardown ran, command side before UI side — the
     // descent an `Activated` destroy always performs.
-    let expected: Vec<&str> = vec![
+    let mut expected: Vec<&str> = vec![
         "c.init",
         "c.prepare_control",
         "a.prepare_audio",
@@ -3092,6 +3177,9 @@ fn e2e_destroy_reply_waits_for_ui_retire_ack() {
         "c.deactivate_control",
         "c.drop",
     ];
+    if remint {
+        expected.extend(["c.init", "a.drop", "c.drop"]);
+    }
     let lines = lifecycle_log(&log_path);
     assert_eq!(
         lines.iter().map(String::as_str).collect::<Vec<_>>(),

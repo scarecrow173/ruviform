@@ -54,6 +54,72 @@ fn reused_handle_orders_by_token_and_late_ack_cannot_change_exit() {
     assert!(r.pending_retires.is_empty() && r.ready_replies.is_empty());
 }
 
+#[test]
+fn all_duplicate_ack_and_exit_orders_resolve_each_original_seq_once() {
+    let mut histogram = [0_u32; 4];
+    // Pick the two positions for A and B, then one of the remaining
+    // positions for X. The last is normalization. No map-order oracle.
+    for a in 0..6 {
+        for a2 in a + 1..6 {
+            for b in (0..6).filter(|i| ![a, a2].contains(i)) {
+                for b2 in (b + 1..6).filter(|i| ![a, a2].contains(i)) {
+                    for x in (0..6).filter(|i| ![a, a2, b, b2].contains(i)) {
+                        let mut events = [0; 6];
+                        events[a] = 41;
+                        events[a2] = 41;
+                        events[b] = 42;
+                        events[b2] = 42;
+                        events[x] = 99;
+                        let exit = events.iter().position(|id| *id == 0).unwrap();
+                        let mut r = Runner::new(Vec::new());
+                        r.finish_destroy(7, RetireOutcome::Queued(41), vec![101, 102]);
+                        r.finish_destroy(7, RetireOutcome::Queued(42), vec![103]);
+                        let mut observed = Vec::new();
+                        let mut success = 0;
+                        for (step, id) in events.into_iter().enumerate() {
+                            if id == 0 {
+                                r.normalize_all();
+                            } else {
+                                r.retire_done(id);
+                            }
+                            while let Some(frame) = r.ready_replies.pop_front() {
+                                let Message::Reply {
+                                    seq,
+                                    instance: 7,
+                                    result,
+                                } = frame
+                                else {
+                                    panic!("wrong envelope")
+                                };
+                                let first = match seq {
+                                    101 | 102 => a,
+                                    103 => b,
+                                    _ => panic!("unexpected sequence"),
+                                };
+                                assert_eq!(step, first.min(exit));
+                                if first < exit {
+                                    assert_eq!(result, Ok(WireReply::Ok));
+                                    success += 1;
+                                } else {
+                                    assert_eq!(result, Err(HostError::Ipc));
+                                }
+                                observed.push(seq);
+                            }
+                        }
+                        assert!(matches!(
+                            observed.as_slice(),
+                            [101, 102, 103] | [103, 101, 102]
+                        ));
+                        assert!(r.pending_retires.is_empty());
+                        histogram[success] += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(histogram, [36, 24, 24, 96]);
+}
+
 #[cfg(windows)]
 mod windows {
     use super::{HostError, RetireOutcome, Runner, replies};
