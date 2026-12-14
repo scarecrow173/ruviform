@@ -108,6 +108,16 @@ impl ChannelMatrixProcessor {
                 if ordered.windows(2).any(|p| p[0].src == p[1].src) {
                     return Err(MatrixError::Duplicate);
                 }
+                // Charge and validate the entire declaration first. Then
+                // compact this row in-place so ±0 never loads its source.
+                let mut dst = first;
+                for index in first..taps.len() {
+                    if taps[index].gain != 0. {
+                        taps[dst] = taps[index];
+                        dst += 1;
+                    }
+                }
+                taps.truncate(dst);
             }
             offsets.push(taps.len());
         }
@@ -165,9 +175,7 @@ impl GraphProcessor for ChannelMatrixProcessor {
             for (i, y) in plane.iter_mut().enumerate() {
                 let mut acc = 0.;
                 for tap in taps {
-                    if tap.gain != 0.
-                        && let Some(samples) = view.channel(usize::from(tap.src))
-                    {
+                    if let Some(samples) = view.channel(usize::from(tap.src)) {
                         acc += f64::from(samples[i]) * tap.gain;
                     }
                 }

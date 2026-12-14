@@ -37,7 +37,7 @@ impl NodeFactory for Factory {
         }
         let stereo = fmt(48_000, ChannelLayout::Stereo);
         Matrix::prepare(stereo, stereo, &self.0, budget())
-            .unwrap()
+            .map_err(|_| FactoryError::from("invalid matrix declaration"))?
             .for_node(node)
     }
 }
@@ -328,5 +328,142 @@ fn rt_matrix_single_rounding_and_failed_edit_preserve_live_coefficients() {
         let status = graph.status().snapshot();
         assert_eq!(status.active_generation, 1);
         assert_eq!(status.fault_flags, 0);
+    }
+}
+
+#[test]
+fn rt_matrix_permutations_preserve_cancellation_and_skip_negative_zero() {
+    use common::{conn, node, port, pref, stereo};
+    use ruviform_graph::{Direction, GraphBuilder, PortFormat, PortRole};
+    let quad = fmt(48_000, ChannelLayout::Quad);
+    let mut b = GraphBuilder::new();
+    let input = PortFormat::Audio(quad);
+    let (source, from) = b.add_node(&node(
+        NodeKind::Source,
+        vec![port(Direction::Output, PortRole::Main, input)],
+    ));
+    let (proc, middle) = b.add_node(&node(
+        NodeKind::Processor,
+        vec![
+            port(Direction::Input, PortRole::Main, input),
+            port(Direction::Output, PortRole::Main, stereo()),
+        ],
+    ));
+    let (sink, to) = b.add_node(&node(
+        NodeKind::Sink,
+        vec![port(Direction::Input, PortRole::Main, stereo())],
+    ));
+    b.connect(&conn(pref(source, from[0]), pref(proc, middle[0])));
+    b.connect(&conn(pref(proc, middle[1]), pref(sink, to[0])));
+    let graph = validate(&b.build());
+    let (mut owner, mut rt) = GraphRuntime::new(&config(4), 8, 8);
+    let compiler = Compiler::new(config(4));
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut taps = order.map(|src| Tap { src, gain: 1. }).to_vec();
+        taps.push(Tap { src: 3, gain: -0. });
+        let rows = [MatrixRow::Sum(taps), MatrixRow::Silence];
+        let budget = MatrixBudget {
+            max_frames: 4,
+            max_macs_per_block: 16,
+            ..budget()
+        };
+        let stereo = fmt(48_000, ChannelLayout::Stereo);
+        assert!(
+            Matrix::prepare(
+                quad,
+                stereo,
+                &rows,
+                MatrixBudget {
+                    max_macs_per_block: 15,
+                    ..budget
+                }
+            )
+            .is_err()
+        );
+        let matrix = Matrix::prepare(quad, stereo, &rows, budget).unwrap();
+        let mut factory = common::MockFactory::default();
+        factory.pending.insert(proc, Box::new(matrix));
+        let plan = compiler
+            .compile(
+                &graph,
+                &mut factory,
+                owner.registry(),
+                owner.allocator(),
+                owner.generation() + 1,
+            )
+            .unwrap();
+        owner.publish(plan).unwrap();
+        assert_no_alloc::assert_no_alloc(|| {
+            feed(
+                &mut rt,
+                from[0],
+                &[&[16_777_216.], &[1.], &[-16_777_216.], &[f32::NAN]],
+            );
+            rt.process(1, &RtContext::mint()).unwrap();
+        });
+        let out = drain(&mut rt, to[0]);
+        assert_eq!(out[0][0].to_bits(), 1f32.to_bits());
+        assert_eq!(out[1][0].to_bits(), 0);
+        owner.collect();
+    }
+}
+
+#[test]
+fn rt_matrix_failed_generation_and_unknown_offline_preflight() {
+    use ruviform_audio::render::{PreflightError, PreparedRender, RenderError};
+    use ruviform_audio::typed::OfflineRenderSupport;
+    let c = chain();
+    let graph = validate(&c.spec);
+    let mut factory = Factory([row(0.5, 0.5), row(1., 0.)]);
+    let offline = PreparedRender::compile(&graph, &mut factory, config(4), 8, 8).unwrap();
+    assert!(matches!(offline.validate_offline_capabilities(),
+        Err(RenderError::Preflight(PreflightError::OfflineUnsupported { node,support: OfflineRenderSupport::Unknown })) if node == c.proc));
+    let (mut owner, mut rt) = GraphRuntime::new(&config(4), 8, 8);
+    let compiler = Compiler::new(config(4));
+    for generation in 1..=3 {
+        factory.0[0] = row(
+            0.5,
+            match generation {
+                1 => 0.5,
+                2 => -0.5,
+                _ => f64::NAN,
+            },
+        );
+        let plan = compiler.compile(
+            &graph,
+            &mut factory,
+            owner.registry(),
+            owner.allocator(),
+            generation,
+        );
+        if generation == 3 {
+            assert!(plan.is_err());
+        } else {
+            owner.publish(plan.unwrap()).unwrap();
+        }
+        let current = generation.min(2);
+        assert_eq!(owner.generation(), current);
+        assert_eq!(owner.status().snapshot().active_generation, generation - 1);
+        let n = if generation == 1 { 4 } else { 1 };
+        assert_no_alloc::assert_no_alloc(|| {
+            feed(&mut rt, c.src_out, &[&[1.; 4][..n], &[-1.; 4][..n]]);
+            rt.process(n, &RtContext::mint()).unwrap();
+        });
+        assert_eq!(owner.status().snapshot().active_generation, current);
+        let out = drain(&mut rt, c.sink_in);
+        assert_eq!(
+            out[0][0].to_bits(),
+            if generation == 1 { 0 } else { 1f32.to_bits() }
+        );
+        assert_eq!(&out[0][1..4], &[0.; 3]);
+        assert_eq!(&out[1][..4], &[1.; 4]);
+        owner.collect();
     }
 }
