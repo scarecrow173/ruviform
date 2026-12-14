@@ -1151,6 +1151,7 @@ fn stateful_processes_audio_with_sample_accurate_gain_events() {
 /// the determinism the L1 e2e asserts out-of-process.
 #[test]
 fn stateful_save_mutate_restore_save_round_trips() {
+    use ruviform_plugin_core::DeclaredTail;
     let mut plugin = prepared_stateful_plugin();
 
     // Initial save — default plain gain 1.0 / normalized 0.5.
@@ -1203,7 +1204,12 @@ fn stateful_save_mutate_restore_save_round_trips() {
 
     // Restore the initial blob — the documented verb sequence runs
     // and the re-saved blob is byte-identical to the initial save.
+    assert!(matches!(
+        plugin.declared_tail(),
+        Ok(DeclaredTail::Snapshot(_))
+    ));
     plugin.restore_state(&initial).expect("restore_state");
+    assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Stale));
     let restored = plugin.save_state().expect("save_state");
     assert_eq!(restored, initial, "save → restore → save is exact");
 

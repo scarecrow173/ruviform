@@ -817,6 +817,7 @@ fn blob_gain(blob: &[u8]) -> f64 {
 /// the DSP.
 #[test]
 fn stateful_save_mutate_restore_save_round_trips() {
+    use ruviform_plugin_core::DeclaredTail;
     let mut plugin = prepared_stateful_plugin();
 
     // --- save(initial): default plain gain 1.0 ---
@@ -861,7 +862,12 @@ fn stateful_save_mutate_restore_save_round_trips() {
     assert_ne!(third, mutated);
 
     // --- restore(initial) → save == initial, byte-exact ---
+    assert!(matches!(
+        plugin.declared_tail(),
+        Ok(DeclaredTail::Snapshot(_))
+    ));
     plugin.restore_state(&initial).expect("restore_state");
+    assert_eq!(plugin.declared_tail(), Ok(DeclaredTail::Stale));
     let restored = plugin.save_state().expect("save_state");
     assert_eq!(
         restored, initial,

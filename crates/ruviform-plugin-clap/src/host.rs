@@ -2267,6 +2267,10 @@ fn resolve_latency(
     }
 }
 
+fn resolve_tail(table: Option<ScanTail>, query: impl FnOnce(GetSamples) -> u32) -> TailFact {
+    clap_tail(table.and_then(|table| table.0).map(query))
+}
+
 #[expect(unsafe_code)]
 fn scan_declarations(
     handle: PluginMainThreadHandle<'_>,
@@ -2275,15 +2279,12 @@ fn scan_declarations(
         ext.get(&handle)
     });
 
-    let raw = handle
-        .get_extension::<ScanTail>()
-        .and_then(|table| table.0)
-        .map(|get| {
-            // SAFETY: tail.h permits main-thread get. This is the same live, activated
-            // instance and we have not yet handed its stopped processor to the audio face.
-            unsafe { get(handle.as_raw()) }
-        });
-    (latency, clap_tail(raw))
+    let tail = resolve_tail(handle.get_extension::<ScanTail>(), |get| {
+        // SAFETY: tail.h permits main-thread get. This is the same live, activated
+        // instance and we have not yet handed its stopped processor to the audio face.
+        unsafe { get(handle.as_raw()) }
+    });
+    (latency, tail)
 }
 
 impl ErasedControlPlugin for ClapControlPlugin {
@@ -3711,13 +3712,16 @@ mod tests {
 
     #[test]
     fn activation_declarations_use_the_real_extension_and_preserve_missing() {
-        use crate::plugin::DECLARATION_QUERIES;
+        use crate::plugin::{DECLARATION_QUERIES, REPORT_TAIL_ONCE};
         use clack_plugin::entry::SinglePluginEntry;
         use std::num::NonZeroU32;
         assert_eq!(
             resolve_latency(Some(ScanLatency(None)), |_| panic!()),
             Err(HostError::PluginFailed)
         );
+        for table in [None, Some(ScanTail(None))] {
+            assert_eq!(resolve_tail(table, |_| panic!()), TailFact::Unavailable);
+        }
         let finite = |n| TailFact::Finite(NonZeroU32::new(n).unwrap());
         assert_eq!(
             [
@@ -3755,6 +3759,7 @@ mod tests {
         .unwrap();
         let library = ClapLibrary::from_entry(entry, None).unwrap();
         let mut p = library.factories()[0].create();
+        assert_eq!(p.declared_tail(), Ok(DeclaredTail::Unavailable));
         p.init().unwrap();
         DECLARATION_QUERIES.set((0, 0));
         for (index, rate) in [(1, 48000), (2, 44100)] {
@@ -3766,17 +3771,60 @@ mod tests {
                 panic!()
             };
             assert_eq!(tail.fact, finite(96));
-            assert_eq!(
-                block_result(Some(ClapProcessStatus::Tail)).tail_frames,
-                ProcessResult::TAIL_INFINITE
-            );
             assert_eq!(tail.rate_hz.get(), rate);
             p.start_processing().unwrap();
-            let _ = drive_block(&mut *p, EventList::empty(FRAMES_U32));
+            REPORT_TAIL_ONCE.set(true);
+            for expected in [ProcessResult::TAIL_INFINITE, ProcessResult::TAIL_NONE] {
+                let (report, [left, right]) = drive_block(&mut *p, EventList::empty(FRAMES_U32));
+                assert_eq!(
+                    report,
+                    ProcessResult::new(ProcessStatus::Continue, expected)
+                );
+                assert_eq!(left, [0.5; FRAMES]);
+                assert_eq!(right, [-0.25; FRAMES]);
+                assert_eq!(p.declared_tail(), Ok(DeclaredTail::Snapshot(tail)));
+                assert_eq!(p.processor_latency(), Ok(ProcessorLatency::Reported(23)));
+            }
             p.stop_processing().unwrap();
             assert_eq!(DECLARATION_QUERIES.get(), (index, index));
             p.deactivate().unwrap();
             assert_eq!(p.declared_tail(), Ok(DeclaredTail::Unavailable));
+        }
+    }
+
+    #[test]
+    fn split_tail_is_bound_to_the_owner_and_one_live_instance() {
+        let library = load_fixture();
+        let factory = &library.factories()[0];
+        let mut first = factory.create_faces().unwrap();
+        let mut other = factory.create_faces().unwrap();
+        let cfg = ProcessConfig::new(SampleRate::new(48000).unwrap(), 1, FRAMES_U32).unwrap();
+        for faces in [&mut first, &mut other] {
+            faces.control.init().unwrap();
+            faces.control.prepare_control(&cfg).unwrap();
+            assert_eq!(faces.control.declared_tail(), Ok(DeclaredTail::Unavailable));
+            faces
+                .audio
+                .prepare_audio(&cfg, &mut ProcessContext::new())
+                .unwrap();
+            assert!(matches!(
+                faces.control.declared_tail(),
+                Ok(DeclaredTail::Snapshot(_))
+            ));
+        }
+        std::thread::scope(|scope| {
+            let control = &mut first.control;
+            let wrong = scope.spawn(move || control.declared_tail());
+            assert_eq!(wrong.join().unwrap(), Err(HostError::PluginFailed));
+        });
+        let before = other.control.declared_tail().unwrap();
+        first.control.invalidate_tail().unwrap();
+        assert_eq!(first.control.declared_tail(), Ok(DeclaredTail::Stale));
+        assert_eq!(other.control.declared_tail(), Ok(before));
+        for faces in [&mut first, &mut other] {
+            faces.audio.deactivate_audio().unwrap();
+            faces.control.deactivate_control().unwrap();
+            assert_eq!(faces.control.declared_tail(), Ok(DeclaredTail::Unavailable));
         }
     }
 
@@ -3911,9 +3959,14 @@ mod tests {
         let main = BridgeMainThread { shared: &bridge };
         let mut audio = BridgeAudioProcessor(Arc::clone(&bridge.facts));
         audio.changed();
+        audio.changed();
         assert_eq!(bridge.facts.tail(), DeclaredTail::Stale);
         assert_eq!(bridge.facts.latency(), Ok(ProcessorLatency::Reported(0)));
         main.changed();
+        assert_eq!(bridge.facts.latency(), Ok(ProcessorLatency::Stale));
+        stage();
+        main.loaded(Location::Plugin, Some(c"init"));
+        assert_eq!(bridge.facts.tail(), DeclaredTail::Stale);
         assert_eq!(bridge.facts.latency(), Ok(ProcessorLatency::Stale));
         stage();
         other.request_restart();
