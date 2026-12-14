@@ -77,6 +77,7 @@ mod demuxer;
 mod error;
 mod isobmff;
 mod map;
+mod matroska;
 mod source;
 mod wav_observation;
 
@@ -208,8 +209,32 @@ fn open_probed(
     source: impl MediaSource + 'static,
     container_observation: ruviform_media_core::Fact<ruviform_media_io::ContainerObservation>,
 ) -> Result<SymphoniaDemuxer> {
+    open_view(matroska::view(source, None), container_observation)
+}
+
+/// Open an owned Matroska/WebM snapshot with a cancellable structural preflight.
+/// Returns no demuxer on cancellation. Only the proof pass polls the flag;
+/// synchronous backend calls cannot be interrupted. Non-RT.
+///
+/// # Errors
+/// An ordinary demux probe failure. Inconclusive proof retains normal backend behavior.
+pub fn open_matroska_snapshot(
+    bytes: Vec<u8>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Option<SymphoniaDemuxer>> {
+    let source = matroska::view(std::io::Cursor::new(bytes), Some(cancel));
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Ok(None);
+    }
+    open_view(source, ruviform_media_core::Fact::NotDeclared).map(Some)
+}
+
+fn open_view(
+    (source, restart): (Box<dyn MediaSource>, Option<matroska::Snapshot>),
+    container_observation: ruviform_media_core::Fact<ruviform_media_io::ContainerObservation>,
+) -> Result<SymphoniaDemuxer> {
     let sniffed = std::sync::Arc::new(std::sync::Mutex::new(Sniffed::new()));
-    let adapter = SourceAdapter::new(Box::new(source));
+    let adapter = SourceAdapter::new(source);
     // Capture the construction-time seekability probe before the
     // adapter moves into the stream chain — the demuxer declares it
     // through `Demuxer::seekable`.
@@ -230,12 +255,9 @@ fn open_probed(
         .lock()
         .map(|sniffed| map::container_info(sniffed.prefix()))
         .unwrap_or_default();
-    Ok(SymphoniaDemuxer::new(
-        reader,
-        container,
-        seekable,
-        container_observation,
-    ))
+    let mut demux = SymphoniaDemuxer::new(reader, container, seekable, container_observation);
+    demux.restart = restart;
+    Ok(demux)
 }
 
 /// Requests a [`Muxer`] from this backend — always reports unsupported.
