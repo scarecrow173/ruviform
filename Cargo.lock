@@ -6741,12 +6741,15 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "ruviform-audio-analysis",
  "ruviform-audio-core",
+ "ruviform-dsp",
  "ruviform-exec",
  "ruviform-io-avi",
  "ruviform-io-symphonia",
  "ruviform-media-core",
  "ruviform-media-io",
+ "ruviform-numeric",
  "ruviform-rt",
  "serde_json",
 ]
