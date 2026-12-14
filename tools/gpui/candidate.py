@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""GPUI #1414/#1406 trial only. Use Python 3.11+, rustup run 1.100.0 python
+tools/gpui/candidate.py <new-path> [--validate | --windows-dock].
+Without flags, generate both disposable checkouts and audit dependency trees.
+Only --windows-dock opens native windows and sends input; use an isolated,
+interactive Windows desktop. The checkout containing this script is never
+patched. Each invocation uses the committed HEAD, not local edits.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[2]
+UI = "ruviform-ui-gpui"
+DOCK = "ruviform-plugin-dock-test"
+RF2 = "b3144f286b942fbb5f478da73db13a826cef054a"
+CHECKSUM = {
+    "gpui": "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c",
+    "gpui_platform": "7efcdfacb024cdf0e542353fb81900d74208ccf616cae844d9e7442a106d42d1",
+    "gpui-macros": "162fc413a9240af4af03d54e03eb4d0f27854334243891dbcb53bf4a50662dfe",
+    "gpui_renderer_d3d11": "45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447",
+    "gpui_platform_windows": "95287a8a84146797f782a341fabb59650cb433cb24c5b02711406c3a5b30b700",
+}
+TARGETS = ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin")
+PROFILES = ("", "gpui", "gpui-test", "real-scenario", "uitest")
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def run(cwd, *args, capture=False, extra=None):
+    env = dict(os.environ, CARGO_TARGET_DIR=str(cwd / "target"))
+    env.pop("GITHUB_SHA", None)
+    env.update(extra or {})
+    return subprocess.run(args, cwd=cwd, env=env, check=True, encoding="utf-8",
+                          stdout=subprocess.PIPE if capture else None).stdout
+
+
+def lock_guard(packages, candidate):
+    gpui = [p for p in packages if p["name"] == "gpui"]
+    require(len(gpui) == 1, "expected exactly one gpui source")
+    if not candidate:
+        require(gpui[0]["version"] == "0.2.2" and gpui[0]["source"] ==
+                "git+https://github.com/scarecrow173/gpui?tag=v0.2.2-rf2#" + RF2,
+                "not the current rf2 control")
+        return
+    for name, sha in CHECKSUM.items():
+        matches = [p for p in packages if p["name"] == name]
+        require(len(matches) == 1 and matches[0]["checksum"] == sha, name)
+    for p in packages:
+        if p["name"] == "gpui" or p["name"].startswith(("gpui_", "gpui-")):
+            require(p["version"] == "0.3.0" and p["source"] ==
+                    "registry+https://github.com/rust-lang/crates.io-index",
+                    f"mixed GPUI family: {p['name']}")
+
+
+def feature_guard(tree, target, profile):
+    features = {}
+    for line in tree.splitlines():
+        package, flags = line.removesuffix(" (*)").split("|", 1)
+        name = package.split()[0]
+        if name == "gpui" or name.startswith(("gpui_", "gpui-")):
+            features.setdefault(name, set()).update(flags.split(","))
+    if not profile:
+        require(not features, "GPUI leaked into the default graph")
+        return
+    require({"gpui", "gpui_platform"} <= features.keys(), "missing adapter dependencies")
+    require(("test-support" in features["gpui"]) == (profile == "gpui-test"),
+            f"test-support isolation: {target}/{profile}")
+    for name, flags in features.items():
+        require(profile == "gpui-test" or "test-support" not in flags,
+                f"test-support leaked via {name}")
+        require(not flags.intersection({"multithreaded", "screen-capture"}),
+                f"unexpected {name} features")
+    if target == TARGETS[0]:
+        require("windows-manifest" in features["gpui"] and "gpui_renderer_d3d11" in features,
+                "missing manifest or D3D11")
+    elif target == TARGETS[1]:
+        require({"x11", "wayland"} <= features["gpui_platform_linux"], "missing Linux backend")
+    else:
+        require("font-kit" in features["gpui_platform_macos"], "missing macOS font backend")
+
+
+def prepare(out):
+    sha = run(ROOT, "git", "rev-parse", "HEAD", capture=True).strip()
+    receipt = {"base": sha, "production": "keep-rf2"}
+    a, b = out / "A", out / "B"
+    for cwd in (a, b):
+        run(out, "git", "clone", "--no-checkout", ROOT, cwd)
+        run(cwd, "git", "sparse-checkout", "set", "crates", "drivers", "ffi-poc",
+            "tools", "ui", "vendor", "ci")
+        run(cwd, "git", "-c", "core.autocrlf=false", "checkout", "--detach", sha)
+        if cwd == b:
+            patch = cwd / "tools/gpui/adapter.patch"
+            receipt["patch"] = digest(patch)
+            run(cwd, "git", "apply", "--check", patch)
+            run(cwd, "git", "apply", patch)
+            # Only the initial isolated resolution may change a lock.
+            run(cwd, "cargo", "tree", "-p", UI, "--features", "gpui", "--depth", "0")
+        lock = cwd / "Cargo.lock"
+        lock_guard(tomllib.loads(lock.read_text("utf-8"))["package"], cwd == b)
+        receipt[cwd.name] = digest(lock)
+        for target in TARGETS:
+            for profile in PROFILES:
+                args = ["--features", profile] if profile else []
+                tree = run(cwd, "cargo", "tree", "--locked", "-p", UI, "--no-default-features",
+                           "-e", "normal", "--prefix", "none", "--format", "{p}|{f}",
+                           "--target", target, *args, capture=True)
+                (out / f"{cwd.name}-{target}-{profile or 'off'}.tree").write_text(tree, "utf-8")
+                if cwd == b or not profile:
+                    feature_guard(tree, target, profile)
+    (out / "sources.json").write_text(json.dumps(receipt, indent=2), "utf-8")
+    return a, b
+
+
+def validate(cwd):
+    def cargo(action, *args):
+        run(cwd, "cargo", action, "--locked", "-p", UI, *args)
+
+    cargo("check", "--no-default-features")
+    # Materialize the locked graph before the guard: a clean host may
+    # not have the inactive target-specific crates in Cargo's cache.
+    metadata = cwd / "target/metadata.json"
+    metadata.write_text(run(cwd, "cargo", "metadata", "--locked", "--format-version", "1",
+                            capture=True), "utf-8")
+    run(cwd, "cargo", "run", "--locked", "-p", "ruviform-ui-test", "--bin",
+        "gui-boundary-guard", "--", "--metadata", metadata)
+    run(cwd, "cargo", "test", "--locked", "-p", "ruviform-ui-test", "--test", "driver_boundary")
+    cargo("clippy", "--no-deps", "--all-targets", "--features", "gpui", "--", "-D", "warnings")
+    cargo("test", "--features", "gpui-test", "--lib", "--test", "consumer_observation",
+          "--test", "painted_bounds", "--test", "scenario_contract")
+    run(cwd, "cargo", "test", "--locked", "-p", "ruviform-ui-test", "--test", "scenario_contract")
+    cargo("test", "--features", "gpui-test uitest")
+    cargo("test", "--features", "real-scenario", "--test", "real_window", "--no-run")
+    cargo("build", "--features", "uitest", "--bin", "windowed_test_app")
+    run(cwd, "cargo", "test", "--locked", "-p", DOCK, "--example", "compare_gpui_dock")
+    for fmt in ("vst3", "clap"):
+        run(cwd, "cargo", "run", "--locked", "-p", DOCK, "--features", "real-dock",
+            "--bin", "plugin-dock-real-scenario", "--", "--format", fmt, "--blocked-probe",
+            "--out", cwd / f"target/blocked-{fmt}.jsonl")
+
+
+def windows_dock(a, b):
+    # Build the DLLs and their L1 siblings just once. Building them in
+    # separate directories can change even byte-identical source's digest.
+    for fmt in ("vst3", "clap"):
+        run(a, "cargo", "build", "--locked", "-p", f"ruviform-plugin-test-{fmt}",
+            "--features", "l1-runner")
+    for cwd in (a, b):
+        run(cwd, "cargo", "build", "--locked", "-p", DOCK, "--features", "real-dock",
+            "--bin", "plugin-dock-real-scenario")
+    run(a, "cargo", "build", "--locked", "-p", DOCK, "--example", "compare_gpui_dock")
+    src = a / "target/debug"
+    dst = b / "target/debug"
+    fixtures = {}
+    for fmt in ("vst3", "clap"):
+        for name in (f"ruviform_plugin_test_{fmt}.dll", f"ruviform-plugin-test-{fmt}-l1-runner.exe"):
+            fixtures[name] = digest(src / name)
+            shutil.copyfile(src / name, dst / name)
+    out = a.parent / "measurements"
+    out.mkdir()
+    (out / "fixtures.json").write_text(json.dumps(fixtures, indent=2), "utf-8")
+    failures = []
+    for label, cwd in (("A1", a), ("B", b), ("A2", a)):
+        bindir = cwd / "target/debug"
+        (out / label).mkdir()
+        for fmt in ("vst3", "clap"):
+            for name, sha in fixtures.items():
+                require(digest(bindir / name) == sha, f"fixture changed: {name}")
+            dll = bindir / f"ruviform_plugin_test_{fmt}.dll"
+            try:
+                run(cwd, bindir / "plugin-dock-real-scenario.exe", "--format", fmt,
+                    "--out", out / label / f"{fmt}.jsonl",
+                    extra={"RUVIFORM_DOCK_COMPARE_UNASSISTED": "1",
+                           "RUVIFORM_PLUGIN_DOCK_TEST_" + fmt.upper(): str(dll)})
+            except subprocess.CalledProcessError:
+                # Still collect A2 when B is blocked or fails.
+                failures.append(f"{label}/{fmt}")
+    run(a, src / "examples/compare_gpui_dock.exe", "compare", out / "A1", out / "B", out / "A2")
+    require(not failures, f"lane process failed: {failures}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("new_path", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--validate", action="store_true", help="run adapter checks, no OS input")
+    mode.add_argument("--windows-dock", action="store_true",
+                      help="validate B, then run A/B/A native screen and input probes")
+    args = parser.parse_args()
+    if args.windows_dock:
+        require(sys.platform == "win32", "requires an interactive Windows desktop")
+        for name in ("GPUI_DISABLE_DIRECT_COMPOSITION", "GPUI_SHADERS_DIR",
+                     "RUVIFORM_L1_REAL_PLUGIN_DIR", "CARGO_BUILD_TARGET"):
+            require(name not in os.environ, f"remove override: {name}")
+    out = args.new_path.resolve()
+    require(not out.is_relative_to(ROOT), "choose a new path outside the source checkout")
+    for tool in ("cargo", "rustc"):
+        require(run(ROOT, tool, "--version", capture=True).split()[1] == "1.100.0",
+                f"use isolated {tool} 1.100.0")
+    out.mkdir(parents=True)
+    a, b = prepare(out)
+    if args.validate or args.windows_dock:
+        validate(b)
+    if args.windows_dock:
+        windows_dock(a, b)
+    print("Keep rf2; results in", out)
+
+
+if __name__ == "__main__":
+    main()

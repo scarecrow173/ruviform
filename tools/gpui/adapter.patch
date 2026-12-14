@@ -1,0 +1,701 @@
+diff --git a/crates/ruviform-ui-gpui/Cargo.toml b/crates/ruviform-ui-gpui/Cargo.toml
+index 7c72660..601c86f 100644
+--- a/crates/ruviform-ui-gpui/Cargo.toml
++++ b/crates/ruviform-ui-gpui/Cargo.toml
+@@ -16,4 +16,5 @@ default = []
+ gpui = [
+     "dep:gpui",
++    "dep:gpui_platform",
+     "dep:ruviform-ui-theme",
+     "dep:serde_json",
+@@ -59,5 +60,6 @@ ruviform-ui = { path = "../ruviform-ui" }
+ #   Recheck the real VST3 and CLAP dock lanes before replacing this pin;
+ #   version checks the base package, the tag and Cargo.lock pin the source.
+-gpui = { git = "https://github.com/scarecrow173/gpui", tag = "v0.2.2-rf2", version = "=0.2.2", optional = true }
++gpui = { version = "=0.3.0", optional = true }
++gpui_platform = { version = "=0.3.0", optional = true, default-features = false, features = ["x11", "wayland", "font-kit"] }
+ # - ruviform-ui-theme: Issue #387 renderer maps `ResolvedTheme` one-way
+ #   into GPUI colors/lengths (second theme source of truth is never
+diff --git a/crates/ruviform-ui-gpui/src/gpui_driver/observe.rs b/crates/ruviform-ui-gpui/src/gpui_driver/observe.rs
+index eb10f3f..0a75ad3 100644
+--- a/crates/ruviform-ui-gpui/src/gpui_driver/observe.rs
++++ b/crates/ruviform-ui-gpui/src/gpui_driver/observe.rs
+@@ -416,9 +416,11 @@ impl GpuiObserver {
+             .window_of(window)
+             .ok_or_else(|| UiError::host(format!("no window {window}")))?;
+-        let keystroke = Keystroke::parse(keystroke).map_err(|e| UiError::host(e.to_string()))?;
++        let keystroke =
++            Keystroke::parse_with_os(keystroke, self.cx.read(|cx| cx.platform_info().os))
++                .map_err(|e| UiError::host(e.to_string()))?;
+         self.cx
+             .update_window(handle, |_, win, app| {
+                 let focus = view.update(app, |v, cx| v.tab_focus(key, cx));
+-                win.focus(&focus);
++                win.focus(&focus, app);
+                 win.dispatch_keystroke(keystroke, app);
+             })
+@@ -442,5 +444,7 @@ impl GpuiObserver {
+             .window_of(window)
+             .ok_or_else(|| UiError::host(format!("no window {window}")))?;
+-        let keystroke = Keystroke::parse(keystroke).map_err(|e| UiError::host(e.to_string()))?;
++        let keystroke =
++            Keystroke::parse_with_os(keystroke, self.cx.read(|cx| cx.platform_info().os))
++                .map_err(|e| UiError::host(e.to_string()))?;
+         self.cx
+             .update_window(handle, |_, win, app| {
+@@ -501,5 +505,7 @@ impl GpuiObserver {
+             .window_of(window)
+             .ok_or_else(|| UiError::host(format!("no window {window}")))?;
+-        let keystroke = Keystroke::parse(keystroke).map_err(|e| UiError::host(e.to_string()))?;
++        let keystroke =
++            Keystroke::parse_with_os(keystroke, self.cx.read(|cx| cx.platform_info().os))
++                .map_err(|e| UiError::host(e.to_string()))?;
+         self.cx
+             .update_window(handle, |_, win, app| -> Result<(), UiError> {
+@@ -517,5 +523,5 @@ impl GpuiObserver {
+                     Ok(v.control_focus(key, cx))
+                 })?;
+-                win.focus(&focus);
++                win.focus(&focus, app);
+                 win.dispatch_keystroke(keystroke, app);
+                 Ok(())
+diff --git a/crates/ruviform-ui-gpui/src/lib.rs b/crates/ruviform-ui-gpui/src/lib.rs
+index 3fc77d7..02553ec 100644
+--- a/crates/ruviform-ui-gpui/src/lib.rs
++++ b/crates/ruviform-ui-gpui/src/lib.rs
+@@ -82,7 +82,7 @@ mod gpui_driver {
+
+     use gpui::{
+-        AnyWindowHandle, App, AppContext, Application, Bounds, Context, Entity, IntoElement,
+-        ParentElement, Render, Styled, Subscription, TitlebarOptions, Window,
+-        WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
++        AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement,
++        Render, Styled, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance,
++        WindowBounds, WindowKind, WindowOptions, div, point, px, size,
+     };
+     use ruviform_ui::view::{ComponentKey, ViewSpec};
+@@ -821,5 +821,5 @@ mod gpui_driver {
+             let inner = self.inner.clone();
+             let driver = self.clone();
+-            let app = Application::new();
++            let app = gpui_platform::application();
+             app.run(move |cx| {
+                 // Global teardown hook: any window close sweeps
+@@ -828,5 +828,5 @@ mod gpui_driver {
+                     let inner = inner.clone();
+                     let driver = driver.clone();
+-                    move |cx| {
++                    move |cx, _closed_id| {
+                         sweep_destroyed(&inner, cx);
+                         flush_events(&inner, &driver);
+@@ -834,4 +834,12 @@ mod gpui_driver {
+                 });
+                 inner.borrow_mut().app_subs.push(closed_sub);
++                // AsyncApp::update no longer reports application teardown.
++                let quitting = Rc::new(std::cell::Cell::new(false));
++                let stop = quitting.clone();
++                let quit_sub = cx.on_app_quit(move |_| {
++                    stop.set(true);
++                    std::future::ready(())
++                });
++                inner.borrow_mut().app_subs.push(quit_sub);
+                 // Periodic pump: applies queued WindowDriver ops and
+                 // emits Tick — the loop-global job-drain wakeup.
+@@ -842,14 +850,14 @@ mod gpui_driver {
+                         loop {
+                             cx.background_executor().timer(tick).await;
+-                            if cx
+-                                .update(|cx| {
+-                                    drain(&inner, &driver, cx);
+-                                    inner.borrow_mut().events.push_back(DriverEvent::Tick);
+-                                    flush_events(&inner, &driver);
+-                                })
+-                                .is_err()
+-                            {
++                            if quitting.get() {
+                                 break;
+                             }
++                            cx.update(|cx| {
++                                drain(&inner, &driver, cx);
++                                if !inner.borrow().exited {
++                                    inner.borrow_mut().events.push_back(DriverEvent::Tick);
++                                }
++                                flush_events(&inner, &driver);
++                            });
+                         }
+                     }
+@@ -1092,5 +1100,5 @@ mod gpui_driver {
+             return;
+         }
+-        let sub = cx.observe_keystrokes(|event, window, _cx| {
++        let sub = cx.observe_keystrokes(|event, window, cx| {
+             if event.keystroke.key != "tab" {
+                 return;
+@@ -1098,7 +1106,7 @@ mod gpui_driver {
+             let m = event.keystroke.modifiers;
+             if !m.modified() {
+-                window.focus_next();
++                window.focus_next(cx);
+             } else if m.shift && !m.control && !m.alt && !m.platform && !m.function {
+-                window.focus_prev();
++                window.focus_prev(cx);
+             }
+         });
+@@ -1118,7 +1126,20 @@ mod gpui_driver {
+         refresh_monitors(inner, cx);
+         sweep_destroyed(inner, cx);
++        // Do not lose pre-Ready updates on an asynchronous open, and do
++        // not spin: a later tick resumes them. Destroy may overtake them.
++        let mut pending = VecDeque::new();
+         loop {
+             let op = inner.borrow_mut().ops.pop_front();
+             let Some(op) = op else { break };
++            if let Op::Resize { id, .. } | Op::UpdateView { id, .. } = &op
++                && inner
++                    .borrow()
++                    .windows
++                    .get(id)
++                    .is_some_and(|slot| slot.handle.is_none())
++            {
++                pending.push_back(op);
++                continue;
++            }
+             match op {
+                 Op::Create { id, spec, mount } => {
+@@ -1220,9 +1241,10 @@ mod gpui_driver {
+             }
+         }
+-        // Cross-thread scenario jobs run after the queued window ops
+-        // so they observe post-op state (a `Create` applied this pass
+-        // is visible to a `ResolveTarget` job in the same pass).
++        inner.borrow_mut().ops = pending;
++        // ResolveTarget must not see an incompletely mounted view.
+         #[cfg(any(feature = "real-scenario", feature = "uitest"))]
+-        drain_ui_jobs(inner, driver, cx);
++        if inner.borrow().windows.values().all(|slot| slot.ready) {
++            drain_ui_jobs(inner, driver, cx);
++        }
+     }
+
+@@ -1388,4 +1410,5 @@ mod gpui_driver {
+             window_decorations: None,
+             tabbing_identifier: None,
++            ..WindowOptions::default()
+         }
+     }
+@@ -1461,4 +1484,5 @@ mod gpui_driver {
+             .map(|s| s.inbox.clone())
+             .unwrap_or_default();
++        let title = spec.title.clone();
+         let created = cx.open_window(options, move |window, cx| {
+             let scale = window.scale_factor();
+@@ -1488,8 +1512,5 @@ mod gpui_driver {
+                         (view.clone().into(), Some(view))
+                     }
+-                    None => (
+-                        cx.new(|_| RvfRoot::new(spec.title.clone(), inbox)).into(),
+-                        None,
+-                    ),
++                    None => (cx.new(|_| RvfRoot::new(title, inbox)).into(), None),
+                 };
+             let entity =
+@@ -1505,41 +1526,142 @@ mod gpui_driver {
+             entity
+         });
+-        match created {
+-            Ok(handle) => {
+-                let any: AnyWindowHandle = handle.into();
++        // GPUI 0.3 schedules creation on its foreground executor. No
++        // RefCell borrow may survive this await or a handle update.
++        let inner = inner.clone();
++        let driver = driver.clone();
++        cx.spawn(async move |cx: &mut gpui::AsyncApp| {
++            let handle = created.await.ok().map(Into::into);
++            cx.update(|cx| {
++                finish_open(&inner, id, handle, cx);
++                flush_events(&inner, &driver);
++            });
++        })
++        .detach();
++    }
++
++    fn cancelled(inner: &Inner, id: WindowId) -> bool {
++        inner.exited
++            || !inner.windows.contains_key(&id)
++            || inner
++                .ops
++                .iter()
++                .any(|op| matches!(op, Op::Destroy { id: other } if *other == id))
++    }
++
++    fn finish_open(
++        inner: &Rc<RefCell<Inner>>,
++        id: WindowId,
++        handle: Option<AnyWindowHandle>,
++        cx: &mut App,
++    ) {
++        let Some(handle) = handle else {
++            retire(inner, id);
++            return;
++        };
++        // IDs are never reused. A late open after cancellation owns
++        // its OS window, not a new slot or the old slot's leases.
++        if cancelled(&inner.borrow(), id) {
++            let _ = handle.update(cx, |_, window, _| window.remove_window());
++            retire(inner, id);
++            return;
++        }
++        let ready = inner.clone();
++        if handle
++            .update(cx, |_, window, cx| {
+                 {
+                     let mut guard = inner.borrow_mut();
+                     if let Some(slot) = guard.windows.get_mut(&id) {
+-                        slot.handle = Some(any);
++                        slot.handle = Some(handle);
++                        guard.events.push_back(DriverEvent::Windowed {
++                            window: id,
++                            event: WindowLifecycle::Created,
++                        });
+                     }
+-                    guard.events.push_back(DriverEvent::Windowed {
+-                        window: id,
+-                        event: WindowLifecycle::Created,
+-                    });
+                 }
+-                // Ready = first applied frame — defer one cycle.
+-                let inner3 = inner.clone();
+-                let _ = any.update(cx, |_, window, cx| {
+-                    window.defer(cx, move |window, _cx| {
+-                        let mut guard = inner3.borrow_mut();
+-                        if let Some(slot) = guard.windows.get_mut(&id) {
+-                            slot.ready = true;
+-                            slot.scale_factor = window.scale_factor();
+-                            if slot.pending_focus.take() == Some(true) {
+-                                window.activate_window();
+-                            }
+-                            guard.events.push_back(DriverEvent::Windowed {
+-                                window: id,
+-                                event: WindowLifecycle::Ready,
+-                            });
++                window.defer(cx, move |window, _cx| {
++                    let focus = {
++                        let mut guard = ready.borrow_mut();
++                        if cancelled(&guard, id) {
++                            return;
+                         }
+-                    });
++                        let Some(slot) = guard.windows.get_mut(&id) else {
++                            return;
++                        };
++                        if slot.handle != Some(handle) || slot.ready {
++                            return;
++                        }
++                        slot.ready = true;
++                        slot.scale_factor = window.scale_factor();
++                        let focus = slot.pending_focus.take();
++                        guard.events.push_back(DriverEvent::Windowed {
++                            window: id,
++                            event: WindowLifecycle::Ready,
++                        });
++                        focus
++                    };
++                    if focus == Some(true) {
++                        window.activate_window();
++                    }
+                 });
+-            }
+-            Err(_err) => {
+-                // Creation failure terminates as Destroyed — the id
+-                // is retired and never reused.
+-                retire(inner, id);
+-            }
++            })
++            .is_err()
++        {
++            retire(inner, id);
++        }
++    }
++
++    #[cfg(all(test, feature = "gpui-test"))]
++    mod asynchronous_open {
++        use super::*;
++        use gpui::TestAppContext;
++
++        #[test]
++        fn cancelled_create_releases_late_window_without_reusing_id() {
++            let mut cx = TestAppContext::single();
++            let mut driver = GpuiDriver::new();
++            let spec = WindowSpec::default();
++            let old = driver.create_window(&spec).unwrap();
++            driver.destroy_window(old).unwrap();
++            let live = driver.create_window(&spec).unwrap();
++            assert_ne!(old, live);
++            driver.focus(live, true).unwrap();
++            let trace = Rc::new(RefCell::new(Vec::new()));
++            let seen = trace.clone();
++            driver.settle_turn(&mut cx, move |ev, _| {
++                if let DriverEvent::Windowed { window, event } = ev {
++                    let name = match event {
++                        WindowLifecycle::Destroyed => "destroyed",
++                        WindowLifecycle::Created => "created",
++                        WindowLifecycle::Ready => "ready",
++                        _ => return,
++                    };
++                    seen.borrow_mut().push((window, name));
++                }
++            });
++            cx.run_until_parked();
++            assert_eq!(
++                *trace.borrow(),
++                [(old, "destroyed"), (live, "created"), (live, "ready")]
++            );
++            assert_eq!(cx.read(|app| app.windows().len()), 1);
++            assert_eq!(driver.windows(), [live]);
++            assert_eq!(driver.inner.borrow().windows[&live].pending_focus, None);
++        }
++
++        #[test]
++        fn failed_open_retires_once_and_never_issues_ready() {
++            let cx = TestAppContext::single();
++            let mut driver = GpuiDriver::new();
++            let id = driver.create_window(&WindowSpec::default()).unwrap();
++            driver.inner.borrow_mut().ops.clear();
++            cx.update(|app| {
++                finish_open(&driver.inner, id, None, app);
++                finish_open(&driver.inner, id, None, app);
++            });
++            let state = driver.inner.borrow();
++            assert!(state.windows.is_empty());
++            assert_eq!(state.events.len(), 1);
++            assert!(matches!(state.events.front(),
++                Some(DriverEvent::Windowed { window, event: WindowLifecycle::Destroyed }) if *window == id));
+         }
+     }
+diff --git a/crates/ruviform-ui-gpui/src/render.rs b/crates/ruviform-ui-gpui/src/render.rs
+index 0ee2ab2..635863a 100644
+--- a/crates/ruviform-ui-gpui/src/render.rs
++++ b/crates/ruviform-ui-gpui/src/render.rs
+@@ -27,5 +27,5 @@ use gpui::{
+     InteractiveElement, IntoElement, KeyDownEvent, LineLayout, Modifiers, MouseButton,
+     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba,
+-    ScrollDelta, ScrollWheelEvent, SharedString, Styled, Subscription, UTF16Selection, Window,
++    ScrollDelta, ScrollEvent, SharedString, Styled, Subscription, UTF16Selection, Window,
+     WrappedLine, canvas, div, fill, point, px, rgb, size,
+ };
+@@ -348,5 +348,5 @@ fn grow_slot(child: impl IntoElement) -> impl IntoElement {
+         .flex()
+         .flex_col()
+-        .flex_grow()
++        .flex_grow(1.0)
+         .min_h(px(120.0))
+         .child(child)
+@@ -1159,5 +1159,5 @@ impl RvfView {
+                 MouseButton::Left,
+                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+-                    window.focus(&focus_down);
++                    window.focus(&focus_down, cx);
+                     let gid = this.mint_gesture();
+                     this.drags.insert(
+@@ -1208,5 +1208,5 @@ impl RvfView {
+                 }),
+             )
+-            .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _w, cx| {
++            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _w, cx| {
+                 this.scroll_input(&scroll_key, ev, cx);
+             }))
+@@ -1242,5 +1242,5 @@ impl RvfView {
+                 MouseButton::Left,
+                 cx.listener(move |this, _ev: &MouseDownEvent, window, cx| {
+-                    window.focus(&focus_down);
++                    window.focus(&focus_down, cx);
+                     let next = !this.toggle_on(&key);
+                     this.input(
+@@ -1279,5 +1279,5 @@ impl RvfView {
+
+     /// Wheel input → `Adjust` (Shift = fine step).
+-    fn scroll_input(&mut self, key: &ComponentKey, ev: &ScrollWheelEvent, cx: &mut Context<Self>) {
++    fn scroll_input(&mut self, key: &ComponentKey, ev: &ScrollEvent, cx: &mut Context<Self>) {
+         let steps = match ev.delta {
+             ScrollDelta::Lines(p) => f64::from(p.y),
+@@ -1345,5 +1345,5 @@ impl RvfView {
+                 // Issue #461: spec-proportional quads share one layer
+                 // order instead of paying a `BoundsTree::insert` each.
+-                window.paint_layer(bounds, |window| {
++                window.paint_layer(|window| {
+                     for (ci, bins) in channels.iter().enumerate() {
+                         let top = bounds.origin.y + ch_h * ci as f32;
+@@ -1408,5 +1408,5 @@ impl RvfView {
+                 // Issue #461: spec-proportional quads share one layer
+                 // order instead of paying a `BoundsTree::insert` each.
+-                window.paint_layer(bounds, |window| {
++                window.paint_layer(|window| {
+                     for bar in &bars {
+                         let floor = bounds.origin.y + ch_h * (bar.channel + 1) as f32;
+@@ -1460,5 +1460,5 @@ impl RvfView {
+                 // Issue #461: spec-proportional quads share one layer
+                 // order instead of paying a `BoundsTree::insert` each.
+-                window.paint_layer(bounds, |window| {
++                window.paint_layer(|window| {
+                     for m in &*marks {
+                         let h = if m.major {
+@@ -1479,6 +1479,6 @@ impl RvfView {
+                 // old label `div`s covered — so draw order against
+                 // sibling elements is preserved.
+-                if let Some(ink) = labels.ink {
+-                    window.paint_layer(ink, |window| {
++                if labels.ink.is_some() {
++                    window.paint_layer(|window| {
+                         for label in &labels.items {
+                             let mut line_origin = label.origin;
+@@ -1691,5 +1691,7 @@ impl RvfView {
+             .track_focus(&focus)
+             .focus(move |style| style.border_color(if error { error_color } else { accent }))
+-            .on_mouse_down(MouseButton::Left, move |_, window, _| window.focus(&focus))
++            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
++                window.focus(&focus, cx)
++            })
+             .on_key_down(cx.listener(move |this, event, _, cx| {
+                 this.input_key_down(&key, event, cx);
+@@ -1724,5 +1726,5 @@ impl RvfView {
+                 // Issue #461: spec-proportional quads share one layer
+                 // order instead of paying a `BoundsTree::insert` each.
+-                window.paint_layer(bounds, |window| {
++                window.paint_layer(|window| {
+                     for cell in &cells {
+                         let x0 = bounds.origin.x + bounds.size.width * cell.x0;
+@@ -1815,5 +1817,5 @@ impl RvfView {
+                             MouseButton::Left,
+                             cx.listener(move |this, _ev: &MouseDownEvent, window, cx| {
+-                                window.focus(&focus);
++                                window.focus(&focus, cx);
+                                 this.select_tab(&key, i, cx);
+                             }),
+@@ -1868,5 +1870,5 @@ impl RvfView {
+             .and_then(|p| p.borrow().mount.bindings.borrow().get(&spec.key).copied());
+         let mut el = div()
+-            .flex_grow()
++            .flex_grow(1.0)
+             .border_1()
+             .border_color(self.palette.border)
+@@ -3380,5 +3382,5 @@ mod tests {
+         cx.update(|window, app| {
+             let focus = view.update(app, |v, cx| v.control_focus(&key, cx));
+-            window.focus(&focus);
++            window.focus(&focus, app);
+         });
+         for (keystroke, want) in [
+diff --git a/crates/ruviform-ui-gpui/src/render/actions.rs b/crates/ruviform-ui-gpui/src/render/actions.rs
+index ba2ac5c..1f821d6 100644
+--- a/crates/ruviform-ui-gpui/src/render/actions.rs
++++ b/crates/ruviform-ui-gpui/src/render/actions.rs
+@@ -128,5 +128,5 @@ impl RvfView {
+                 .children(cells.into_iter().map(|cell| {
+                     div()
+-                        .flex_grow()
++                        .flex_grow(1.0)
+                         .px(px(palette.space_sm))
+                         .text_color(color)
+@@ -163,5 +163,5 @@ impl RvfView {
+                     MouseButton::Left,
+                     cx.listener(move |this, _ev: &MouseDownEvent, w, cx| {
+-                        w.focus(&handle);
++                        w.focus(&handle, cx);
+                         if let Some(state) = this.actions.get_mut(&key) {
+                             state.cursor = Some(index);
+@@ -222,5 +222,5 @@ impl RvfView {
+                 MouseButton::Left,
+                 cx.listener(move |this, _ev: &MouseDownEvent, w, cx| {
+-                    w.focus(&focus);
++                    w.focus(&focus, cx);
+                     this.invoke(&key, cx);
+                 }),
+@@ -259,5 +259,5 @@ mod tests {
+             cx.update(|w, app| {
+                 let handle = view.read(app).actions[&key].focus.clone();
+-                w.focus(&handle);
++                w.focus(&handle, app);
+             });
+             cx.run_until_parked();
+@@ -273,4 +273,5 @@ mod tests {
+                             keystroke: Keystroke::parse("enter").unwrap(),
+                             is_held: true,
++                            prefer_character_input: false,
+                         },
+                         w,
+diff --git a/crates/ruviform-ui-gpui/src/render/appearance.rs b/crates/ruviform-ui-gpui/src/render/appearance.rs
+index 312c1c2..fc8bb1b 100644
+--- a/crates/ruviform-ui-gpui/src/render/appearance.rs
++++ b/crates/ruviform-ui-gpui/src/render/appearance.rs
+@@ -69,7 +69,5 @@ impl Body {
+         if let Some((first, rest)) = &self.family {
+             root = root.font_family(first.clone());
+-            root.text_style()
+-                .get_or_insert_with(Default::default)
+-                .font_fallbacks = Some(rest.clone());
++            root.text_style().font_fallbacks = Some(rest.clone());
+         }
+         if let Some(weight) = self.weight {
+diff --git a/crates/ruviform-ui-gpui/src/render/tests/appearance_test.rs b/crates/ruviform-ui-gpui/src/render/tests/appearance_test.rs
+index 4a5abe2..e02c461 100644
+--- a/crates/ruviform-ui-gpui/src/render/tests/appearance_test.rs
++++ b/crates/ruviform-ui-gpui/src/render/tests/appearance_test.rs
+@@ -40,5 +40,5 @@ fn body_updates_only_declared_fields_and_rejects_the_whole_bad_projection() {
+         .unwrap()
+         .apply(div(), 2.0);
+-    let style = root.text_style().as_ref().unwrap();
++    let style = root.text_style();
+     assert_eq!(
+         style.font_family.as_ref().map(AsRef::as_ref),
+@@ -59,5 +59,5 @@ fn body_updates_only_declared_fields_and_rejects_the_whole_bad_projection() {
+         .unwrap()
+         .apply(div().font_family("existing").text_size(px(20.0)), 1.0);
+-    let style = root.text_style().as_ref().unwrap();
++    let style = root.text_style();
+     assert_eq!(style.font_size, Some(px(20.0).into()));
+     assert_eq!(
+@@ -76,5 +76,5 @@ fn body_updates_only_declared_fields_and_rejects_the_whole_bad_projection() {
+         .unwrap()
+         .apply(div(), 1.0);
+-    assert!(root.text_style().is_none());
++    assert_eq!(root.text_style(), &gpui::TextStyleRefinement::default());
+     let wrong = theme(
+         "#123456",
+diff --git a/crates/ruviform-ui-gpui/src/render/tests/reconcile.rs b/crates/ruviform-ui-gpui/src/render/tests/reconcile.rs
+index 44f457c..1c34942 100644
+--- a/crates/ruviform-ui-gpui/src/render/tests/reconcile.rs
++++ b/crates/ruviform-ui-gpui/src/render/tests/reconcile.rs
+@@ -150,5 +150,6 @@ fn revoking_tab_selection_drops_focus_without_emitting(cx: &mut TestAppContext)
+     let key = ComponentKey::from("mixer_tabs");
+     cx.update(|window, app| {
+-        window.focus(&view.read(app).tab_focus[&key]);
++        let handle = view.read(app).tab_focus[&key].clone();
++        window.focus(&handle, app);
+     });
+     cx.run_until_parked();
+@@ -204,5 +205,5 @@ fn input_survives_label_changes_but_not_a_kind_swap(cx: &mut TestAppContext) {
+     cx.update(|window, app| {
+         view.update(app, |v, cx| {
+-            window.focus(&v.inputs[&name].focus);
++            window.focus(&v.inputs[&name].focus, cx);
+             v.replace_text_in_range(None, "漢", window, cx);
+             v.replace_and_mark_text_in_range(None, "字", None, window, cx);
+diff --git a/crates/ruviform-ui-gpui/src/render/text_area.rs b/crates/ruviform-ui-gpui/src/render/text_area.rs
+index f1296c3..a2f0b57 100644
+--- a/crates/ruviform-ui-gpui/src/render/text_area.rs
++++ b/crates/ruviform-ui-gpui/src/render/text_area.rs
+@@ -7,5 +7,5 @@ use super::{
+     Subscription, UTF16Selection, ViewHost, Window, canvas, div, px,
+ };
+-use gpui::{ElementInputHandler, IntoElement, MouseDownEvent, ScrollWheelEvent};
++use gpui::{ElementInputHandler, IntoElement, MouseDownEvent, ScrollEvent};
+ use paint::Viewport;
+ use ruviform_ui::dock::ViewInstanceId;
+@@ -568,5 +568,5 @@ impl RvfView {
+                         .is_some_and(|a| a.focus == focus && a.valid(&v.host, &down))
+                     {
+-                        window.focus(&focus);
++                        window.focus(&focus, cx);
+                         v.area_pointer(&down, ev.position, ev.modifiers.shift, false, window, cx);
+                     }
+@@ -588,5 +588,5 @@ impl RvfView {
+                 }),
+             )
+-            .on_scroll_wheel(cx.listener(move |v, ev: &ScrollWheelEvent, window, cx| {
++            .on_scroll(cx.listener(move |v, ev: &ScrollEvent, window, cx| {
+                 if let Some(a) = v.areas.get(&wheel) {
+                     a.viewport
+diff --git a/crates/ruviform-ui-gpui/src/render/text_area/paint.rs b/crates/ruviform-ui-gpui/src/render/text_area/paint.rs
+index 29b7bb1..ee7f375 100644
+--- a/crates/ruviform-ui-gpui/src/render/text_area/paint.rs
++++ b/crates/ruviform-ui-gpui/src/render/text_area/paint.rs
+@@ -139,5 +139,8 @@ impl Viewport {
+                 ));
+             }
+-            if glyphs.paint(origin, line, w, cx).is_err() {
++            if glyphs
++                .paint(origin, line, gpui::TextAlign::Left, None, w, cx)
++                .is_err()
++            {
+                 self.geometry = None;
+                 return;
+diff --git a/crates/ruviform-ui-gpui/src/render/text_area/tests.rs b/crates/ruviform-ui-gpui/src/render/text_area/tests.rs
+index 066efb4..bc0e689 100644
+--- a/crates/ruviform-ui-gpui/src/render/text_area/tests.rs
++++ b/crates/ruviform-ui-gpui/src/render/text_area/tests.rs
+@@ -21,8 +21,9 @@ fn host() -> ViewHost {
+     h
+ }
+-fn keyevent(key: &str) -> KeyDownEvent {
++fn keyevent(key: &'static str) -> KeyDownEvent {
+     KeyDownEvent {
+         keystroke: Keystroke::parse(key).unwrap(),
+         is_held: false,
++        prefer_character_input: false,
+     }
+ }
+@@ -64,5 +65,5 @@ fn mark_is_provisional_until_single_commit_and_undo(cx: &mut TestAppContext) {
+     cx.update(|w, app| {
+         view.update(app, |v, cx| {
+-            w.focus(&v.areas[&key()].focus);
++            w.focus(&v.areas[&key()].focus, cx);
+             v.area_edit(
+                 &key(),
+@@ -132,5 +133,5 @@ fn painted_rows_and_keys_share_one_draft_and_send_only_on_explicit_commit(cx: &m
+     cx.update(|w, app| {
+         view.update(app, |v, cx| {
+-            w.focus(&v.areas[&key()].focus);
++            w.focus(&v.areas[&key()].focus, cx);
+             let first = v.area_bounds(w, 0..0).unwrap();
+             let second = v.area_bounds(w, 4..4).unwrap();
+@@ -184,5 +185,5 @@ fn replacement_and_detach_invalidate_composition_without_affecting_twin(cx: &mut
+     left.update(|w, app| {
+         view.update(app, |v, cx| {
+-            w.focus(&v.areas[&key()].focus);
++            w.focus(&v.areas[&key()].focus, cx);
+             v.replace_and_mark_text_in_range(None, "仮", None, w, cx);
+             assert_eq!(v.marked_text_range(w, cx), Some(0..1));
+@@ -195,5 +196,5 @@ fn replacement_and_detach_invalidate_composition_without_affecting_twin(cx: &mut
+     left.update(|w, app| {
+         view.update(app, |v, cx| {
+-            w.focus(&v.areas[&key()].focus);
++            w.focus(&v.areas[&key()].focus, cx);
+             v.replace_and_mark_text_in_range(None, "仮", None, w, cx);
+             v.host.detach("transfer");
+@@ -206,5 +207,5 @@ fn replacement_and_detach_invalidate_composition_without_affecting_twin(cx: &mut
+     right.update(|w, app| {
+         twin.update(app, |v, cx| {
+-            w.focus(&v.areas[&key()].focus);
++            w.focus(&v.areas[&key()].focus, cx);
+             assert_eq!(v.marked_text_range(w, cx), None);
+             assert_eq!(v.host.text_draft(&key()).unwrap().text(), ORIGINAL);
+@@ -226,5 +227,5 @@ fn explicit_mark_replacement_blur_and_read_only_are_non_destructive(cx: &mut Tes
+     cx.update(|window, app| {
+         view.update(app, |v, cx| {
+-            window.focus(&v.areas[&key()].focus);
++            window.focus(&v.areas[&key()].focus, cx);
+             v.replace_and_mark_text_in_range(Some(1..3), "仮", None, window, cx);
+             v.replace_and_mark_text_in_range(Some(1..2), "仮名", Some(1..2), window, cx);
+@@ -241,9 +242,9 @@ fn explicit_mark_replacement_blur_and_read_only_are_non_destructive(cx: &mut Tes
+     });
+     cx.run_until_parked();
+-    cx.update(|window, _| window.blur());
++    cx.update(|window, cx| window.blur(cx));
+     cx.run_until_parked();
+     cx.update(|window, app| {
+         view.update(app, |v, cx| {
+-            window.focus(&v.areas[&key()].focus);
++            window.focus(&v.areas[&key()].focus, cx);
+             assert!(v.marked_text_range(window, cx).is_none());
+             let mut s = spec("origin", 1, ORIGINAL);
+diff --git a/crates/ruviform-ui-test/fixtures/driver-lab/boundary.json b/crates/ruviform-ui-test/fixtures/driver-lab/boundary.json
+index 5760345..5259b61 100644
+--- a/crates/ruviform-ui-test/fixtures/driver-lab/boundary.json
++++ b/crates/ruviform-ui-test/fixtures/driver-lab/boundary.json
+@@ -89,5 +89,5 @@
+       "package": "ruviform-ui-gpui",
+       "role": "driver-adapter",
+-      "allowedDeps": ["gpui", "raw-window-handle"],
++      "allowedDeps": ["gpui", "gpui_platform", "raw-window-handle"],
+       "viaFeatures": ["gpui", "gpui-test", "real-scenario", "uitest"],
+       "required": true,
