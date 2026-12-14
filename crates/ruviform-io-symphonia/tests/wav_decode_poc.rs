@@ -568,3 +568,52 @@ fn boundary_make_decoder_reports_unknown_stream() {
         .unwrap();
     assert_eq!(err.kind(), ErrorKind::InvalidValue);
 }
+
+#[test]
+fn missing_pts_tracks_discontinuities_and_resets_in_both_modes() {
+    use ruviform_media_core::TickTimestamp;
+    use ruviform_media_io::DecodeMode;
+    let mut d = ruviform_io_symphonia::open_demuxer(Cursor::new(wav_bytes(480))).unwrap();
+    let mut p = d.read_packet().unwrap().unwrap();
+    for mode in [DecodeMode::Canonical, DecodeMode::Native] {
+        let mut decoder = Demuxer::make_decoder(&d, p.stream, mode).unwrap();
+        for (input, expected) in [
+            (Some(96_000), 96_000),
+            (None, 96_480),
+            (None, 96_960),
+            (Some(-480), -480),
+            (None, 0),
+        ] {
+            p.pts = input.map(TickTimestamp::carried);
+            p.dts = Some(TickTimestamp::carried(77));
+            decoder.send_packet(p.clone()).unwrap();
+            let got = match decoder.receive_frame().unwrap().unwrap() {
+                Frame::Audio(a) => {
+                    assert_eq!(a.duration().unwrap().value(), 480);
+                    TickTimestamp {
+                        ticks: a.pts().time.value(),
+                        provenance: a.pts().provenance,
+                    }
+                }
+                Frame::NativeAudio(a) => a.pts(),
+                _ => unreachable!(),
+            };
+            assert_eq!(got, p.pts.unwrap_or(TickTimestamp::estimated(expected)));
+        }
+        p.pts = Some(TickTimestamp::carried(i64::MAX));
+        assert_eq!(
+            decoder.send_packet(p.clone()).unwrap_err().kind(),
+            ErrorKind::TimeOverflow
+        );
+        assert!(decoder.receive_frame().unwrap().is_none());
+        p.pts = None;
+        assert!(decoder.send_packet(p.clone()).is_err());
+        decoder.flush().unwrap();
+        decoder.send_packet(p.clone()).unwrap();
+        match decoder.receive_frame().unwrap().unwrap() {
+            Frame::Audio(a) => assert_eq!(a.pts().time.value(), 0),
+            Frame::NativeAudio(a) => assert_eq!(a.pts(), TickTimestamp::estimated(0)),
+            _ => unreachable!(),
+        }
+    }
+}
