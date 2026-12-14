@@ -1,5 +1,6 @@
 //! Count-only channels and verbatim IEEE double bits, outside the f32 encoder.
 use crate::WavReceipt;
+use crate::position::{check_end, jump};
 use ruviform_audio_core::SampleRate;
 use ruviform_media_core::MediaDuration;
 use ruviform_media_io::{Error, ErrorKind, MediaSink, Result};
@@ -101,18 +102,18 @@ impl<S: MediaSink> NativeF64WavWriter<S> {
     /// # Errors
     /// Failed prior write, size mismatch or I/O failure while finalizing.
     pub fn finish(mut self) -> Result<(S, WavReceipt)> {
-        if self.poisoned
-            || self.sink.seek(SeekFrom::End(0)).map_err(io)? != 44 + u64::from(self.bytes)
-        {
+        if self.poisoned {
             return Err(size_error());
         }
-        self.sink.seek(SeekFrom::Start(4)).map_err(io)?;
+        let expected = 44 + u64::from(self.bytes);
+        check_end(&mut self.sink, expected)?;
+        jump(&mut self.sink, 4)?;
         self.sink
             .write_all(&(36 + self.bytes).to_le_bytes())
             .map_err(io)?;
-        self.sink.seek(SeekFrom::Start(40)).map_err(io)?;
+        jump(&mut self.sink, 40)?;
         self.sink.write_all(&self.bytes.to_le_bytes()).map_err(io)?;
-        self.sink.seek(SeekFrom::End(0)).map_err(io)?;
+        check_end(&mut self.sink, expected)?;
         self.sink.flush().map_err(io)?;
         let frames = self.bytes / u32::from(self.align);
         Ok((

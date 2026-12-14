@@ -1,5 +1,6 @@
 //! Bounded non-RT RF64 input. One ds64, one fmt16 or extensible fmt, one data.
 //! No format probing fallback, PCM conversion or inferred duration.
+use crate::position::jump;
 use crate::{BextTiming, observe_bext_timing};
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_media_core::{Fact, StreamId, TickTimestamp};
@@ -7,7 +8,7 @@ use ruviform_media_io::{
     Error, ErrorKind, ExtensibleFacts, MediaSource, Packet, PacketFlags, Result, Subformat,
     WavFormat,
 };
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, SeekFrom};
 
 /// Source declarations and derived geometry. Absolute positions refer to
 /// the same seekable source from which this object was read.
@@ -66,12 +67,6 @@ fn read<const N: usize>(s: &mut impl Read) -> Result<[u8; N]> {
     let mut b = [0; N];
     s.read_exact(&mut b).map_err(read_error)?;
     Ok(b)
-}
-fn jump(s: &mut impl Seek, pos: u64) -> Result<()> {
-    if s.seek(SeekFrom::Start(pos)).map_err(io)? != pos {
-        return Err(Error::from_kind(ErrorKind::Io));
-    }
-    Ok(())
 }
 struct Directory {
     start: u64,

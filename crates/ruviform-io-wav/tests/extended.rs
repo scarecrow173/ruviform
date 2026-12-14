@@ -232,12 +232,15 @@ impl Seek for Fault {
             self.mode = 9;
             return Err(Error::other("seek"));
         }
+        if self.mode == 3 && at == SeekFrom::Start(20) {
+            return self.inner.seek(SeekFrom::Start(21));
+        }
         self.inner.seek(at)
     }
 }
 #[test]
 fn no_receipt_after_transient_io_failure() {
-    for mode in 0..3 {
+    for mode in 0..=3 {
         let mut m = WavMuxer::with_options(
             Fault {
                 inner: Cursor::new(vec![]),
@@ -258,5 +261,70 @@ fn no_receipt_after_transient_io_failure() {
         assert!(m.write_packet(packet(&[5; 8])).is_err());
         assert!(m.finalize().is_err());
         assert!(m.receipt().is_none());
+    }
+}
+
+// An ordinary append-mode file is seekable and accepts every write, but
+// header updates become extra trailing bytes instead of replacing sizes.
+#[test]
+fn append_only_files_never_receive_completion_receipts() {
+    let path = std::env::temp_dir().join(format!("rf-wav-append-{}.wav", std::process::id()));
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap()
+    };
+    let mut errors = vec![];
+    for opts in [Options::classic(), Options::rf64()] {
+        let mut mux = WavMuxer::with_options(open(), &[stereo()], opts).unwrap();
+        mux.write_packet(packet(&[1; 8])).unwrap();
+        let result = mux.finalize();
+        let receipt = mux.receipt().is_some();
+        let retry_failed = mux.finalize().is_err();
+        drop(mux);
+        std::fs::remove_file(&path).unwrap();
+        errors.push((result.err().map(|e| e.kind()), receipt, retry_failed));
+    }
+    let mut native =
+        ruviform_io_wav::NativeF64WavWriter::new(open(), 1, SampleRate::new(48000).unwrap())
+            .unwrap();
+    native.write_interleaved(&[0.5]).unwrap();
+    let failure = native.finish().err().map(|e| e.kind());
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        (errors, failure),
+        (
+            vec![(Some(ErrorKind::InvalidData), false, true); 2],
+            Some(ErrorKind::InvalidData)
+        )
+    );
+}
+
+impl std::io::Read for Fault {
+    fn read(&mut self, bytes: &mut [u8]) -> Result<usize> {
+        self.inner.read(bytes)
+    }
+}
+
+#[test]
+fn wrong_bext_landing_is_io_even_when_the_prefix_looks_valid() {
+    for (saved, target) in [(0, 20), (20, 0)] {
+        let mut src = Fault {
+            inner: Cursor::new(vec![0; 630]),
+            mode: 3,
+        };
+        src.inner.set_position(saved);
+        assert_eq!(
+            observe_bext_timing(&mut src, [(target, 602)])
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Io
+        );
+        if saved == 0 {
+            assert_eq!(src.inner.position(), saved);
+        }
     }
 }

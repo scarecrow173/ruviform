@@ -63,6 +63,7 @@ mod convert;
 mod encoder;
 mod muxer;
 mod native_f64;
+mod position;
 #[cfg(feature = "rf64-read")]
 mod rf64_reader;
 mod size;
