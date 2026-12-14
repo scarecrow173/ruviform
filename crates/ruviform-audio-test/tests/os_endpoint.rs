@@ -9485,3 +9485,15 @@ fn event_split_verdict_does_not_turn_zero_events_into_pass() {
     let statuses = event_split_statuses(&position_inventory, &observation, true);
     assert_eq!(statuses.verdict, "driver-position-path-positive");
 }
+
+#[path = "os_endpoint/single_probe.rs"]
+mod single_probe;
+
+/// Independent of the periodic markers: explicitly name both endpoints,
+/// never fall back to another device, and do not assume a common origin.
+#[test]
+#[ignore = "requires RUVIFORM_PROBE_RENDER_NAME and RUVIFORM_PROBE_CAPTURE_NAME on a provisioned virtual pair"]
+fn audio_virtual_single_probe() {
+    let _watchdog = spawn_watchdog();
+    single_probe::run();
+}
