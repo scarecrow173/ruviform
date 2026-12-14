@@ -208,6 +208,8 @@ impl Plugin for GainClapPlugin {
 // intentionally lacks both extensions and exercises the unavailable path.
 #[cfg(all(test, feature = "host"))]
 thread_local! {
+    // The linked fixture can report one CLAP_PROCESS_TAIL without changing the cdylib.
+    pub(crate) static REPORT_TAIL_ONCE: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
     pub(crate) static DECLARATION_QUERIES: std::cell::Cell<(u32,u32)> = const {std::cell::Cell::new((0,0))};
 }
 #[cfg(all(test, feature = "host"))]
@@ -522,7 +524,12 @@ impl<'a> PluginAudioProcessor<'a, GainShared, GainMainThread<'a>> for GainAudioP
             &mut self.context,
         );
         self.shared.gain_mirror.store(self.processor.gain_plain());
-        adapt::map_process_result(result)
+        let status = adapt::map_process_result(result)?;
+        #[cfg(all(test, feature = "host"))]
+        if REPORT_TAIL_ONCE.replace(false) {
+            return Ok(ClapProcessStatus::Tail);
+        }
+        Ok(status)
     }
 
     fn deactivate(self, _main_thread: &GainMainThread<'a>) {
