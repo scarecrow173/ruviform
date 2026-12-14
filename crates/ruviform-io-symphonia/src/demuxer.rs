@@ -110,7 +110,7 @@ impl SymphoniaDemuxer {
     ///   error half of capability negotiation, alongside
     ///   [`crate::capabilities`]' `decode_codecs` query.
     pub fn make_decoder(&self, id: StreamId) -> Result<SymphoniaDecoder> {
-        self.make_decoder_in(id, Mode::Canonical)
+        self.make_decoder_in(id, Mode::Canonical, false)
     }
 
     /// Builds a *native-mode* decoder for the stream `id`: same pump
@@ -130,11 +130,16 @@ impl SymphoniaDemuxer {
     ///
     /// Same as [`make_decoder`](Self::make_decoder).
     pub fn make_native_decoder(&self, id: StreamId) -> Result<SymphoniaDecoder> {
-        self.make_decoder_in(id, Mode::Native)
+        self.make_decoder_in(id, Mode::Native, false)
     }
 
     /// Shared decoder construction for both output modes.
-    fn make_decoder_in(&self, id: StreamId, mode: Mode) -> Result<SymphoniaDecoder> {
+    pub(crate) fn make_decoder_in(
+        &self,
+        id: StreamId,
+        mode: Mode,
+        verify: bool,
+    ) -> Result<SymphoniaDecoder> {
         let track = self
             .reader
             .tracks()
@@ -146,7 +151,7 @@ impl SymphoniaDemuxer {
             .as_ref()
             .and_then(CodecParameters::audio)
             .ok_or_else(|| Error::from_kind(ErrorKind::Unsupported))?;
-        SymphoniaDecoder::new(id, self.time_base_for(id), params, mode)
+        SymphoniaDecoder::new(id, self.time_base_for(id), params, mode, verify)
     }
 
     /// The stream's time base as recorded at probe time — `None` when

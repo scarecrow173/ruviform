@@ -90,9 +90,10 @@ impl SymphoniaDecoder {
         time_base: Option<TimeBase>,
         params: &AudioCodecParameters,
         mode: Mode,
+        verify: bool,
     ) -> Result<Self> {
         let decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(params, &AudioDecoderOptions::default())
+            .make_audio_decoder(params, &AudioDecoderOptions::default().verify(verify))
             .map_err(map_error)?;
         Ok(Self {
             decoder,
@@ -103,6 +104,11 @@ impl SymphoniaDecoder {
             anchor: Anchor::default(),
             faulted: false,
         })
+    }
+
+    /// Only the completed checked FLAC path consumes verification evidence.
+    pub(crate) fn final_verification(mut self) -> Option<bool> {
+        self.decoder.finalize().verify_ok
     }
 
     /// Converts the boundary packet into an owned backend packet for
