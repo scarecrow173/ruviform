@@ -32,7 +32,7 @@ pub(crate) fn observe(s: &mut dyn MediaSource, start: u64) -> Result<Fact<Contai
     if s.stream_position().ok() != Some(start) {
         return Ok(Fact::Unsupported);
     }
-    let scan = scan(s, start);
+    let scan = scan(s, start, false);
     jump(s, start)?;
     Ok(match scan {
         Ok(a) => Fact::Known(ContainerObservation::Avi(a)),
@@ -83,12 +83,17 @@ fn format_fact(header: Fact<AviStreamHeader>, raw: &[u8]) -> Fact<AviStreamForma
 struct Scan<'a> {
     source: &'a mut dyn MediaSource,
     remaining: usize,
+    classic: bool,
 }
 impl Scan<'_> {
     fn next(&mut self, pos: u64, end: u64) -> Result<ChunkHead> {
         self.remaining = self.remaining.checked_sub(1).ok_or_else(unsupported)?;
         jump(self.source, pos)?;
-        riff::read_head_at(self.source, end, pos)?.ok_or_else(invalid)
+        let h = riff::read_head_at(self.source, end, pos)?.ok_or_else(invalid)?;
+        if self.classic && (matches!(&h.id, b"indx" | b"dmlh" | b"RIFF") || &h.id[..2] == b"ix") {
+            return Err(unsupported());
+        }
+        Ok(h)
     }
     fn list(&mut self, head: ChunkHead) -> Result<Option<[u8; 4]>> {
         if head.id != riff::LIST {
@@ -99,6 +104,9 @@ impl Scan<'_> {
         }
         let mut kind = [0; 4];
         riff::read_body(self.source, &mut kind)?;
+        if self.classic && &kind == b"odml" {
+            return Err(unsupported());
+        }
         Ok(Some(kind))
     }
     fn stream(&mut self, mut pos: u64, end: u64, index: u32) -> Result<AviStreamObservation> {
@@ -214,9 +222,17 @@ impl Timeline {
         }
     }
 }
-fn scan(s: &mut dyn MediaSource, start: u64) -> Result<AviObservation> {
+pub(crate) fn scan(s: &mut dyn MediaSource, start: u64, classic: bool) -> Result<AviObservation> {
     let end = s.seek(SeekFrom::End(0)).map_err(|_| unsupported())?;
+    if classic {
+        jump(s, 0)?;
+        let root = riff::read_head_at(s, end, 0)?.ok_or_else(invalid)?;
+        if root.id != riff::RIFF || root.size + 8 != end {
+            return Err(unsupported());
+        }
+    }
     let mut parser = Scan {
+        classic,
         source: s,
         remaining: MAX_CHUNKS,
     };
@@ -225,6 +241,9 @@ fn scan(s: &mut dyn MediaSource, start: u64) -> Result<AviObservation> {
     let mut movi = None;
     while pos < end {
         let head = parser.next(pos, end)?;
+        if classic && &head.id == b"idx1" && movi.is_none() {
+            return Err(unsupported());
+        }
         match parser.list(head)?.as_ref() {
             Some(b"hdrl") => {
                 if streams.is_some() {
