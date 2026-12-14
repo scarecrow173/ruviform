@@ -14,6 +14,7 @@ ruviform-video-core = { path = "../ruviform-video-core" }
 ruviform-media-io = { path = "../ruviform-media-io" }
 
 [dev-dependencies]
+ruviform-io-avi = { path = "../ruviform-io-avi" }
 ruviform-audio-core = { path = "../ruviform-audio-core" }
 
 [lints]

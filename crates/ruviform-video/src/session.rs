@@ -26,6 +26,8 @@ pub struct VideoSession<D: Demuxer, C: Decoder> {
 
 impl<D: Demuxer, C: Decoder> VideoSession<D, C> {
     /// Creates a session from the boundary implementations.
+    /// Inputs must already be single-stream. Use [`crate::RoutedVideoSession`]
+    /// to retain packets from multiplexed inputs.
     ///
     /// **RT contract:** non-RT only.
     pub fn new(demuxer: D, decoder: C, pipeline: FramePipeline, scheduler: FrameScheduler) -> Self {
@@ -39,6 +41,7 @@ impl<D: Demuxer, C: Decoder> VideoSession<D, C> {
     }
 
     /// Pulls the next pipeline-processed video frame.
+    /// Assumes all input packets belong to this decoder.
     ///
     /// Audio frames are skipped (A/V sync is the audio engine's
     /// responsibility). Returns `Ok(None)` at end of stream — packets

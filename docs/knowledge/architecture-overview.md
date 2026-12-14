@@ -134,7 +134,7 @@ Ruviform は Rust 製の再利用可能なマルチメディア共通基盤で�
 | [`ruviform-ffi-poc`](../../ffi-poc/Cargo.toml) | experiment | Luau境界の分離実験ライブラリ | [source](../../ffi-poc/src/lib.rs) | — |
 | [`ruviform-poc-native-dock`](../../crates/ruviform-poc-native-dock/Cargo.toml) | experiment | ネイティブドック実験バイナリ | [source](../../crates/ruviform-poc-native-dock/src/main.rs) | — |
 
-### 内部宣言辺（normal: 157 / build: 0 / dev: 58）
+### 内部宣言辺（normal: 157 / build: 0 / dev: 59）
 
 | from | normal | build | dev |
 | --- | --- | --- | --- |
@@ -186,7 +186,7 @@ Ruviform は Rust 製の再利用可能なマルチメディア共通基盤で�
 | `ruviform-ui-test` | `ruviform-ui` | — | `ruviform-ui-theme` |
 | `ruviform-ui-theme` | — | — | — |
 | `ruviform-ui-webview` | `ruviform-ui` | — | — |
-| `ruviform-video` | `ruviform-media-core`, `ruviform-media-io`, `ruviform-rt`, `ruviform-video-core` | — | `ruviform-audio-core` |
+| `ruviform-video` | `ruviform-media-core`, `ruviform-media-io`, `ruviform-rt`, `ruviform-video-core` | — | `ruviform-audio-core`, `ruviform-io-avi` |
 | `ruviform-video-core` | `ruviform-media-core` | — | — |
 | `ruviform-video-proc` | `ruviform-media-core`, `ruviform-video-core` | — | `ruviform-edit` |
 | `ruviform-viz` | `ruviform-exec`, `ruviform-media-core`, `ruviform-numeric` | — | — |
