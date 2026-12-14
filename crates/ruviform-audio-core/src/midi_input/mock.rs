@@ -4,7 +4,7 @@
 //!
 //! This is **not a backend**: it is the controlled
 //! `TimedInputEvent` source the Issue #188 spec reserved for
-//! PoC/bridge tests (`docs/specs/issue-188-timed-midi.md`). It
+//! PoC/bridge tests (`f0fccbd03243:docs/specs/issue-188-timed-midi.md`). It
 //! implements the three port traits over an `Arc<Mutex<…>>` state so
 //! a test can script enumeration results, inject timestamped events
 //! and backend-side loss/untranslatable counters, fail `open`, queue

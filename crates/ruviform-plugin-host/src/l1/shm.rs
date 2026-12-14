@@ -11,7 +11,7 @@
 //! `shm_unlink` via the owner `Drop`; on Windows the mapping is
 //! unmapped and its persistence file is delete-on-close renamed).
 //!
-//! ## Deviation from `docs/designs/plugin-l1-out-of-process.md`
+//! ## Deviation from `f0fccbd03243:docs/designs/plugin-l1-out-of-process.md`
 //!
 //! The design recorded `Shmem::as_slice`/`as_mut_slice` as *safe* APIs
 //! and made "zero self-`unsafe`" the crate-selection condition. In

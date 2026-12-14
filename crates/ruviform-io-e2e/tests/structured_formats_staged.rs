@@ -2,7 +2,7 @@
 //! staged publish → `read_file`, `xml` `read_file` on published bytes,
 //! and the reopen boundary's tamper/torn-document detection.
 //!
-//! Slice-2 rules F1/F2 (`docs/test-specs/issue-306-io-e2e-fault-fuzz.md`):
+//! Slice-2 rules F1/F2 (`f0fccbd03243:docs/test-specs/issue-306-io-e2e-fault-fuzz.md`):
 //! every format round-trips through the same `StagedFile` publish
 //! boundary, and bytes mutated *after* publish are refused by the
 //! reader with a typed `DocumentErrorKind` — never silently accepted.

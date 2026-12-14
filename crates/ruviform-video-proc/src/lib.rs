@@ -116,10 +116,10 @@
 //! trait itself is deferred to the `ruviform-gpu` implementation issue —
 //! this crate declares ownership only (ADR D4).
 //!
-//! Contract source: `docs/designs/ruviform-architecture-design-baseline.md`
+//! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table A.2 `ruviform-video-proc` row, the GPU boundary row of
 //! "契約型・境界ポートの所有", and the Domain foundations layer order) and
-//! `docs/adr/video-proc-kernel-api-and-color-hdr-scope.md` (D1/D4/D6/D7).
+//! `f0fccbd03243:docs/adr/video-proc-kernel-api-and-color-hdr-scope.md` (D1/D4/D6/D7).
 
 // Kernel and kernel-option names deliberately echo their module
 // (`yuv_to_rgb::YuvToRgb`, …) while being re-exported at the crate root;
@@ -128,7 +128,7 @@
 // `#[non_exhaustive]`: exhaustive matching is reserved for crate-internal
 // code while external users (sibling crates included) get forward
 // compatibility — see
-// `docs/adr/public-enum-non-exhaustive-policy.md`.
+// `f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md`.
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::exhaustive_structs)]
 

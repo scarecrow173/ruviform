@@ -4,7 +4,7 @@
 //! [`map_stamp_to_frame`] — the single authority converting a native
 //! input timestamp into an [`EngineFrame`].
 //!
-//! Design intent ([`docs/designs/issue-188-timed-midi-detailed.md`]
+//! Design intent ([`f0fccbd03243:docs/designs/issue-188-timed-midi-detailed.md`]
 //! §2): the native stamp is *preserved, never quantized*. A stamp
 //! carries its own `ticks` + [`TimeBase`] + [`ClockDomainId`] +
 //! [`TimestampProvenance`]; conversion to the engine frame happens

@@ -262,7 +262,7 @@ impl Drop for BridgeHandle {
 /// shim ステータスコードを中立契約 `AnalyzerError` へ写像する。
 /// C++/VM の型や生ポインタはここで文字列/コードのみに変換される。
 ///
-/// 写像規則（docs/specs/issue-692-luau-backend.md の表どおり）:
+/// 写像規則（f0fccbd03243:docs/specs/issue-692-luau-backend.md の表どおり）:
 /// - 1 `INVALID_UTF8` / 2 `CURSOR_RANGE` / 3 `SOURCE_TOO_LARGE` /
 ///   4 `THREAD_MISMATCH` → `InvalidRequest`（要求・使用文脈の不正。
 ///   `THREAD_MISMATCH` は safe code では到達不能だが shim 契約の

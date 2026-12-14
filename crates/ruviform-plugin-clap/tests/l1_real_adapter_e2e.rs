@@ -1,8 +1,8 @@
 //! Real-adapter L1 end-to-end tests — the workspace-built CLAP
 //! fixture cdylib served out-of-process by
 //! `ruviform-plugin-clap-l1-runner` (Issue #114, task
-//! `docs/evidence/plugin-l1-evidence.md`; oracle
-//! `docs/test-specs/real-adapter-l1-e2e-tests.md`).
+//! `f0fccbd03243:docs/evidence/plugin-l1-evidence.md`; oracle
+//! `f0fccbd03243:docs/test-specs/real-adapter-l1-e2e-tests.md`).
 //!
 //! Every test is `#[ignore]`-gated: they require the fixture cdylib
 //! and the `host`-feature runner binary, which only
@@ -124,7 +124,7 @@ fn sample_eq(actual: f32, expected: f32) -> bool {
 /// attempt is the defined recovery — the same "pre-contract
 /// environment retry" shape as `ARM_RESEND_CALLS` (rf#766). The
 /// bound keeps a persistent stall an honest failure instead of an
-/// absorbed flake (`docs/discovery/issue-841-spawn-deadline-flake.md`
+/// absorbed flake (`f0fccbd03243:docs/discovery/issue-841-spawn-deadline-flake.md`
 /// Decision C — assertion/gate unchanged).
 const SPAWN_TIMEOUT_RETRIES: u32 = 3;
 

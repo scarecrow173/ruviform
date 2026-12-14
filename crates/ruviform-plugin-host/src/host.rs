@@ -9,7 +9,7 @@
 //! endpoint may `try_lock`, plus a lock-free lifecycle mirror and
 //! epoch-guarded attach bookkeeping — every non-RT verb still
 //! reaches the plugin through the pinned three-tier lock protocol
-//! (`docs/designs/engine-plugin-host-integration.md`).
+//! (`f0fccbd03243:docs/designs/engine-plugin-host-integration.md`).
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
@@ -359,7 +359,7 @@ fn capture_state_plain(
 /// registered factories and exposes the direct-call RT processing
 /// path.
 ///
-/// Per the plugin-isolation design (`docs/designs/plugin-isolation.md`)
+/// Per the plugin-isolation design (`f0fccbd03243:docs/designs/plugin-isolation.md`)
 /// L0 is the default path: callers use the same command surface an L1
 /// out-of-process backend will serve later, and `process` stays a
 /// direct `&mut dyn PluginProcessor` call — no IPC, no blocking.
@@ -1367,7 +1367,7 @@ impl InProcessHost {
     /// This is the host-side consumer surface of the neutral
     /// [`PluginProcessor::drain_output_reports`](ruviform_plugin_core::PluginProcessor::drain_output_reports)
     /// contract
-    /// (`docs/designs/issue-253-hostgraph-reports.md`): a pull-based,
+    /// (`f0fccbd03243:docs/designs/issue-253-hostgraph-reports.md`): a pull-based,
     /// opt-in read. Nothing drains implicitly — a consumer that
     /// never calls this simply lets reports accumulate in the
     /// plugin's bounded pending buffer, where overflow is the
@@ -1879,7 +1879,7 @@ impl InProcessHost {
 
 #[cfg(test)]
 mod tests {
-    //! `Shared`-slot / endpoint contract tests (`docs/test-specs/
+    //! `Shared`-slot / endpoint contract tests (`f0fccbd03243:docs/test-specs/
     //! plugin-endpoint-contract-tests.md`): `SendGain` rides the
     //! `create_sendable` dispatch into `Shared`; `PlainGain` is an
     //! `Rc`-marked `!Send` plugin that keeps the `Plain` slot honest.

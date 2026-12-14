@@ -4,8 +4,8 @@
 # ScriptBackend/ScriptSession を mlua Rust API で実装する製品 crate。
 # unsafe/vendor 型/C++ は crate 内部に閉じ、公開 API は中立契約型 +
 # LuauAnalyzer/LuauAnalyzerOptions/LuauBackend のみ。
-# 依存選定: docs/adr/issue-692-luau-dependency-selection.md
-# (analyzer = native bridge) + docs/adr/issue-716-runtime-backend.md
+# 依存選定: f0fccbd03243:docs/adr/issue-692-luau-dependency-selection.md
+# (analyzer = native bridge) + f0fccbd03243:docs/adr/issue-716-runtime-backend.md
 # (runtime = mlua Rust API — #692 AC4 再評価確定)。
 [package]
 name = "ruviform-script-luau"
@@ -33,7 +33,7 @@ serde_json = "1"
 # は、この依存経由でのみ供給される mlua-sys build script 産物
 # (Luau VM/Ast/Compiler 静的 lib + link-search path) を指す。
 # runtime backend (src/runtime.rs) が mlua Rust API を使用する
-# (Issue #716 — 依存選定 docs/adr/issue-716-runtime-backend.md)。
+# (Issue #716 — 依存選定 f0fccbd03243:docs/adr/issue-716-runtime-backend.md)。
 # `send` feature は有効化しない — Lua/session を !Send に保ち
 # owner-thread-only を型で表現する。
 # 版整合不変条件: vendored Analysis (0.740) と luau0-src の

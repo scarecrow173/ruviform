@@ -30,7 +30,7 @@
 //! contract section, and RT paths must never block on UI events, IPC
 //! or data pulls.
 //!
-//! Contract: `docs/designs/issue-384-driver-neutral-gui-contract.md`.
+//! Contract: `f0fccbd03243:docs/designs/issue-384-driver-neutral-gui-contract.md`.
 
 // Public names deliberately echo their module (data::DataSource,
 // event::HostEvent) — the `ruviform-exec` precedent.

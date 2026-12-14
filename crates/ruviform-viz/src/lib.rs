@@ -60,7 +60,7 @@
 //! **Non-RT only.** Every type in this crate is UI-thread or
 //! job-worker-thread only.
 //!
-//! Contract source: `docs/designs/issue-157-viz-primitives.md`.
+//! Contract source: `f0fccbd03243:docs/designs/issue-157-viz-primitives.md`.
 
 // Public names deliberately echo their module (source::WaveformSource,
 // waveform::WaveformLod) — the `ruviform-exec` precedent.

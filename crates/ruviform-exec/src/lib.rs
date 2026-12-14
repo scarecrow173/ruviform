@@ -39,16 +39,16 @@
 //! non-RT driver that mints `RtContext` tokens to batch- and parallel-drive
 //! `Processor` kernels offline (Issue #24).
 //!
-//! Contract source: `docs/designs/ruviform-architecture-design-baseline.md`
+//! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table A.2, "RT／非 RT の分離方式") and
-//! `docs/adr/rt-foundation-primitives-implementation.md`.
+//! `f0fccbd03243:docs/adr/rt-foundation-primitives-implementation.md`.
 
 // The public names below are the fixed API shape of the thread-priority
 // mechanism: `ThreadPriority*` deliberately echoes its module
 // (`thread_priority::ThreadPriorityParams`) while being re-exported flat at
 // the crate root, mirroring the `ruviform-rt` pattern. Every public enum
 // carries enum-level `#[non_exhaustive]` per
-// `docs/adr/public-enum-non-exhaustive-policy.md`.
+// `f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md`.
 #![allow(clippy::module_name_repetitions)]
 
 pub mod executor;

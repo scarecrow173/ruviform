@@ -1,6 +1,6 @@
 //! The L1 shared-memory **data plane**: seq-partitioned doorbells,
 //! lock-free in/out staging and the RT try-legs of the `process`
-//! equivalent (`docs/designs/plugin-l1-out-of-process.md` —
+//! equivalent (`f0fccbd03243:docs/designs/plugin-l1-out-of-process.md` —
 //! `RT caller ↔ SPSC ↔ driver/reader ↔ shm ↔ child`).
 //!
 //! ## Seq-space partition

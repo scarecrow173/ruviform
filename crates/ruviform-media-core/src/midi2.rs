@@ -1,5 +1,5 @@
 //! MIDI 2.0 / UMP vocabulary and contracts (Issue #317; contract:
-//! `docs/designs/issue-317-midi-2-ump-mpe-design.md`, decisions D2–D9).
+//! `f0fccbd03243:docs/designs/issue-317-midi-2-ump-mpe-design.md`, decisions D2–D9).
 //!
 //! This module holds the product-neutral pieces that sit *above* the
 //! wire bytes and *below* any OS backend or plugin ABI:

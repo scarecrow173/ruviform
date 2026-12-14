@@ -1,5 +1,5 @@
 //! `supervisor` — the opt-in L1 crash-recovery util layer (Issue
-//! #116; `docs/designs/issue-116-supervisor.md` is the authoritative
+//! #116; `f0fccbd03243:docs/designs/issue-116-supervisor.md` is the authoritative
 //! contract).
 //!
 //! The core [`PluginHost`] stays restart-free (AC4: it reports

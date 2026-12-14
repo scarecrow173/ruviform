@@ -5,7 +5,7 @@
 //! (`pair`/`ProbeBroker`/`align_observation_points`) APIs — no new
 //! generic API is introduced by this slice.
 //!
-//! Case IDs match `evidence/rf562/` and `docs/test-specs/issue-562-cb-poc.md`.
+//! Case IDs match `evidence/rf562/` and `f0fccbd03243:docs/test-specs/issue-562-cb-poc.md`.
 mod common;
 
 use std::path::{Path, PathBuf};

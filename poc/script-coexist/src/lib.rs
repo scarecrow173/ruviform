@@ -1,6 +1,6 @@
 //! RF-SCRIPT-01 PoC — Luau+Rhai 単一バイナリ共存・Backend Registry/Typed Port。
 //!
-//! Issue #559。RF-SCRIPT-00 契約（Issue #558, `docs/specs/issue-558-script-contract.md`
+//! Issue #559。RF-SCRIPT-00 契約（Issue #558, `f0fccbd03243:docs/specs/issue-558-script-contract.md`
 //! 等）をミラーした**最小ローカル実装**であり、本番 crate/API ではない。
 //! `ScriptBackendRegistry` は契約のみで本番実装が存在しないため、本 crate の
 //! `contract` モジュールが契約型を PoC 用にミラーして実装する。

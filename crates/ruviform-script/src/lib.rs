@@ -1,7 +1,7 @@
 //! `ruviform-script` — language-neutral Script/Analyzer contract port.
 //!
 //! This crate is the product home of the RF-SCRIPT-00 neutral contract
-//! (`docs/designs/issue-558-script-contract-design.md`, approved):
+//! (`f0fccbd03243:docs/designs/issue-558-script-contract-design.md`, approved):
 //! the typed vocabulary that script backends and analyzers implement
 //! and that consumers (e.g. Synvelis `synvelis-script`) program against.
 //! It is a **headless contract crate** — it contains no VM, no FFI,
@@ -49,7 +49,7 @@
 //! No real Luau/Rhai backend or analyzer, no FFI, no external VM
 //! dependency, no synvelis adapter wiring. Dependency selection
 //! (mlua vendored vs native bridge) is deferred to a later slice per
-//! `docs/designs/issue-692-script-port.md` (AC4 record).
+//! `f0fccbd03243:docs/designs/issue-692-script-port.md` (AC4 record).
 
 #![forbid(unsafe_code)]
 

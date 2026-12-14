@@ -5,7 +5,7 @@
 //!
 //! These types describe color; they perform no conversion. The decided
 //! scope of that description — ADR
-//! `docs/adr/video-proc-kernel-api-and-color-hdr-scope.md`, D3 — is HDR
+//! `f0fccbd03243:docs/adr/video-proc-kernel-api-and-color-hdr-scope.md`, D3 — is HDR
 //! as *metadata carriage plus non-destructive handling*: [`ColorInfo`] /
 //! [`HdrMetadata`] travel with a frame, conversion kernels
 //! (`ruviform-video-proc`) apply `matrix`/`range` code-value math only

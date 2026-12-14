@@ -13,6 +13,11 @@ doc_dir='(^|/)(docs?|[.](agents|cursor|claude))/(tasks?|roadmaps?)'
 git ls-files --cached --full-name -z | (
   failed=0
   while IFS= read -r -d '' path; do
+    if [[ $path == evidence/* ]]; then
+      printf 'Keep generated evidence out of Git: %q\n' "$path" >&2
+      failed=1
+      continue
+    fi
     [[ $path =~ (^|/)${plan_dir}${date_suffix}/ || $path =~ ${doc_dir}${date_suffix}/ ]] || continue
     # Do not reserve genuine module names such as io/src/archive/.
     if [[ $path =~ ^(crates|ui|drivers)/[^/]+/(src|tests?)/.*[.](rs|[cm]?[jt]sx?|c|h|cpp|hpp)$ ]]; then

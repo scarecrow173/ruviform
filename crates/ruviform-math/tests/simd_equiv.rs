@@ -10,8 +10,8 @@
 //! ulp-bounded kernel additionally prints its observed max ulp for the
 //! adoption-ADR evidence record.
 //!
-//! Canonical contracts: `docs/designs/dsp-simd-poc.md` (カーネルセットと等価性
-//! 契約 / 等価性 matrix) and `docs/test-specs/simd-equivalence-matrix-contract.md`.
+//! Canonical contracts: `f0fccbd03243:docs/designs/dsp-simd-poc.md` (カーネルセットと等価性
+//! 契約 / 等価性 matrix) and `f0fccbd03243:docs/test-specs/simd-equivalence-matrix-contract.md`.
 
 mod simd_poc;
 
@@ -295,7 +295,7 @@ fn matrix_fade() {
 /// *excluded*: `dot`'s kernel contract requires finite inputs — a different
 /// reduction order can round an `Inf`/`NaN` intermediate differently, so the
 /// NaN/Inf edge cells are out of contract (equivalence-matrix spec; see
-/// `docs/test-specs/simd-equivalence-matrix-contract.md`).
+/// `f0fccbd03243:docs/test-specs/simd-equivalence-matrix-contract.md`).
 #[test]
 fn matrix_dot() {
     let mut failures = Vec::new();

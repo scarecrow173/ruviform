@@ -115,7 +115,7 @@
 //!   a panic.
 //! - `save_state`/`restore_state` drive the plugin's `clap.ext.state`
 //!   extension through the `PluginState` host calls (design
-//!   `docs/designs/issue-630-adapter-state-bridge.md`): the plugin's
+//!   `f0fccbd03243:docs/designs/issue-630-adapter-state-bridge.md`): the plugin's
 //!   bytes pass through unchanged in both directions — the neutral
 //!   blob is opaque. A plugin without the extension answers the
 //!   honest `Err(HostError::Unsupported)`; a declined `save`/`load`
@@ -136,7 +136,7 @@
 //!   boundary.
 //! - `open_gui`/`close_gui` drive the plugin's `clap.ext.gui`
 //!   extension through the `PluginGui` host calls (design
-//!   `docs/designs/issue-389-clap-l0-editor-attach.md`): Windows
+//!   `f0fccbd03243:docs/designs/issue-389-clap-l0-editor-attach.md`): Windows
 //!   `win32` embedded attach only. A plugin without the extension,
 //!   or without `win32` embedded support, answers `Unsupported`;
 //!   lifecycle misuse (pre-`init` open, double open) answers
@@ -3243,7 +3243,7 @@ impl Drop for ClapAudioPlugin {
 /// `Some(GuiApiType::WIN32)` only on Windows; other platforms hold
 /// `None` so `open_gui` answers the honest `Unsupported` instead of
 /// claiming an unverified Cocoa/X11/Wayland embed (design
-/// `docs/designs/issue-389-clap-l0-editor-attach.md` D4).
+/// `f0fccbd03243:docs/designs/issue-389-clap-l0-editor-attach.md` D4).
 #[cfg(target_os = "windows")]
 const EDITOR_GUI_API: Option<GuiApiType<'static>> = Some(GuiApiType::WIN32);
 

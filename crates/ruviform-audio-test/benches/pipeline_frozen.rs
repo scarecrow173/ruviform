@@ -594,7 +594,7 @@ impl CellKind {
     /// Per-cell limiter note — what the metric is bounded by
     /// (benchmark-checklist Q1). Recorded next to the metric so each
     /// JSONL row is self-describing; the identification procedure lives
-    /// in `docs/test-specs/issue-807-e2e-pipeline-bench.md`.
+    /// in `f0fccbd03243:docs/test-specs/issue-807-e2e-pipeline-bench.md`.
     fn limiter(self) -> String {
         match self {
             Self::Output => "driver pump + backend callback machinery + Session plan.drive \

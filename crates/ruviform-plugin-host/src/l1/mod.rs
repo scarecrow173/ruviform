@@ -3,7 +3,7 @@
 //! N plugin instances (the dedicated route is the capacity-1 case,
 //! built over exactly the same machinery), a framed stdio control
 //! plane, three per-child I/O threads and the scope-split `Failed`
-//! convergence the `docs/designs/issue-117-bundle-child-process.md`
+//! convergence the `f0fccbd03243:docs/designs/issue-117-bundle-child-process.md`
 //! demux table fixes.
 //!
 //! ## Scope

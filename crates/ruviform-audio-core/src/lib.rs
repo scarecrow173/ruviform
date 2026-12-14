@@ -25,7 +25,7 @@
 //! namespace (`ruviform_audio_core::device::*`) — deliberately not
 //! re-exported at the crate root, since the module bundles many items
 //! as one named "boundary" (see
-//! `docs/designs/audio-device-boundary-and-poc.md`).
+//! `f0fccbd03243:docs/designs/audio-device-boundary-and-poc.md`).
 //!
 //! ## Allowed dependency layers
 //!
@@ -53,9 +53,9 @@
 //! as `**RT contract:**` lines on each item, mirroring the RT ADR rule
 //! that the guaranteed scope is defined per API.
 //!
-//! Contract source: `docs/designs/ruviform-architecture-design-baseline.md`
+//! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table A.2, "音声データモデル") and
-//! `docs/adr/realtime-contract-and-verification-policy.md`.
+//! `f0fccbd03243:docs/adr/realtime-contract-and-verification-policy.md`.
 
 // The public names and shapes below are fixed API decisions of the data
 // model: they deliberately echo their module (`buffer::AudioBuffer`,
@@ -65,7 +65,7 @@
 // enum-level `#[non_exhaustive]`: exhaustive matching is reserved for
 // crate-internal code while external users (sibling crates included) get
 // forward compatibility — see
-// `docs/adr/public-enum-non-exhaustive-policy.md`.
+// `f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md`.
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::exhaustive_structs)]
 

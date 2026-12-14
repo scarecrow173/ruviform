@@ -118,11 +118,11 @@
 //! the non-RT end of the L1 link; the host's RT leg lives in
 //! `ruviform-plugin-host`.
 //!
-//! Contract source: `docs/designs/plugin-l1-out-of-process.md` (Issue
-//! #76 design), `docs/specs/plugin-l1-out-of-process.md`,
-//! `docs/designs/issue-117-bundle-child-process.md` (wire v2),
-//! `docs/designs/issue-118-video-l1.md` (wire v3 video),
-//! `docs/designs/issue-872-l1-oos-plugin-editor-host.md` (wire v6
+//! Contract source: `f0fccbd03243:docs/designs/plugin-l1-out-of-process.md` (Issue
+//! #76 design), `f0fccbd03243:docs/specs/plugin-l1-out-of-process.md`,
+//! `f0fccbd03243:docs/designs/issue-117-bundle-child-process.md` (wire v2),
+//! `f0fccbd03243:docs/designs/issue-118-video-l1.md` (wire v3 video),
+//! `f0fccbd03243:docs/designs/issue-872-l1-oos-plugin-editor-host.md` (wire v6
 //! GUI floating — slice 2, Issue #883).
 
 use ruviform_plugin_core::{ControlService, ServiceToken};

@@ -1,6 +1,0 @@
-$ logman.exe "stop" "rvf1034_bt_3608_0" "-ets"
-exit_code=0
---- stdout ---
-The command completed successfully.
-
---- stderr ---

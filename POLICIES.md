@@ -76,5 +76,5 @@ RFは共通契約・実装・検証支援、AL/SVは製品固有Property・事�
 - Driver-neutralな共通API、Audio/MIDI/Clock/Graph/GUI/Plugin等の契約とAdapterの責務を保つ。起票済みIssueはRF内の対象テストで進め、Consumerの利用待ちにしない。Consumerの精度・性能・RT・互換性は§1のタイミングで独立評価する。
 - 共通Test Runtime、仮想Endpoint、正規ABI Test Plugin、実GUI Runnerは可能な限りRF自身の汎用契約で構築し、独立Oracleで自己検証バイアスを抑える。OS固有Driver/KernelはPrivate Adapterに閉じ、Test-onlyバイナリは製品配布に含めない。
 - Windowsで対象とする実Window・Native Plugin Dock・本番WASAPI/WinMM等は共通のDriver/Adapter/API契約を検証し、製品固有の操作・状態遷移・受入は各Consumerで扱う。
-- [対象プラットフォームADR](docs/adr/platform-and-toolchain-targets.md)の3OS/CPU設計対象は維持する。Windows優先は検証深度の方針であり、他OSの設計対象外化ではない。
+- [開発方針](docs/development-guidelines.md)の3OS/CPU設計対象は維持する。Windows優先は検証深度の方針であり、他OSの設計対象外化ではない。
 - 既存のlegacy検証は段階的に§6へ移行する。新規タスクのブロッカーにはしない。

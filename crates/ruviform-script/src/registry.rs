@@ -154,7 +154,7 @@ impl ScriptBackendRegistry {
     /// Filter order: language/backend identity → candidate existence →
     /// contract-version compatibility → capability/artifact coverage →
     /// uniqueness. See the module docs and
-    /// `docs/designs/issue-558-script-contract-design.md` for the
+    /// `f0fccbd03243:docs/designs/issue-558-script-contract-design.md` for the
     /// fail-closed table.
     ///
     /// # Errors

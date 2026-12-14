@@ -21,8 +21,8 @@
 //! surface: an adapter maps its backend errors onto [`DeviceError`].
 //!
 //! Contract source:
-//! `docs/designs/audio-device-boundary-and-poc.md` — "ruviform-audio-core
-//! の `device` モジュール（ポート定義）"; `docs/designs/
+//! `f0fccbd03243:docs/designs/audio-device-boundary-and-poc.md` — "ruviform-audio-core
+//! の `device` モジュール（ポート定義）"; `f0fccbd03243:docs/designs/
 //! issue-187-audio-input-port-capture-clock.md` (input direction).
 
 use core::fmt;

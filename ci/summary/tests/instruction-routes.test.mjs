@@ -38,10 +38,7 @@ test("reachable local links lead to rules, decisions and verification recipes", 
     for (const file of readdirSync(path.join(root, dir), { recursive: true })) {
       const local = path.join(dir, file.replaceAll("\\", "/"));
       if (!local.endsWith(".md")) continue;
-      if (local.startsWith("docs/adr/") || dir !== "docs" ||
-          /(?:policy|rules?|glossary|guidelines?|dictionary|用語集)/i.test(path.basename(local))) {
-        assert.ok(reachable.has(local), local + " has no route from README.md or AGENTS.md");
-      }
+      assert.ok(reachable.has(local), local + " has no route from README.md or AGENTS.md");
     }
   }
 });

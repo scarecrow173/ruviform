@@ -12,7 +12,7 @@
 //! the generation-bound [`ParentLease`] the plugin's `open_gui`
 //! consumes.
 //!
-//! Current-reality note (audit `docs/discovery/
+//! Current-reality note (audit `f0fccbd03243:docs/discovery/
 //! issue-388-389-native-dock-current-state.md`): L1 GUI rides wire
 //! v6/v15 — [`L1EditorOps`] drives the GUI verb family through the
 //! composite [`crate::PluginHost`] under the child's negotiated

@@ -1240,7 +1240,7 @@ pub enum StateCaptureScope {
 /// `expires_at_ticks` is an opaque issuer-local monotonic millisecond
 /// deadline. Wire transport preserves the fields losslessly for exact
 /// echoing; it does not make the deadline meaningful to another issuer.
-/// See `docs/designs/rf1072-coordinated-state-capture.md` for expiry,
+/// See `f0fccbd03243:docs/designs/rf1072-coordinated-state-capture.md` for expiry,
 /// invalidation, ordering, L1 trust, and failure semantics.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.

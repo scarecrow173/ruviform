@@ -3,9 +3,9 @@
 //! never the requested level.
 //!
 //! Slice-2 rule F11
-//! (`docs/test-specs/issue-306-io-e2e-fault-fuzz.md`). This fixture
+//! (`f0fccbd03243:docs/test-specs/issue-306-io-e2e-fault-fuzz.md`). This fixture
 //! records what this host actually achieved; the evidence report
-//! (`evidence/rf306/fault-fuzz-report.md`) scopes the claim to the
+//! (`f0fccbd03243:evidence/rf306/fault-fuzz-report.md`) scopes the claim to the
 //! measured environment. macOS/Linux real-OS runs, Network/Cloud
 //! filesystems and performance characteristics are `NotRun`/
 //! `Unsupported` — this test asserts only that every outcome is an

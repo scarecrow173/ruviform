@@ -1,6 +1,6 @@
 //! OS-level window pixel capture for golden verification
 //! (Issue #314 slice 3 — design
-//! `docs/designs/issue-314-golden-capture.md`).
+//! `f0fccbd03243:docs/designs/issue-314-golden-capture.md`).
 //!
 //! [`GpuiDriver::capture_window`] reads the client-area pixels of a
 //! window the driver opened through [`GpuiDriver::run`] — the real-OS

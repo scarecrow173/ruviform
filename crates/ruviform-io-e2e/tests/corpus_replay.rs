@@ -28,7 +28,7 @@
 //! `negative_fuzz`/`fault_boundary`/`fault_seam`), and any sustained /
 //! coverage-guided fuzzing (external gate, Deferred).
 //!
-//! Rules: G08-R1..R4 of `docs/test-specs/issue-306-fault-seam-fuzz.md`.
+//! Rules: G08-R1..R4 of `f0fccbd03243:docs/test-specs/issue-306-fault-seam-fuzz.md`.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};

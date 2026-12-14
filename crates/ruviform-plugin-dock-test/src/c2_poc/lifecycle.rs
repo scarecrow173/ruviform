@@ -2,7 +2,7 @@
 //! bin — feature `c2-poc`, test-only).
 //!
 //! Measures the Phase 3 entry cases C3.1–C3.4 and C3.9 of
-//! `evidence/rf1242/poc-phase0-plan.md` §7 on this machine's real
+//! #1242 (Phase 0) §7 on this machine's real
 //! Windows session against the production `PluginHost` driving a
 //! dedicated out-of-process L1 `test_editor` VST3 child — the same
 //! substrate the C1/C2 `PoC` lanes and the `real-session-*` cases

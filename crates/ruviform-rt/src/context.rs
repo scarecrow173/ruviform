@@ -58,7 +58,7 @@ impl RtContext {
     /// convention level — `#[doc(hidden)]` plus a drivers-only usage
     /// contract plus code review — and is not a complete type-level
     /// prevention (recorded in
-    /// `docs/adr/rt-foundation-primitives-implementation.md` as a
+    /// `f0fccbd03243:docs/adr/rt-foundation-primitives-implementation.md` as a
     /// documented weakening of the baseline wording).
     #[doc(hidden)]
     #[must_use]

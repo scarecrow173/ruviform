@@ -1,3 +1,0 @@
-  subject: CN=RvfTestSignedNull Probe (rf961)
-  thumbprint: 972F18EB05AC0731F555D6B6F6B2AAAAC943DAA9
-  cer: C:\a\ruviform\ruviform\probe-cert.cer

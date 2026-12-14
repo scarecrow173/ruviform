@@ -72,7 +72,7 @@ assert_no_alloc = "1.1"
 # side only — the engine never gains a plugin dependency (AC3; the
 # dev-dep direction keeps the dependency DAG acyclic).
 ruviform-audio = { path = "../ruviform-audio" }
-# Issue #113 Send evidence: `docs/test-specs/plugin-endpoint-contract-tests.md`
+# Issue #113 Send evidence: `f0fccbd03243:docs/test-specs/plugin-endpoint-contract-tests.md`
 # pins `assert_not_impl_any!` for the `!Send` negative side (`Rc`/`RefCell`/
 # `Box<dyn ErasedPlugin>`/`L1Instance`/`PluginHost`) that an `expect_send`
 # type function cannot express.

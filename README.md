@@ -2,11 +2,7 @@
 
 Ruviform は Rust を中心とした、音声・動画・プラグイン・UI のための共通基盤です。製品固有の操作や意味づけは Consumer が担います。
 
-## Status
-
-[機能・入口・宣言依存の索引](docs/knowledge/architecture-overview.md#ワークスペース索引) から [Cargo.toml](Cargo.toml) と [クレート別資料](crates/README.md) を辿れます。[移行設計](docs/designs/synvelis-driven-target-architecture-and-migration.md) は目標であり、実装完了・実機動作・Consumer 採用の証拠ではありません。
-
-[リアルタイム契約](docs/adr/realtime-contract-and-verification-policy.md) は API ごとに異なります。`test-rt` の割付検出だけでは、待ち時間の上限、呼出側の処理、OS のハードリアルタイム性は保証できません。
+[クレート別の入口](crates/README.md)と [Cargo.toml](Cargo.toml) を参照してください。機能と依存関係の一覧は `mise run render-workspace-index` で `target/architecture/workspace.md` に生成できます。
 
 ## Quickstart
 
@@ -45,13 +41,8 @@ mise run test ruviform-rt
 
 ## Repository layout
 
-- [mise タスク](mise.toml)・[環境と CI の注意点](docs/development-environment.md)・[コミットフック](.pre-commit-config.yaml)
+- [mise タスク](mise.toml)・[コミットフック](.pre-commit-config.yaml)
 - テストに使う音声・動画等の LFS 対象は [.gitattributes](.gitattributes) を参照。小さなフィクスチャには Git で扱える JSON 等を優先します。CI で LFS の実体が取得されるとは限りません。
-
-## Documentation
-
-- [設計の全体像](docs/designs/overview.md)・[アーキテクチャ](docs/designs/ruviform-architecture-design-baseline.md)・[責務境界](docs/adr/synvelis-driven-generic-execution-boundaries.md)
-- [仕様](docs/specs/README.md)・[設計](docs/designs/README.md)・[テスト](docs/test-specs/README.md)・[判断の記録](docs/adr/README.md)・[運用上の注意点](docs/knowledge/README.md)
 
 ## Contributing
 

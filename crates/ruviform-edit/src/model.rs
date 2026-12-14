@@ -3,7 +3,7 @@
 //! kind/attribute enums.
 //!
 //! Invariants owned here (re-established by every clip-storing
-//! mutation; `docs/designs/edit-data-model.md` "検証規則"):
+//! mutation; `f0fccbd03243:docs/designs/edit-data-model.md` "検証規則"):
 //!
 //! - every stored `Clip::range` is expressed in `timeline.base()` —
 //!   mutations normalize `start`/`duration` via

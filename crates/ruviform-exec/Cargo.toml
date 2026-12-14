@@ -13,7 +13,7 @@ publish.workspace = true
 # false` removes the `with_dbus`/`dep:dbus` path (native libdbus
 # dependency); on Linux promotion goes through the direct `SCHED_FIFO`
 # path (dependency-addition rationale:
-# docs/adr/rt-foundation-primitives-implementation.md).
+# f0fccbd03243:docs/adr/rt-foundation-primitives-implementation.md).
 audio_thread_priority = { version = "0.38", default-features = false }
 ruviform-rt = { path = "../ruviform-rt" }
 

@@ -14,7 +14,7 @@
 //! latency queries the issue asks for.
 //!
 //! Design contract (merged design doc
-//! `docs/designs/issue-315-multi-device-clock-drift-resampling-design.md`,
+//! `f0fccbd03243:docs/designs/issue-315-multi-device-clock-drift-resampling-design.md`,
 //! revised Issue #315 body):
 //!
 //! - **Honest unmeasurable states.** Every "cannot prove / not

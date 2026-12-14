@@ -24,10 +24,10 @@
 //! mirroring the RT ADR rule that the guaranteed scope is defined per
 //! API.
 //!
-//! Contract source: `docs/designs/ruviform-architecture-design-baseline.md`
+//! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table A.2, "RT／非 RT の分離方式", "RT 契約"),
-//! `docs/adr/realtime-contract-and-verification-policy.md`, and
-//! `docs/adr/rt-foundation-primitives-implementation.md`. The core
+//! `f0fccbd03243:docs/adr/realtime-contract-and-verification-policy.md`, and
+//! `f0fccbd03243:docs/adr/rt-foundation-primitives-implementation.md`. The core
 //! contract types, the SPSC channel, the retire channel, and the
 //! snapshot exchange are implemented — the full `ruviform-rt` API
 //! surface of Issue #21.
@@ -37,7 +37,7 @@
 // `context::RtContext`, `error::Error`, `processor::Processor`) while
 // being re-exported flat at the crate root, mirroring the media-core
 // pattern. Every public enum carries enum-level `#[non_exhaustive]` per
-// `docs/adr/public-enum-non-exhaustive-policy.md`.
+// `f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md`.
 #![allow(clippy::module_name_repetitions)]
 
 #[cfg(test)]

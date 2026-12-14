@@ -1,2 +1,0 @@
-  Root: registered=True
-  TrustedPublisher: registered=True

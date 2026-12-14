@@ -63,8 +63,8 @@
 //! the golden vectors must be re-derived; cross-engine equivalence
 //! (lcms2/qcms etc.) is out of contract.
 //!
-//! Contract source: `docs/designs/color-conversion-kernels.md` and
-//! `docs/test-specs/icc-transform-contract-tests.md`.
+//! Contract source: `f0fccbd03243:docs/designs/color-conversion-kernels.md` and
+//! `f0fccbd03243:docs/test-specs/icc-transform-contract-tests.md`.
 
 use std::sync::Arc;
 

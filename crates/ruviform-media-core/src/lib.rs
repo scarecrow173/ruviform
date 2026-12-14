@@ -50,9 +50,9 @@
 //! the RT ADR rule that the guaranteed scope is defined per API. The
 //! [`observe_timing`] analysis path is explicitly non-RT (it allocates).
 //!
-//! Contract source: `docs/designs/ruviform-architecture-design-baseline.md`
+//! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table A.2, "時間モデル") and
-//! `docs/adr/realtime-contract-and-verification-policy.md`.
+//! `f0fccbd03243:docs/adr/realtime-contract-and-verification-policy.md`.
 
 // The public names and shapes below are fixed API decisions of the data
 // model: they deliberately echo their module (`stream::StreamId`,
@@ -62,7 +62,7 @@
 // enum-level `#[non_exhaustive]`: exhaustive matching is reserved for
 // crate-internal code while external users (sibling crates included) get
 // forward compatibility — see
-// `docs/adr/public-enum-non-exhaustive-policy.md`.
+// `f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md`.
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::exhaustive_structs)]
 

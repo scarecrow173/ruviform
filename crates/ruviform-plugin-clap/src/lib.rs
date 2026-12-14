@@ -52,9 +52,9 @@
 //! contract. Passing CI is still not *proof* of RT safety: static
 //! constraints (lock duration, priority, execution-time bounds) remain
 //! documentation + review responsibilities per
-//! `docs/adr/realtime-contract-and-verification-policy.md`. `PoC`
+//! `f0fccbd03243:docs/adr/realtime-contract-and-verification-policy.md`. `PoC`
 //! findings are recorded in
-//! `docs/evidence/plugin-format-evidence.md`.
+//! `f0fccbd03243:docs/evidence/plugin-format-evidence.md`.
 //!
 //! ## Host bridge (`feature = "host"`)
 //!
@@ -69,8 +69,8 @@
 //! `unsafe` boundary, scoped inside `host` with `#[expect(unsafe_code)]`
 //! + SAFETY justifications.
 //!
-//! Contract source: `docs/specs/implement-plugin-foundation.md`,
-//! `docs/knowledge/plugin-format-adapters.md` (task T3).
+//! Contract source: `f0fccbd03243:docs/specs/implement-plugin-foundation.md`,
+//! `f0fccbd03243:docs/knowledge/plugin-format-adapters.md` (task T3).
 
 mod adapt;
 mod gain;

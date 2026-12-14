@@ -21,8 +21,8 @@
 //! are re-exported from [`crate::midi_input`] — the same concepts in
 //! the opposite direction, deliberately not duplicated types.
 //!
-//! Contract source: `docs/specs/issue-629-midi-output.md`,
-//! `docs/designs/issue-629-midi-output.md` (Issue #629, 2nd slice —
+//! Contract source: `f0fccbd03243:docs/specs/issue-629-midi-output.md`,
+//! `f0fccbd03243:docs/designs/issue-629-midi-output.md` (Issue #629, 2nd slice —
 //! discovery gap #1 `midiOut*` send path).
 //!
 //! [`mock`] is the deterministic scripted backend fixture — the

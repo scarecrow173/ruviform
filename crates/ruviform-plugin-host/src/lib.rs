@@ -1,10 +1,10 @@
 //! `ruviform-plugin-host` — the plugin host layer of the Ruviform
 //! media foundation: the standard-neutral boundary between the host
 //! application and plugin instances, defined by the plugin-isolation
-//! design (Issue #31 → `docs/designs/plugin-isolation.md`,
-//! `docs/adr/plugin-isolation-strategy.md`) and implemented here at
+//! design (Issue #31 → `f0fccbd03243:docs/designs/plugin-isolation.md`,
+//! `f0fccbd03243:docs/adr/plugin-isolation-strategy.md`) and implemented here at
 //! levels L0 (in-process, the default path) and L1 (opt-in
-//! out-of-process, Issue #76 → `docs/designs/plugin-l1-out-of-process.md`).
+//! out-of-process, Issue #76 → `f0fccbd03243:docs/designs/plugin-l1-out-of-process.md`).
 //!
 //! ## Boundary
 //!
@@ -164,10 +164,10 @@
 //! Command dispatch (`execute`, `register_*`), `prepare_endpoint`
 //! and `try_recv_notification` are **non-RT only**.
 //!
-//! Contract source: `docs/designs/plugin-isolation.md`,
-//! `docs/designs/plugin-host-l0.md`,
-//! `docs/designs/plugin-l1-out-of-process.md`,
-//! `docs/adr/plugin-isolation-strategy.md`.
+//! Contract source: `f0fccbd03243:docs/designs/plugin-isolation.md`,
+//! `f0fccbd03243:docs/designs/plugin-host-l0.md`,
+//! `f0fccbd03243:docs/designs/plugin-l1-out-of-process.md`,
+//! `f0fccbd03243:docs/adr/plugin-isolation-strategy.md`.
 //!
 //! [`LifecycleEvent`]: ruviform_plugin_core::LifecycleEvent
 //! [`PluginProcessor`]: ruviform_plugin_core::PluginProcessor

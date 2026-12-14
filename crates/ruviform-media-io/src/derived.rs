@@ -9,7 +9,7 @@
 //! extended to the clock/timestamp axis via [`ClockRelation`].
 //!
 //! Contract source:
-//! `docs/designs/issue-315-multi-device-clock-drift-resampling-design.md`
+//! `f0fccbd03243:docs/designs/issue-315-multi-device-clock-drift-resampling-design.md`
 //! (D4 — Raw Native vs Derived Stream + Provenance layering).
 
 use ruviform_audio_core::device::DeviceId;

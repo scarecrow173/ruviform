@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 # The compile-time fixed-fixture VST3 L1 child-process runner (test/compatibility fixture only,
 # not the production arbitrary-artifact runner) (Issue #114, task
-# `docs/evidence/plugin-l1-evidence.md`): dlopens the fixture cdylib
+# `f0fccbd03243:docs/evidence/plugin-l1-evidence.md`): dlopens the fixture cdylib
 # through the `host` bridge and hands the scanned factories to
 # `ruviform_plugin_export::run`. `required-features` keeps the binary
 # out of the default build — it exists only under `--features host`.
@@ -35,7 +35,7 @@ required-features = ["host"]
 # module in-process via `libloading`, scans its class table and drives
 # the raw `vst3`-crate COM objects onto the neutral
 # `PluginFactory`/`Plugin` contracts for the L1 out-of-process runner
-# (Issue #114, task `docs/evidence/plugin-l1-evidence.md`).
+# (Issue #114, task `f0fccbd03243:docs/evidence/plugin-l1-evidence.md`).
 host = ["dep:libloading", "dep:ruviform-plugin-export"]
 
 [dependencies]
@@ -48,7 +48,7 @@ ruviform-media-core = { path = "../ruviform-media-core" }
 vst3 = "0.3.0"
 # `libloading` 0.8.9 — the same version the OFX adapter already uses
 # for dlopen; no new version is introduced (dependency-rationale
-# recorded in `docs/designs/issue-114-real-adapter-l1-e2e.md`).
+# recorded in `f0fccbd03243:docs/designs/issue-114-real-adapter-l1-e2e.md`).
 libloading = { version = "0.8.9", optional = true }
 # The runner binary (`required-features = ["host"]`, Task 3) consumes
 # `run()`; keeping the dep optional keeps the default dep tree and the

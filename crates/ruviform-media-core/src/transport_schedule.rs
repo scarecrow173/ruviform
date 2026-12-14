@@ -11,7 +11,7 @@
 //! generic consumers (engines, clock/device, composition, graph) can use
 //! them without depending on the plugin extension layer. Plugin wire
 //! conversion (`EventList`/`TransportInfo`) lives in `ruviform-plugin-core`.
-//! Decisions: `docs/adr/transport-span-scheduler-applied-receipt.md`.
+//! Decisions: `f0fccbd03243:docs/adr/transport-span-scheduler-applied-receipt.md`.
 //!
 //! ## RT contract
 //!

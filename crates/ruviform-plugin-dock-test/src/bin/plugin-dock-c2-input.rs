@@ -10,7 +10,7 @@
 //! the fixture's opt-in `RVF_TEST_EDITOR_INPUT_LOG` recorder and the
 //! dock's input journal. Writes JSONL evidence rows with independent
 //! Requirement / Verification Verdict / Runtime Outcome axes per
-//! `evidence/rf1242/poc-phase0-plan.md` §5 C2.x.
+//! #1242 (Phase 0) §5 C2.x.
 //!
 //! Usage: `plugin-dock-c2-input [evidence.jsonl]` (default
 //! `evidence/rf1242/phase2-c2-evidence.jsonl`; the child-side raw

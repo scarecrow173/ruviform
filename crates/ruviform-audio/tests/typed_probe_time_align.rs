@@ -6,7 +6,7 @@
 //! expectations computed independently of the implementation.
 //!
 //! Scope: `SharedCursor` basis only — `EngineFrame` anchor evidence
-//! is a later slice (see `docs/designs/issue-309-probe-time-align-fixture.md`).
+//! is a later slice (see `f0fccbd03243:docs/designs/issue-309-probe-time-align-fixture.md`).
 mod common;
 
 use std::collections::BTreeMap;

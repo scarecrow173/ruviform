@@ -71,7 +71,7 @@ ruviform-numeric = { path = "../ruviform-numeric" }
 #   Test Runtime 結線（`tests/os_endpoint.rs`）が deterministic
 #   signal/Event を供給する被試験側として本番 device adapter 入口
 #   （`DeviceEnumerator`/`Device`/port trait）を参照するため。
-#   依存方向の裁定（docs/designs/issue-629-test-runtime-wiring.md
+#   依存方向の裁定（f0fccbd03243:docs/designs/issue-629-test-runtime-wiring.md
 #   §1）で逆方向 dev-dep を採用 — device→audio-test は前回不承認
 #   のため不可。dev-dep のため lib compile graph と consumer の
 #   dependency resolution を汚染しない（先例:

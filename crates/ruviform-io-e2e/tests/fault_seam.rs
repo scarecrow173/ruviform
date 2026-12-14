@@ -22,7 +22,7 @@
 //! evidence only — every assertion targets the public result types
 //! (`PublishReceipt`, `PublishFailure`, `CleanupReceipt`,
 //! `CleanupFailure`, `RecoveryHandle`). Rules: G07-R1..R6 of
-//! `docs/test-specs/issue-306-fault-seam-fuzz.md`.
+//! `f0fccbd03243:docs/test-specs/issue-306-fault-seam-fuzz.md`.
 
 use std::io::Write;
 use std::path::Path;

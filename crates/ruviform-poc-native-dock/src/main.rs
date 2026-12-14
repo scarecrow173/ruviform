@@ -24,8 +24,8 @@
 //! `RVF_POC_SCENARIO=dock-windowing` runs the slice-3 windowing
 //! scenario (ancestor clip, keyboard/focus routing, re-dock/float
 //! 2-phase). Neither is a Dock PASS by itself — see
-//! `evidence/rf388-native-dock-layout/report.md` and
-//! `evidence/rf388-native-dock-windowing/report.md`.
+//! `f0fccbd03243:evidence/rf388-native-dock-layout/report.md` and
+//! `f0fccbd03243:evidence/rf388-native-dock-windowing/report.md`.
 
 #[cfg(not(all(feature = "gpui", target_os = "windows")))]
 fn main() {

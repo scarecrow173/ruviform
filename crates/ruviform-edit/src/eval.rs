@@ -1,6 +1,6 @@
 //! The evaluation projection — [`Timeline::evaluate`] and the
 //! [`Evaluation`]/[`ActiveClip`] read-only snapshots it returns
-//! (`docs/designs/edit-data-model.md` "評価").
+//! (`f0fccbd03243:docs/designs/edit-data-model.md` "評価").
 //!
 //! `evaluate(at)` projects the stored model into engine-neutral data:
 //! at most one [`ActiveClip`] per track — the winner of the defined

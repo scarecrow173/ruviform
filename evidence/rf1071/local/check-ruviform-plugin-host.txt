@@ -1,6 +1,0 @@
-[check] $ cargo check --locked --all-targets -p ruviform-plugin-host
-    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-host-provenance-query\crates\ruviform-plugin-host)
-mbx[progress]: 15s elapsed; 0 hits, 0 misses, 0 bypassed, 15 not looked up; ~0s compiler work saved
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 19.84s
-mbx[cache]: 0 hits, 0 misses, 15 not looked up, 15 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
-mbx[savings]: 730.9 GiB of target/ is an elaborate illusion. the disk is in on it.

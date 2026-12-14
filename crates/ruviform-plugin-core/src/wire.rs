@@ -61,7 +61,7 @@
 //! and decode rejects any other bit as [`WireError::Malformed`];
 //! enabling a capability is itself designed as a protocol change.
 //! The full policy is recorded in
-//! `docs/designs/plugin-l1-out-of-process.md`.
+//! `f0fccbd03243:docs/designs/plugin-l1-out-of-process.md`.
 //!
 //! ## Bounded reads and defined rejections
 //!

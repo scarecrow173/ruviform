@@ -17,7 +17,7 @@ extern "C" {
  * 不一致なら fail-closed で Analyzer を利用不可とする。 */
 #define RF_LUAU_BRIDGE_ABI_VERSION 1u
 
-/* Script/Analyzer 契約（docs/designs/issue-558-script-contract-design.md C5）
+/* Script/Analyzer 契約（f0fccbd03243:docs/designs/issue-558-script-contract-design.md C5）
  * の PoC ミラー版数。不一致は fail-closed。 */
 #define RF_LUAU_BRIDGE_CONTRACT_VERSION 1u
 

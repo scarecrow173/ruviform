@@ -41,9 +41,9 @@
 //! Rejected stamps are counted in [`InputStageCounters`] and removed —
 //! an observable defined rejection, not a stall.
 //!
-//! Contract source: `docs/specs/issue-188-timed-midi.md` (R4–R7),
-//! `docs/specs/issue-253-midi-event-contract.md` (V11/V12),
-//! `docs/designs/issue-188-timed-midi-detailed.md`.
+//! Contract source: `f0fccbd03243:docs/specs/issue-188-timed-midi.md` (R4–R7),
+//! `f0fccbd03243:docs/specs/issue-253-midi-event-contract.md` (V11/V12),
+//! `f0fccbd03243:docs/designs/issue-188-timed-midi-detailed.md`.
 
 use ruviform_audio_core::device::DeviceResult;
 use ruviform_audio_core::midi_input::{MidiInput, MidiReadStats, TimedMidiInput};

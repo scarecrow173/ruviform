@@ -4,7 +4,7 @@
 //! Once both are `Ready`, the Dock workspace runs a committed 2-phase
 //! move (v2 → inspector), an aborted move (v1 stays), and a detach /
 //! reattach (v1 → inspector). The OS close requests are driven
-//! externally (see `evidence/issue-431-real-verify/wm-close.ps1`):
+//! externally (see `tools/gpui/wm-close.ps1`):
 //! the first `inspector` close is deferred (defer path, the window must
 //! stay open), the second is approved, then `main` is closed and
 //! approved. The normalized trace must equal the shared Window/Dock

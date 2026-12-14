@@ -1,6 +1,0 @@
-[check] $ cargo check --locked --all-targets -p ruviform-audio-plugin-bridge
-    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-host-provenance-query\crates\ruviform-plugin-host)
-    Checking ruviform-audio-plugin-bridge v0.1.0 (G:\orca\workspaces\ruviform\rf1071-host-provenance-query\crates\ruviform-audio-plugin-bridge)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.08s
-mbx[cache]: 0 hits, 0 misses, 9 not looked up, 9 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
-mbx[savings]: 335399 compilations, each compiled once and served warm ever since

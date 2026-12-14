@@ -1,6 +1,6 @@
 //! Real-window [`SemanticGuiTest`] + [`VisualGuiTest`] adapter
 //! (Issue #314 slice 4 — design
-//! `docs/designs/issue-314-real-window-adapter.md`).
+//! `f0fccbd03243:docs/designs/issue-314-real-window-adapter.md`).
 //!
 //! [`RealOsGuiTest`] is the `ScenarioDriver::RealOs` evidence level:
 //! every [`SemanticGuiTest`] operation runs as a `Send` job inside

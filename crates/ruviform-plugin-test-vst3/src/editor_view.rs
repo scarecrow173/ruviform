@@ -45,7 +45,7 @@
 //! Beside `IPlugView`, the view answers one ruviform-private IID
 //! (`crate::editor_ops::IRvfEditorOps`, `"RVFEDITOROPS0001"`) — the
 //! K1 fixture-private extension seam from
-//! `docs/designs/issue-630-editor-verbs.md`, carrying the editor
+//! `f0fccbd03243:docs/designs/issue-630-editor-verbs.md`, carrying the editor
 //! verbs `IPlugView` has no surface for: element-focus delivery
 //! (`apply_focus` → `fe:{element}:{state}` token) and plugin-owned
 //! popup drive (`popup` → `po:`/`pc:` for `Dialog`,

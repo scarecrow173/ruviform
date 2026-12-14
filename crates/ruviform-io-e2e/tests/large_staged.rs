@@ -38,7 +38,7 @@
 //! WAV RIFF boundary note: the classic RIFF 4GiB boundary is already
 //! pinned byte-exact by `wav_golden.rs` (discard sink, no real
 //! file). A real-file WAV 4GiB variant is intentionally **`NotRun`**
-//! here — see `docs/designs/issue-306-io-lane-completion.md`.
+//! here — see `f0fccbd03243:docs/designs/issue-306-io-lane-completion.md`.
 
 mod common;
 
