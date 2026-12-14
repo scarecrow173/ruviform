@@ -75,6 +75,7 @@ mod borrowed;
 mod decoder;
 mod demuxer;
 mod error;
+mod flac;
 mod isobmff;
 mod map;
 mod matroska;
@@ -84,6 +85,7 @@ mod wav_observation;
 pub use borrowed::with_borrowed_demuxer;
 pub use decoder::SymphoniaDecoder;
 pub use demuxer::SymphoniaDemuxer;
+pub use flac::{FlacBlock, FlacCheckedReader, FlacFacts, FlacIntegrity, FlacLength, FlacReceipt};
 
 use ruviform_media_io::{
     Capabilities, CodecId, Encoder, Error, ErrorKind, Features, MediaSource, Muxer, Result,
