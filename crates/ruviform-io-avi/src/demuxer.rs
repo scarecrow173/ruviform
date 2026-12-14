@@ -54,11 +54,11 @@ const AUDS: [u8; 4] = *b"auds";
 /// Per-stream playback state — the boundary snapshot lives in
 /// `AviDemuxer::streams`; this record keeps what only the backend needs
 /// (`strh` timing fields and the probe-time decode classification).
-struct StreamState {
-    head: Option<StreamHead>,
+pub(crate) struct StreamState {
+    pub(crate) head: Option<StreamHead>,
     /// Cached decode classification so `make_decoder` agrees exactly
     /// with the reported `decodable` fact.
-    params: StreamParams,
+    pub(crate) params: StreamParams,
 }
 
 /// Per-stream derived-clock state for `movi` playback.
@@ -85,6 +85,8 @@ pub struct AviDemuxer {
     clocks: Vec<Clock>,
     ordinals: Vec<u64>,
     observation: Fact<ruviform_media_io::ContainerObservation>,
+    index: Option<crate::index::VideoIndex>,
+    faulted: bool,
 }
 
 impl AviDemuxer {
@@ -195,6 +197,8 @@ impl AviDemuxer {
             clocks,
             ordinals,
             observation: Fact::Unsupported,
+            index: None,
+            faulted: false,
         })
     }
 
@@ -266,6 +270,19 @@ impl AviDemuxer {
 }
 
 impl AviDemuxer {
+    pub(crate) fn indexed(mut self, video: StreamId) -> Result<Self, Error> {
+        let index = crate::index::build(
+            self.source.as_mut(),
+            &self.state,
+            self.pos,
+            self.movi_end,
+            video,
+        )?;
+        crate::observation::jump(self.source.as_mut(), self.pos)?;
+        self.index = Some(index);
+        Ok(self)
+    }
+
     pub(crate) fn with_observation(mut self) -> Result<Self, Error> {
         self.observation = crate::observation::observe(self.source.as_mut(), self.pos)?;
         Ok(self)
@@ -306,6 +323,9 @@ impl Demuxer for AviDemuxer {
     ///   (multi-segment AVI this backend does not implement).
     /// - [`ErrorKind::Io`] — underlying source failure.
     fn read_packet(&mut self) -> Result<Option<Packet>, Error> {
+        if self.faulted {
+            return Err(Error::from_kind(ErrorKind::Io));
+        }
         loop {
             if self.pos >= self.movi_end {
                 return Ok(None);
@@ -393,25 +413,35 @@ impl Demuxer for AviDemuxer {
         }
     }
 
-    /// AVI seek is not implemented: without consulting `idx1` the
-    /// demuxer cannot map a `MediaTime` onto a `movi` offset, and a
-    /// fabricated linear scan would misreport capability.
-    fn seek(&mut self, _position: MediaTime) -> Result<(), Error> {
-        Err(err(
-            ErrorKind::Unsupported,
-            "avi: seeking is not implemented",
-        ))
+    /// Only the separately verified classic index can restore all stream clocks.
+    fn seek(&mut self, position: MediaTime) -> Result<(), Error> {
+        if self.faulted {
+            return Err(Error::from_kind(ErrorKind::Io));
+        }
+        let index = self
+            .index
+            .as_ref()
+            .ok_or_else(|| Error::from_kind(ErrorKind::Unsupported))?;
+        let state = index.find(position)?;
+        if let Err(e) = crate::observation::jump(self.source.as_mut(), state.pos) {
+            self.faulted = crate::observation::jump(self.source.as_mut(), self.pos).is_err();
+            return Err(e);
+        }
+        let count = self.state.len();
+        self.pos = state.pos;
+        self.clocks.copy_from_slice(&state.clocks[..count]);
+        self.ordinals.copy_from_slice(&state.ordinals[..count]);
+        Ok(())
     }
 
-    /// Seek is declared `Unsupported` up front — the same capability
-    /// `seek` reports, as a construction-time fact.
     fn seekable(&self) -> Fact<()> {
-        Fact::Unsupported
+        if self.index.is_some() && !self.faulted {
+            Fact::Known(())
+        } else {
+            Fact::Unsupported
+        }
     }
 
-    /// Builds a boundary [`Decoder`] for stream `id` in `mode` —
-    /// `Canonical` dispatches to [`make_decoder`](Self::make_decoder)
-    /// and `Native` to [`make_native_decoder`](Self::make_native_decoder).
     fn make_decoder(&self, id: StreamId, mode: DecodeMode) -> Result<Box<dyn Decoder>, Error> {
         match mode {
             DecodeMode::Canonical => Ok(Box::new(self.make_decoder(id)?)),

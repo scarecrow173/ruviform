@@ -22,7 +22,7 @@
 //!   encodings likewise. Malformed headers surface as
 //!   `Fact::Malformed`, never as successful decoders.
 //! - **Explicitly unsupported**: mux/encode (constructors return
-//!   `ErrorKind::Unsupported`), `Demuxer::seek` (no `idx1` consult),
+//!   `Demuxer::seek` on the ordinary lazy entry (use [`open_video_indexed`]),
 //!   `OpenDML` nested `LIST rec ` multi-segment AVI, `idx1` index chunks
 //!   (skipped), `WAVE_FORMAT_EXTENSIBLE` masks, palette/RLE DIBs.
 //!
@@ -35,6 +35,7 @@
 mod decoder;
 mod demuxer;
 mod format;
+mod index;
 mod observation;
 mod riff;
 
@@ -140,4 +141,20 @@ pub fn open_demuxer_with_avi_observation(
     source: impl MediaSource + 'static,
 ) -> Result<AviDemuxer, Error> {
     AviDemuxer::open(Box::new(source))?.with_observation()
+}
+
+/// Validate a complete classic idx1 table against a single DIB video stream
+/// with at most one interleaved PCM stream. Non-RT; normal open remains lazy.
+/// Seek lands on the preceding video frame and restores subsequent mux order,
+/// not aligned audio start. Flush the decoder after a successful seek.
+///
+/// # Errors
+/// Unsupported profile, invalid stream selection or index mismatch,
+/// unrepresentable time, metadata allocation limit, or source I/O failure.
+pub fn open_video_indexed(
+    mut source: impl MediaSource + 'static,
+    video: ruviform_media_core::StreamId,
+) -> Result<AviDemuxer, Error> {
+    index::preflight(&mut source)?;
+    AviDemuxer::open(Box::new(source))?.indexed(video)
 }
