@@ -2099,8 +2099,7 @@ impl InteractionControl {
             let active_id = self
                 .gesture
                 .as_ref()
-                .map(|g| g.gesture_id.clone())
-                .unwrap_or_default();
+                .map_or_default(|g| g.gesture_id.clone());
             let detail = format!(
                 "control {} already has active gesture {}",
                 self.control_id, active_id

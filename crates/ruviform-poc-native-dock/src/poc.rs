@@ -935,10 +935,7 @@ fn register_vst3(host: &mut InProcessHost) -> Option<(String, bool)> {
             let wanted = std::env::var("RVF_POC_VST3_PLUGIN_ID").ok();
             let id = match wanted {
                 Some(w) if descriptors.iter().any(|d| d.id == w) => w,
-                _ => descriptors
-                    .first()
-                    .map(|d| d.id.to_string())
-                    .unwrap_or_default(),
+                _ => descriptors.first().map_or_default(|d| d.id.to_string()),
             };
             if let Some(d) = descriptors.iter().find(|d| d.id == id) {
                 ev(&format!(
@@ -981,10 +978,7 @@ fn register_clap(host: &mut InProcessHost) -> Option<(String, bool)> {
             let wanted = std::env::var("RVF_POC_CLAP_PLUGIN_ID").ok();
             let id = match wanted {
                 Some(w) if descriptors.iter().any(|d| d.id == w) => w,
-                _ => descriptors
-                    .first()
-                    .map(|d| d.id.to_string())
-                    .unwrap_or_default(),
+                _ => descriptors.first().map_or_default(|d| d.id.to_string()),
             };
             if let Some(d) = descriptors.iter().find(|d| d.id == id) {
                 ev(&format!(

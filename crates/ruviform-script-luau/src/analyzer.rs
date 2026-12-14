@@ -563,12 +563,11 @@ fn parse_analyze_json(
         value
             .get("completions")
             .and_then(serde_json::Value::as_array)
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(|c| completion_from_json(source_text, c))
                     .collect()
             })
-            .unwrap_or_default()
     } else {
         Vec::new()
     };

@@ -489,8 +489,7 @@ impl ScriptedDeviceHandle {
         d.open_output
             .as_ref()
             .filter(|s| !s.dead.load(Ordering::Acquire))
-            .map(|s| lock(&s.core).captured.clone())
-            .unwrap_or_default()
+            .map_or_default(|s| lock(&s.core).captured.clone())
     }
 
     /// Drop all captured output blocks.
@@ -877,8 +876,7 @@ impl Device for ScriptedDeviceHandle {
         Ok(d.spec
             .output
             .as_ref()
-            .map(|o| o.supported_formats.clone())
-            .unwrap_or_default())
+            .map_or_default(|o| o.supported_formats.clone()))
     }
 
     fn open_output_stream(
@@ -910,8 +908,7 @@ impl Device for ScriptedDeviceHandle {
         Ok(d.spec
             .input
             .as_ref()
-            .map(|i| i.supported_formats.clone())
-            .unwrap_or_default())
+            .map_or_default(|i| i.supported_formats.clone()))
     }
 
     fn open_input_stream(

@@ -1317,8 +1317,7 @@ mod gpui_driver {
                 .borrow()
                 .windows
                 .get(&id)
-                .map(|s| s.surface_bindings.clone())
-                .unwrap_or_default(),
+                .map_or_default(|s| s.surface_bindings.clone()),
         };
         let bounds: crate::painted::ComponentBounds =
             Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default()));
@@ -1455,8 +1454,7 @@ mod gpui_driver {
             .borrow()
             .windows
             .get(&id)
-            .map(|s| s.inbox.clone())
-            .unwrap_or_default();
+            .map_or_default(|s| s.inbox.clone());
         let created = cx.open_window(options, move |window, cx| {
             let scale = window.scale_factor();
             {

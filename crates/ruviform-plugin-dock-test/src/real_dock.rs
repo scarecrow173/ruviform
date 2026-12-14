@@ -12716,9 +12716,7 @@ fn check_child_popup_open_hwnd(
     steps: &mut Vec<Value>,
     failure: &mut Option<String>,
 ) -> (Option<u64>, Value) {
-    let hwnds = editor_child
-        .map(|child| child_popup_hwnds(observation, child, abi))
-        .unwrap_or_default();
+    let hwnds = editor_child.map_or_default(|child| child_popup_hwnds(observation, child, abi));
     let record = json!({
         "popup_hwnds": hwnds,
         "count": hwnds.len(),
@@ -12760,8 +12758,7 @@ fn check_child_popup_open_hwnd(
         .children
         .iter()
         .find(|child| child.hwnd == hwnd)
-        .map(|child| (child.width, child.height))
-        .unwrap_or_default();
+        .map_or_default(|child| (child.width, child.height));
     if (child_facts_width, child_facts_height)
         != (POPUP_RECT.2.cast_signed(), POPUP_RECT.3.cast_signed())
     {
@@ -12802,9 +12799,7 @@ fn check_child_popup_closed_hwnd(
     steps: &mut Vec<Value>,
     failure: &mut Option<String>,
 ) -> bool {
-    let hwnds = editor_child
-        .map(|child| child_popup_hwnds(observation, child, abi))
-        .unwrap_or_default();
+    let hwnds = editor_child.map_or_default(|child| child_popup_hwnds(observation, child, abi));
     let recorded_dead = popup_hwnd.is_none_or(|hwnd| !oschild::is_alive(hwnd));
     if hwnds.is_empty() && recorded_dead {
         steps.push(json!({

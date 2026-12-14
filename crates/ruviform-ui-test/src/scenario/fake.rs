@@ -159,8 +159,7 @@ impl FakeGuiTest {
         self.host_mut(window, view)?.update(spec, generation)?;
         let events = self
             .host_mut(window, view)
-            .map(ViewHost::drain_events)
-            .unwrap_or_default();
+            .map_or_default(ViewHost::drain_events);
         self.pending.extend(events);
         Ok(())
     }
@@ -180,8 +179,7 @@ impl FakeGuiTest {
         let generation = self.host_mut(window, view)?.detach(reason);
         let events = self
             .host_mut(window, view)
-            .map(ViewHost::drain_events)
-            .unwrap_or_default();
+            .map_or_default(ViewHost::drain_events);
         self.pending.extend(events);
         Ok(generation)
     }
@@ -253,8 +251,7 @@ impl FakeGuiTest {
     fn absorb(&mut self, window: WindowId, view: ViewInstanceId) {
         let events = self
             .host_mut(window, view)
-            .map(ViewHost::drain_events)
-            .unwrap_or_default();
+            .map_or_default(ViewHost::drain_events);
         self.pending.extend(events);
     }
 }
@@ -390,8 +387,7 @@ impl SemanticGuiTest for FakeGuiTest {
             let views: Vec<ViewInstanceId> = self
                 .windows
                 .get(&window)
-                .map(|slot| slot.keys().copied().collect())
-                .unwrap_or_default();
+                .map_or_default(|slot| slot.keys().copied().collect());
             for view in views {
                 self.absorb(window, view);
             }
