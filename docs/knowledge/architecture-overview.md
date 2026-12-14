@@ -23,11 +23,179 @@ relations:
 
 Ruviform は Rust 製の再利用可能なマルチメディア共通基盤である。DAW・再生ホストを第 1 ターゲット、NLE・映像制作を第 2 ターゲットとし、製品アプリケーションは含まない。消費者は外部リポジトリ（AudioLens・Synvelis）であり、基礎クレートはエンジンやホストから独立して単独利用できることが前提である。
 
-ワークスペースはルート `Cargo.toml` に 49 メンバーを持つ。`crates/` 配下の 48 クレートと、Luau FFI 隔離実験用の `ffi-poc`（`ffi-poc/`、本番採用は別ゲートで判断）である。全クレートは `publish = false` であり、配布・公開方針は未確定である。
+[README](../../README.md) ・ [クレート別資料](../../crates/README.md) ・ [設計の経緯と利用ガイド](../designs/overview.md)。
+`publish = false`。Luau FFI 隔離実験の本番採用や公開方針は別判断である。
+
+[分類](../../tools/architecture/catalog.json) の追加後は `mise run update-workspace-index`。
+`mise run check-workspace-index` で同期、`mise run check-architecture-layers` で宣言上の境界、
+`mise run check-sdk-features` で SDK の実解決を別々に検査する。
+
+<!-- rvf:workspace:start -->
+
+## ワークスペース索引
+
+52 members（crates/ 配下 51、その他 1）。
+以下は内部 path 依存の宣言。? は optional、@ は target、as は別名。feature の実解決や実行順ではない。
+
+### foundation (4)
+
+| package | role | 責務 | 入口 / 成果物 | feature |
+| --- | --- | --- | --- | --- |
+| [`ruviform-exec`](../../crates/ruviform-exec/Cargo.toml) | library | 非RTジョブの実行・取消 | [`ruviform_exec::JobExecutor`](../../crates/ruviform-exec/src/lib.rs) | — |
+| [`ruviform-math`](../../crates/ruviform-math/Cargo.toml) | library | SIMD演算の実行方式を選択 | [`ruviform_math::dsp::SimdToken`](../../crates/ruviform-math/src/dsp.rs) | — |
+| [`ruviform-numeric`](../../crates/ruviform-numeric/Cargo.toml) | library | 高精度f64の数値変換 | [`ruviform_numeric::fft::Fft`](../../crates/ruviform-numeric/src/fft.rs) | — |
+| [`ruviform-rt`](../../crates/ruviform-rt/Cargo.toml) | library | RT境界の固定容量SPSC | [`ruviform_rt::channel`](../../crates/ruviform-rt/src/lib.rs) | — |
+
+### domain (5)
+
+| package | role | 責務 | 入口 / 成果物 | feature |
+| --- | --- | --- | --- | --- |
+| [`ruviform-audio-core`](../../crates/ruviform-audio-core/Cargo.toml) | library | サンプル形式と音声バッファ | [`ruviform_audio_core::AudioBuffer`](../../crates/ruviform-audio-core/src/lib.rs) | — |
+| [`ruviform-graph`](../../crates/ruviform-graph/Cargo.toml) | library | 型付きポート接続の検証 | [`ruviform_graph::Validator`](../../crates/ruviform-graph/src/lib.rs) | — |
+| [`ruviform-media-core`](../../crates/ruviform-media-core/Cargo.toml) | library | 時刻・音楽時間・イベント識別子 | [`ruviform_media_core::MediaTime`](../../crates/ruviform-media-core/src/lib.rs) | — |
+| [`ruviform-plugin-core`](../../crates/ruviform-plugin-core/Cargo.toml) | library | プラグイン属性とプロトコル | [`ruviform_plugin_core::PluginDescriptor`](../../crates/ruviform-plugin-core/src/lib.rs) | — |
+| [`ruviform-video-core`](../../crates/ruviform-video-core/Cargo.toml) | library | 画素形式と動画フレーム | [`ruviform_video_core::VideoFrame`](../../crates/ruviform-video-core/src/lib.rs) | — |
+
+### processing (7)
+
+| package | role | 責務 | 入口 / 成果物 | feature |
+| --- | --- | --- | --- | --- |
+| [`ruviform-audio`](../../crates/ruviform-audio/Cargo.toml) | library | コンパイル済み音声グラフの実行 | [`ruviform_audio::typed::GraphRuntime`](../../crates/ruviform-audio/src/typed/mod.rs) | — |
+| [`ruviform-audio-analysis`](../../crates/ruviform-audio-analysis/Cargo.toml) | library | f32のレベル・スペクトル解析 | [`ruviform_audio_analysis::SpectrumAnalyzer`](../../crates/ruviform-audio-analysis/src/lib.rs) | — |
+| [`ruviform-dsp`](../../crates/ruviform-dsp/Cargo.toml) | library | 信号処理と窓関数 | [`ruviform_dsp::Window`](../../crates/ruviform-dsp/src/lib.rs) | — |
+| [`ruviform-edit`](../../crates/ruviform-edit/Cargo.toml) | library | 非破壊編集タイムライン | [`ruviform_edit::Timeline`](../../crates/ruviform-edit/src/lib.rs) | — |
+| [`ruviform-media-reader`](../../crates/ruviform-media-reader/Cargo.toml) | library | デコード済みフレームの逐次読取 | [`ruviform_media_reader::SourceReader`](../../crates/ruviform-media-reader/src/lib.rs) | — |
+| [`ruviform-video`](../../crates/ruviform-video/Cargo.toml) | library | 動画処理セッション | [`ruviform_video::VideoSession`](../../crates/ruviform-video/src/lib.rs) | — |
+| [`ruviform-video-proc`](../../crates/ruviform-video-proc/Cargo.toml) | library | 画素変換・合成カーネル | [`ruviform_video_proc::AffineTransform`](../../crates/ruviform-video-proc/src/lib.rs) | — |
+
+### io (5)
+
+| package | role | 責務 | 入口 / 成果物 | feature |
+| --- | --- | --- | --- | --- |
+| [`ruviform-io-archive`](../../crates/ruviform-io-archive/Cargo.toml) | library | アーカイブのエントリと展開 | [`ruviform_io_archive::ArchiveEntryInfo`](../../crates/ruviform-io-archive/src/lib.rs) | — |
+| [`ruviform-io-compression`](../../crates/ruviform-io-compression/Cargo.toml) | library | 圧縮データの制限付き復号 | [`ruviform_io_compression::gzip::Decoder`](../../crates/ruviform-io-compression/src/gzip.rs) | `gzip` |
+| [`ruviform-io-file`](../../crates/ruviform-io-file/Cargo.toml) | library | 出力の一時保存と確定 | [`ruviform_io_file::StagedFile`](../../crates/ruviform-io-file/src/lib.rs) | — |
+| [`ruviform-io-structured`](../../crates/ruviform-io-structured/Cargo.toml) | library | 構造化文書の読取と書出し | [`ruviform_io_structured::json::from_reader`](../../crates/ruviform-io-structured/src/json.rs) | `json` |
+| [`ruviform-media-io`](../../crates/ruviform-media-io/Cargo.toml) | library | メディア入出力の抽象境界 | [`ruviform_media_io::Demuxer`](../../crates/ruviform-media-io/src/lib.rs) | — |
+
+### services (8)
+
+| package | role | 責務 | 入口 / 成果物 | feature |
+| --- | --- | --- | --- | --- |
+| [`ruviform`](../../crates/ruviform/Cargo.toml) | production-facade | 本番用の選択的SDK入口 | [`ruviform::numeric::fft::Fft`](../../crates/ruviform/src/lib.rs) | `numeric` |
+| [`ruviform-audio-plugin-bridge`](../../crates/ruviform-audio-plugin-bridge/Cargo.toml) | library | 音声ノードとプラグインの接続 | [`ruviform_audio_plugin_bridge::PluginNodeFactory`](../../crates/ruviform-audio-plugin-bridge/src/lib.rs) | — |
+| [`ruviform-plugin-export`](../../crates/ruviform-plugin-export/Cargo.toml) | library | 独立プロセスのホスト側通信ランナー | [`ruviform_plugin_export::run`](../../crates/ruviform-plugin-export/src/lib.rs) | — |
+| [`ruviform-plugin-host`](../../crates/ruviform-plugin-host/Cargo.toml) | library | プラグイン探索とインスタンス管理 | [`ruviform_plugin_host::PluginHost`](../../crates/ruviform-plugin-host/src/lib.rs) | — |
+| [`ruviform-script`](../../crates/ruviform-script/Cargo.toml) | library | スクリプト実行の中立契約 | [`ruviform_script::ScriptBackend`](../../crates/ruviform-script/src/lib.rs) | — |
+| [`ruviform-ui`](../../crates/ruviform-ui/Cargo.toml) | library | UI記述のライフサイクル | [`ruviform_ui::view::ViewHost`](../../crates/ruviform-ui/src/view.rs) | — |
+| [`ruviform-ui-theme`](../../crates/ruviform-ui-theme/Cargo.toml) | library | デザイントークンの参照解決 | [`ruviform_ui_theme::ThemeResolver`](../../crates/ruviform-ui-theme/src/lib.rs) | — |
+| [`ruviform-viz`](../../crates/ruviform-viz/Cargo.toml) | library | 波形・スペクトル表示用データ | [`ruviform_viz::WaveformLod`](../../crates/ruviform-viz/src/lib.rs) | — |
+
+### adapters (12)
+
+| package | role | 責務 | 入口 / 成果物 | feature |
+| --- | --- | --- | --- | --- |
+| [`ruviform-audio-device`](../../crates/ruviform-audio-device/Cargo.toml) | library | 音声デバイス列挙とストリーム | [`ruviform_audio_device::Host`](../../crates/ruviform-audio-device/src/lib.rs) | — |
+| [`ruviform-io-avi`](../../crates/ruviform-io-avi/Cargo.toml) | library | AVIコンテナ入出力 | [`ruviform_io_avi::open_demuxer`](../../crates/ruviform-io-avi/src/lib.rs) | — |
+| [`ruviform-io-smf`](../../crates/ruviform-io-smf/Cargo.toml) | library | Standard MIDI Fileの読取・原本保持・正規化 | [`ruviform_io_smf::parse_smf`](../../crates/ruviform-io-smf/src/lib.rs) | — |
+| [`ruviform-io-symphonia`](../../crates/ruviform-io-symphonia/Cargo.toml) | library | Symphoniaによる対応メディア読取 | [`ruviform_io_symphonia::open_demuxer`](../../crates/ruviform-io-symphonia/src/lib.rs) | — |
+| [`ruviform-io-wav`](../../crates/ruviform-io-wav/Cargo.toml) | library | WAV音声の符号化と書出し | [`ruviform_io_wav::WavEncoder`](../../crates/ruviform-io-wav/src/lib.rs) | — |
+| [`ruviform-midi-device`](../../crates/ruviform-midi-device/Cargo.toml) | library | MIDIデバイス入出力 | [`ruviform_midi_device::SystemBackend`](../../crates/ruviform-midi-device/src/lib.rs) | — |
+| [`ruviform-plugin-clap`](../../crates/ruviform-plugin-clap/Cargo.toml) | library | CLAPホストのライブラリ読込 | [`ruviform_plugin_clap::host::ClapLibrary`](../../crates/ruviform-plugin-clap/src/host.rs) | `host` |
+| [`ruviform-plugin-ofx`](../../crates/ruviform-plugin-ofx/Cargo.toml) | library | OpenFXプラグインの探索と実行 | [`ruviform_plugin_ofx::OfxHost`](../../crates/ruviform-plugin-ofx/src/lib.rs) | — |
+| [`ruviform-plugin-vst3`](../../crates/ruviform-plugin-vst3/Cargo.toml) | library | VST3ホストのライブラリ読込 | [`ruviform_plugin_vst3::host::Vst3Library`](../../crates/ruviform-plugin-vst3/src/host.rs) | `host` |
+| [`ruviform-script-luau`](../../crates/ruviform-script-luau/Cargo.toml) | library | Luauによる実行・分析 | [`ruviform_script_luau::LuauBackend`](../../crates/ruviform-script-luau/src/lib.rs) | — |
+| [`ruviform-ui-gpui`](../../crates/ruviform-ui-gpui/Cargo.toml) | library | GPUIウィンドウへの接続 | [`ruviform_ui_gpui::GpuiDriver`](../../crates/ruviform-ui-gpui/src/lib.rs) | `gpui` |
+| [`ruviform-ui-webview`](../../crates/ruviform-ui-webview/Cargo.toml) | legacy | 互換WebViewのセッション実行 | [`ruviform_ui_webview::run_multi`](../../crates/ruviform-ui-webview/src/lib.rs) | `webview` |
+
+### observability (1)
+
+| package | role | 責務 | 入口 / 成果物 | feature |
+| --- | --- | --- | --- | --- |
+| [`ruviform-observability`](../../crates/ruviform-observability/Cargo.toml) | library | 共有カウンタとイベント観測 | [`ruviform_observability::Counter`](../../crates/ruviform-observability/src/lib.rs) | — |
+
+### testing (7)
+
+| package | role | 責務 | 入口 / 成果物 | feature |
+| --- | --- | --- | --- | --- |
+| [`ruviform-audio-test`](../../crates/ruviform-audio-test/Cargo.toml) | test | 再現可能な音声・MIDIテスト信号 | [`ruviform_audio_test::pcm::PcmFixture`](../../crates/ruviform-audio-test/src/pcm.rs) | — |
+| [`ruviform-io-e2e`](../../crates/ruviform-io-e2e/Cargo.toml) | test | 入出力の統合検証スイート | [source](../../crates/ruviform-io-e2e/src/lib.rs) | — |
+| [`ruviform-plugin-dock-test`](../../crates/ruviform-plugin-dock-test/Cargo.toml) | test | ドック操作の計測フィクスチャ | [source](../../crates/ruviform-plugin-dock-test/src/lib.rs) | — |
+| [`ruviform-plugin-test-clap`](../../crates/ruviform-plugin-test-clap/Cargo.toml) | test | CLAP試験用ライブラリ | [source](../../crates/ruviform-plugin-test-clap/src/lib.rs) | — |
+| [`ruviform-plugin-test-vst3`](../../crates/ruviform-plugin-test-vst3/Cargo.toml) | test | VST3試験用ライブラリ | [source](../../crates/ruviform-plugin-test-vst3/src/lib.rs) | — |
+| [`ruviform-test`](../../crates/ruviform-test/Cargo.toml) | test-facade | 検証専用SDK入口 | [`ruviform_test::audio::fixture::PcmFixture`](../../crates/ruviform-test/src/lib.rs) | `audio` |
+| [`ruviform-ui-test`](../../crates/ruviform-ui-test/Cargo.toml) | test | ネイティブ入力を伴わないGUI試験 | [`ruviform_ui_test::FakeGuiTest`](../../crates/ruviform-ui-test/src/lib.rs) | — |
+
+### examples (3)
+
+| package | role | 責務 | 入口 / 成果物 | feature |
+| --- | --- | --- | --- | --- |
+| [`ruviform-cli-sample`](../../crates/ruviform-cli-sample/Cargo.toml) | example | コマンドライン入出力例 | [`ruviform_cli_sample::probe`](../../crates/ruviform-cli-sample/src/lib.rs) | — |
+| [`ruviform-ffi-poc`](../../ffi-poc/Cargo.toml) | experiment | Luau境界の分離実験ライブラリ | [source](../../ffi-poc/src/lib.rs) | — |
+| [`ruviform-poc-native-dock`](../../crates/ruviform-poc-native-dock/Cargo.toml) | experiment | ネイティブドック実験バイナリ | [source](../../crates/ruviform-poc-native-dock/src/main.rs) | — |
+
+### 内部宣言辺（normal: 157 / build: 0 / dev: 58）
+
+| from | normal | build | dev |
+| --- | --- | --- | --- |
+| `ruviform` | `ruviform-audio?`, `ruviform-audio-analysis?`, `ruviform-audio-core?`, `ruviform-audio-device?`, `ruviform-dsp?`, `ruviform-graph?`, `ruviform-io-avi?`, `ruviform-io-symphonia?`, `ruviform-io-wav?`, `ruviform-media-core?`, `ruviform-media-io?`, `ruviform-media-reader?`, `ruviform-midi-device?`, `ruviform-numeric?`, `ruviform-plugin-clap?`, `ruviform-plugin-host?`, `ruviform-plugin-vst3?`, `ruviform-script?`, `ruviform-script-luau?`, `ruviform-ui?`, `ruviform-viz?` | — | — |
+| `ruviform-audio` | `ruviform-audio-analysis`, `ruviform-audio-core`, `ruviform-dsp`, `ruviform-exec`, `ruviform-graph`, `ruviform-io-file`, `ruviform-media-core`, `ruviform-media-io`, `ruviform-observability`, `ruviform-rt` | — | `ruviform-io-symphonia`, `ruviform-io-wav`, `ruviform-observability` |
+| `ruviform-audio-analysis` | `ruviform-audio-core`, `ruviform-dsp`, `ruviform-media-core` | — | — |
+| `ruviform-audio-core` | `ruviform-media-core` | — | — |
+| `ruviform-audio-device` | `ruviform-audio-core`, `ruviform-media-core` | — | `ruviform-rt` |
+| `ruviform-audio-plugin-bridge` | `ruviform-audio`, `ruviform-audio-core`, `ruviform-graph`, `ruviform-media-core`, `ruviform-plugin-core`, `ruviform-plugin-host`, `ruviform-rt` | — | `ruviform-midi-device` |
+| `ruviform-audio-test` | `ruviform-audio`, `ruviform-audio-core`, `ruviform-audio-plugin-bridge`, `ruviform-graph`, `ruviform-media-core`, `ruviform-plugin-core`, `ruviform-rt` | — | `ruviform-audio-device`, `ruviform-dsp`, `ruviform-midi-device`, `ruviform-numeric` |
+| `ruviform-cli-sample` | `ruviform-audio-core`, `ruviform-exec`, `ruviform-io-avi`, `ruviform-io-symphonia`, `ruviform-media-core`, `ruviform-media-io`, `ruviform-rt` | — | `ruviform-audio-analysis`, `ruviform-dsp`, `ruviform-numeric` |
+| `ruviform-dsp` | `ruviform-audio-core`, `ruviform-math`, `ruviform-media-core` | — | — |
+| `ruviform-edit` | `ruviform-media-core` | — | — |
+| `ruviform-exec` | `ruviform-rt` | — | — |
+| `ruviform-ffi-poc` | — | — | — |
+| `ruviform-graph` | `ruviform-audio-core` | — | `ruviform-audio-core` |
+| `ruviform-io-archive` | `ruviform-io-file` | — | `ruviform-io-compression` |
+| `ruviform-io-avi` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-media-io`, `ruviform-video-core` | — | — |
+| `ruviform-io-compression` | — | — | — |
+| `ruviform-io-e2e` | — | — | `ruviform-audio-core`, `ruviform-io-archive`, `ruviform-io-compression`, `ruviform-io-file`, `ruviform-io-structured`, `ruviform-io-symphonia`, `ruviform-io-wav`, `ruviform-media-core`, `ruviform-media-io` |
+| `ruviform-io-file` | — | — | — |
+| `ruviform-io-smf` | `ruviform-media-core` | — | — |
+| `ruviform-io-structured` | `ruviform-io-file?` | — | — |
+| `ruviform-io-symphonia` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-media-io` | — | — |
+| `ruviform-io-wav` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-media-io` | — | `ruviform-audio-test`, `ruviform-io-file`, `ruviform-io-symphonia` |
+| `ruviform-math` | — | — | — |
+| `ruviform-media-core` | — | — | — |
+| `ruviform-media-io` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-video-core` | — | — |
+| `ruviform-media-reader` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-media-io`, `ruviform-rt` | — | `ruviform-io-symphonia` |
+| `ruviform-midi-device` | `ruviform-audio-core`, `ruviform-media-core` | — | — |
+| `ruviform-numeric` | — | — | — |
+| `ruviform-observability` | `ruviform-media-core`, `ruviform-rt` | — | — |
+| `ruviform-plugin-clap` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-plugin-core`, `ruviform-plugin-export?` | — | `ruviform-plugin-host` |
+| `ruviform-plugin-core` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-video-core` | — | — |
+| `ruviform-plugin-dock-test` | `ruviform-audio-core`, `ruviform-audio-test`, `ruviform-plugin-clap?`, `ruviform-plugin-core`, `ruviform-plugin-host`, `ruviform-plugin-vst3`, `ruviform-ui`, `ruviform-ui-gpui?`, `ruviform-ui-test` | — | `ruviform-plugin-test-clap`, `ruviform-plugin-test-vst3` |
+| `ruviform-plugin-export` | `ruviform-media-core`, `ruviform-plugin-core`, `ruviform-video-core` | — | `ruviform-audio-core` |
+| `ruviform-plugin-host` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-observability`, `ruviform-plugin-core`, `ruviform-rt`, `ruviform-video-core` | — | `ruviform-audio` |
+| `ruviform-plugin-ofx` | `ruviform-media-core`, `ruviform-plugin-core`, `ruviform-video-core` | — | — |
+| `ruviform-plugin-test-clap` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-plugin-clap?`, `ruviform-plugin-core`, `ruviform-plugin-export?` | — | `ruviform-audio`, `ruviform-audio-plugin-bridge`, `ruviform-audio-test`, `ruviform-exec`, `ruviform-graph`, `ruviform-io-file`, `ruviform-media-io`, `ruviform-plugin-clap`, `ruviform-plugin-host`, `ruviform-rt` |
+| `ruviform-plugin-test-vst3` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-plugin-core`, `ruviform-plugin-export?`, `ruviform-plugin-vst3?` | — | `ruviform-audio`, `ruviform-audio-plugin-bridge`, `ruviform-audio-test`, `ruviform-exec`, `ruviform-graph`, `ruviform-io-file`, `ruviform-media-io`, `ruviform-midi-device`, `ruviform-plugin-host`, `ruviform-plugin-vst3`, `ruviform-rt` |
+| `ruviform-plugin-vst3` | `ruviform-audio-core`, `ruviform-media-core`, `ruviform-plugin-core`, `ruviform-plugin-export?` | — | `ruviform-plugin-host` |
+| `ruviform-poc-native-dock` | `ruviform-plugin-clap?`, `ruviform-plugin-core`, `ruviform-plugin-host`, `ruviform-plugin-vst3?`, `ruviform-ui`, `ruviform-ui-gpui` | — | — |
+| `ruviform-rt` | — | — | — |
+| `ruviform-script` | — | — | — |
+| `ruviform-script-luau` | `ruviform-script` | — | — |
+| `ruviform-test` | `ruviform-audio-core?`, `ruviform-audio-test?`, `ruviform-ui-test?` | — | — |
+| `ruviform-ui` | `ruviform-exec`, `ruviform-rt` | — | — |
+| `ruviform-ui-gpui` | `ruviform-ui`, `ruviform-ui-test?`, `ruviform-ui-theme?` | — | `ruviform-ui-test` |
+| `ruviform-ui-test` | `ruviform-ui` | — | `ruviform-ui-theme` |
+| `ruviform-ui-theme` | — | — | — |
+| `ruviform-ui-webview` | `ruviform-ui` | — | — |
+| `ruviform-video` | `ruviform-media-core`, `ruviform-media-io`, `ruviform-rt`, `ruviform-video-core` | — | `ruviform-audio-core` |
+| `ruviform-video-core` | `ruviform-media-core` | — | — |
+| `ruviform-video-proc` | `ruviform-media-core`, `ruviform-video-core` | — | `ruviform-edit` |
+| `ruviform-viz` | `ruviform-exec`, `ruviform-media-core`, `ruviform-numeric` | — | — |
+
+<!-- rvf:workspace:end -->
 
 ## 層構造と依存方向
 
-クレートは下から上への一方向依存だけを許可する層構造に編成されている。実際の `path` 依存は各クレートの `Cargo.toml` で検証できる。層の分類は `crates/README.md` の索引に従う。
+以下は概念図。実際の宣言辺と分類は上記索引、許可条件と個別の例外は [層規則](../../tools/architecture/layers.json) を参照。
 
 ```text
 利用側層（consumer 側・composition root 含む）・テスト専用クレート
