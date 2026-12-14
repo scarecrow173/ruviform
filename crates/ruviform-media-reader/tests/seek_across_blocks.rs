@@ -11,6 +11,7 @@ use ruviform_media_reader::{Prefetch, PrefetchConfig, SourceFrame, SourceReader}
 use ruviform_rt::RtContext;
 use std::io::Cursor;
 
+const NO_PTS: u8 = 0x80;
 struct Chunks {
     inner: SymphoniaDemuxer,
     prototype: Packet,
@@ -88,9 +89,11 @@ impl Demuxer for Chunks {
             p.stream = StreamId(999);
             return Ok(Some(p));
         }
+        let stamped = offset & NO_PTS == 0;
+        let offset = offset & !NO_PTS;
         let start = usize::from(offset) * 2;
         p.data = p.data[start..start + 8].to_vec();
-        p.pts = Some(TickTimestamp::carried(i64::from(offset)));
+        p.pts = stamped.then(|| TickTimestamp::carried(i64::from(offset)));
         p.duration = Some(4);
         Ok(Some(p))
     }
@@ -222,4 +225,79 @@ fn accepted_seek_followed_by_decode_error_ends_generation() {
     let report = consumer.fill(&mut [&mut out], SourceFrame(10), &ctx);
     assert_eq!(report.faults.truncated, 1);
     assert!(report.eof);
+}
+
+#[test]
+fn canonical_frame_after_seek_or_planar_pull_never_replays_pcm() {
+    for prefix in [0, 1] {
+        let mut reader = open(&[0, 4, 8, 12], DecodeMode::Canonical);
+        assert_eq!(
+            reader.seek_source_frame(SourceFrame(10)).unwrap().landed,
+            SourceFrame(0)
+        );
+        let mut out = [0.; 1];
+        reader.read_planar(&mut [&mut out], prefix).unwrap();
+        if prefix != 0 {
+            assert_eq!(out[0] * 32768., 10.);
+        }
+        let Some(Frame::Audio(frame)) = reader.next_frame().unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(
+            frame
+                .buffer()
+                .data()
+                .iter()
+                .map(|x| x * 32768.)
+                .collect::<Vec<_>>(),
+            [10., 11.][prefix..]
+        );
+        let base = ruviform_media_core::TimeBase::sample_rate(48_000).unwrap();
+        let start = 10 + i64::try_from(prefix).unwrap();
+        assert_eq!(
+            frame.pts(),
+            ruviform_media_core::MediaTimestamp::derived(MediaTime::new(start, base))
+        );
+        assert_eq!(
+            frame.duration(),
+            Some(ruviform_media_core::MediaDuration::new(12 - start, base))
+        );
+        assert_eq!(reader.position(), SourceFrame(12));
+        let mut tail = [0.; 5];
+        let end = reader.read_planar(&mut [&mut tail], 5).unwrap();
+        assert_eq!(tail.map(|x| x * 32768.), [12., 13., 14., 15., 0.]);
+        assert!(end.eof && end.frames == 4);
+    }
+}
+
+#[test]
+fn missing_initial_pts_after_flush_uses_the_request_not_the_decoder_zero() {
+    use ruviform_media_core::TimestampProvenance::Estimated;
+    let mut reader = open(&[NO_PTS + 8, NO_PTS + 12], DecodeMode::Canonical);
+    let receipt = reader.seek_source_frame(SourceFrame(8)).unwrap();
+    assert_eq!(receipt.landed, SourceFrame(8));
+    assert_eq!(receipt.landing_provenance, Estimated);
+    assert_eq!(reader.position_provenance(), Estimated);
+    let Some(Frame::Audio(audio)) = reader.next_frame().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(audio.pts().time.value(), 8);
+    assert_eq!(audio.pts().provenance, Estimated);
+    assert_eq!(reader.position(), SourceFrame(12));
+    let mut last = [0.; 4];
+    assert_eq!(reader.read_planar(&mut [&mut last], 4).unwrap().frames, 4);
+    assert_eq!(last.map(|x| x * 32768.), [12., 13., 14., 15.]);
+    assert_eq!(reader.position(), SourceFrame(16));
+    assert_eq!(reader.position_provenance(), Estimated);
+
+    let mut reader = open(&[0, 4, NO_PTS + 8], DecodeMode::Canonical);
+    assert_eq!(
+        reader.seek_source_frame(SourceFrame(10)).unwrap().landed,
+        SourceFrame(0)
+    );
+    let Some(Frame::Audio(audio)) = reader.next_frame().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(audio.pts().time.value(), 10);
+    assert_eq!(audio.pts().provenance, Estimated);
 }

@@ -276,3 +276,47 @@ fn rd05_reopen_rebuilds_under_new_metadata() {
     assert!(!reader.finished());
     assert_eq!(reader.metadata().canonical.layout.channels(), 2);
 }
+
+#[test]
+fn stereo_wav_frame_and_planar_pulls_share_one_position() {
+    let mut wav = wav_bytes(2, 10_000);
+    // Distinct channels catch copying a contiguous slab instead of each plane.
+    for pcm in wav[44..].as_chunks_mut::<4>().0 {
+        let left = i16::from_le_bytes([pcm[0], pcm[1]]);
+        pcm[2..].copy_from_slice(&(-left).to_le_bytes());
+    }
+    let demuxer = ruviform_io_symphonia::open_demuxer(Cursor::new(wav)).unwrap();
+    let stream = demuxer.streams()[0].stream.id;
+    let mut reader = SourceReader::open(Box::new(demuxer), stream, DecodeMode::Canonical).unwrap();
+    for start in [0usize, 1, 1151, 1152, 5000, 9999] {
+        reader.seek_source_frame(SourceFrame(start as u64)).unwrap();
+        let mut pos = start;
+        while let Some(Frame::Audio(frame)) = reader.next_frame().unwrap() {
+            let audio = frame.buffer();
+            assert!(audio.frames() > 0);
+            for (i, (&l, &r)) in audio
+                .channel(0)
+                .unwrap()
+                .iter()
+                .zip(audio.channel(1).unwrap())
+                .enumerate()
+            {
+                assert_eq!((l, r), (expected(pos + i), -expected(pos + i)));
+            }
+            pos += audio.frames();
+            assert_eq!(reader.position(), SourceFrame(pos as u64));
+            let mut l = [0.; 1];
+            let mut r = [0.; 1];
+            let pull = reader.read_planar(&mut [&mut l, &mut r], 1).unwrap();
+            if pos < 10_000 {
+                assert_eq!(pull.frames, 1);
+                assert_eq!((l[0], r[0]), (expected(pos), -expected(pos)));
+                pos += 1;
+            } else {
+                assert!(pull.eof && pull.frames == 0);
+            }
+        }
+        assert_eq!(pos, 10_000);
+        assert!(reader.finished());
+    }
+}
