@@ -2480,10 +2480,9 @@ impl ErasedControlPlugin for ClapControlPlugin {
         if self.gui.is_some() {
             return Err(HostError::PluginFailed);
         }
-        let Some(api_type) = EDITOR_GUI_API else {
-            return Err(HostError::Unsupported);
-        };
         let gui = with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            // Validate lifecycle before answering platform capabilities.
+            let api_type = EDITOR_GUI_API.ok_or(HostError::Unsupported)?;
             let handle = instance.plugin_handle();
             let Some(gui) = handle.get_extension::<PluginGui>() else {
                 return Err(HostError::Unsupported);
@@ -4235,6 +4234,13 @@ mod tests {
             Err(HostError::PluginFailed)
         );
         // close with nothing open is the honest refusal (CA-03).
+        assert_eq!(plugin.close_gui(), Err(HostError::Unsupported));
+        // Neither refusal may leave editor state on the same instance.
+        plugin.init().expect("init after dormant refusal");
+        assert_eq!(
+            plugin.open_gui(ParentLease::new(0, 0)),
+            Err(HostError::Unsupported)
+        );
         assert_eq!(plugin.close_gui(), Err(HostError::Unsupported));
     }
 
