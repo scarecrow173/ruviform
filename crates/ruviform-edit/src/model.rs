@@ -573,6 +573,108 @@ impl Timeline {
         Ok(())
     }
 
+    /// Atomically split a nonoverlapping clip, keeping the left ID and
+    /// the right source selection's unused tail. Touching neighbors are allowed.
+    /// Requires an exact cut and rejects nearest-even phase changes.
+    /// **RT contract:** non-RT only (may allocate).
+    pub fn split_clip_exact(
+        &mut self,
+        track: TrackId,
+        clip: ClipId,
+        at: MediaTime,
+    ) -> Result<ClipId> {
+        use ruviform_media_core::MediaDuration;
+        let base = self.base;
+        let t = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track)
+            .ok_or(Error::TrackNotFound)?;
+        let index = t
+            .clips
+            .iter()
+            .position(|c| c.id == clip)
+            .ok_or(Error::ClipNotFound)?;
+        let stored = t.clips[index];
+        let cut = at.convert(base, Rounding::NearestEven)?;
+        let start = stored.range.start();
+        let end = stored.range.end();
+        if cut != at || !(start < cut && cut < end) {
+            return Err(Error::InvalidRange("split"));
+        }
+        if t.clips
+            .iter()
+            .any(|c| c.id != clip && c.range.start() < end && start < c.range.end())
+        {
+            return Err(Error::InvalidValue("overlap"));
+        }
+        let interval = |lo: MediaTime, hi: MediaTime| -> Result<MediaDuration> {
+            Ok(MediaDuration::new(
+                hi.value()
+                    .checked_sub(lo.value())
+                    .ok_or(Error::TimeOverflow)?,
+                base,
+            ))
+        };
+        let left_len = interval(start, cut)?;
+        let right_len = interval(cut, end)?;
+        let source = stored.source_range;
+        let src = source.start().base();
+        let exact = |duration: MediaDuration| -> Result<MediaDuration> {
+            let converted = duration.convert(src, Rounding::NearestEven)?;
+            if converted != duration {
+                return Err(Error::InvalidRange("source_range"));
+            }
+            Ok(converted)
+        };
+        let full = exact(source.duration())?;
+        exact(stored.range.duration())?;
+        let offset = exact(left_len)?;
+        // In lowest terms a/b has even b iff b has more factors of two.
+        // A shift by an odd source tick would then flip tie rounding.
+        let a = u64::from(base.numerator()) * u64::from(src.denominator());
+        let b = u64::from(base.denominator()) * u64::from(src.numerator());
+        if b.trailing_zeros() > a.trailing_zeros() && offset.value() % 2 != 0 {
+            return Err(Error::InvalidValue("rounding_phase"));
+        }
+        let right_start = source.start().checked_add(offset)?;
+        let remainder = full
+            .value()
+            .checked_sub(offset.value())
+            .ok_or(Error::TimeOverflow)?;
+        let left = Clip {
+            range: MediaRange::new(start, left_len),
+            source_range: MediaRange::new(source.start(), offset),
+            ..stored
+        };
+        let right = Clip {
+            id: ClipId(self.next_clip),
+            range: MediaRange::new(cut, right_len),
+            source_range: MediaRange::new(right_start, MediaDuration::new(remainder, src)),
+            ..stored
+        };
+        for candidate in [left, right] {
+            validate_clip(
+                t.kind,
+                candidate.range,
+                candidate.source_range,
+                candidate.attributes,
+            )?;
+        }
+        let next = self
+            .next_clip
+            .checked_add(1)
+            .ok_or(Error::InvalidValue("id_space"))?;
+        t.clips
+            .try_reserve(1)
+            .map_err(|_| Error::InvalidValue("capacity"))?;
+        // No other clip overlaps the parent, so inserting here preserves sort order.
+        t.clips[index] = left;
+        t.clips.insert(index + 1, right);
+        self.next_clip = next;
+        Ok(right.id)
+    }
+
     fn track_mut(&mut self, id: TrackId) -> Result<&mut Track> {
         self.tracks
             .iter_mut()
@@ -1016,5 +1118,173 @@ mod tests {
         spec.attributes = ClipAttributes::Video { opacity: 1.0 };
         timeline.insert_clip(video, spec).unwrap();
         assert_eq!(timeline.end(), Some(time(110)));
+    }
+
+    #[test]
+    fn exact_split_keeps_ids_attributes_and_source_projection() {
+        for (kind, attributes) in [
+            (TrackKind::Video, ClipAttributes::Video { opacity: 0.75 }),
+            (
+                TrackKind::Audio,
+                ClipAttributes::Audio {
+                    gain: 2.0,
+                    mute: true,
+                },
+            ),
+        ] {
+            let mut tl = Timeline::new(base());
+            let track = tl.add_track(kind);
+            let spec = ClipSpec {
+                source: ClipSource(2),
+                range: range(10, 8),
+                source_range: range(100, 12),
+                attributes,
+            };
+            let id = tl.insert_clip(track, spec).unwrap();
+            tl.insert_clip(
+                track,
+                ClipSpec {
+                    range: range(18, 8),
+                    ..spec
+                },
+            )
+            .unwrap();
+            let before = tl.clone();
+            let right = tl.split_clip_exact(track, id, time(14)).unwrap();
+            assert_eq!(tl.clip(track, id).unwrap().source_range(), range(100, 4));
+            assert_eq!(tl.clip(track, right).unwrap().source_range(), range(104, 8));
+            assert_eq!(tl.track(track).unwrap().clips()[1].id(), right);
+            for tick in 9..=18 {
+                let projection = |t: &Timeline| {
+                    t.evaluate(time(tick))
+                        .unwrap()
+                        .active
+                        .first()
+                        .map(|v| (v.source, v.source_range.start(), v.attributes))
+                };
+                assert_eq!(projection(&tl), projection(&before));
+            }
+        }
+    }
+
+    #[test]
+    fn exact_split_rejects_before_commit() {
+        let mut t = Timeline::new(base());
+        let track = t.add_track(TrackKind::Audio);
+        let id = t.insert_clip(track, audio_spec(0, 8)).unwrap();
+        let rejects = |t: &mut Timeline, at, reason| {
+            let before = t.clone();
+            assert_eq!(t.split_clip_exact(track, id, at), Err(reason));
+            assert_eq!(t.tracks(), before.tracks());
+            assert_eq!(t.next_clip, before.next_clip);
+            assert_eq!(t.evaluate(time(4)), before.evaluate(time(4)));
+        };
+        rejects(&mut t, time(0), Error::InvalidRange("split"));
+        rejects(&mut t, time(8), Error::InvalidRange("split"));
+        rejects(
+            &mut t,
+            MediaTime::new(3, TimeBase::new(1, 180_000).unwrap()),
+            Error::InvalidRange("split"),
+        );
+        let other = t.insert_clip(track, audio_spec(1, 6)).unwrap();
+        rejects(&mut t, time(4), Error::InvalidValue("overlap"));
+        t.set_track_enabled(track, false).unwrap();
+        rejects(&mut t, time(4), Error::InvalidValue("overlap"));
+        t.remove_clip(track, other).unwrap();
+        let src = TimeBase::new(1, 45_000).unwrap();
+        t.trim_clip(
+            track,
+            id,
+            range(0, 8),
+            MediaRange::new(MediaTime::new(100, src), MediaDuration::new(6, src)),
+        )
+        .unwrap();
+        rejects(&mut t, time(1), Error::InvalidRange("source_range"));
+        rejects(&mut t, time(2), Error::InvalidValue("rounding_phase"));
+        t.next_clip = u64::MAX;
+        rejects(&mut t, time(4), Error::InvalidValue("id_space"));
+    }
+
+    #[test]
+    fn split_preserves_source_for_every_cut_up_to_64() {
+        let mut checked = 0;
+        for len in 2..=64 {
+            let mut original = Timeline::new(base());
+            let track = original.add_track(TrackKind::Audio);
+            let clip = original.insert_clip(track, audio_spec(0, len)).unwrap();
+            for cut in 1..len {
+                let mut tl = original.clone();
+                tl.split_clip_exact(track, clip, time(cut)).unwrap();
+                for i in 0..len {
+                    let snapshot = tl.evaluate(time(i)).unwrap();
+                    assert_eq!(snapshot.active[0].source_range.start(), time(i));
+                }
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2016);
+    }
+
+    #[test]
+    fn mixed_base_split_phase_matches_nearest_even_projection() {
+        let mut counts = (0, 0);
+        for a in 1..=13 {
+            for b in 1..=13 {
+                let tb = TimeBase::new(1, b).unwrap();
+                let src = TimeBase::new(1, a).unwrap();
+                let n = 90 * i64::from(b);
+                let mut original = Timeline::new(tb);
+                let track = original.add_track(TrackKind::Audio);
+                let clip = original
+                    .insert_clip(
+                        track,
+                        ClipSpec {
+                            range: MediaRange::new(
+                                MediaTime::new(0, tb),
+                                MediaDuration::new(n, tb),
+                            ),
+                            source_range: MediaRange::new(
+                                MediaTime::new(100, src),
+                                MediaDuration::new(90 * i64::from(a), src),
+                            ),
+                            ..audio_spec(0, n)
+                        },
+                    )
+                    .unwrap();
+                let tick = |i| MediaTime::new(i, tb);
+                for cut in 1..=64 {
+                    let mut after = original.clone();
+                    let result = after.split_clip_exact(track, clip, tick(cut));
+                    if cut * i64::from(a) % i64::from(b) != 0 {
+                        assert_eq!(result, Err(Error::InvalidRange("source_range")));
+                        continue;
+                    }
+                    let offset = tick(cut)
+                        .convert(src, Rounding::NearestEven)
+                        .unwrap()
+                        .value();
+                    let span = cut..cut + 2 * i64::from(b);
+                    let changes = span.clone().any(|i| {
+                        let nearest =
+                            |n| tick(n).convert(src, Rounding::NearestEven).unwrap().value();
+                        nearest(i) != offset + nearest(i - cut)
+                    });
+                    if changes {
+                        assert_eq!(result, Err(Error::InvalidValue("rounding_phase")));
+                        counts.1 += 1;
+                    } else {
+                        result.unwrap();
+                        for i in span {
+                            let source = |t: &Timeline| {
+                                t.evaluate(tick(i)).unwrap().active[0].source_range.start()
+                            };
+                            assert_eq!(source(&original), source(&after));
+                        }
+                        counts.0 += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(counts, (3660, 448));
     }
 }
