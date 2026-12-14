@@ -6823,6 +6823,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruviform-io-smf"
+version = "0.1.0"
+dependencies = [
+ "ruviform-media-core",
+]
+
+[[package]]
 name = "ruviform-io-structured"
 version = "0.1.0"
 dependencies = [
