@@ -508,6 +508,20 @@ pub trait Plugin: PluginProcessor {
     ///
     /// **RT contract:** non-RT only — the `out` append may allocate.
     fn drain_param_notices(&mut self, _out: &mut Vec<ParamNotice>) {}
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        Ok(crate::ProcessorLatency::Unsupported)
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        Ok(crate::DeclaredTail::Unavailable)
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
 }
 
 /// One registered plugin type: descriptor plus instance construction.
@@ -697,6 +711,21 @@ pub trait ErasedPlugin {
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         let _ = out;
     }
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        Ok(crate::ProcessorLatency::Unsupported)
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        Ok(crate::DeclaredTail::Unavailable)
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+
     /// [`PluginProcessor::drain_output_reports`].
     ///
     /// **RT contract:** non-RT only.
@@ -810,6 +839,20 @@ pub trait ErasedControlPlugin: Send {
     /// [`Plugin::drain_param_notices`].
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         let _ = out;
+    }
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        Ok(crate::ProcessorLatency::Unsupported)
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        Ok(crate::DeclaredTail::Unavailable)
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        Ok(())
     }
 }
 
@@ -1051,6 +1094,20 @@ impl Plugin for FacesPlugin {
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         self.control.drain_param_notices(out);
     }
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        self.control.processor_latency()
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        self.control.declared_tail()
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        self.control.invalidate_tail()
+    }
 }
 
 /// Erases a [`PluginInstanceFaces`] pair into the single-threaded
@@ -1171,6 +1228,21 @@ impl<P: Plugin> ErasedPlugin for Erased<P> {
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         self.0.drain_param_notices(out);
     }
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        self.0.processor_latency()
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        self.0.declared_tail()
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        self.0.invalidate_tail()
+    }
+
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         self.0.drain_output_reports(out);
     }
@@ -1290,6 +1362,20 @@ impl ErasedControlPlugin for ControlFaceFromSendErased {
     }
     fn drain_param_notices(&mut self, out: &mut Vec<ParamNotice>) {
         self.0.drain_param_notices(out);
+    }
+    /// Read the activation latency without pipeline buffering. Control thread only.
+    fn processor_latency(&mut self) -> Result<crate::ProcessorLatency, HostError> {
+        self.0.processor_latency()
+    }
+
+    /// Read the declared tail for this activation. Control thread only.
+    fn declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        self.0.declared_tail()
+    }
+
+    /// Invalidate a cached declaration. Control thread only.
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        self.0.invalidate_tail()
     }
 }
 

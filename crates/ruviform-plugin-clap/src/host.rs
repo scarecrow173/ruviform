@@ -210,6 +210,7 @@ use clack_extensions::audio_ports::{
 use clack_extensions::gui::{
     GuiApiType, GuiConfiguration, GuiSize as ClapGuiSize, HostGui, HostGuiImpl, PluginGui, Window,
 };
+use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::params::{
     HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags, ParamInfoBuffer,
     ParamInfoFlags, ParamRescanFlags, PluginParams,
@@ -217,6 +218,7 @@ use clack_extensions::params::{
 use clack_extensions::preset_discovery::preset_data::Location;
 use clack_extensions::preset_discovery::{HostPresetLoad, HostPresetLoadImpl};
 use clack_extensions::state::{HostState, HostStateImpl, PluginState};
+use clack_extensions::tail::{HostTail, HostTailImpl, PluginTail};
 use clack_host::entry::{PluginEntry, PluginEntryError};
 use clack_host::host::{
     HostError as ClackHostError, HostExtensions, HostHandlers, HostInfo, MainThreadHandler,
@@ -240,16 +242,16 @@ use ruviform_media_core::{
 };
 use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STRING_BYTES};
 use ruviform_plugin_core::{
-    AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole,
-    ClearAspects, DirtyNotice, DirtyNoticeQueue, ErasedAudioPlugin, ErasedControlPlugin,
-    ErasedPlugin, Event, EventKind, EventList, GuiFocusTarget, GuiHandle, GuiKeyDirection,
-    GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize, HostError, HostInput, HostOutput,
-    LifecycleState, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice, ParamNoticeQueue,
-    ParamQuantization, ParentLease, PluginArtifactIdentity, PluginDescriptor, PluginFactory,
-    PluginInstanceFaces, PrepareError, PresetLocation, ProcessConfig, ProcessContext,
-    ProcessResult, ProcessStatus, RescanAspects, StateCaptureCapability, StateCaptureContext,
-    StateCaptureResponse, StateCaptureScope, TransportInfo, erase_faces, sha256_hex,
-    sort_events_by_frame_offset,
+    ActivationFacts, AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor, BusDirection,
+    BusRole, ClearAspects, DeclaredTail, DirtyNotice, DirtyNoticeQueue, ErasedAudioPlugin,
+    ErasedControlPlugin, ErasedPlugin, Event, EventKind, EventList, GuiFocusTarget, GuiHandle,
+    GuiKeyDirection, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize, HostError, HostInput,
+    HostOutput, LifecycleState, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice,
+    ParamNoticeQueue, ParamQuantization, ParentLease, PluginArtifactIdentity, PluginDescriptor,
+    PluginFactory, PluginInstanceFaces, PrepareError, PresetLocation, ProcessConfig,
+    ProcessContext, ProcessResult, ProcessStatus, ProcessorLatency, RescanAspects,
+    StateCaptureCapability, StateCaptureContext, StateCaptureResponse, StateCaptureScope, TailFact,
+    TransportInfo, erase_faces, sha256_hex, sort_events_by_frame_offset,
 };
 
 use crate::adapt::{
@@ -425,6 +427,7 @@ type ParamNoticeQueueShared = Arc<Mutex<ParamNoticeQueue>>;
 /// (the runner drives everything from its single command thread) and
 /// queues `clap_host_gui` requests for the session layer.
 struct BridgeShared {
+    facts: Arc<ActivationFacts>,
     /// The instance's pending GUI-request queue — shared with the
     /// owning `ClapPlugin`; a throwaway instance (param enumeration)
     /// owns a dead-end queue.
@@ -444,6 +447,7 @@ impl BridgeShared {
     /// plugin's queue instead (`enumerate_params`'s throwaway).
     fn new() -> Self {
         Self {
+            facts: Arc::default(),
             gui_requests: Arc::new(Mutex::new(VecDeque::new())),
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
             param_notices: Arc::new(Mutex::new(ParamNoticeQueue::new())),
@@ -475,7 +479,9 @@ impl BridgeShared {
 }
 
 impl SharedHandler<'_> for BridgeShared {
-    fn request_restart(&self) {}
+    fn request_restart(&self) {
+        self.facts.invalidate_generation();
+    }
     fn request_process(&self) {}
     fn request_callback(&self) {}
 }
@@ -643,10 +649,18 @@ impl HostParamsImplShared for BridgeShared {
     }
 }
 
-/// The bridge's `[audio-thread]` host handler — a `Send` marker; the
-/// fixture's `process` path queries nothing host-side beyond the
-/// (unregistered) `thread-check` extension.
-struct BridgeAudioProcessor;
+/// Audio-thread tail invalidation; never queries the plugin.
+struct BridgeAudioProcessor(Arc<ActivationFacts>);
+impl HostTailImpl for BridgeAudioProcessor {
+    fn changed(&mut self) {
+        self.0.invalidate_tail();
+    }
+}
+impl HostLatencyImpl for BridgeMainThread<'_> {
+    fn changed(&self) {
+        self.shared.facts.invalidate_latency();
+    }
+}
 
 impl clack_host::host::AudioProcessorHandler<'_> for BridgeAudioProcessor {}
 
@@ -725,6 +739,7 @@ impl HostPresetLoadImpl for BridgeMainThread<'_> {
 
     /// `loaded` → [`ParamNotice::PresetLoaded`].
     fn loaded(&self, location: Location, load_key: Option<&CStr>) {
+        self.shared.facts.invalidate_generation();
         self.shared.enqueue_param_notice(ParamNotice::PresetLoaded {
             location: preset_location(location),
             load_key: load_key.map(bounded_notice_string),
@@ -759,6 +774,8 @@ impl HostHandlers for BridgeHandlers {
         builder.register::<HostState>();
         builder.register::<HostParams>();
         builder.register::<HostPresetLoad>();
+        builder.register::<HostLatency>();
+        builder.register::<HostTail>();
     }
 }
 
@@ -1811,6 +1828,7 @@ struct GestureNotices {
 /// faces; every field is either read-only identity or a `Mutex` cell
 /// whose critical section is short and non-RT.
 struct ClapShared {
+    facts: Arc<ActivationFacts>,
     descriptor: PluginDescriptor,
     params: &'static [ParamInfo],
     host_info: HostInfo,
@@ -1852,6 +1870,7 @@ impl ClapShared {
         plugin_id: CString,
     ) -> Arc<Self> {
         Arc::new(Self {
+            facts: Arc::default(),
             descriptor,
             params,
             host_info,
@@ -2139,6 +2158,86 @@ impl ClapControlPlugin {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScanLatency(Option<PluginLatency>);
+
+// SAFETY: clap_plugin_latency has exactly one nullable function pointer.
+// Like ScanParams we reject an advertised but missing entry before clack's zero fallback.
+#[expect(unsafe_code)]
+unsafe impl Extension for ScanLatency {
+    const IDENTIFIERS: &[&CStr] = PluginLatency::IDENTIFIERS;
+    type ExtensionSide = PluginExtensionSide;
+    unsafe fn from_raw(raw: RawExtension<Self::ExtensionSide>) -> Self {
+        // SAFETY: matched by the latency extension identifier.
+        let get = unsafe { raw.as_ptr().cast::<Option<GetSamples>>().read() };
+        // SAFETY: same identifier and owning plugin as the validated table.
+        Self(get.map(|_| unsafe { PluginLatency::from_raw(raw) }))
+    }
+}
+type GetSamples = unsafe extern "C" fn(*const clap_plugin) -> u32;
+
+#[derive(Clone, Copy)]
+struct ScanTail(Option<GetSamples>);
+// SAFETY: clap_plugin_tail has exactly one nullable function pointer.
+#[expect(unsafe_code)]
+unsafe impl Extension for ScanTail {
+    const IDENTIFIERS: &[&CStr] = PluginTail::IDENTIFIERS;
+    type ExtensionSide = PluginExtensionSide;
+    unsafe fn from_raw(raw: RawExtension<Self::ExtensionSide>) -> Self {
+        // SAFETY: matched by the tail extension identifier.
+        Self(unsafe { raw.as_ptr().cast::<Option<GetSamples>>().read() })
+    }
+}
+fn block_result(status: Option<ClapProcessStatus>) -> ProcessResult {
+    match status {
+        Some(ClapProcessStatus::Continue | ClapProcessStatus::ContinueIfNotQuiet) => {
+            ProcessResult::CONTINUE
+        }
+        Some(ClapProcessStatus::Tail) => {
+            ProcessResult::new(ProcessStatus::Continue, ProcessResult::TAIL_INFINITE)
+        }
+        Some(ClapProcessStatus::Sleep) => ProcessResult::SLEEP,
+        None => ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE),
+    }
+}
+
+fn clap_tail(raw: Option<u32>) -> TailFact {
+    TailFact::from_samples(
+        raw,
+        std::num::NonZeroU32::new(0x7fff_ffff).expect("positive threshold"),
+    )
+}
+
+fn resolve_latency(
+    table: Option<ScanLatency>,
+    query: impl FnOnce(PluginLatency) -> u32,
+) -> Result<ProcessorLatency, HostError> {
+    match table {
+        None => Ok(ProcessorLatency::Unsupported),
+        Some(ScanLatency(None)) => Err(HostError::PluginFailed),
+        Some(ScanLatency(Some(ext))) => Ok(ProcessorLatency::Reported(query(ext))),
+    }
+}
+
+#[expect(unsafe_code)]
+fn scan_declarations(
+    handle: PluginMainThreadHandle<'_>,
+) -> (Result<ProcessorLatency, HostError>, TailFact) {
+    let latency = resolve_latency(handle.get_extension::<ScanLatency>(), |ext| {
+        ext.get(&handle)
+    });
+
+    let raw = handle
+        .get_extension::<ScanTail>()
+        .and_then(|table| table.0)
+        .map(|get| {
+            // SAFETY: tail.h permits main-thread get. This is the same live, activated
+            // instance and we have not yet handed its stopped processor to the audio face.
+            unsafe { get(handle.as_raw()) }
+        });
+    (latency, clap_tail(raw))
+}
+
 impl ErasedControlPlugin for ClapControlPlugin {
     fn descriptor(&self) -> PluginDescriptor {
         self.shared.descriptor
@@ -2229,8 +2328,10 @@ impl ErasedControlPlugin for ClapControlPlugin {
         let gui_requests = Arc::clone(&self.shared.gui_requests);
         let dirty_notices = Arc::clone(&self.shared.dirty_notices);
         let param_notices = Arc::clone(&self.shared.param_notices);
+        let facts = Arc::clone(&self.shared.facts);
         let mut instance = PluginInstance::<BridgeHandlers>::new(
             move |()| BridgeShared {
+                facts,
                 gui_requests,
                 dirty_notices,
                 param_notices,
@@ -2256,6 +2357,7 @@ impl ErasedControlPlugin for ClapControlPlugin {
     /// runs `plugin.activate` to mint the `Stopped` processor, and
     /// stages the [`ClapActivation`] hand-off `prepare_audio` consumes.
     fn prepare_control(&mut self, config: &ProcessConfig) -> Result<(), PrepareError> {
+        self.shared.facts.clear();
         if config.min_frames() == 0
             || config.max_frames() == 0
             || config.max_frames() > WIRE_MAX_FRAMES
@@ -2288,7 +2390,7 @@ impl ErasedControlPlugin for ClapControlPlugin {
 
                 let stopped = instance
                     .activate(
-                        |_, _| BridgeAudioProcessor,
+                        |shared, _| BridgeAudioProcessor(Arc::clone(&shared.facts)),
                         PluginAudioConfiguration {
                             sample_rate: f64::from(config.sample_rate().get()),
                             min_frames_count: config.min_frames(),
@@ -2296,6 +2398,9 @@ impl ErasedControlPlugin for ClapControlPlugin {
                         },
                     )
                     .map_err(|_| PrepareError::ActivationFailed)?;
+                self.shared
+                    .facts
+                    .stage(*config, || scan_declarations(instance.plugin_handle()));
                 *self
                     .shared
                     .activation
@@ -2315,6 +2420,7 @@ impl ErasedControlPlugin for ClapControlPlugin {
     /// the never-consumed `activation` hand-off — and hands it to
     /// `instance.deactivate`.
     fn deactivate_control(&mut self) -> Result<(), HostError> {
+        self.shared.facts.clear();
         with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
             if !instance.is_active() {
                 return Err(HostError::PluginFailed);
@@ -2357,6 +2463,7 @@ impl ErasedControlPlugin for ClapControlPlugin {
             let permission = handle.get_extension::<RuviformStatePermission>();
             let before = permission.and_then(|ops| state_permission_snapshot(handle, ops));
             let mut reader = std::io::Cursor::new(state_bytes);
+            self.shared.facts.invalidate_generation();
             if let Err(_error) = state.load(&handle, &mut reader) {
                 let after = permission.and_then(|ops| state_permission_snapshot(handle, ops));
                 return Err(classify_state_failure(before, after));
@@ -2685,6 +2792,22 @@ impl ErasedControlPlugin for ClapControlPlugin {
         drop(gesture);
         drain_param_notice_queue(&self.shared.param_notices, out);
     }
+    fn processor_latency(&mut self) -> Result<ProcessorLatency, HostError> {
+        self.shared.facts.latency()
+    }
+
+    fn declared_tail(&mut self) -> Result<DeclaredTail, HostError> {
+        let value = self.shared.facts.tail();
+        if !matches!(value, DeclaredTail::Unavailable) {
+            return with_instance(self.instance_key, HostError::PluginFailed, |_| Ok(value));
+        }
+        Ok(value)
+    }
+
+    fn invalidate_tail(&mut self) -> Result<(), HostError> {
+        self.shared.facts.invalidate_tail();
+        Ok(())
+    }
 }
 
 impl Drop for ClapControlPlugin {
@@ -2874,6 +2997,7 @@ impl ErasedAudioPlugin for ClapAudioPlugin {
         // A new processing session restarts the plugin's output
         // stream — dialect state must not leak across activations.
         self.out_ump.reset();
+        self.shared.facts.publish(*config);
         Ok(())
     }
 
@@ -2960,16 +3084,7 @@ impl ErasedAudioPlugin for ClapAudioPlugin {
         bounce_output(&self.output_scratch, outputs, frames);
         self.collect_output_reports();
 
-        match status {
-            Ok(ClapProcessStatus::Continue | ClapProcessStatus::ContinueIfNotQuiet) => {
-                ProcessResult::CONTINUE
-            }
-            Ok(ClapProcessStatus::Tail) => {
-                ProcessResult::new(ProcessStatus::Continue, ProcessResult::TAIL_INFINITE)
-            }
-            Ok(ClapProcessStatus::Sleep) => ProcessResult::SLEEP,
-            Err(_) => ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE),
-        }
+        block_result(status.ok())
     }
 
     /// `start_processing` → `Stopped` → `Started` transition.
@@ -2998,6 +3113,7 @@ impl ErasedAudioPlugin for ClapAudioPlugin {
     /// the shared `deactivation` cell as `Stopped` (for the control
     /// face's `instance.deactivate`) and frees every RT buffer.
     fn deactivate_audio(&mut self) -> Result<(), HostError> {
+        self.shared.facts.clear();
         let Some(processor) = self.processor.take() else {
             return Err(HostError::PluginFailed);
         };
@@ -3516,6 +3632,104 @@ mod tests {
             .expect("prepare");
         plugin.start_processing().expect("start_processing");
         plugin
+    }
+
+    #[test]
+    fn activation_declarations_use_the_real_extension_and_preserve_missing() {
+        use crate::plugin::DECLARATION_QUERIES;
+        use clack_plugin::entry::SinglePluginEntry;
+        use std::num::NonZeroU32;
+        assert_eq!(
+            resolve_latency(Some(ScanLatency(None)), |_| panic!()),
+            Err(HostError::PluginFailed)
+        );
+        let finite = |n| TailFact::Finite(NonZeroU32::new(n).unwrap());
+        assert_eq!(
+            [
+                None,
+                Some(0),
+                Some(1),
+                Some(0x7fff_fffe),
+                Some(0x7fff_ffff),
+                Some(0xffff_fffe),
+                Some(u32::MAX)
+            ]
+            .map(clap_tail),
+            [
+                TailFact::Unavailable,
+                TailFact::Zero,
+                finite(1),
+                finite(0x7fff_fffe),
+                TailFact::Unbounded,
+                TailFact::Unbounded,
+                TailFact::Unbounded
+            ]
+        );
+        let mut absent = prepared_plugin();
+        assert_eq!(
+            absent.processor_latency(),
+            Ok(ProcessorLatency::Unsupported)
+        );
+        let Ok(DeclaredTail::Snapshot(tail)) = absent.declared_tail() else {
+            panic!()
+        };
+        assert_eq!(tail.fact, TailFact::Unavailable);
+        let entry = PluginEntry::load_from_clack::<SinglePluginEntry<crate::GainClapPlugin>>(
+            c"declared.clap",
+        )
+        .unwrap();
+        let library = ClapLibrary::from_entry(entry, None).unwrap();
+        let mut p = library.factories()[0].create();
+        p.init().unwrap();
+        DECLARATION_QUERIES.set((0, 0));
+        for (index, rate) in [(1, 48000), (2, 44100)] {
+            assert_eq!(p.processor_latency(), Ok(ProcessorLatency::NotReady));
+            let cfg = ProcessConfig::new(SampleRate::new(rate).unwrap(), 1, FRAMES_U32).unwrap();
+            p.prepare(&cfg, &mut ProcessContext::new()).unwrap();
+            assert_eq!(p.processor_latency(), Ok(ProcessorLatency::Reported(23)));
+            let Ok(DeclaredTail::Snapshot(tail)) = p.declared_tail() else {
+                panic!()
+            };
+            assert_eq!(tail.fact, finite(96));
+            assert_eq!(
+                block_result(Some(ClapProcessStatus::Tail)).tail_frames,
+                ProcessResult::TAIL_INFINITE
+            );
+            assert_eq!(tail.rate_hz.get(), rate);
+            p.start_processing().unwrap();
+            let _ = drive_block(&mut *p, EventList::empty(FRAMES_U32));
+            p.stop_processing().unwrap();
+            assert_eq!(DECLARATION_QUERIES.get(), (index, index));
+            p.deactivate().unwrap();
+            assert_eq!(p.declared_tail(), Ok(DeclaredTail::Unavailable));
+        }
+    }
+
+    #[test]
+    fn callbacks_mark_only_their_instance_without_querying() {
+        let bridge = BridgeShared::new();
+        let other = BridgeShared::new();
+        let cfg = ProcessConfig::new(SampleRate::new(48000).unwrap(), 1, FRAMES_U32).unwrap();
+        let stage = || {
+            bridge.facts.clear();
+            bridge
+                .facts
+                .stage(cfg, || (Ok(ProcessorLatency::Reported(0)), TailFact::Zero));
+            bridge.facts.publish(cfg);
+        };
+        stage();
+        let main = BridgeMainThread { shared: &bridge };
+        let mut audio = BridgeAudioProcessor(Arc::clone(&bridge.facts));
+        audio.changed();
+        assert_eq!(bridge.facts.tail(), DeclaredTail::Stale);
+        assert_eq!(bridge.facts.latency(), Ok(ProcessorLatency::Reported(0)));
+        main.changed();
+        assert_eq!(bridge.facts.latency(), Ok(ProcessorLatency::Stale));
+        stage();
+        other.request_restart();
+        assert_eq!(bridge.facts.latency(), Ok(ProcessorLatency::Reported(0)));
+        bridge.request_restart();
+        assert_eq!(bridge.facts.latency(), Ok(ProcessorLatency::Stale));
     }
 
     #[test]
@@ -4496,6 +4710,7 @@ mod tests {
     fn host_gui_verbs_enqueue_then_drain() {
         let queue: GuiRequestQueue = Arc::new(Mutex::new(VecDeque::new()));
         let shared = BridgeShared {
+            facts: Arc::default(),
             gui_requests: Arc::clone(&queue),
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
             param_notices: Arc::new(Mutex::new(ParamNoticeQueue::new())),
@@ -4546,6 +4761,7 @@ mod tests {
     fn host_gui_request_queue_bound_refuses() {
         let queue: GuiRequestQueue = Arc::new(Mutex::new(VecDeque::new()));
         let shared = BridgeShared {
+            facts: Arc::default(),
             gui_requests: Arc::clone(&queue),
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
             param_notices: Arc::new(Mutex::new(ParamNoticeQueue::new())),
@@ -4579,6 +4795,7 @@ mod tests {
     fn host_state_mark_dirty_enqueues_then_drains() {
         let queue: DirtyNoticeQueueShared = Arc::new(Mutex::new(DirtyNoticeQueue::new()));
         let shared = BridgeShared {
+            facts: Arc::default(),
             gui_requests: Arc::new(Mutex::new(VecDeque::new())),
             dirty_notices: Arc::clone(&queue),
             param_notices: Arc::new(Mutex::new(ParamNoticeQueue::new())),
@@ -4606,6 +4823,7 @@ mod tests {
     fn host_params_and_preset_load_enqueue_then_drain() {
         let queue: ParamNoticeQueueShared = Arc::new(Mutex::new(ParamNoticeQueue::new()));
         let shared = BridgeShared {
+            facts: Arc::default(),
             gui_requests: Arc::new(Mutex::new(VecDeque::new())),
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
             param_notices: Arc::clone(&queue),
@@ -4690,6 +4908,7 @@ mod tests {
     fn host_params_flag_maps_cover_named_and_unknown_bits() {
         let queue: ParamNoticeQueueShared = Arc::new(Mutex::new(ParamNoticeQueue::new()));
         let shared = BridgeShared {
+            facts: Arc::default(),
             gui_requests: Arc::new(Mutex::new(VecDeque::new())),
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
             param_notices: Arc::clone(&queue),

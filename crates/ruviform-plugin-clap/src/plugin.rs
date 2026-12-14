@@ -187,9 +187,36 @@ impl Plugin for GainClapPlugin {
     type MainThread<'a> = GainMainThread<'a>;
 
     fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&GainShared>) {
+        #[cfg(all(test, feature = "host"))]
+        builder
+            .register::<clack_extensions::latency::PluginLatency>()
+            .register::<clack_extensions::tail::PluginTail>();
         builder
             .register::<PluginAudioPorts>()
             .register::<PluginParams>();
+    }
+}
+
+// Only the linked test entry declares synthetic values. The shipped cdylib
+// intentionally lacks both extensions and exercises the unavailable path.
+#[cfg(all(test, feature = "host"))]
+thread_local! {
+    pub(crate) static DECLARATION_QUERIES: std::cell::Cell<(u32,u32)> = const {std::cell::Cell::new((0,0))};
+}
+#[cfg(all(test, feature = "host"))]
+impl clack_extensions::latency::PluginLatencyImpl for GainMainThread<'_> {
+    fn get(&self) -> u32 {
+        let (l, t) = DECLARATION_QUERIES.get();
+        DECLARATION_QUERIES.set((l + 1, t));
+        23
+    }
+}
+#[cfg(all(test, feature = "host"))]
+impl clack_extensions::tail::PluginTailImpl for GainAudioProcessor<'_> {
+    fn get(&self) -> clack_extensions::tail::TailLength {
+        let (l, t) = DECLARATION_QUERIES.get();
+        DECLARATION_QUERIES.set((l, t + 1));
+        clack_extensions::tail::TailLength::Finite(96)
     }
 }
 
