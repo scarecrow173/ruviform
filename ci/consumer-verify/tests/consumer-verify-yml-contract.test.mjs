@@ -343,6 +343,18 @@ for (const [name, job] of [
     for (const cmd of commands) {
       assert.ok(job.includes(cmd), `canonical oracle command missing: ${cmd}`);
     }
+    for (const [i, id] of runIds.entries()) {
+      const section = job.split("\n        id: " + id + "\n")[1].split("\n      - name:")[0];
+      assert.ok(section.includes("set -euo pipefail"));
+      assert.equal(section.split("\n").filter(line => line.trim() === commands[i] +
+        ' -- -- --color never --format pretty | node "$GITHUB_WORKSPACE/ci/consumer-verify/rf628-run.mjs"').length, 1);
+      const key = "steps.oracle_probe.outputs." + id;
+      const block = record.slice(record.indexOf(key)).split("\n            fi")[0];
+      assert.ok(block.includes("steps.oracle_probe.outcome"));
+      assert.ok(block.includes("steps." + id + ".outcome"));
+      assert.ok(block.includes("テスト失敗または実行証拠不足。個別ログを確認"));
+      assert.ok(block.includes("probe 出力不正"));
+    }
     // run steps gate on fetch success + probe output only — never on the
     // check/test lane outcomes (the oracle verdict is independent)
     const oracleIfs = [...job.matchAll(
