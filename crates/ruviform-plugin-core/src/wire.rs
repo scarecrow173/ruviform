@@ -1089,6 +1089,9 @@ pub enum Command {
     /// [`HostError::Ipc`] (shm attach failure or a duplicate
     /// `instance` handle) or [`HostError::PluginFailed`] (factory
     /// panic) — the child stays alive on every defined failure.
+    /// The sender must not reuse an ID until the previous destroy reply.
+    /// Registry removal alone is not confirmation: no receiver-side
+    /// tombstone or early-reuse rejection is guaranteed.
     CreateInstance {
         /// Registered plugin id (matched against `factory.descriptor().id`).
         plugin_id: String,
@@ -1104,6 +1107,9 @@ pub enum Command {
     /// segment and remove the envelope `instance` handle from the
     /// registry → [`Reply::Ok`]. An unregistered handle is
     /// [`HostError::InvalidHandle`].
+    ///
+    /// Do not pipeline a new `CreateInstance` for this ID before its
+    /// destroy reply. An abrupt process failure may preclude any reply.
     ///
     /// The `Reply::Ok` is emitted only after teardown observably
     /// completed — including the control face's UI-thread retirement

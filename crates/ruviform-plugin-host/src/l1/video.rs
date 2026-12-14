@@ -464,7 +464,7 @@ impl VideoL1Instance {
             let inner = self.shared.lock();
             (
                 inner.terminal.is_some(),
-                inner.instances.contains_key(&self.instance),
+                inner.owns_mint(self.instance, &self.rt_state),
             )
         };
         if registered {

@@ -2098,6 +2098,11 @@ impl Runner {
     /// collects. Dropping the audio `Box` here — before `RetireControl`
     /// is even queued — makes that hand-back synchronous and ordered,
     /// not a scheduling race the UI thread could win.
+    ///
+    /// Hooks run under `guarded`, but hand-back and inline control Drop do
+    /// not: a destructor panic on the command thread is fail-stop and
+    /// must not synthesize success. UI death is a separate path, with an
+    /// Ipc reply for unconfirmed retirement when output is still possible.
     fn teardown_instance(&mut self, instance: u32) {
         let Some(mut entry) = self.instances.remove(&instance) else {
             return;

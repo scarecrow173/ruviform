@@ -1104,6 +1104,10 @@ impl Drop for LifecycleAudio {
             drop(processor);
         }
         self.probe.log("a.drop");
+        assert!(
+            std::env::var_os("RUVIFORM_LIFECYCLE_AUDIO_DROP_PANIC").is_none(),
+            "lifecycle fixture: audio-face Drop panic"
+        );
     }
 }
 

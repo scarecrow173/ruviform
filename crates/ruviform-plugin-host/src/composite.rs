@@ -2083,6 +2083,11 @@ impl PluginHost {
     /// `destroy`, while a pooled child whose registry just emptied
     /// is evicted and torn down by the composite — a sibling still
     /// registered on it keeps the child alive.
+    ///
+    /// Success acknowledges local slot reclamation, not a child's
+    /// teardown. A wire Ipc error leaves remote retirement unconfirmed;
+    /// neither rolling back nor repeating the public Destroy is valid.
+    /// The reclaimed generation is rejected as `InvalidHandle`.
     fn destroy(&mut self, handle: PluginHandle) -> Result<HostReply, HostError> {
         let index = handle.slot() as usize;
         let mut emptied = None;
