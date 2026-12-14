@@ -165,7 +165,7 @@ pub enum MapRejection {
     /// caller decides whether to drop or clamp — never silently
     /// delivers it at a wrong position.
     BeforeAnchor,
-    /// Tick delta or frame conversion overflowed.
+    /// Tick delta, frame conversion or addition to the anchor overflowed.
     Overflow,
 }
 
@@ -244,7 +244,10 @@ pub fn map_stamp_to_frame(
         .value();
     let frames = u64::try_from(frames).map_err(|_| MapRejection::Overflow)?;
     Ok(MappedStamp {
-        frame: anchor.frame.advance(frames),
+        frame: anchor
+            .frame
+            .checked_advance(frames)
+            .ok_or(MapRejection::Overflow)?,
         provenance: weaker_provenance(stamp.provenance, anchor.calibration),
     })
 }
@@ -312,6 +315,21 @@ mod tests {
         let now = EngineFrame::new(ClockEpochId::new(1), 200);
         let m = map_stamp_to_frame(&stamp(2_000_000), &a, audio(), now).unwrap();
         assert_eq!(m.frame.frame(), 148);
+    }
+
+    #[test]
+    fn rt_stamp_overflow_is_not_a_carried_maximum() {
+        let mut a = anchor();
+        let epoch = a.frame.epoch();
+        a.frame = EngineFrame::new(epoch, u64::MAX - 48);
+        let exact = map_stamp_to_frame(&stamp(1_000_000), &a, audio(), a.frame).unwrap();
+        assert_eq!(exact.frame, EngineFrame::new(epoch, u64::MAX));
+        assert_eq!(exact.provenance, TimestampProvenance::Carried);
+        a.frame = EngineFrame::new(epoch, u64::MAX - 47);
+        let mapped = assert_no_alloc::assert_no_alloc(|| {
+            map_stamp_to_frame(&stamp(1_000_000), &a, audio(), a.frame)
+        });
+        assert_eq!(mapped, Err(MapRejection::Overflow));
     }
 
     #[test]

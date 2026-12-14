@@ -276,7 +276,18 @@ impl EngineFrame {
             .flatten()
     }
 
-    /// The frame `frames` later in the same epoch.
+    /// The exact frame `frames` later in this epoch, or `None` on overflow.
+    ///
+    /// **RT contract:** RT-suitable — checked integer math.
+    #[must_use]
+    pub fn checked_advance(self, frames: u64) -> Option<Self> {
+        self.frame
+            .checked_add(frames)
+            .map(|frame| Self::new(self.epoch, frame))
+    }
+
+    /// The frame `frames` later in the same epoch, saturated to `u64::MAX`.
+    /// Use [`Self::checked_advance`] for exact timestamps and window ends.
     ///
     /// **RT contract:** RT-suitable — saturating pure integer math.
     #[must_use]
@@ -300,7 +311,8 @@ pub enum TransportCommand {
     Stop,
     /// Jump position.
     Seek(MediaTime),
-    /// Activate a loop region.
+    /// Activate a loop region. Start and duration must each be exactly
+    /// representable in the scheduler frame base, with a checked end.
     SetLoop(MediaRange),
     /// Deactivate the loop region.
     ClearLoop,
@@ -421,7 +433,7 @@ pub struct AppliedReceipt {
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FaultKind {
-    /// A command apply boundary could not be represented legally.
+    /// A callback window or command apply boundary was not representable.
     UnrepresentableBoundary,
     /// A loop wrap could not be represented legally (transport keeps
     /// running; the span is marked undeliverable).
@@ -798,9 +810,7 @@ impl<P> TransportPlanBuilder<P> {
         self
     }
 
-    /// Adds an event. Positions must convert exactly to the frame base;
-    /// `Err(())` (via [`RejectReason::PositionUnrepresentable`] callers
-    /// observe) is returned otherwise.
+    /// Adds an event. Positions must convert exactly to the frame base.
     ///
     /// **RT contract:** non-RT — allocates.
     ///
@@ -1490,12 +1500,19 @@ impl<P> TransportScheduler<P> {
                 let s = self
                     .ticks(range.start())
                     .ok_or(RejectReason::PositionUnrepresentable)?;
-                let e = self
-                    .ticks(range.end())
-                    .ok_or(RejectReason::PositionUnrepresentable)?;
-                if s < 0 || e <= s {
+                // MediaRange::end rounds in the *start* base and saturates:
+                // e.g. ZERO (seconds) + 64 samples would become ZERO again.
+                let length = range
+                    .duration()
+                    .convert_exact(self.frame_base)
+                    .ok_or(RejectReason::PositionUnrepresentable)?
+                    .value();
+                if s < 0 || length <= 0 {
                     return Err(RejectReason::InvalidCommand);
                 }
+                let e = s
+                    .checked_add(length)
+                    .ok_or(RejectReason::PositionUnrepresentable)?;
                 Ok(Validated::Loop(s, e))
             }
         }
@@ -1818,7 +1835,8 @@ impl<P> TransportScheduler<P> {
     ///
     /// [`RejectReason::UnsupportedExactTransport`] (Exact policy),
     /// [`RejectReason::DeferralExceeded`] (Degraded with no legal
-    /// boundary inside `max_deferral`) or the validation reason.
+    /// boundary inside `max_deferral`), [`RejectReason::PositionUnrepresentable`]
+    /// for a window end outside the epoch's frame range, or the validation reason.
     #[allow(clippy::too_many_lines)]
     pub fn preflight(
         &self,
@@ -1832,7 +1850,10 @@ impl<P> TransportScheduler<P> {
             return Err(RejectReason::StaleGeneration);
         }
         let ws = window_start.frame;
-        let we = ws + u64::from(frames);
+        let we = window_start
+            .checked_advance(u64::from(frames))
+            .ok_or(RejectReason::PositionUnrepresentable)?
+            .frame();
         // Simulate the window: boundaries are pending dues (applying
         // their commands to the sim state), the candidate `due`, and
         // loop wraps — all walked in frame order on a scalar state copy.
@@ -1948,7 +1969,9 @@ impl<P> TransportScheduler<P> {
     /// Finds the next boundary `> prev` at which both adjacent lengths
     /// are legal, scanning at most `max_deferral` frames from `b`.
     fn find_legal_boundary(&self, prev: u64, b: u64, we: u64) -> Option<u64> {
-        let limit = (b + u64::from(self.budget.max_deferral)).min(we);
+        let limit = b
+            .saturating_add(u64::from(self.budget.max_deferral))
+            .min(we);
         let mut cand = b;
         while cand < limit {
             let left = u32::try_from(cand - prev).unwrap_or(u32::MAX);
@@ -2158,6 +2181,8 @@ impl<P> TransportScheduler<P> {
     /// applies due commands/installs at their boundary frames, splits the
     /// window into half-open logical spans at discontinuities (applies,
     /// loop wraps, plan-generation changes) and calls `sink` per span.
+    /// A stale epoch or unrepresentable end records
+    /// [`FaultKind::UnrepresentableBoundary`] before applying any commands.
     ///
     /// **RT contract:** RT-suitable — allocation-free, bounded by
     /// `budget`: boundary scans are `O(pending + wraps)` with
@@ -2171,7 +2196,13 @@ impl<P> TransportScheduler<P> {
             self.push_fault(FaultKind::UnrepresentableBoundary, start, 0);
             return;
         }
-        let end = start.frame + u64::from(frames);
+        let Some(end) = start
+            .checked_advance(u64::from(frames))
+            .map(EngineFrame::frame)
+        else {
+            self.push_fault(FaultKind::UnrepresentableBoundary, start, u64::from(frames));
+            return;
+        };
         // Apply everything due at or before the callback start. Scheduled
         // entries strictly behind the start fail closed instead of being
         // quantized to the head; legacy entries keep the historical clamp.
@@ -2649,6 +2680,127 @@ mod tests {
         assert_eq!(a.checked_offset(b), None);
         assert_eq!(a.checked_offset(EngineFrame::new(e1, 100)), None);
         assert_eq!(a.advance(156), EngineFrame::new(e0, 256));
+        let max = EngineFrame::new(e0, u64::MAX);
+        assert_eq!(a.checked_advance(u64::MAX - 100), Some(max));
+        assert_eq!(max.checked_advance(0), Some(max));
+        assert_eq!(max.checked_advance(1), None);
+        assert_eq!(max.advance(1), max);
+    }
+
+    #[test]
+    fn rt_callback_overflow_does_not_consume_pending_commands() {
+        let mut s: TransportScheduler<u32> = scheduler(1, 256, DeliveryPolicy::Exact);
+        let start = EngineFrame::new(s.epoch(), u64::MAX - 8);
+        let id = s.request(TransportCommand::Play, start).unwrap();
+        let mut sink = CountSink {
+            spans: 0,
+            events: 0,
+        };
+        s.run_callback(start, 9, &mut sink);
+        assert_eq!(sink.spans, 0);
+        let faults = s.drain_faults();
+        assert_eq!(faults.len(), 1);
+        assert_eq!(faults[0].kind, FaultKind::UnrepresentableBoundary);
+        assert_eq!(faults[0].at, start);
+        assert_eq!(faults[0].detail, 9);
+        assert_eq!(faults[0].correlation, None);
+        assert_no_alloc::assert_no_alloc(|| s.run_callback(start, 9, &mut sink));
+        assert_eq!(sink.spans, 0);
+        assert_eq!(s.drain_faults(), faults);
+        assert_eq!(
+            receipts_for(&s.drain_receipts(), id),
+            [ApplyStatus::Requested, ApplyStatus::Pending]
+        );
+        s.run_callback(start, 8, &mut sink);
+        assert_eq!(sink.spans, 1);
+        assert_eq!(
+            receipts_for(&s.drain_receipts(), id),
+            [ApplyStatus::Applied]
+        );
+    }
+
+    #[test]
+    fn preflight_overflow_respects_epoch_and_exact_end() {
+        let s: TransportScheduler<u32> = scheduler(1, 256, DeliveryPolicy::Exact);
+        let start = EngineFrame::new(s.epoch(), u64::MAX - 8);
+        let stale = EngineFrame::new(ClockEpochId::new(s.epoch().get() + 1), start.frame());
+        assert_eq!(
+            s.preflight(TransportCommand::Play, start, start, 8),
+            Ok(start)
+        );
+        assert_eq!(
+            s.preflight(TransportCommand::Play, start, stale, 9),
+            Err(RejectReason::StaleGeneration)
+        );
+        assert_eq!(
+            s.preflight(TransportCommand::Play, start, start, 9),
+            Err(RejectReason::PositionUnrepresentable)
+        );
+    }
+
+    #[test]
+    fn degraded_deferral_near_engine_limit_matches_callback() {
+        let mut s: TransportScheduler<u32> = scheduler(128, 512, DeliveryPolicy::Degraded);
+        let start = EngineFrame::new(s.epoch(), u64::MAX - 256);
+        let due = start.advance(100);
+        let expected = start.advance(128);
+        let cmd = TransportCommand::Seek(t(7));
+        assert_eq!(s.preflight(cmd, due, start, 256), Ok(expected));
+        let id = s.request(cmd, due).unwrap();
+        let mut sink = collect();
+        s.run_callback(start, 256, &mut sink);
+        assert_eq!(sink.spans.len(), 2);
+        assert_eq!(sink.spans[1].start, expected);
+        assert_eq!(sink.spans[1].end.frame(), u64::MAX);
+        assert!(s.drain_receipts().iter().any(|r| r.id == id
+            && r.status == ApplyStatus::Applied
+            && r.applied_frame == Some(expected)));
+    }
+
+    #[test]
+    fn mixed_base_loop_preserves_exact_frame_boundaries() {
+        let mut s: TransportScheduler<u32> = scheduler(1, 256, DeliveryPolicy::Exact);
+        let start = EngineFrame::new(s.epoch(), 0);
+        let cmd = TransportCommand::SetLoop(MediaRange::new(
+            MediaTime::ZERO,
+            MediaDuration::new(64, base()),
+        ));
+        assert_eq!(s.preflight(cmd, start, start, 128), Ok(start));
+        s.request(TransportCommand::Play, start).unwrap();
+        s.request(cmd, start).unwrap();
+        let mut sink = collect();
+        s.run_callback(start, 128, &mut sink);
+        assert_eq!(sink.spans.len(), 2);
+        assert_eq!(sink.spans[0].end.frame(), 64);
+        assert_eq!(sink.spans[1].start.frame(), 64);
+        assert_eq!(sink.spans[1].ctx.position_ticks, 0);
+        assert_eq!(sink.spans[1].ctx.loop_ticks, Some((0, 64)));
+        assert_eq!(sink.spans[1].ctx.occurrence.get(), 1);
+    }
+
+    #[test]
+    fn loop_does_not_round_or_saturate_the_requested_endpoint() {
+        for policy in [DeliveryPolicy::Exact, DeliveryPolicy::Degraded] {
+            let mut s: TransportScheduler<u32> = scheduler(1, 256, policy);
+            let due = EngineFrame::new(s.epoch(), 0);
+            for (start, length) in [
+                (
+                    t(0),
+                    MediaDuration::new(3, TimeBase::sample_rate(96_000).unwrap()),
+                ),
+                (t(i64::MAX - 1), MediaDuration::new(2, base())),
+            ] {
+                let cmd = TransportCommand::SetLoop(MediaRange::new(start, length));
+                assert_eq!(
+                    s.request(cmd, due).unwrap_err().reason,
+                    Some(RejectReason::PositionUnrepresentable)
+                );
+                assert_eq!(
+                    s.preflight(cmd, due, due, 128),
+                    Err(RejectReason::PositionUnrepresentable)
+                );
+            }
+        }
     }
 
     #[test]
