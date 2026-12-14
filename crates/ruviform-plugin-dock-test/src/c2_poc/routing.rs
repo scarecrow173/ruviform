@@ -34,6 +34,12 @@ impl<T> Registry<T> {
         self.slots.get(&hwnd).cloned()
     }
 
+    pub(crate) fn owns(&self, hwnd: u64, owner: &Rc<T>) -> bool {
+        self.slots
+            .get(&hwnd)
+            .is_some_and(|current| Rc::ptr_eq(current, owner))
+    }
+
     pub(crate) fn detach(&mut self, hwnd: u64) -> Option<Rc<T>> {
         let prior = self.slots.remove(&hwnd)?;
         self.released += 1;
@@ -84,6 +90,33 @@ impl Route {
     }
 }
 
+/// C1.5 needs the sequence of the *copied* frame, not the callback
+/// count (incremented before the WGC buffer can be read). A successful
+/// capture start alone also says nothing about the re-opened dock.
+#[derive(Default)]
+pub(crate) struct Delivery {
+    pub(crate) overlay_start: u64,
+    pub(crate) overlay_frame: Option<u64>,
+    pub(crate) reopened_frame: Option<u64>,
+    pub(crate) reopened_green: Option<f64>,
+    pub(crate) presented: u64,
+}
+
+impl Delivery {
+    pub(crate) fn fresh_overlay(&self) -> bool {
+        self.overlay_frame
+            .is_some_and(|seq| seq > self.overlay_start)
+    }
+    pub(crate) fn confirmed(&self) -> bool {
+        self.fresh_overlay()
+            && self.presented != 0
+            && self.reopened_frame == Some(self.presented)
+            && self
+                .reopened_green
+                .is_some_and(|fraction| fraction > 0.4 && fraction <= 1.0)
+    }
+}
+
 /// Never guess on a process or window collision.
 pub(crate) fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Option<T> {
     let sample = candidates.next()?;
@@ -108,6 +141,54 @@ pub(crate) fn matching_window(pid: u32, windows: impl Iterator<Item = (u64, u32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auxiliary_window_owner_cannot_destroy_a_reused_handle() {
+        let mut controls = Registry::new();
+        let old = Rc::new(());
+        let live = Rc::new(());
+        assert!(controls.attach(17, Rc::clone(&old)));
+        assert!(controls.owns(17, &old));
+        controls.detach(17).unwrap();
+        assert!(controls.attach(17, Rc::clone(&live)));
+        assert!(!controls.owns(17, &old));
+        assert!(controls.owns(17, &live));
+        controls.detach(17).unwrap();
+        assert_eq!((controls.registered, controls.released), (2, 2));
+    }
+
+    #[test]
+    fn foreign_probe_needs_a_new_buffer_and_the_new_docks_painted_frame() {
+        let mut evidence = Delivery {
+            overlay_start: 8,
+            overlay_frame: Some(9),
+            reopened_frame: Some(1),
+            reopened_green: Some(0.9),
+            presented: 1,
+        };
+        assert!(evidence.confirmed());
+        for bad in [None, Some(0.4), Some(f64::NAN), Some(1.1)] {
+            evidence.reopened_green = bad;
+            assert!(!evidence.confirmed());
+        }
+        evidence.reopened_green = Some(0.9);
+        for missing_or_stale in [None, Some(7), Some(8)] {
+            evidence.overlay_frame = missing_or_stale;
+            assert!(!evidence.confirmed());
+        }
+        evidence.overlay_frame = Some(9);
+        for (copied, painted) in [
+            (None, 0),
+            (Some(0), 0),
+            (Some(2), 0),
+            (Some(2), 1),
+            (None, 1),
+        ] {
+            evidence.reopened_frame = copied;
+            evidence.presented = painted;
+            assert!(!evidence.confirmed());
+        }
+    }
 
     #[test]
     fn new_dedicated_pid_and_exactly_one_window_never_first_match() {

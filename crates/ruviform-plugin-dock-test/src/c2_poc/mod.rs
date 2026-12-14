@@ -33,7 +33,7 @@ mod win32;
 pub use input::run as run_input;
 pub use lifecycle::run as run_lifecycle;
 
-use crate::dock_routing::{Registry, Route};
+use crate::dock_routing::{Delivery, Registry, Route};
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -566,12 +566,16 @@ impl Dock {
         if let Ok(mut slot) = self.shared.latest.lock() {
             *slot = Some(frame);
         }
-        win32::invalidate_now(self.hwnd());
+        // InvalidateRect(NULL, ..) would invalidate the entire desktop.
+        let hwnd = self.hwnd();
+        if hwnd != 0 {
+            win32::invalidate_now(hwnd);
+        }
     }
 
     fn hwnd(&self) -> u64 {
         let id = self.window.hwnd;
-        if dock_shared(id).is_some_and(|r| Rc::ptr_eq(&r, &self.shared)) {
+        if DOCKS.with(|map| map.borrow().owns(id, &self.shared)) {
             id
         } else {
             0
@@ -1936,23 +1940,52 @@ fn dwm_arm(dock: &Dock, container: u64, rec: &mut Recorder) -> serde_json::Value
     }
 }
 
+/// A control can receive `WM_CLOSE` while a sibling is still pumping.
+/// Keep the control separate from the real dock registry and invalidate
+/// its owner on `WM_NCDESTROY`, before the numeric HWND can be reused.
+struct ForeignWindow {
+    window: DockWindow,
+    owner: Rc<()>,
+}
+
+thread_local! {
+    static CONTROLS: RefCell<Registry<()>> = RefCell::new(Registry::new());
+}
+
+impl ForeignWindow {
+    fn create(class: &str, title: &str, x: i32, y: i32, w: i32, h: i32) -> Result<Self, String> {
+        // SAFETY: the control procedure has the WNDPROC ABI and retains no pointers.
+        let window = unsafe { DockWindow::create(class, title, x, y, w, h, foreign_wndproc) }?;
+        let owner = Rc::new(());
+        if !CONTROLS.with(|controls| controls.borrow_mut().attach(window.hwnd, Rc::clone(&owner))) {
+            return Err("duplicate control window".into());
+        }
+        Ok(Self { window, owner })
+    }
+
+    fn hwnd(&self) -> Option<u64> {
+        let id = self.window.hwnd;
+        CONTROLS
+            .with(|controls| controls.borrow().owns(id, &self.owner))
+            .then_some(id)
+    }
+}
+
+impl Drop for ForeignWindow {
+    fn drop(&mut self) {
+        if self.hwnd().is_none() {
+            self.window.hwnd = 0;
+        }
+    }
+}
+
 /// Foreign-window negative control — creates an unrelated window,
 /// captures its screen rect, and records its signature vs the dock's.
 /// Returns the foreign window's green fraction.
 fn foreign_control(dock: &Dock, rec: &mut Recorder) -> Option<f64> {
     // Place a small foreign window on the primary monitor away from
     // the dock — its content is whatever DefWindowProc paints.
-    let foreign = unsafe {
-        DockWindow::create(
-            "RuviformC2PocForeign",
-            "RF1242 foreign",
-            60,
-            60,
-            220,
-            160,
-            foreign_wndproc,
-        )
-    };
+    let foreign = ForeignWindow::create("RuviformC2PocForeign", "RF1242 foreign", 60, 60, 220, 160);
     let Ok(foreign) = foreign else {
         rec.row_json(
             "C1.2",
@@ -1965,9 +1998,13 @@ fn foreign_control(dock: &Dock, rec: &mut Recorder) -> Option<f64> {
         );
         return None;
     };
-    win32::show_window(foreign.hwnd, win32::SHOW_SHOW);
+    if let Some(hwnd) = foreign.hwnd() {
+        win32::show_window(hwnd, win32::SHOW_SHOW);
+    }
     settle(200);
-    let shot = screen_capture_client(foreign.hwnd).ok();
+    let shot = foreign
+        .hwnd()
+        .and_then(|hwnd| screen_capture_client(hwnd).ok());
     let frac = shot.as_ref().map(green_fraction);
     let sig = shot.as_ref().map(pixel_signature);
     let dock_sig = screen_capture_client(dock.hwnd())
@@ -2003,12 +2040,9 @@ unsafe extern "system" fn foreign_wndproc(
     wparam: usize,
     lparam: isize,
 ) -> isize {
-    use windows_sys::Win32::UI::WindowsAndMessaging::WM_DESTROY;
-    if msg == WM_DESTROY {
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
-        }
-        return 0;
+    if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCDESTROY {
+        // WM_QUIT belongs to the owning thread, never to a control window.
+        CONTROLS.with(|controls| controls.borrow_mut().detach(hwnd as u64));
     }
     unsafe { win32::def_window_proc(hwnd, msg, wparam, lparam) }
 }
@@ -2786,7 +2820,7 @@ fn case_c1_5(
     // container's own surface.
     let mut overlay_clean = false;
     let mut overlay_oracle = "not-run";
-    let mut overlay_frame_fresh = false;
+    let mut delivery = Delivery::default();
     let mut foreign = None;
     if let Some(cb) = container_before {
         let _ = win32::set_window_pos(
@@ -2807,31 +2841,34 @@ fn case_c1_5(
         });
         let fw = (c_rect.width() * 6 / 10).max(80);
         let fh = (c_rect.height() * 6 / 10).max(80);
-        let f = unsafe {
-            DockWindow::create(
-                "RuviformC2PocForeign2",
-                "RF1242 foreign overlay",
-                c_rect.left + c_rect.width() / 5,
-                c_rect.top + c_rect.height() / 5,
-                fw,
-                fh,
-                foreign_wndproc,
-            )
-        };
-        if let Ok(foreign_win) = &f {
-            win32::show_window(foreign_win.hwnd, win32::SHOW_SHOW);
+        let f = ForeignWindow::create(
+            "RuviformC2PocForeign2",
+            "RF1242 foreign overlay",
+            c_rect.left + c_rect.width() / 5,
+            c_rect.top + c_rect.height() / 5,
+            fw,
+            fh,
+        );
+        if let Ok(foreign_win) = &f
+            && let Some(hwnd) = foreign_win.hwnd()
+        {
+            win32::show_window(hwnd, win32::SHOW_SHOW);
             settle(300);
             // Fresh-frame oracle on the real capture path: repaint
             // the container under the foreign overlap and read the
             // newest delivered frame.
             if let Ok(tmp) = WgcCapture::start(cb) {
                 let tsink = Arc::clone(tmp.sink());
-                let seq0 = tsink.frame_count();
+                delivery.overlay_start = tsink.frame_count();
                 let _ = repaint_burst(&tsink, cb, Duration::from_millis(600));
-                overlay_frame_fresh = tsink.frame_count() > seq0;
                 if let Some(fr) = tsink.latest() {
+                    delivery.overlay_frame = Some(fr.seq);
                     overlay_clean = green_fraction(&captured_to_pixel(&fr)) > 0.4;
-                    overlay_oracle = "wgc-fresh-frame";
+                    overlay_oracle = if delivery.fresh_overlay() {
+                        "wgc-fresh-frame"
+                    } else {
+                        "wgc-stale-frame"
+                    };
                 }
                 tmp.stop().ok()?;
             }
@@ -2852,14 +2889,16 @@ fn case_c1_5(
     // oracle must NOT see editor-green (identity discrimination).
     let mut foreign_capture_clean = false;
     if let Some(f) = &foreign
-        && let Ok(fc) = WgcCapture::start(f.hwnd)
+        && let Some(hwnd) = f.hwnd()
+        && let Ok(fc) = WgcCapture::start(hwnd)
     {
         let fsink = Arc::clone(fc.sink());
         let fframe = poll_until(Duration::from_secs(5), Duration::from_millis(50), || {
             fsink.latest()
         });
         if let Some((fr, _)) = fframe {
-            foreign_capture_clean = green_fraction(&captured_to_pixel(&fr)) < 0.1;
+            foreign_capture_clean =
+                f.hwnd() == Some(hwnd) && green_fraction(&captured_to_pixel(&fr)) < 0.1;
         }
         fc.stop().ok()?;
     }
@@ -2930,12 +2969,17 @@ fn case_c1_5(
             })
         {
             stale_ms = Some(reopen_t0.elapsed().as_secs_f64() * 1000.0);
+            delivery.reopened_frame = Some(frame.seq);
+            delivery.reopened_green = Some(green_fraction(&captured_to_pixel(&frame)));
             dock.present(frame);
             settle(120);
         }
         new_capture = Some(cap);
     }
-    let hwnd_changed = container_before != Some(container_after) || container_after == 0;
+    delivery.presented = dock.shared.presented_seq.load(Ordering::Relaxed);
+    let overlay_frame_fresh = delivery.fresh_overlay();
+    let hwnd_changed =
+        container_before.is_some_and(|before| before != container_after && container_after != 0);
     // Attach-generation token — parsed from the fixture title, not
     // inferred from string inequality (the events log suffix can
     // differ independently of the generation).
@@ -2954,7 +2998,8 @@ fn case_c1_5(
         && container_after != 0
         && overlay_clean
         && foreign_capture_clean
-        && new_capture.is_some()
+        && delivery.confirmed()
+        && container_gone.is_some()
         && hwnd_changed;
     rec.row_json(
         "C1.5",
@@ -2981,6 +3026,11 @@ fn case_c1_5(
             "foreign_overlay_clean": overlay_clean,
             "foreign_overlay_oracle": overlay_oracle,
             "foreign_overlay_frame_fresh": overlay_frame_fresh,
+            "overlay_start_seq": delivery.overlay_start,
+            "overlay_copied_seq": delivery.overlay_frame,
+            "reopened_copied_seq": delivery.reopened_frame,
+            "reopened_green_fraction": delivery.reopened_green,
+            "reopened_presented_seq": delivery.presented,
             "foreign_wgc_not_editor": foreign_capture_clean,
             "stale_ms_reopen_to_first_frame": stale_ms,
             "capture_restarted": new_capture.is_some(),
@@ -3495,6 +3545,30 @@ mod native_routes {
             (ratio > 0.95).then_some(())
         });
         assert!(seen.is_some(), "expected green={green} marker");
+    }
+
+    #[test]
+    #[ignore = "Windows desktop; creates two hidden controls"]
+    fn foreign_controls_do_not_quit_the_shared_pump() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE;
+        let new =
+            || ForeignWindow::create("RuviformC2PocForeign", "control", 0, 0, 100, 100).unwrap();
+        let a = new();
+        let b = new();
+        let keep = b.hwnd().unwrap();
+        assert!(win32::post_message(a.hwnd().unwrap(), WM_CLOSE, 0, 0));
+        assert!(win32::pump_messages());
+        assert_eq!(a.hwnd(), None);
+        drop(a);
+        assert_eq!(b.hwnd(), Some(keep));
+        assert!(win32::is_window(keep));
+        drop(b);
+        assert!(win32::pump_messages());
+        assert!(!win32::is_window(keep));
+        CONTROLS.with(|map| {
+            let controls = map.borrow();
+            assert_eq!(controls.registered, controls.released);
+        });
     }
 
     #[test]
