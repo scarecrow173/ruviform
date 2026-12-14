@@ -1,6 +1,6 @@
 //! L1 supervisor E2E (Issue #116 task T3 —
-//! `docs/evidence/plugin-l1-evidence.md`, oracle
-//! `docs/test-specs/issue-116-supervisor-e2e-tests.md`).
+//! `f0fccbd03243:docs/evidence/plugin-l1-evidence.md`, oracle
+//! `f0fccbd03243:docs/test-specs/issue-116-supervisor-e2e-tests.md`).
 //!
 //! Drives the opt-in `Supervisor` against real `l1-test-worker`
 //! child processes (`env!("CARGO_BIN_EXE_l1-test-worker")`) through

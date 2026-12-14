@@ -59,3 +59,22 @@ test("allows source modules and similar names but detects a staged rename", (t) 
   git("mv", "docs/planet/plan.md", "docs/plan/note.md");
   assert.equal(check().status, 1);
 });
+
+test("rejects tracked run output even if forced; permits real test fixtures", (t) => {
+  const { git, write, check } = fixture(t);
+  for (const path of ["ci/fixtures/input.jsonl", "crates/a/src/evidence/mod.rs"]) {
+    write(path);
+    git("add", "--", path);
+  }
+  assert.equal(check().status, 0);
+  for (const path of ["evidence/run.jsonl", "Evidence/screen.png"]) {
+    write(path);
+    assert.equal(check().status, 0);
+    git("add", "-f", "--", path);
+    const result = check();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Keep generated evidence out of Git/);
+    git("rm", "--cached", "-q", "--", path);
+    assert.equal(check().status, 0);
+  }
+});

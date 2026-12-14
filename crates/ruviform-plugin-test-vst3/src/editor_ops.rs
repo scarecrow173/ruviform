@@ -17,7 +17,7 @@
 //! definition: **IID byte string, vtable layout and verb semantics
 //! must stay byte-identical between the two files**. The recorded
 //! vocabulary (`fe:`/`po:`/`pc:`/`co:`/`cc:` tokens) is fixed in
-//! `docs/designs/issue-630-editor-verbs.md`.
+//! `f0fccbd03243:docs/designs/issue-630-editor-verbs.md`.
 //!
 //! ## Seam verbs
 //!

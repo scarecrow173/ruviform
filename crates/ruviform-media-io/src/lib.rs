@@ -66,10 +66,10 @@
 //! I/O/decode side to the processing side through bounded queues.
 //! Per-API labels read `**RT contract:** non-RT only`.
 //!
-//! Contract source: `docs/designs/ruviform-architecture-design-baseline.md`
+//! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table, "メディア I/O 抽象", thread model),
-//! `docs/adr/media-io-backend-abstraction.md` and
-//! `docs/adr/realtime-contract-and-verification-policy.md`.
+//! `f0fccbd03243:docs/adr/media-io-backend-abstraction.md` and
+//! `f0fccbd03243:docs/adr/realtime-contract-and-verification-policy.md`.
 
 // The public names and shapes below are fixed API decisions of the
 // media-I/O boundary: they deliberately echo their module
@@ -78,7 +78,7 @@
 // boundary value types rely on literal construction for structs, like
 // the domain crates. Every public enum carries enum-level
 // `#[non_exhaustive]` — see
-// `docs/adr/public-enum-non-exhaustive-policy.md`.
+// `f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md`.
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::exhaustive_structs)]
 

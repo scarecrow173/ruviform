@@ -3,7 +3,7 @@
 //! the raw `vst3`-crate COM bindings and maps descriptors, parameters
 //! and the component/controller lifecycle onto the neutral
 //! [`PluginFactory`]/[`Plugin`] contracts for the L1 out-of-process
-//! runner (Issue #114 — `docs/evidence/plugin-l1-evidence.md`).
+//! runner (Issue #114 — `f0fccbd03243:docs/evidence/plugin-l1-evidence.md`).
 //!
 //! ## Lifecycle mapping (neutral → VST3)
 //!
@@ -157,7 +157,7 @@
 //!   `isPlatformTypeSupported` → `setFrame(BridgePlugFrame)` →
 //!   `attached(parent)`. Other platforms keep the honest
 //!   `Err(HostError::Unsupported)` (design
-//!   `docs/designs/issue-389-vst3-l0-editor-attach.md` D4).
+//!   `f0fccbd03243:docs/designs/issue-389-vst3-l0-editor-attach.md` D4).
 //! - `create_sendable` keeps its `None` default — `Vst3Plugin` holds
 //!   raw channel pointers (`!Send`), so no `Send` instance can be
 //!   honestly produced.
@@ -782,8 +782,8 @@ impl IHostApplicationTrait for BridgeHostApplication {
 /// calling thread before `kResultOk`; `Refused` and every unrouted
 /// state keep the honest `kResultFalse` (container geometry stays
 /// with the slot side, `NativeSurfaceSlot`/`set_geometry` —
-/// `docs/designs/issue-389-vst3-l0-editor-attach.md` D2, updated by
-/// `docs/designs/issue-873-plugin-gui-request.md`).
+/// `f0fccbd03243:docs/designs/issue-389-vst3-l0-editor-attach.md` D2, updated by
+/// `f0fccbd03243:docs/designs/issue-873-plugin-gui-request.md`).
 struct BridgePlugFrame {
     /// Shared cell mirroring the control face's request-sink slot —
     /// the session installs `Some` at open and detaches at close;
@@ -1121,7 +1121,7 @@ struct BridgeStreamState {
 /// the wire protocol enforces on the neutral blob. A plugin seeking
 /// far forward then writing cannot force an unbounded allocation:
 /// the stream answers a defined short write / `kResultFalse`
-/// instead (design `docs/designs/issue-630-adapter-state-bridge.md`).
+/// instead (design `f0fccbd03243:docs/designs/issue-630-adapter-state-bridge.md`).
 struct BridgeStream {
     state: RefCell<BridgeStreamState>,
 }
@@ -4544,7 +4544,7 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
     /// getState` for distributed plugins) through bridge-owned
     /// `IBStream`s, framed as `[u32 LE comp_len][comp][u32 LE
     /// ctrl_len][ctrl]` (design
-    /// `docs/designs/issue-630-adapter-state-bridge.md`).
+    /// `f0fccbd03243:docs/designs/issue-630-adapter-state-bridge.md`).
     ///
     /// **RT contract:** non-RT only — the stream `Vec`s allocate
     /// inside this call and never touch the `process` path.
@@ -4745,7 +4745,7 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
     /// `isPlatformTypeSupported` → `setFrame(BridgePlugFrame)` →
     /// `attached(parent)` — Windows `HWND` only; other platforms and
     /// editor-less plugins answer `Unsupported` (design
-    /// `docs/designs/issue-389-vst3-l0-editor-attach.md` D1/D4/D6).
+    /// `f0fccbd03243:docs/designs/issue-389-vst3-l0-editor-attach.md` D1/D4/D6).
     ///
     /// **Thread contract:** non-RT — must run on the thread owning
     /// the parent HWND's message pump (the L0 caller's UI thread, or
@@ -5399,7 +5399,7 @@ fn key_modifiers(modifiers: GuiModifiers) -> i16 {
 /// Windows (`kPlatformTypeHWND`); other platforms hold `None` so
 /// `open_gui` answers the honest `Unsupported` instead of claiming an
 /// unverified `NSView`/`X11EmbedWindowID` attach (design
-/// `docs/designs/issue-389-vst3-l0-editor-attach.md` D4).
+/// `f0fccbd03243:docs/designs/issue-389-vst3-l0-editor-attach.md` D4).
 #[cfg(target_os = "windows")]
 const EDITOR_PLATFORM_TYPE: Option<vst3::Steinberg::FIDString> =
     Some(vst3::Steinberg::kPlatformTypeHWND);

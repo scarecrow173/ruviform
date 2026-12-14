@@ -3,9 +3,9 @@
 //!
 //! This module carries the *representation-independent* contract
 //! surface fixed by
-//! `docs/designs/issue-318-audio-rate-control-delivery-design.md`
+//! `f0fccbd03243:docs/designs/issue-318-audio-rate-control-delivery-design.md`
 //! (decisions D2–D5) plus the wire materialization contract fixed by
-//! `docs/adr/issue-318-audio-rate-control-chunk-wire.md`: the delivery
+//! `f0fccbd03243:docs/adr/issue-318-audio-rate-control-chunk-wire.md`: the delivery
 //! precision classes, the audio-rate control stream segment contract,
 //! the interpolation/quantization vocabulary, the consumer-side
 //! delivery request/policy types, and the **Event Chunks** wire —

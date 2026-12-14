@@ -14,9 +14,9 @@
 //!   to [`Error::InvalidValue`] through a graceful `_` arm, never
 //!   `unreachable!()`.
 //!
-//! Contract source: `docs/specs/implement-video-foundation-api.md`
+//! Contract source: `f0fccbd03243:docs/specs/implement-video-foundation-api.md`
 //! (Requirements「色変換の規則」) and
-//! `docs/adr/video-proc-kernel-api-and-color-hdr-scope.md` (D3-a).
+//! `f0fccbd03243:docs/adr/video-proc-kernel-api-and-color-hdr-scope.md` (D3-a).
 
 use ruviform_media_core::{Error, Result};
 use ruviform_video_core::{ColorRange, MatrixCoefficients};

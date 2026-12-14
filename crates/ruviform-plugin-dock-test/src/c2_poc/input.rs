@@ -4,7 +4,7 @@
 //! Phase 1 (`plugin-dock-c2-poc`) proved live capture survives
 //! dock-occlusion concealment. This lane measures the input half of
 //! the same concealment state, per
-//! `evidence/rf1242/poc-phase0-plan.md` §5 C2.1–C2.7:
+//! #1242 (Phase 0) §5 C2.1–C2.7:
 //!
 //! * **wire verbs** (`SendGuiKey`/`SetGuiFocus`/`SetGuiFocusTarget`/
 //!   `SetGuiPopup`/`SendGuiPointer`) — the synthetic delivery arms,

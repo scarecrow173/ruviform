@@ -2,7 +2,7 @@
 //! port's [`DeviceError`].
 //!
 //! Mapping table source:
-//! `docs/designs/audio-device-boundary-and-poc.md` — "マッピング設計
+//! `f0fccbd03243:docs/designs/audio-device-boundary-and-poc.md` — "マッピング設計
 //! （adapter 内部責務）". All call sites funnel through
 //! [`map_error`]; no caller carries its own mapping rule.
 //!

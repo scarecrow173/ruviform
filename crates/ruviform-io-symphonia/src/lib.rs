@@ -2,7 +2,7 @@
 //! `ruviform-media-io` abstraction boundary: demux + decode only.
 //!
 //! This crate is the reference implementation proving the backend
-//! abstraction (Issue #20, ADR `docs/adr/media-io-backend-abstraction.md`):
+//! abstraction (Issue #20, ADR `f0fccbd03243:docs/adr/media-io-backend-abstraction.md`):
 //! it implements the boundary's [`Demuxer`] and [`Decoder`] traits on top
 //! of a pure-Rust media backend, while `Muxer`/`Encoder` are exercised
 //! through capability negotiation — the query half

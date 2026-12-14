@@ -7,7 +7,7 @@
 //! thumbnail comparison arm, and composites frames into a minimal
 //! test-only Win32 dock surface. Cases C1.1–C1.7 record independent
 //! Requirement / Verification Verdict / Runtime Outcome axes to
-//! JSONL evidence per `evidence/rf1242/poc-phase0-plan.md` §4.3.
+//! JSONL evidence per #1242 (Phase 0) §4.3.
 //!
 //! Boundaries honored: no `GUI_DOCKED` advertisement anywhere (the
 //! production runner keeps advertising `GUI_FLOATING` only — this

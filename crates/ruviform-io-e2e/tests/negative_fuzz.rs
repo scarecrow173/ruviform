@@ -4,7 +4,7 @@
 //! publish gate.
 //!
 //! Slice-2 rules F5–F9
-//! (`docs/test-specs/issue-306-io-e2e-fault-fuzz.md`). Every fixture
+//! (`f0fccbd03243:docs/test-specs/issue-306-io-e2e-fault-fuzz.md`). Every fixture
 //! is deterministic and bounded — no coverage-guided fuzzing, no
 //! unbounded loops; a panic is a test failure by construction.
 

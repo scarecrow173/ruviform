@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 # The compile-time fixed-fixture CLAP L1 child-process runner (test/compatibility fixture only,
 # not the production arbitrary-artifact runner) (Issue #114, task
-# `docs/evidence/plugin-l1-evidence.md`): dlopens the fixture cdylib
+# `f0fccbd03243:docs/evidence/plugin-l1-evidence.md`): dlopens the fixture cdylib
 # through the `host` bridge and hands the scanned factories to
 # `ruviform_plugin_export::run`. `required-features` keeps the binary
 # out of the default build — it exists only under `--features host`.

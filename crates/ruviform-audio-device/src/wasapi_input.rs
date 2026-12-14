@@ -34,7 +34,7 @@
 //! backend crate — the crate's "second backend = separate crate"
 //! rule cannot apply because the missing datum lives inside cpal's
 //! private WASAPI stream state, unreachable from outside (design note:
-//! `docs/designs/issue-565-wasapi-input-frame-position-design.md`).
+//! `f0fccbd03243:docs/designs/issue-565-wasapi-input-frame-position-design.md`).
 //!
 //! `frame_position` contract: each delivered packet reports
 //! `Some(device_position)` — the `GetBuffer` device position of the

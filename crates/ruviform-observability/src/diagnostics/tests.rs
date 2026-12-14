@@ -1,5 +1,5 @@
 //! Contract tests for `diagnostics` — Feature/Rule/Example coverage
-//! per `docs/test-specs/issue-291-observability-diagnostics-tests.md`.
+//! per `f0fccbd03243:docs/test-specs/issue-291-observability-diagnostics-tests.md`.
 //!
 //! These tests run in the default feature set (`logging` OFF): every
 //! diagnostics API must work without any subscriber or logging

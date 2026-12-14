@@ -23,8 +23,8 @@
 //! sample clock is the engine's job via
 //! `ruviform_media_core::timed_input`, not the adapter's.
 //!
-//! Contract source: `docs/specs/issue-188-timed-midi.md` (R1, R3, R8),
-//! `docs/designs/issue-188-timed-midi-detailed.md`.
+//! Contract source: `f0fccbd03243:docs/specs/issue-188-timed-midi.md` (R1, R3, R8),
+//! `f0fccbd03243:docs/designs/issue-188-timed-midi-detailed.md`.
 //!
 //! [`mock`] is the deterministic scripted backend fixture — the
 //! spec's `MockMidiEnumerator`/`MockMidiInput` (Issue #253). Test/PoC

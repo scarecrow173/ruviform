@@ -125,7 +125,7 @@ mod tests {
 /// Slice-1 lesson applied: symbolic scalars (`value`, a format
 /// selector) on a concrete empty sink — no symbolic containers, no
 /// `format!` on any path. Verified on the slice-4 WSL2 box at
-/// `unwind(16)` — see `evidence/rf806/slice4/`.
+/// `unwind(16)` — see `f0fccbd03243:evidence/rf806/slice4/`.
 #[cfg(kani)]
 mod proofs {
     use super::*;

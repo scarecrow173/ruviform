@@ -5,7 +5,7 @@
 //! `cargo run -p ruviform-audio-device --example endpoint_probe`
 //! (equivalently `mise exec -- cargo run -p ruviform-audio-device
 //! --example endpoint_probe`). The captured output is survey evidence
-//! for `docs/discovery/issue-629-virtual-endpoint-survey.md` and
+//! for `f0fccbd03243:docs/discovery/issue-629-virtual-endpoint-survey.md` and
 //! `evidence/rf629/`.
 //!
 //! What it does: reports OS facts, enumerates every WASAPI endpoint in

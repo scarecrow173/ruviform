@@ -8,7 +8,7 @@
 //! or on its own child ([`OutOfProcessIsolation::Dedicated`] — the
 //! capacity-1 route) per the spec's `isolation`.
 //!
-//! Per the L1 design (`docs/designs/plugin-l1-out-of-process.md`,
+//! Per the L1 design (`f0fccbd03243:docs/designs/plugin-l1-out-of-process.md`,
 //! Issue #76) the layer is chosen at **registration time** —
 //! [`PluginHost::register_factory`] claims a `plugin_id` for L0 and
 //! [`PluginHost::register_out_of_process`] claims one for L1 — so the
@@ -1137,7 +1137,7 @@ impl PluginHost {
     /// last drain — appending them to `out`. The consumer-facing
     /// pull surface of the neutral
     /// [`PluginProcessor::drain_output_reports`](ruviform_plugin_core::PluginProcessor::drain_output_reports)
-    /// contract (`docs/designs/issue-253-hostgraph-reports.md`):
+    /// contract (`f0fccbd03243:docs/designs/issue-253-hostgraph-reports.md`):
     /// opt-in — nothing drains unless the consumer calls this, and
     /// reports a consumer never reads stay in the plugin's bounded
     /// pending buffer (producer-side defined drop past capacity).
@@ -1397,7 +1397,7 @@ impl PluginHost {
 
     /// Mints the instance's RT processing endpoint — the public
     /// attach surface of the ownership split (Issue #113 →
-    /// `docs/designs/engine-plugin-host-integration.md`). The
+    /// `f0fccbd03243:docs/designs/engine-plugin-host-integration.md`). The
     /// returned [`PluginEndpoint`] is `Send` and owns the RT leg:
     /// move it exactly once into the RT-side owner (e.g. a graph
     /// node closure) and drive `process` there; this host keeps the

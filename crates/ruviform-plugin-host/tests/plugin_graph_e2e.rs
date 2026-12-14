@@ -1,6 +1,6 @@
 //! Plugin → graph E2E (Issue #113 task 6 —
-//! `docs/evidence/plugin-l1-evidence.md`, oracle
-//! `docs/test-specs/plugin-graph-e2e-tests.md`).
+//! `f0fccbd03243:docs/evidence/plugin-l1-evidence.md`, oracle
+//! `f0fccbd03243:docs/test-specs/plugin-graph-e2e-tests.md`).
 //!
 //! The adhesion the spec pins: a `Send` `PluginEndpoint` moves into
 //! a `FnMut(&mut AudioBufferViewMut<'_, f32>, &RtContext) + Send`

@@ -2,7 +2,7 @@
 //! （mlua Rust API）に対する open/evaluate/cancel/budget/artifact/
 //! fail-closed 行列と `ScriptBackendRegistry` resolve→eval 疎通。
 //! deterministic OS-L1（Windows `x86_64`）。consumer gate 委譲事項は
-//! `docs/test-specs/issue-716-runtime-backend.md` を参照。
+//! `f0fccbd03243:docs/test-specs/issue-716-runtime-backend.md` を参照。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;

@@ -10,11 +10,11 @@ publish.workspace = true
 [dependencies]
 # Private implementation detail — arc-swap types must never appear in
 # the public API (dependency-addition rationale:
-# docs/adr/rt-foundation-primitives-implementation.md).
+# f0fccbd03243:docs/adr/rt-foundation-primitives-implementation.md).
 arc-swap = "1"
 # Private implementation detail — rtrb types/errors/feature names must
 # never appear in the public API (dependency-addition rationale:
-# docs/adr/rt-foundation-primitives-implementation.md).
+# f0fccbd03243:docs/adr/rt-foundation-primitives-implementation.md).
 rtrb = "0.4"
 
 # Issue #104 RT 観測コスト計測 PoC ハーネス（benches/rt_observability_poc.rs）。

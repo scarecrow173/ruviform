@@ -6,7 +6,7 @@
 //!
 //! ## Input convention
 //!
-//! Per `docs/designs/color-conversion-kernels.md` the kernel consumes
+//! Per `f0fccbd03243:docs/designs/color-conversion-kernels.md` the kernel consumes
 //! the pipeline's `RgbaF32` linear working space — channel values are
 //! linear light on an absolute-luminance scale where `1.0` = 100 cd/m²
 //! (see [`crate::transfer`]). Both `src` and `dst` must be `RgbaF32`.
@@ -47,9 +47,9 @@
 //! declared `L_HS` extrapolate the Hermite spline unclamped and may
 //! likewise yield non-finite output.
 //!
-//! Contract source: `docs/designs/color-conversion-kernels.md`
+//! Contract source: `f0fccbd03243:docs/designs/color-conversion-kernels.md`
 //! (「`ToneMapSdr` 規約」) and
-//! `docs/test-specs/color-working-space-kernel-tests.md`.
+//! `f0fccbd03243:docs/test-specs/color-working-space-kernel-tests.md`.
 
 use ruviform_media_core::{Error, Result};
 use ruviform_video_core::{ColorInfo, HdrMetadata, PixelFormat, VideoFrame};

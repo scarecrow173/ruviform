@@ -65,10 +65,10 @@
 //! RT-verification lane exists, no-alloc is a documented contract plus
 //! review target.
 //!
-//! Contract source: `docs/designs/ruviform-architecture-design-baseline.md`
+//! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table A.2, "プラグインアーキテクチャ"),
-//! `docs/adr/plugin-architecture-clap-vst3.md` and
-//! `docs/adr/realtime-contract-and-verification-policy.md`.
+//! `f0fccbd03243:docs/adr/plugin-architecture-clap-vst3.md` and
+//! `f0fccbd03243:docs/adr/realtime-contract-and-verification-policy.md`.
 
 // Public names deliberately echo their modules
 // (`lifecycle::LifecycleState`, `param::ParamInfo`, …) while being
@@ -80,7 +80,7 @@
 // `#[non_exhaustive]`: exhaustive matching is reserved for
 // crate-internal code while external users (sibling crates included)
 // get forward compatibility — see
-// `docs/adr/public-enum-non-exhaustive-policy.md`.
+// `f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md`.
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::exhaustive_structs)]
 

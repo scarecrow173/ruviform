@@ -41,7 +41,7 @@
 //!
 //! `arc-swap` is a private implementation detail: no `arc_swap` type
 //! appears in the public API (dependency rationale:
-//! `docs/adr/rt-foundation-primitives-implementation.md`).
+//! `f0fccbd03243:docs/adr/rt-foundation-primitives-implementation.md`).
 
 use std::cell::RefCell;
 use std::sync::Arc;

@@ -11,9 +11,9 @@
 //! `unsafe` は `ffi` モジュール（extern "C" 宣言・RAII wrapper）に
 //! 局所許可で隔離し、runtime module は safe Rust のみで構成する。
 //!
-//! 依存選定: `docs/adr/issue-692-luau-dependency-selection.md`
+//! 依存選定: `f0fccbd03243:docs/adr/issue-692-luau-dependency-selection.md`
 //! （analyzer = native Luau.Analysis bridge）+
-//! `docs/adr/issue-716-runtime-backend.md`（runtime = mlua Rust API —
+//! `f0fccbd03243:docs/adr/issue-716-runtime-backend.md`（runtime = mlua Rust API —
 //! #692 AC4 再評価の確定。hybrid 構成）。`mlua` は shim がリンクする
 //! Luau VM 静的ライブラリの供給元であり、runtime backend がその
 //! Rust API を使用する。

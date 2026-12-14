@@ -14,7 +14,7 @@
 //! `PoC` report.
 //!
 //! Shapes modelled (canonical references:
-//! `docs/designs/foundation-observability-minimal-api.md`):
+//! `f0fccbd03243:docs/designs/foundation-observability-minimal-api.md`):
 //!
 //! - [`counter`] / [`Counter`] / [`CounterReader`] — the
 //!   `foundation::telemetry` candidate sketch, generalizing the

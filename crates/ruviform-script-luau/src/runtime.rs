@@ -3,7 +3,7 @@
 //!
 //! `mlua` 0.12.2（`luau` feature → vendored Luau 0.740）の safe Rust
 //! API のみで構成する。依存選定の記録は
-//! `docs/adr/issue-716-runtime-backend.md`（#692 AC4 再評価 —
+//! `f0fccbd03243:docs/adr/issue-716-runtime-backend.md`（#692 AC4 再評価 —
 //! analyzer = native bridge / runtime = mlua Rust API の hybrid 確定）。
 //!
 //! 契約メモ（中立契約 `crates/ruviform-script` が正本）:

@@ -120,7 +120,7 @@ const SIMD_EXPECTED: bool = cfg!(any(
 /// Per-cell limiter note — why the metric stops where it does
 /// (benchmark-checklist Q1). Recorded next to the metric so each JSONL
 /// row is self-describing; the identification procedure lives in
-/// `docs/test-specs/issue-807-frozen-dsp-bench.md`.
+/// `f0fccbd03243:docs/test-specs/issue-807-frozen-dsp-bench.md`.
 fn limiter(kernel: &str, len: usize) -> String {
     let set_kib = len * 4 / 1024;
     match kernel {

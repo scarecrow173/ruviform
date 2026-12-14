@@ -56,9 +56,9 @@
 //! evaluation rounded to binary32", and optimized backends are bound
 //! to a ≤ 4 ulp equivalence contract.
 //!
-//! Contract source: `docs/designs/color-conversion-kernels.md`
+//! Contract source: `f0fccbd03243:docs/designs/color-conversion-kernels.md`
 //! (「決定サマリ」・「`RgbaF32` と working-space 定義」) and
-//! `docs/test-specs/color-working-space-kernel-tests.md`.
+//! `f0fccbd03243:docs/test-specs/color-working-space-kernel-tests.md`.
 
 use ruviform_media_core::{Error, Result};
 use ruviform_video_core::{ColorPrimaries, TransferCharacteristics};

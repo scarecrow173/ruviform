@@ -2,7 +2,7 @@
 //! live instance: the ownership-split cell that lets an engine-side
 //! graph node drive `process` without touching the host's command
 //! surface (Issue #113 →
-//! `docs/designs/engine-plugin-host-integration.md`).
+//! `f0fccbd03243:docs/designs/engine-plugin-host-integration.md`).
 //!
 //! One instance carries at most one endpoint, minted while the
 //! instance is `Activated`/`Processing` (the composite's

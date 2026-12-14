@@ -10,7 +10,7 @@
 //!   error contract;
 //! - `resize` -> real `Resized`, `monitors()` real values;
 //! - OS close path (`WM_CLOSE`, driven externally — see
-//!   `evidence/issue-431-real-verify/wm-close.ps1`, NOT physical input):
+//!   `tools/gpui/wm-close.ps1`, NOT physical input):
 //!   `veto` gets Veto -> Defer -> Approve across three closes and must
 //!   stay open after the first two; `main` gets an unanswered
 //!   `CloseRequested` which must default to Approve;
@@ -25,7 +25,7 @@
 //!
 //! ```text
 //! powershell -NoProfile -ExecutionPolicy Bypass -File \
-//!   evidence/issue-431-real-verify/wm-close.ps1 \
+//!   tools/gpui/wm-close.ps1 \
 //!   -Exe target/debug/examples/window_lifecycle_probe.exe \
 //!   -Steps "veto,veto,veto,main" -StartWaitMs 15000
 //! ```

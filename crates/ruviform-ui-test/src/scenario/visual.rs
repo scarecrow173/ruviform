@@ -1,8 +1,8 @@
 //! Visual/golden verification connection for [`SemanticGuiTest`]
 //! adapters (Issue #314 slice 2 — design
-//! `docs/designs/issue-314-golden-scenario.md`; slice 5 added the
+//! `f0fccbd03243:docs/designs/issue-314-golden-scenario.md`; slice 5 added the
 //! `run_scenario`/`ScenarioOutcome` fold — design
-//! `docs/designs/issue-314-golden-evidence.md`).
+//! `f0fccbd03243:docs/designs/issue-314-golden-evidence.md`).
 //!
 //! [`VisualGuiTest`] extends the semantic port with one adapter-owned
 //! primitive — [`capture_frame`](VisualGuiTest::capture_frame) — and
@@ -189,7 +189,7 @@ pub fn record_golden_step(report: &mut ScenarioReport, comparison: &GoldenCompar
 
 /// Folds one golden step into a [`ScenarioOutcome`] — the
 /// `run_scenario` body-side counterpart of [`record_golden_step`]
-/// (Issue #314 slice 5 — design `docs/designs/issue-314-golden-evidence.md`).
+/// (Issue #314 slice 5 — design `f0fccbd03243:docs/designs/issue-314-golden-evidence.md`).
 ///
 /// A scenario body that calls [`VisualGuiTest::golden_check`]
 /// mid-run records the result here so the runner copies it onto

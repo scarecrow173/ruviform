@@ -1,5 +1,5 @@
 //! Contract tests for `debug` — Feature/Rule/Example coverage per
-//! `docs/test-specs/issue-292-observability-debug-inspection-tests.md`.
+//! `f0fccbd03243:docs/test-specs/issue-292-observability-debug-inspection-tests.md`.
 //!
 //! These tests run in the default feature set (`logging` OFF): every
 //! debug API must work without any subscriber or logging backend.

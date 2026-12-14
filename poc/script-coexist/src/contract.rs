@@ -1,6 +1,6 @@
 //! RF-SCRIPT-01 PoC — RF-SCRIPT-00 契約（Issue #558）のローカルミラー。
 //!
-//! `docs/designs/issue-558-script-contract-design.md` の C1/C2/C4/C6 の
+//! `f0fccbd03243:docs/designs/issue-558-script-contract-design.md` の C1/C2/C4/C6 の
 //! 型・意味論を PoC 用に最小実装したもの。**本番 API ではない。**
 //! `ScriptBackendRegistry` は契約のみで本番実装が存在しないため、
 //! 本モジュールが契約型をミラーした PoC registry を提供する。

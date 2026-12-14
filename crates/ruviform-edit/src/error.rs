@@ -7,7 +7,7 @@
 //! `ruviform_media_core::Error`, so media-core time errors are
 //! normalized into [`Error::InvalidValue`] / [`Error::TimeOverflow`]
 //! through the `From` impl instead (see
-//! `docs/designs/edit-data-model.md`).
+//! `f0fccbd03243:docs/designs/edit-data-model.md`).
 
 use core::fmt;
 

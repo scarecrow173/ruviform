@@ -54,10 +54,10 @@
 //! mirroring the RT ADR rule that the guaranteed scope is defined per
 //! API.
 //!
-//! Contract source: `docs/designs/ruviform-architecture-design-baseline.md`
+//! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table A.2, "動画データモデル"),
-//! `docs/adr/realtime-contract-and-verification-policy.md` and
-//! `docs/adr/video-proc-kernel-api-and-color-hdr-scope.md` (D5-i).
+//! `f0fccbd03243:docs/adr/realtime-contract-and-verification-policy.md` and
+//! `f0fccbd03243:docs/adr/video-proc-kernel-api-and-color-hdr-scope.md` (D5-i).
 
 // The public names below deliberately echo their module
 // (`pixel::PixelFormat`, `plane::Plane`, …) while being re-exported at the
@@ -66,7 +66,7 @@
 // carries enum-level `#[non_exhaustive]`: exhaustive matching is reserved
 // for crate-internal code while external users (sibling crates included)
 // get forward compatibility — see
-// `docs/adr/public-enum-non-exhaustive-policy.md`.
+// `f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md`.
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::exhaustive_structs)]
 

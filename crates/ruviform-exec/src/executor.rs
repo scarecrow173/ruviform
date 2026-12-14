@@ -1,6 +1,6 @@
 //! Bounded non-RT job executor: [`JobExecutor`] + [`QueuedJob`] (Issue
 //! #744, API contract fixed by
-//! `docs/designs/issue-727-bounded-nonrt-job-executor.md`).
+//! `f0fccbd03243:docs/designs/issue-727-bounded-nonrt-job-executor.md`).
 //!
 //! [`OfflineJob`](crate::OfflineJob) dedicates one OS thread per job.
 //! `JobExecutor` instead runs job bodies on a fixed pool of worker

@@ -1,7 +1,7 @@
 //! Scenario tests for Issue #316 — `DelayAmount`,
 //! `EdgeDelay::Explicit`, and the per-domain [`FeedbackValidator`]
 //! contract (design doc
-//! `docs/designs/issue-316-explicit-delay-feedback-graph-design.md`).
+//! `f0fccbd03243:docs/designs/issue-316-explicit-delay-feedback-graph-design.md`).
 //!
 //! These mirror the Issue's routing/DSP scenarios at IR level: an
 //! explicit non-zero delay edge closing a feedback loop must be

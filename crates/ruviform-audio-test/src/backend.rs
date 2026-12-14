@@ -37,8 +37,8 @@
 //!   callback, and the stream terminates. See
 //!   [`StreamFault::Cancellation`].
 //!
-//! See `docs/designs/issue-628-scripted-backend.md` for the full
-//! design and `docs/test-specs/issue-628-scripted-backend.md` for the
+//! See `f0fccbd03243:docs/designs/issue-628-scripted-backend.md` for the full
+//! design and `f0fccbd03243:docs/test-specs/issue-628-scripted-backend.md` for the
 //! verified behaviors.
 
 use std::collections::VecDeque;

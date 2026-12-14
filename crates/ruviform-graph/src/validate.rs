@@ -286,7 +286,7 @@ impl Validator {
 /// [`Validator`], but cycles are judged per [`SignalDomain`]
 /// projection with quantified-delay legality and
 /// `(domain, FeedbackClass)` capability gating (design doc
-/// `docs/designs/issue-316-explicit-delay-feedback-graph-design.md`
+/// `f0fccbd03243:docs/designs/issue-316-explicit-delay-feedback-graph-design.md`
 /// D3/D4).
 ///
 /// A successfully validated graph may contain *admissible* feedback

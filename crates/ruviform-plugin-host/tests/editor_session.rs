@@ -1736,7 +1736,7 @@ fn session_surface_names_no_gui_toolkit_or_os_window_handle() {
 
 // ---- hardening: deadline timeout (fake clock) ------------------------
 //
-// SH-xx cases pin `docs/test-specs/issue-389-session-hardening.md`:
+// SH-xx cases pin `f0fccbd03243:docs/test-specs/issue-389-session-hardening.md`:
 // bounded request deadlines via an injected `SessionClock`, explicit
 // `Degraded` outcomes, and the distinct `GraphicsLost` cause. All
 // contract-level — no real wall-clock, plugin, GPU or OS surface.

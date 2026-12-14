@@ -1,6 +1,6 @@
 //! `PoC` acceptance tests for Issue #184 Migration M1 — mirrors the
 //! `ex_001…ex_006` scenarios in the approved design
-//! (`docs/designs/issue-184-typed-graph-ir-ports-buses-connections-validation-revisions-m1.md`).
+//! (`f0fccbd03243:docs/designs/issue-184-typed-graph-ir-ports-buses-connections-validation-revisions-m1.md`).
 
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_graph::{

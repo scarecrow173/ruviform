@@ -1,5 +1,5 @@
 //! `GoldenKey` の環境正規化と fixture registry 結合
-//! （Issue #314 slice 5・設計 `docs/designs/issue-314-golden-evidence.md`）。
+//! （Issue #314 slice 5・設計 `f0fccbd03243:docs/designs/issue-314-golden-evidence.md`）。
 //!
 //! `EnvironmentMeta`（capture 時に観測した環境証拠）から
 //! `GoldenKey` の env 側 class を導出する規則をここに集約する。

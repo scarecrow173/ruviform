@@ -1,4 +1,4 @@
-//! RF-SCRIPT-00 契約（docs/designs/issue-558-script-contract-design.md C5）の
+//! RF-SCRIPT-00 契約（f0fccbd03243:docs/designs/issue-558-script-contract-design.md C5）の
 //! `PoC` ミラー型。契約の公開型を FFI/vendor 型なしで再現するが、
 //! **本番契約型ではない**。配置・命名・細部は #558/#559 の統合 Gate で
 //! 再判断される `PoC` 専用実装である。

@@ -1,5 +1,5 @@
 //! Issue #314 Pixel Golden — headless baseline 比較 utility コア
-//! （slice 1・設計 `docs/designs/issue-314-golden-core.md`）。
+//! （slice 1・設計 `f0fccbd03243:docs/designs/issue-314-golden-core.md`）。
 //!
 //! 実際に得られた pixel screenshot（RGBA8）を baseline と比較し、
 //! 許容差・region mask・差分画像・証拠を扱う driver-neutral な

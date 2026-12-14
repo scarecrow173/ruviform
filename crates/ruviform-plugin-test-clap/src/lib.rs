@@ -24,7 +24,7 @@
 //! self-verification loop of a single adapter implementation. The
 //! only shared layer is the `clack-*` `=0.2.0` binding crates — the
 //! SDK-equivalent binding layer recorded in
-//! `docs/designs/issue-630-test-plugin-suite.md`.
+//! `f0fccbd03243:docs/designs/issue-630-test-plugin-suite.md`.
 //!
 //! ## Module contents
 //!

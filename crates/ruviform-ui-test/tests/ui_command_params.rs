@@ -5,7 +5,7 @@
 //! (widget→host), the `Notify`/`StateProjection` path carrying params
 //! payloads back (host→widget), and the params-less non-regression —
 //! all on the headless fake layer. Design record:
-//! `docs/designs/issue-944-ui-command-params.md`.
+//! `f0fccbd03243:docs/designs/issue-944-ui-command-params.md`.
 
 use ruviform_ui::behavior::{
     CommandIntent, CommandParam, CommandParams, CommandPhase, ReceiptStatus, is_droppable,

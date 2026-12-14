@@ -4,7 +4,7 @@
 //! publish conflict on composite archive bytes.
 //!
 //! Slice-2 rules F3/F4/F12
-//! (`docs/test-specs/issue-306-io-e2e-fault-fuzz.md`). All fixtures
+//! (`f0fccbd03243:docs/test-specs/issue-306-io-e2e-fault-fuzz.md`). All fixtures
 //! use only observable public behavior on the real filesystem —
 //! `Indeterminate`, directory-sync-after-publish failure and
 //! `TempState::Unknown` are *not* reproducible here and stay `NotRun`

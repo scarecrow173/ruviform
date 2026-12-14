@@ -19,7 +19,7 @@
 //! unimplemented.
 //!
 //! Design contract:
-//! `docs/designs/issue-316-explicit-delay-feedback-graph-design.md`
+//! `f0fccbd03243:docs/designs/issue-316-explicit-delay-feedback-graph-design.md`
 //! D5–D8.
 
 use std::collections::{BTreeMap, BTreeSet};

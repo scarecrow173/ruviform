@@ -1,5 +1,5 @@
 //! Experimental scalar reference kernels for the DSP/SIMD comparison PoC
-//! (Issue #19 — canonical design: `docs/designs/dsp-simd-poc.md`).
+//! (Issue #19 — canonical design: `f0fccbd03243:docs/designs/dsp-simd-poc.md`).
 //!
 //! This module is a temporary experiment bridge for the PoC harness
 //! (`tests/simd_poc/` shared support and `benches/simd_poc.rs`, reachable via
@@ -24,7 +24,7 @@
 //! - Fused multiply-add is never used: every kernel rounds as a sequential
 //!   multiply-then-add loop, which defines the reference rounding that
 //!   backend kernels are compared against (per-kernel equivalence contract
-//!   in `docs/designs/dsp-simd-poc.md` — "カーネルセットと等価性契約").
+//!   in `f0fccbd03243:docs/designs/dsp-simd-poc.md` — "カーネルセットと等価性契約").
 //! - No `pub enum` lives in this module (repository public-enum policy);
 //!   kernel identifiers used by the harness are `&'static str`.
 

@@ -45,10 +45,10 @@
 //! is not a complete proof of RT safety (realtime ADR).
 //!
 //! Contract source:
-//! `docs/designs/audio-device-boundary-and-poc.md` —
+//! `f0fccbd03243:docs/designs/audio-device-boundary-and-poc.md` —
 //! "`ruviform-audio-device` クレート構成", "マッピング設計",
 //! "コールバック配管"; backend selection:
-//! `docs/adr/select-audio-device-backend.md`.
+//! `f0fccbd03243:docs/adr/select-audio-device-backend.md`.
 //!
 //! # Examples
 //!

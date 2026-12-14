@@ -16,7 +16,7 @@
 //! implementation is mandatory; SIMD paths are validated against it per
 //! kernel.
 //!
-//! Contract source: `docs/designs/ruviform-architecture-design-baseline.md`
+//! Contract source: `f0fccbd03243:docs/designs/ruviform-architecture-design-baseline.md`
 //! (crate table A.2, "DSP／SIMD 設計"). Phase 1 skeleton — the public API is
 //! not yet defined and is fixed by later implementation issues.
 

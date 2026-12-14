@@ -93,7 +93,7 @@ pub enum VerificationLevel {
 /// the historical `real-abi-test-plugin` spelling via
 /// `#[serde(alias)]`, so documents and evidence emitted before the
 /// Phase B flip still read back (migration decision recorded in
-/// `docs/designs/issue-725-serde-vocab-phase-a.md`).
+/// `f0fccbd03243:docs/designs/issue-725-serde-vocab-phase-a.md`).
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

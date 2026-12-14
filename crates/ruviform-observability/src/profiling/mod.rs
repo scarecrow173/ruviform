@@ -75,7 +75,7 @@
 //! migrated here. Migration of examples such as `play_sine`'s ad-hoc
 //! counting is deferred until a third consumer or a broader-than-test
 //! demand justifies touching those binaries (see
-//! `docs/designs/issue-290-observability-allocation-probe.md`).
+//! `f0fccbd03243:docs/designs/issue-290-observability-allocation-probe.md`).
 //!
 //! # CPU sampling and non-RT profilers
 //!

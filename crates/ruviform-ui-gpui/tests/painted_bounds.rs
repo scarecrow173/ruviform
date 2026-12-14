@@ -274,7 +274,7 @@ fn write_positive_evidence(window: WindowId, records: &[Value]) {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
         },
-        "coverage_note": "Button/Table positive oracle coverage is direct headless gpui-test evidence at the fixed non-1.0 test-platform scale factor 2.0. The scale-factor expectation comes from gpui's TestWindow implementation, not from PaintedComponent.scale_factor. This lane has no OS window and proves no real-OS input and no OS pixel readback. Real-OS coverage lives in separate artifacts bound to GpuiDriver::painted_input_target: evidence/rf1248/verdict-real-os-input-button-table-windows.json records Button/Table painted-bounds aim passing through window_geometry + Win32 SendInput at the measured scale_factor 1.0 (its scale_factor_non_1 field is not_run — non-1.0 scale aim needs a >100% DPI display), and evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json covers the same aim path for the gain/seek controls. Neither real-OS artifact validates capture_physical.",
+        "coverage_note": "Button/Table positive oracle coverage is direct headless gpui-test evidence at the fixed non-1.0 test-platform scale factor 2.0. The scale-factor expectation comes from gpui's TestWindow implementation, not from PaintedComponent.scale_factor. This lane has no OS window and proves no real-OS input and no OS pixel readback. Use the independent GpuiDriver::painted_input_target real-window lanes for OS input. They do not validate capture_physical.",
         "oracle_provenance": {
             "scale_factor": {
                 "verdict": "pass",
@@ -299,7 +299,7 @@ fn write_positive_evidence(window: WindowId, records: &[Value]) {
             {
                 "lane": "real_os_non_1_scale_input_aim",
                 "verdict": "not_run",
-                "reason": "both real-OS aim artifacts measured window scale_factor 1.0 on this host; non-1.0 scale aim coverage requires a >100% DPI display — see scale_factor_non_1 in the verdict JSONs and evidence/rf1248/manifest.json",
+                "reason": "non-1.0 scale aim coverage requires a real window on a >100% DPI display",
             },
             {
                 "lane": "real_os_capture_physical_conversion",

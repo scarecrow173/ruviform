@@ -10,7 +10,7 @@
 //! Everything here is plain data — no trait objects, no pointers — so
 //! an out-of-process (L1) backend can serialize the same types onto a
 //! wire later. Per the plugin-isolation design
-//! (`docs/designs/plugin-isolation.md`) `process` is deliberately **not**
+//! (`f0fccbd03243:docs/designs/plugin-isolation.md`) `process` is deliberately **not**
 //! a command: L0 calls [`PluginProcessor`] directly and L1 uses a
 //! shared-memory path; the command surface carries non-RT operations
 //! only.
@@ -30,7 +30,7 @@ pub use ruviform_plugin_core::{
 ///
 /// Lifecycle verbs map one-to-one onto [`LifecycleEvent`]s the host
 /// feeds into the plugin-core state machine; see
-/// `docs/designs/plugin-host-l0.md` for the transition wiring.
+/// `f0fccbd03243:docs/designs/plugin-host-l0.md` for the transition wiring.
 ///
 /// **RT contract:** commands are **non-RT only** — the dispatch may
 /// allocate and call non-RT plugin hooks.

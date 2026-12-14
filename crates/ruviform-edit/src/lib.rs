@@ -35,15 +35,15 @@
 //! (`InProcessHost` convention). Per-API labels read
 //! `**RT contract:** non-RT only`.
 //!
-//! Contract source: `docs/designs/edit-data-model.md` (Issue #96) and
-//! `docs/adr/second-target-editing-model.md` (D1-a / D3-a).
+//! Contract source: `f0fccbd03243:docs/designs/edit-data-model.md` (Issue #96) and
+//! `f0fccbd03243:docs/adr/second-target-editing-model.md` (D1-a / D3-a).
 
 // The public names and shapes below are fixed API decisions of the
 // data model: they deliberately echo their module (`model::Timeline`,
 // `error::Error`, …) while being re-exported at the crate root, and as
 // a `publish = false` workspace-internal crate the invariant-free
 // types (`ClipSpec`, `Evaluation`/`ActiveClip`) rely on literal
-// construction — see `docs/adr/public-enum-non-exhaustive-policy.md`.
+// construction — see `f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md`.
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::exhaustive_structs)]
 

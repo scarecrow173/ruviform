@@ -20,7 +20,7 @@
 //!
 //! Nothing here is a JSON DSL, a second runner, or a verdict
 //! authority — the design constraint from
-//! `docs/designs/issue-464-scenario-runner.md` ("runner は 1 関数で
+//! `f0fccbd03243:docs/designs/issue-464-scenario-runner.md` ("runner は 1 関数で
 //! executor ではない") is preserved: every `run` is an ordinary Rust
 //! function over [`super::SemanticGuiTest`]-compatible adapters, and
 //! [`run_entry`]/[`run_entries`]/[`run_matrix`] only sequence the

@@ -7392,7 +7392,7 @@ fn fold_container_op(
 
 /// Whether a layered-stage op's refusal is the expected class-C
 /// outcome — `WS_EX_LAYERED` does not latch on a `WS_CHILD` window
-/// (confirmed mechanism, `docs/discovery/issue-532-dcomp-residual.md`),
+/// (confirmed mechanism, `f0fccbd03243:docs/discovery/issue-532-dcomp-residual.md`),
 /// so the exstyle write is silently dropped and the dependent
 /// `SetLayeredWindowAttributes` call is refused with
 /// `ERROR_INVALID_PARAMETER`. True only for the bandescape/
@@ -7427,8 +7427,7 @@ fn record_expected_refusal_row(
         "verdict": "note",
         "expected_outcome": "refused — WS_EX_LAYERED does not latch \
                              on a WS_CHILD window (class C confirmed \
-                             mechanism; docs/discovery/\
-                             issue-532-dcomp-residual.md)",
+                             mechanism; #532)",
         "contradicts_confirmed_mechanism": outcome.applied,
         "mutation": container_mutation_json(outcome),
     }));

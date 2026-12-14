@@ -1,3 +1,0 @@
-[check] $ cargo check --locked --all-targets -p ruviform-audio
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.58s
-mbx[savings]: rustc believes it compiled everything. it is down 5d 17h across 10206 builds. let it believe.

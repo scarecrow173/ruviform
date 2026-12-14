@@ -7,7 +7,7 @@
 //!
 //! ## Working space
 //!
-//! Per `docs/designs/color-conversion-kernels.md` the working space is
+//! Per `f0fccbd03243:docs/designs/color-conversion-kernels.md` the working space is
 //! `RgbaF32` tagged `{primaries: Bt2020, transfer: Linear, matrix:
 //! Identity, range: Full}` — channel values are linear light on an
 //! absolute-luminance scale where `1.0` = 100 cd/m² (the SDR reference
@@ -48,8 +48,8 @@
 //! (including zero-coefficient `0·∞` → `NaN` mixing through the
 //! primaries matrix); the contract bounds finite outputs only.
 //!
-//! Contract source: `docs/designs/color-conversion-kernels.md` and
-//! `docs/test-specs/color-working-space-kernel-tests.md`.
+//! Contract source: `f0fccbd03243:docs/designs/color-conversion-kernels.md` and
+//! `f0fccbd03243:docs/test-specs/color-working-space-kernel-tests.md`.
 
 use ruviform_media_core::{Error, Result};
 use ruviform_video_core::{

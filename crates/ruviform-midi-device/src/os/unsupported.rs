@@ -2,7 +2,7 @@
 //! port contracts are satisfied by an explicit `Unsupported` error
 //! rather than a missing implementation. macOS (`CoreMIDI`) and Linux
 //! (`ALSA`/`JACK`/`PipeWire`) backends are deferred to later Issue #253
-//! slices — see `docs/designs/issue-253-os-midi-backend.md`.
+//! slices — see `f0fccbd03243:docs/designs/issue-253-os-midi-backend.md`.
 
 use ruviform_audio_core::device::{DeviceError, DeviceResult};
 use ruviform_audio_core::midi_input::MidiInputPort;

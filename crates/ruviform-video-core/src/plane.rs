@@ -316,7 +316,7 @@ impl<'a> PlaneMut<'a> {
 /// be expressed — producers must repackage such regions into their own
 /// `Arc<[u8]>` first. This offset-less shape is a known limitation, to
 /// be re-evaluated in the media-io issue (ADR
-/// `docs/adr/video-proc-kernel-api-and-color-hdr-scope.md`, D5-i).
+/// `f0fccbd03243:docs/adr/video-proc-kernel-api-and-color-hdr-scope.md`, D5-i).
 ///
 /// `data` must cover at least `stride * (plane_height - 1) + row_bytes`
 /// bytes for the plane the frame derives it as; `stride` is per-plane and

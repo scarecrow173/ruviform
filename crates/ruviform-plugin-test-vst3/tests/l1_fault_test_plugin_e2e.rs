@@ -1,7 +1,7 @@
 //! `test_fault` L1 end-to-end tests — this crate's own VST3 cdylib
 //! serving the `test_fault` class out-of-process through
 //! `ruviform-plugin-test-vst3-l1-runner` (Issue #630 `test_fault`
-//! slice; oracle `docs/test-specs/issue-630-test-fault.md`).
+//! slice; oracle `f0fccbd03243:docs/test-specs/issue-630-test-fault.md`).
 //!
 //! Issue #885 extends the suite to `test_editor`: the editor fixture
 //! carries the same in-band `Fault` parameter, so the `abort`/`hang`
@@ -240,7 +240,7 @@ fn sample_eq(actual: f32, expected: f32) -> bool {
 /// attempt is the defined recovery — the same "pre-contract
 /// environment retry" shape as `ARM_RESEND_CALLS` (rf#766). The
 /// bound keeps a persistent stall an honest failure instead of an
-/// absorbed flake (`docs/discovery/issue-841-spawn-deadline-flake.md`
+/// absorbed flake (`f0fccbd03243:docs/discovery/issue-841-spawn-deadline-flake.md`
 /// Decision C — assertion/gate unchanged).
 const SPAWN_TIMEOUT_RETRIES: u32 = 3;
 

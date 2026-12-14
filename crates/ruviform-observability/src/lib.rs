@@ -153,7 +153,7 @@
 //! `ruviform-media-core` (the single clock-domain vocabulary
 //! `ClockContext` composes) — strictly one-directional and downward;
 //! the reverse direction must never exist
-//! (`docs/adr/obs-05-observability-leaf-primitive-deps.md`). The
+//! (`f0fccbd03243:docs/adr/obs-05-observability-leaf-primitive-deps.md`). The
 //! core/source contract must remain usable without any subscriber
 //! or logging backend — feature separation alone does not make code
 //! RT-safe, so RT suitability is declared per operation, not per
@@ -171,7 +171,7 @@
 // `SourceState`, …), and this `publish = false` workspace-internal
 // contract crate relies on literal construction for descriptor
 // structs. Every public enum carries enum-level `#[non_exhaustive]`
-// per `docs/adr/public-enum-non-exhaustive-policy.md`.
+// per `f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md`.
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::exhaustive_structs)]
 

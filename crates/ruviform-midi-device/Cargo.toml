@@ -18,7 +18,7 @@ ruviform-media-core = { path = "../ruviform-media-core" }
 
 [target.'cfg(windows)'.dependencies]
 # WinMM MIDI input backend（Issue #253 slice (a)）。backend 選定の根拠は
-# docs/adr/select-midi-input-backend.md — midir は MIM_MOREDATA/
+# f0fccbd03243:docs/adr/select-midi-input-backend.md — midir は MIM_MOREDATA/
 # MIM_LONGERROR の混雑・異常通知 と生 timestamp を握りつぶすため不採用、
 # WinRT/UWP は UIPI/packaging 制約のため不採用。windows-sys は薄い binding
 # で workspace lock 内に既存（io-file/plugin-host が 0.61 を使用）。

@@ -7,7 +7,7 @@
 //! fixture's `Fault` parameter (or the test-only editor env hooks)
 //! per case, and records independent Requirement / Verification
 //! Verdict / Runtime Outcome axes to JSONL evidence per
-//! `evidence/rf1242/poc-phase0-plan.md` §7 C3.1–C3.4. The test-only
+//! #1242 (Phase 0) §7 C3.1–C3.4. The test-only
 //! Win32 dock surface runs on its own UI thread so host-UI
 //! responsiveness is measured independently of the lane's blocking
 //! plugin commands.

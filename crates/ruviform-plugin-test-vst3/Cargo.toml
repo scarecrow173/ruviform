@@ -42,7 +42,7 @@ c3-fixture = ["l1-runner"]
 [dependencies]
 # SDK-equivalent binding layer — the same `vst3` crate version the
 # production adapter uses; shared as the "SDK layer" only (see
-# docs/designs/issue-630-test-plugin-suite.md).
+# f0fccbd03243:docs/designs/issue-630-test-plugin-suite.md).
 vst3 = "0.3.0"
 # Neutral plugin contracts (PluginProcessor/Event/EventList/ParamInfo/
 # Lifecycle/BufferView) — the plugin-side implementation target.

@@ -70,11 +70,11 @@
 //! complete proof of RT safety (realtime ADR).
 //!
 //! Contract source:
-//! `docs/specs/issue-253-os-midi-backend.md`,
-//! `docs/designs/issue-253-os-midi-backend.md`,
-//! `docs/adr/select-midi-input-backend.md`,
-//! `docs/specs/issue-629-midi-output.md`,
-//! `docs/designs/issue-629-midi-output.md`.
+//! `f0fccbd03243:docs/specs/issue-253-os-midi-backend.md`,
+//! `f0fccbd03243:docs/designs/issue-253-os-midi-backend.md`,
+//! `f0fccbd03243:docs/adr/select-midi-input-backend.md`,
+//! `f0fccbd03243:docs/specs/issue-629-midi-output.md`,
+//! `f0fccbd03243:docs/designs/issue-629-midi-output.md`.
 //!
 //! # Examples
 //!

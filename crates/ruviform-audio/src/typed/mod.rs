@@ -11,7 +11,7 @@
 //! destructors; retired objects travel [`ruviform_rt::Retirer`]
 //! channels to non-RT drains owned by [`GraphRuntime`].
 //!
-//! See `docs/designs/issue-195-m2-typed-graph-compiler-buffer-pdc-rt-runtime-ownership-activation.md`.
+//! See `f0fccbd03243:docs/designs/issue-195-m2-typed-graph-compiler-buffer-pdc-rt-runtime-ownership-activation.md`.
 
 mod buffer;
 mod compile;

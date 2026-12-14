@@ -19,9 +19,9 @@
 //! exchange (`arc-swap`/`RtPlan`-style), never by mutating a builder on
 //! the audio thread.
 //!
-//! Contract source: `docs/adr/configurable-ppqn-resolution-independent-musical-time.md`
-//! (accepted; supersedes the fixed-960 `docs/adr/musical-time-model.md`)
-//! and `docs/designs/issue-189-rational-beat-variable-ppqn-tempomap.md`
+//! Contract source: `f0fccbd03243:docs/adr/configurable-ppqn-resolution-independent-musical-time.md`
+//! (accepted; supersedes the fixed-960 `f0fccbd03243:docs/adr/musical-time-model.md`)
+//! and `f0fccbd03243:docs/designs/issue-189-rational-beat-variable-ppqn-tempomap.md`
 //! (Issue #189 M3 design).
 
 use crate::time::round_quotient;

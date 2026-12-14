@@ -126,7 +126,7 @@ members = [
     # ruviform-script C5 ScriptAnalyzer を vendored Luau.Analysis 0.740 +
     # 狭小 C ABI shim で実装。unsafe/vendor 型は crate 内部に閉じる。
     # runtime ScriptBackend は別 slice — AC4 ADR:
-    # docs/adr/issue-692-luau-dependency-selection.md）
+    # f0fccbd03243:docs/adr/issue-692-luau-dependency-selection.md）
     "crates/ruviform-script-luau",
     # RF-SCRIPT-02 隔離 PoC（Issue #560 — Luau.Analysis native bridge。
     # ffi-poc/ 配下の実験 crate。契約ミラー型 + FFI shim + vendored Luau
@@ -154,7 +154,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 pedantic = { level = "warn", priority = -1 }
 missing_errors_doc = "allow"  # pedantic の過剰適用を初期段階で緩和（仮置き）
 # restriction グループの lint を個別に warn 昇格: 全公開 enum に `#[non_exhaustive]` を
-# 強制する（docs/adr/public-enum-non-exhaustive-policy.md）。`lint`/`lint-ci` の
+# 強制する（f0fccbd03243:docs/adr/public-enum-non-exhaustive-policy.md）。`lint`/`lint-ci` の
 # `-D warnings` ゲートで実質 deny として機能する。
 exhaustive_enums = "warn"
 # MSRV 1.89 の clippy 検査では、1.89 検出器のみが発火する `float_cmp` /

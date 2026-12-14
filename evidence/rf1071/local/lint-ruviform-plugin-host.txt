@@ -1,6 +1,0 @@
-[lint] $ if [ "$#" -lt 1 ]; then
-    Checking ruviform-plugin-host v0.1.0 (G:\orca\workspaces\ruviform\rf1071-host-provenance-query\crates\ruviform-plugin-host)
-mbx[progress]: 15s elapsed; 0 hits, 0 misses, 0 bypassed, 2 not looked up; ~0s compiler work saved
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 23.99s
-mbx[cache]: 0 hits, 0 misses, 15 not looked up, 15 incremental; 0 B downloaded, 0 B uploaded, 0 B stored locally
-mbx[savings]: 5d 17h unspent across 10200 builds. compounding, in a sense.

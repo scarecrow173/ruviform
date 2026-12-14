@@ -3,7 +3,7 @@
 //! and link-escape rejection.
 //!
 //! Slice-2 rule F10
-//! (`docs/test-specs/issue-306-io-e2e-fault-fuzz.md`). Link fixtures
+//! (`f0fccbd03243:docs/test-specs/issue-306-io-e2e-fault-fuzz.md`). Link fixtures
 //! use the same primitives as `ruviform-io-file/tests/common`
 //! (unix symlinks; Windows junctions/`symlink_file`); when the
 //! platform cannot create a link the affected assertion is skipped

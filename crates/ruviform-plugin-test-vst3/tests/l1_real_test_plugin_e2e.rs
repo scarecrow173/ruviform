@@ -1,7 +1,7 @@
 //! Real-test-plugin L1 end-to-end tests — this crate's own
 //! `test_gain` VST3 cdylib served out-of-process by
 //! `ruviform-plugin-test-vst3-l1-runner` (Issue #630 L1 slice; oracle
-//! `docs/test-specs/issue-630-l1-runner.md`). Structural mirror of the
+//! `f0fccbd03243:docs/test-specs/issue-630-l1-runner.md`). Structural mirror of the
 //! adapter's `tests/l1_real_adapter_e2e.rs`.
 //!
 //! Every test is `#[ignore]`-gated: they require the fixture cdylib
@@ -197,7 +197,7 @@ fn sample_eq(actual: f32, expected: f32) -> bool {
 /// attempt is the defined recovery — the same "pre-contract
 /// environment retry" shape as `ARM_RESEND_CALLS` (rf#766). The
 /// bound keeps a persistent stall an honest failure instead of an
-/// absorbed flake (`docs/discovery/issue-841-spawn-deadline-flake.md`
+/// absorbed flake (`f0fccbd03243:docs/discovery/issue-841-spawn-deadline-flake.md`
 /// Decision C — assertion/gate unchanged).
 const SPAWN_TIMEOUT_RETRIES: u32 = 3;
 

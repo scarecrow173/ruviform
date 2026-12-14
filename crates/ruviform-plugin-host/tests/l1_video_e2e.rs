@@ -1,9 +1,9 @@
 //! Public-surface E2E for the video L1 path (Issue #118 T4 —
-//! `docs/evidence/plugin-l1-evidence.md`; oracles
-//! `docs/test-specs/issue-118-video-e2e-tests.md` and
-//! `docs/test-specs/issue-118-video-failed-parity-tests.md`; Issue
-//! #121 T11 — `docs/evidence/plugin-l1-evidence.md`,
-//! oracle `docs/test-specs/issue-121-l1-parity-nonregression-tests.md`).
+//! `f0fccbd03243:docs/evidence/plugin-l1-evidence.md`; oracles
+//! `f0fccbd03243:docs/test-specs/issue-118-video-e2e-tests.md` and
+//! `f0fccbd03243:docs/test-specs/issue-118-video-failed-parity-tests.md`; Issue
+//! #121 T11 — `f0fccbd03243:docs/evidence/plugin-l1-evidence.md`,
+//! oracle `f0fccbd03243:docs/test-specs/issue-121-l1-parity-nonregression-tests.md`).
 //!
 //! [`PluginHost::video`] is the only surface under test — the
 //! `#[path]` harness `l1_proxy_e2e.rs` needs is deliberately absent:
