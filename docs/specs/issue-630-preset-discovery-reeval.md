@@ -4,7 +4,7 @@ type: "spec"
 status: "approved"
 title: "Issue #630 preset-discovery 外部検証再評価 slice — spec"
 created: "2026-11-17"
-updated: "2026-11-17"
+updated: "2026-12-14"
 owners: ["scarecrow173"]
 relations:
   source:
@@ -37,10 +37,13 @@ CLAP fixture の preset-discovery crawl/load を実走し、前 slice の
 1. `CLAP_FIXTURE_LIBRARY_EXCLUDES` を削除し、fixture CLAP target の
    `excludes` を空にする。`preset-discovery-(crawl|load)` を
    `--exclude` しない。
-2. clap-validator は upstream commit `47e2424` 由来 build を使い、
-   path・version・SHA-256・source commit を記録する。0.4.1 release
-   binary を再び使った場合は preset-discovery が tool-side failure
-   として顕在化することを許容する。
+2. #867 以降の正本は [clap-pin.mjs](../../ci/plugin-abi-validator/clap-pin.mjs) の `CLAP_PIN`。
+   [上流](https://github.com/free-audio/clap-validator) を指定 commit で clean checkout し、
+   `node ci/plugin-abi-validator/clap-pin.mjs <checkout> [rust-target]` でビルドする。
+   出力された実行ファイルを `CLAP_VALIDATOR` に設定し、隣の `.pin.json` も一緒に保持する。
+   バージョン文字列だけでは旧版と区別できない。source・commit・tree・lock・実行ファイルの
+   ダイジェストが記録と一致しない場合は CLAP を起動せず NotRun とする。ローカルの
+   ビルド記録は配布元の署名ではない。従来の #630 の実行証跡は過去の pin での記録。
 3. canonical lane `mise run test-plugin-abi-validator` を実走し、
    verdict・leg 別 status/counts・tool/artifact SHA-256・raw output
    を run.json / txt に記録する。
@@ -52,7 +55,7 @@ CLAP fixture の preset-discovery crawl/load を実走し、前 slice の
 
 ## 受入条件
 
-- [ ] `node --test ci/plugin-abi-validator/tests/` が全 pass。
+- [ ] `node --test ci/plugin-abi-validator/tests/run.test.mjs` が全 pass。
 - [ ] canonical lane が exit 0 で verdict Passed、または preset-
       discovery 以外の理由で Failed/NotRun なら証拠つきで報告。
 - [ ] run.json の全 fixture CLAP leg command に
