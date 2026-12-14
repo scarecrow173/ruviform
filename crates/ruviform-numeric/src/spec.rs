@@ -239,6 +239,135 @@ pub fn argmax(x: &[f64]) -> Option<(usize, f64)> {
         .map(|(b, &v)| (b, v))
 }
 
+/// Linear RMS amplitude ratios relative to a known fundamental.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoherentDistortion {
+    pub fundamental_bin: usize,
+    pub last_harmonic: usize,
+    pub thd_f: f64,
+    pub thdn_f: f64,
+}
+
+/// Measure a rectangular, synchronized, integer-period test segment.
+/// DC and Nyquist are excluded. Leakage from noncoherent inputs contributes
+/// to the residual; no peak search or noise-band exclusion is performed.
+/// O(n) time and constant additional space.
+///
+/// ```
+/// use ruviform_numeric::{fft::{RealFftPlan, RealFftWorkspace},spec::coherent_distortion};
+/// let plan = RealFftPlan::new(8).unwrap();
+/// let mut workspace = RealFftWorkspace::new(&plan);
+/// let mut re = [0.; 5];
+/// let mut im = [0.; 5];
+/// plan.forward(&mut workspace, &[1.,0.,0.,0.,0.,0.,0.,0.], &mut re, &mut im).unwrap();
+/// let result = coherent_distortion(8, &re, &im, 1, 2).unwrap();
+/// assert!((result.thd_f - 1.).abs() < 1e-12);
+/// ```
+pub fn coherent_distortion(
+    n: usize,
+    re: &[f64],
+    im: &[f64],
+    k0: usize,
+    last_harmonic: usize,
+) -> Result<CoherentDistortion> {
+    if !(8..=1 << 20).contains(&n) || !n.is_power_of_two() {
+        return Err(Error::InvalidValue("n"));
+    }
+    let nyquist = n / 2;
+    if re.len() != nyquist + 1 || im.len() != nyquist + 1 {
+        return Err(Error::InvalidValue("length"));
+    }
+    if !(1..nyquist).contains(&k0) {
+        return Err(Error::InvalidValue("k0"));
+    }
+    if !(2..=32).contains(&last_harmonic)
+        || k0.checked_mul(last_harmonic).is_none_or(|v| v >= nyquist)
+    {
+        return Err(Error::InvalidValue("last_harmonic"));
+    }
+    if re.iter().chain(im).any(|v| !v.is_finite()) {
+        return Err(Error::InvalidValue("nonfinite"));
+    }
+    if im[0] != 0. || im[nyquist] != 0. {
+        return Err(Error::InvalidValue("endpoints"));
+    }
+    let scale = (1..nyquist)
+        .map(|k| re[k].abs().max(im[k].abs()))
+        .fold(0., f64::max);
+    if scale == 0. {
+        return Err(Error::InvalidValue("weak_fundamental"));
+    }
+    let power = |k: usize| (re[k] / scale).powi(2) + (im[k] / scale).powi(2);
+    let reference = power(k0);
+    if reference < 1e-24 {
+        return Err(Error::InvalidValue("weak_fundamental"));
+    }
+    let distortion = (2..=last_harmonic).map(|h| power(h * k0)).sum::<f64>();
+    let residual = (1..nyquist).filter(|&k| k != k0).map(power).sum::<f64>();
+    Ok(CoherentDistortion {
+        fundamental_bin: k0,
+        last_harmonic,
+        thd_f: (distortion / reference).sqrt(),
+        thdn_f: (residual / reference).sqrt(),
+    })
+}
+
+#[cfg(test)]
+mod coherent_tests {
+    use super::*;
+    use crate::fft::{RealFftPlan, RealFftWorkspace};
+    #[test]
+    fn known_three_tones_and_spur() {
+        let plan = RealFftPlan::new(4096).unwrap();
+        let mut workspace = RealFftWorkspace::new(&plan);
+        let mut re = vec![0.; 2049];
+        let mut im = vec![0.; 2049];
+        for scale in [1., 1e-120, -1e120] {
+            let pcm = (0..4096)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * f64::from(i) / 4096.;
+                    scale
+                        * (0.3
+                            + 0.2 * (-1.0f64).powi(i)
+                            + (64. * a).cos()
+                            + 0.03 * (128. * a).cos()
+                            + 0.04 * (192. * a).sin()
+                            + 0.12 * (77. * a).cos())
+                })
+                .collect::<Vec<_>>();
+            plan.forward(&mut workspace, &pcm, &mut re, &mut im)
+                .unwrap();
+            for (h, want) in [(2, 0.03), (3, 0.05)] {
+                let r = coherent_distortion(4096, &re, &im, 64, h).unwrap();
+                assert!((r.thd_f - want).abs() < 1e-10);
+                assert!((r.thdn_f - 0.13).abs() < 1e-10);
+            }
+        }
+    }
+    #[test]
+    fn coherent_distortion_bounds() {
+        let re = [0., 1., 0., 0., 0.];
+        let z = [0.; 5];
+        let r = coherent_distortion(8, &re, &z, 1, 2).unwrap();
+        assert_eq!(r.thd_f.to_bits() | r.thdn_f.to_bits(), 0);
+        for (real, imag) in [([0., 1., 0., 2., 0.], z), (re, [0., 0., 0., 2., -0.])] {
+            let r = coherent_distortion(8, &real, &imag, 1, 2).unwrap();
+            assert_eq!(r.thd_f.to_bits(), 0);
+            assert_eq!(r.thdn_f.to_bits(), 2f64.to_bits());
+        }
+        for (k, h) in [(0, 2), (1, 1), (1, 33), (2, 2)] {
+            assert!(coherent_distortion(8, &re, &z, k, h).is_err());
+        }
+        for x in [f64::INFINITY, f64::NAN, 0., 1e-13] {
+            assert!(coherent_distortion(8, &[0., x, 1., 0., 0.], &z, 1, 2).is_err());
+        }
+        assert!(coherent_distortion(8, &z, &z, 1, 2).is_err());
+        assert!(coherent_distortion(8, &re, &re[..4], 1, 2).is_err());
+        assert!(coherent_distortion(8, &re, &[1., 0., 0., 0., 0.], 1, 2).is_err());
+        assert!(coherent_distortion(1 << 21, &re, &z, 1, 2).is_err());
+    }
+}
+
 #[cfg(test)]
 // テストはインデックス→値の変換を多用するため usize→f64 キャストを許容する。
 #[expect(clippy::cast_precision_loss)]
