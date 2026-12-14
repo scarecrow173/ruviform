@@ -178,6 +178,20 @@ static ATTACH_FAIL: OnceLock<bool> = OnceLock::new();
 /// C3.3 editor-thread-hang injection). `None` disables.
 static HANG_ON_KEYDOWN: OnceLock<Option<i16>> = OnceLock::new();
 
+/// Test-only C3.8. Never fire in an in-process host or on initial sizing.
+/// The command-specific exit code proves the runner reached this callback,
+/// not merely that an unrelated process happened to exit during our probe.
+#[cfg(all(windows, feature = "c3-fixture"))]
+fn exit_during_callback(stage: &str, code: i32) {
+    if std::env::var("RVF_C3_EXIT_DURING").as_deref() == Ok(stage)
+        && std::env::current_exe().is_ok_and(|exe| {
+            exe.file_stem() == Some(std::ffi::OsStr::new("ruviform-plugin-test-vst3-l1-runner"))
+        })
+    {
+        std::process::exit(code);
+    }
+}
+
 /// Whether the attach-failure injection is armed.
 fn attach_fail_armed() -> bool {
     *ATTACH_FAIL
@@ -427,6 +441,15 @@ impl IPlugViewTrait for TestEditorView {
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return kResultFalse;
         };
+        #[cfg(all(windows, feature = "c3-fixture"))]
+        if state.hwnd.is_some()
+            && state
+                .events
+                .iter()
+                .any(|event| event.starts_with("kd:0071:0051:"))
+        {
+            exit_during_callback("removed", 81);
+        }
         if let Some(popup) = state.popup.take() {
             win32::destroy(popup);
         }
@@ -506,6 +529,15 @@ impl IPlugViewTrait for TestEditorView {
         };
         // SAFETY: in-param — read the caller's rect once.
         let rect = unsafe { *new_size };
+        #[cfg(all(windows, feature = "c3-fixture"))]
+        if state.hwnd.is_some()
+            && (
+                rect.right.checked_sub(rect.left),
+                rect.bottom.checked_sub(rect.top),
+            ) == (Some(671), Some(487))
+        {
+            exit_during_callback("onSize", 82);
+        }
         state.size = rect;
         // The fixture's child HWND fills the reported size — the
         // observable effect a real-window lane can verify through

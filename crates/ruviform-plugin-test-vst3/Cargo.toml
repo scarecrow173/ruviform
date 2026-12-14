@@ -35,6 +35,10 @@ required-features = ["l1-runner"]
 # the dev-dependency entries below union the same crates for tests.
 l1-runner = ["dep:ruviform-plugin-vst3", "dep:ruviform-plugin-export"]
 
+# #1242 only: opt in to inert test_editor state and callback-specific
+# fault sites in the test L1 runner. Ordinary fixtures remain stateless.
+c3-fixture = ["l1-runner"]
+
 [dependencies]
 # SDK-equivalent binding layer — the same `vst3` crate version the
 # production adapter uses; shared as the "SDK layer" only (see

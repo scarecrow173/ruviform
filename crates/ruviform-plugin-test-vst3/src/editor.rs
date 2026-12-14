@@ -27,6 +27,8 @@ use ruviform_plugin_core::{
 use vst3::Steinberg::TUID;
 use vst3::uid;
 
+#[cfg(feature = "c3-fixture")]
+use crate::component::ComponentStateSurface;
 use crate::component::TestComponent;
 use crate::controller::EDITOR_CONTROLLER_CID;
 use crate::fault::{FAULT_PARAM, TestFaultProcessor};
@@ -90,6 +92,31 @@ impl PluginProcessor for TestEditorProcessor {
 /// [`crate::fault::TestFaultComponent`].
 pub(crate) type TestEditorComponent = TestComponent<TestEditorProcessor>;
 
+/// C3.12 needs a state change observable across GUI generations. Reuse
+/// the existing processor cell and codec, but admit *only* inert values:
+/// loading saved editor state must never arm an audio fault.
+#[cfg(feature = "c3-fixture")]
+struct EditorState(std::sync::Arc<crate::fault::SharedFault>);
+
+#[cfg(feature = "c3-fixture")]
+impl ComponentStateSurface for EditorState {
+    fn set_component_state(&self, bytes: &[u8]) -> bool {
+        let Some(plain) = crate::fault::decode_state_blob(bytes).filter(|x| (0.0..1.0).contains(x))
+        else {
+            return false;
+        };
+        self.0.store_armed(plain);
+        true
+    }
+
+    fn component_state_blob(&self) -> Option<Vec<u8>> {
+        let plain = self.0.armed();
+        (0.0..1.0)
+            .contains(&plain)
+            .then(|| crate::fault::encode_state_blob(plain).to_vec())
+    }
+}
+
 impl TestComponent<TestEditorProcessor> {
     /// The component class ID — a fresh `uid` for the test suite,
     /// distinct from `test_gain`/`test_fault` component CIDs and the
@@ -97,11 +124,13 @@ impl TestComponent<TestEditorProcessor> {
     pub(crate) const CID: TUID = uid(0x3F8A_4C62, 0x9D1E_7B05, 0xA6F3_48D9, 0xC2E7_5B81);
 
     pub(crate) fn new() -> Self {
-        Self::with(
-            EDITOR_CONTROLLER_CID,
-            FAULT_PARAM.id,
-            TestEditorProcessor::new(),
-        )
+        let processor = TestEditorProcessor::new();
+        #[cfg(not(feature = "c3-fixture"))]
+        return Self::with(EDITOR_CONTROLLER_CID, FAULT_PARAM.id, processor);
+        #[cfg(feature = "c3-fixture")]
+        let state = EditorState(processor.0.shared());
+        #[cfg(feature = "c3-fixture")]
+        Self::with_state(EDITOR_CONTROLLER_CID, FAULT_PARAM.id, processor, state)
     }
 }
 
@@ -110,6 +139,19 @@ mod tests {
     use super::*;
     use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut};
     use ruviform_plugin_core::{Event, EventKind, ParamEvent, ParamId, ParamValue, ProcessStatus};
+
+    #[cfg(feature = "c3-fixture")]
+    #[test]
+    fn editor_restore_accepts_only_inert_well_formed_state() {
+        let state = EditorState(TestEditorProcessor::new().0.shared());
+        let valid = crate::fault::encode_state_blob(0.625);
+        assert!(state.set_component_state(&valid));
+        for bad in [-1.0, 1.0, 2.0, 3.0, 4.0, 8.5, f64::NAN] {
+            assert!(!state.set_component_state(&crate::fault::encode_state_blob(bad)));
+        }
+        assert!(!state.set_component_state(&valid[..19]));
+        assert_eq!(state.component_state_blob(), Some(valid.to_vec()));
+    }
 
     /// One `Fault` `ParamValue` event at frame offset 0 — the same
     /// builder `fault.rs`'s tests use (normalized × 9.0 = plain).

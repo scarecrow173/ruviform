@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { auditRun, classify } from './audit-c3.mjs';
+import { auditRun, classify, extendedEvidence } from './audit-c3.mjs';
 
 const load = name => readFileSync(new URL('../../evidence/rf1242/' + name, import.meta.url), 'utf8');
 const historical = n => load('phase3-lifecycle-fix-run' + n + '.jsonl');
@@ -116,5 +116,57 @@ test('explicit C3.9 manifest: typed refusal, one same-request retry, degraded on
     const altered = structuredClone(row);
     mutate(altered);
     assert.equal(check(withRow(altered)).complete, false);
+  }
+});
+
+test('extended manifest cannot silently borrow legacy or fallback rows', () => {
+  const r = auditRun(historical(1), 'old', false, true);
+  assert.equal(r.complete, false);
+  assert.equal(r.errors.filter(e => e.startsWith('missing row:')).length, 13);
+  assert.ok(r.errors.some(e => e.includes('stale pixels')));
+  for (const key of ['C3.6/numeric-hwnd-reuse','C3.10/device-removed']) {
+    assert.ok(r.errors.includes('missing row: ' + key));
+  }
+});
+
+test('extended C3 controls reject unknown, aliased, leaked and stale observations', () => {
+  const cleanup = { closed_once: true, destroyed: true, lease_retired: true, pid_gone: true, ms: 451 };
+  const before = { surface: 444, seq: 1, painted: 1, generation: 5, green: 0.92 };
+  const after = { ...before, generation: 6 };
+  const lost = { slate: 1, green: 0, stale_rejected: true, cleared_ms: 90 };
+  const base = { native_dock_pass: false, mode: 'Floating', pid: 33, editor: 12, container: 13,
+    session: {slot:0,generation:0}, registered: 1, released: 1, cleanup, before, after, lost,
+    retired: { frames: 1, keys: 2 } };
+  const evidence = (key,m,mutations) => {
+    assert.equal(extendedEvidence(key,m), true);
+    for (const change of [{mode:'Docked'}, {released:0},{native_dock_pass:true},
+      {cleanup:{...cleanup,pid_gone:false}},{before:{...before, painted:0}},...mutations]) {
+      assert.equal(extendedEvidence(key,{...m,...change}),false, JSON.stringify(change));
+    }
+  };
+  const two = {...base, registered:2,released:2};
+  evidence('C3.5/surface-recreate',two,[{after:before}]);
+  evidence('C3.6/retired-frame-input',base,[{after:{...after,surface:42}},{retired:{keys:1,frames:1}}]);
+  evidence('C3.7/lease-refused-recover',{...two,injected:'LeaseRejected'},[{injected:'Other'}]);
+  const exit = code => ({expected:code,observed:code,failed:true,unrelated:0});
+  for (const [sub,code] of [['close',81],['resize',82],['popup',42]]) {
+    evidence('C3.8/during-'+sub,{...base,exit:exit(code),popup:17},
+      [{exit:exit(0)}, {lost:{...lost,green:0.8}}, {lost:{...lost,stale_rejected:false}}]);
+  }
+  const audio = {class:'continued',trigger_calls:12,carryover_calls:8,observed_native:10,
+    native_zone_calls:40,unexpected_provenance:false,errors:0,non_continue:0};
+  evidence('C3.10/capture-stopped',{...base,stop_ms:88,failure:'GraphicsLost',audio},
+    [{audio:{...audio,observed_native:9}},{audio:{...audio,trigger_calls:0}}]);
+  evidence('C3.11/host-window-close',{...base,window_closed:true},[{window_closed:false}]);
+  const first = {before,after,session:{slot:0,generation:1},bytes:48,repaint_ms:42,mutated:true,restored:true};
+  const second = {...first,before:after,after:{...after,generation:7},session:{slot:0,generation:2}};
+  evidence('C3.12/restore-reopen',{...base,registered:3,released:3,rounds:[first,second]},
+    [{rounds:[first]},{rounds:[first,first]},{rounds:[first,{...second,mutated:false}]}]);
+  const other = {pid:35,container:17,editor:18,cleanup,frame:{...after,surface:999}};
+  const survivor = {...other.frame,seq:3,painted:3};
+  evidence('C3.13/sibling-isolation',{...two,other,survivor,audio,exit:exit(42),titles:['kd:0061:0041','kd:0062:0042']},
+    [{survivor:other.frame},{other:{...other,pid:33}},{titles:['kd:0061:0041 kd:0062:0042','kd:0062:0042']}]);
+  for (const key of ['C3.6/numeric-hwnd-reuse','C3.10/device-removed','unexpected']) {
+    assert.equal(extendedEvidence(key,base),false);
   }
 });

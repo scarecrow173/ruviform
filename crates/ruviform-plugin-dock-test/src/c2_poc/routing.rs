@@ -77,6 +77,11 @@ impl Route {
         }
     }
 
+    #[cfg(all(windows, feature = "c2-poc"))]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(crate) fn retire(&self) {
         self.retired.store(true, Ordering::Release);
     }
