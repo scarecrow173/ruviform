@@ -69,6 +69,8 @@ use crate::typed::{
     PreparedPlan, RtRuntime, Slot,
 };
 
+mod taps;
+pub use taps::{TapRenderSpec, TapSink, TapSpec, TapView, render_taps};
 mod write_frames;
 pub use write_frames::{FrameWriteSpec, write_frames};
 
@@ -568,9 +570,35 @@ pub struct PreparedRender {
     rt: RtRuntime,
     plan: Arc<PreparedPlan>,
     capabilities: BTreeMap<NodeId, OfflineRenderSupport>,
+    formats: BTreeMap<PortId, ruviform_audio_core::AudioFormat>,
 }
 
 impl PreparedRender {
+    /// Drain retired snapshot guards after each individual access, including on errors.
+    fn feed_process(
+        &mut self,
+        feeder: &mut dyn InputFeeder,
+        ctx: &FeedContext,
+    ) -> Result<(), RenderError> {
+        for &(port, _) in &self.plan.inputs {
+            let fed = self
+                .rt
+                .input_writer(port, ctx.frames)
+                .map(|mut slot| feeder.feed(port, ctx, &mut slot));
+            self.graph.collect();
+            if fed.is_none() {
+                return Err(RenderError::Process {
+                    detail: format!("boundary input port {port:?} unbound"),
+                });
+            }
+        }
+        let processed = self.rt.process(ctx.frames, &RtContext::mint());
+        self.graph.collect();
+        processed.map_err(|e| RenderError::Process {
+            detail: format!("{e:?}"),
+        })
+    }
+
     /// Compiles `graph` into a fresh isolated runtime pair and
     /// publishes it as generation `1`.
     ///
@@ -611,11 +639,25 @@ impl PreparedRender {
                 detail: format!("publish failed: {e:?}"),
             })?;
         let plan = Arc::clone(graph_rt.published_plan());
+        let formats = graph
+            .spec()
+            .nodes()
+            .iter()
+            .flat_map(ruviform_graph::NodeSpec::ports)
+            .filter_map(|p| {
+                if let ruviform_graph::PortFormat::Audio(format) = p.format() {
+                    Some((p.id(), format))
+                } else {
+                    None
+                }
+            })
+            .collect();
         Ok(Self {
             graph: graph_rt,
             rt,
             plan,
             capabilities,
+            formats,
         })
     }
 
@@ -725,36 +767,8 @@ impl<P, F: InputFeeder> RenderSink<'_, P, F> {
             position_ticks: position.value(),
             frames: frames as usize,
         };
-        {
-            // Borrow scope: immutable on `prepared` while `feeder` is
-            // touched mutably — disjoint fields.
-            let inputs = &self.prepared.plan.inputs;
-            for &(port, _) in inputs {
-                // Drain after each snapshot access, not just once per
-                // callback: even one block can have many input ports.
-                let fed = self
-                    .prepared
-                    .rt
-                    .input_writer(port, frames as usize)
-                    .map(|mut slot| self.feeder.feed(port, &feed_ctx, &mut slot));
-                self.prepared.graph.collect();
-                if fed.is_none() {
-                    self.error = Some(RenderError::Process {
-                        detail: format!("boundary input port {port:?} unbound"),
-                    });
-                    return;
-                }
-            }
-        }
-        let processed = self
-            .prepared
-            .rt
-            .process(frames as usize, &RtContext::mint());
-        self.prepared.graph.collect();
-        if let Err(e) = processed {
-            self.error = Some(RenderError::Process {
-                detail: format!("{e:?}"),
-            });
+        if let Err(e) = self.prepared.feed_process(self.feeder, &feed_ctx) {
+            self.error = Some(e);
             return;
         }
         self.blocks_processed += 1;

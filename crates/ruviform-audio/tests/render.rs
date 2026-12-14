@@ -1547,3 +1547,318 @@ fn sdk_stateful_lifecycle_parity() {
     }
     check_one_pole_oracle(&legacy);
 }
+
+mod aligned_taps {
+    use super::*;
+    use common::{conn, fmt, node, port, pref};
+    use ruviform_audio::render::{TapRenderSpec, TapSink, TapSpec, TapView, render_taps};
+    use ruviform_graph::{Direction, GraphBuilder, NodeKind, PortFormat, PortRole};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RealDelay {
+        history: Vec<f32>,
+        delay: u32,
+        cursor: usize,
+        calls: Arc<AtomicUsize>,
+    }
+    impl RealDelay {
+        fn new(delay: u32, calls: Arc<AtomicUsize>) -> Self {
+            Self {
+                history: vec![0.; delay as usize * 2],
+                delay,
+                cursor: 0,
+                calls,
+            }
+        }
+    }
+    impl GraphProcessor for RealDelay {
+        fn latency(&self) -> u32 {
+            self.delay
+        }
+        fn offline_support(&self) -> OfflineRenderSupport {
+            OfflineRenderSupport::Verified
+        }
+        fn process(&mut self, io: &mut NodeIo<'_>, _: &RtContext) {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let input = io.input(0).unwrap();
+            let mut output = io.output(0).unwrap();
+            let delay = self.delay as usize;
+            for ch in 0..output.channels() {
+                let source = input.channel(ch).unwrap();
+                for (i, x) in output.channel_mut(ch).unwrap().iter_mut().enumerate() {
+                    *x = if delay == 0 {
+                        source[i]
+                    } else {
+                        let slot = ch * delay + (self.cursor + i) % delay;
+                        std::mem::replace(&mut self.history[slot], source[i])
+                    };
+                }
+            }
+            if delay > 0 {
+                self.cursor = (self.cursor + input.channel(0).unwrap().len()) % delay;
+            }
+        }
+    }
+
+    fn branches(delays: &[u32]) -> (PreparedRender, Vec<TapSpec>, Arc<AtomicUsize>) {
+        let mut builder = GraphBuilder::new();
+        let mut factory = MockFactory::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut taps = vec![];
+        for (i, &delay) in delays.iter().enumerate() {
+            let layout = if i % 2 == 0 {
+                ChannelLayout::Mono
+            } else {
+                ChannelLayout::Stereo
+            };
+            let format = PortFormat::Audio(fmt(48000, layout));
+            let input = || port(Direction::Input, PortRole::Main, format);
+            let output = || port(Direction::Output, PortRole::Main, format);
+            let (src, from) = builder.add_node(&node(NodeKind::Source, vec![output()]));
+            let (proc, middle) =
+                builder.add_node(&node(NodeKind::Processor, vec![input(), output()]));
+            let (sink, to) = builder.add_node(&node(NodeKind::Sink, vec![input()]));
+            builder.connect(&conn(pref(src, from[0]), pref(proc, middle[0])));
+            builder.connect(&conn(pref(proc, middle[1]), pref(sink, to[0])));
+            factory
+                .pending
+                .insert(proc, Box::new(RealDelay::new(delay, Arc::clone(&calls))));
+            taps.push(TapSpec {
+                port: to[0],
+                layout,
+            });
+        }
+        let graph = PreparedRender::compile(
+            &validate(&builder.build()),
+            &mut factory,
+            config(257),
+            16,
+            8,
+        )
+        .unwrap();
+        (graph, taps, calls)
+    }
+
+    #[derive(Default)]
+    struct Groups {
+        runs: Vec<(i64, usize)>,
+        planes: Vec<Vec<f32>>,
+        fail: Option<usize>,
+    }
+    impl TapSink for Groups {
+        fn write_group(
+            &mut self,
+            start: MediaTime,
+            frames: u32,
+            views: &[TapView<'_>],
+        ) -> Result<(), RenderError> {
+            if self.fail == Some(self.runs.len()) {
+                return Err(RenderError::Process {
+                    detail: "sink failure".into(),
+                });
+            }
+            assert_eq!(start.base(), base());
+            self.runs.push((start.value(), frames as usize));
+            let mut plane = 0;
+            for tap in views {
+                let width = tap.spec.layout.channels() as usize;
+                assert!(tap.channel(width).is_none());
+                for channel in 0..width {
+                    let samples = tap.channel(channel).unwrap();
+                    assert_eq!(samples.len(), frames as usize);
+                    if self.planes.len() == plane {
+                        self.planes.push(vec![]);
+                    }
+                    self.planes[plane].extend_from_slice(samples);
+                    plane += 1;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn job(taps: &[TapSpec], block_frames: u32, max: u32) -> TapRenderSpec<'_> {
+        TapRenderSpec {
+            sample_rate: rate(),
+            range_start: 0,
+            range_end: 1000,
+            tail: TailSpec::None,
+            job_start: 0,
+            job_end: 1000 + u64::from(max),
+            block_frames,
+            scratch_budget: usize::MAX,
+            taps,
+        }
+    }
+    fn pulse() -> SignalFeeder {
+        let mut left = vec![0.; 1000];
+        for i in [0, 123, 999] {
+            left[i] = 1.;
+        }
+        SignalFeeder {
+            data: vec![left.clone(), left.iter().map(|x| -x).collect()],
+        }
+    }
+    #[test]
+    fn twelve_partitions_match_declared_physical_delays() {
+        for delays in [&[0, 7][..], &[0, 0, 7], &[5, 9, 12]] {
+            for chunk in [1, 7, 64, 257] {
+                let (plan, taps, calls) = branches(delays);
+                let spec = job(&taps, chunk, *delays.last().unwrap());
+                let mut groups = Groups::default();
+                let count = render_taps(
+                    plan,
+                    &spec,
+                    &mut pulse(),
+                    &mut groups,
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+                assert_eq!(count, 1000);
+                assert_eq!(
+                    calls.load(Ordering::Relaxed),
+                    usize::try_from(spec.job_end.div_ceil(u64::from(chunk))).unwrap()
+                        * delays.len()
+                );
+                let expected = pulse().data;
+                assert_eq!(groups.planes.len(), delays.len() + 1);
+                for (i, plane) in groups.planes.iter().enumerate() {
+                    assert_eq!(
+                        plane,
+                        &expected[usize::from(i == 2)],
+                        "delays={delays:?}, chunk={chunk}, plane={i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subset_nonzero_range_tail_and_budget() {
+        for budget in [135, 136] {
+            let (plan, taps, calls) = branches(&[5, 9, 12]);
+            let selected = [taps[1], taps[0]];
+            let spec = TapRenderSpec {
+                range_start: 122,
+                tail: TailSpec::Known(5),
+                job_end: 1017,
+                scratch_budget: budget,
+                ..job(&selected, 7, 12)
+            };
+            let mut groups = Groups::default();
+            let result = render_taps(
+                plan,
+                &spec,
+                &mut pulse(),
+                &mut groups,
+                &CancellationToken::new(),
+            );
+            if budget == 135 {
+                assert!(result.is_err());
+                assert_eq!(calls.load(Ordering::Relaxed), 0);
+                continue;
+            }
+            assert_eq!(result.unwrap(), 883);
+            assert_eq!(groups.runs[0].0, 122);
+            let mut expected = pulse().data;
+            for channel in &mut expected {
+                channel.extend([0.; 5]);
+            }
+            for (plane, ch) in groups.planes.iter().zip([0, 1, 0]) {
+                assert_eq!(plane, &expected[ch][122..]);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_ports_cancel_and_sink_failure_stop_the_job() {
+        for case in 0..6 {
+            let (plan, mut taps, calls) = branches(&[0, 7]);
+            let cancel = CancellationToken::new();
+            let mut groups = Groups::default();
+            match case {
+                0 => taps[1] = taps[0],
+                1 => taps[0].port = plan.plan().inputs[0].0,
+                2 => taps[0].layout = ChannelLayout::Stereo,
+                3 => cancel.cancel(),
+                4 => groups.fail = Some(1),
+                _ => taps.clear(),
+            }
+            let spec = job(&taps, 64, 7);
+            let result = render_taps(plan, &spec, &mut pulse(), &mut groups, &cancel);
+            assert!(result.is_err());
+            assert_eq!(calls.load(Ordering::Relaxed), if case == 4 { 4 } else { 0 });
+            assert_eq!(groups.runs.len(), usize::from(case == 4));
+        }
+    }
+
+    #[test]
+    fn single_tap_matches_existing_render_pcm_and_time() {
+        let c = chain();
+        let make = || prepared(&c, RealDelay::new(7, Arc::new(AtomicUsize::new(0))));
+        let (_scratch, dest) = Scratch::new("tap-parity");
+        let mut timeline = transport::<u32>(64);
+        play_at(&mut timeline, 0);
+        let captured = Arc::new(Mutex::new(Captured::default()));
+        render(
+            &mut make(),
+            &mut timeline,
+            &spec(&c, (0, 1000), TailSpec::None, (0, 1007), 64),
+            &mut pulse(),
+            capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+            &Progress::new(),
+            &CancellationToken::new(),
+            &mut no_events,
+        )
+        .unwrap();
+        let mut groups = Groups::default();
+        let ports = [TapSpec {
+            port: c.sink_in,
+            layout: ChannelLayout::Stereo,
+        }];
+        render_taps(
+            make(),
+            &job(&ports, 64, 7),
+            &mut pulse(),
+            &mut groups,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let old = captured.lock().unwrap();
+        assert_eq!(old.runs, groups.runs);
+        assert_eq!(old.planes, groups.planes);
+    }
+
+    #[test]
+    fn no_double_compensation_on_mixed_output() {
+        let merge = common::merge();
+        let mut factory = MockFactory::default();
+        for (node, delay) in [(merge.a, 0), (merge.b, 7)] {
+            factory.pending.insert(
+                node,
+                Box::new(RealDelay::new(delay, Arc::new(AtomicUsize::new(0)))),
+            );
+        }
+        let plan = PreparedRender::compile(&validate(&merge.spec), &mut factory, config(64), 8, 8)
+            .unwrap();
+        let ports = [TapSpec {
+            port: merge.sink_in,
+            layout: ChannelLayout::Stereo,
+        }];
+        let mut groups = Groups::default();
+        render_taps(
+            plan,
+            &job(&ports, 64, 7),
+            &mut pulse(),
+            &mut groups,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        for (plane, src) in groups.planes.iter().zip(pulse().data) {
+            assert_eq!(plane.len(), 1000);
+            for (&x, y) in plane.iter().zip(src) {
+                assert!((x - 2. * y).abs() < 1e-7);
+            }
+        }
+    }
+}
