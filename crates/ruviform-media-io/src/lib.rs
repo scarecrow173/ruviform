@@ -93,6 +93,7 @@ mod encode;
 mod error;
 mod frame;
 mod mux;
+pub mod opus_timeline;
 mod packet;
 mod sink;
 mod source;
