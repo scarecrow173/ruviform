@@ -132,6 +132,13 @@
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::exhaustive_structs)]
 
+mod frame_error;
+mod luma_delta;
+mod luma_ssim;
+mod luma_stats;
+#[cfg(test)]
+mod pixel_metrics_tests;
+
 mod affine;
 mod coef;
 mod composite;
@@ -146,8 +153,12 @@ mod yuv_to_rgb;
 
 pub use affine::{AffineTransform, Rect, RectMap};
 pub use composite::{CompositeOver, Crossfade};
+pub use frame_error::{FrameErrorPlan, FrameErrorReport, PlaneError, Psnr, ScanLayout};
 #[cfg(feature = "icc")]
 pub use icc::{IccIntent, IccTransform};
+pub use luma_delta::{LumaDelta, LumaDeltaPlan};
+pub use luma_ssim::{LumaSsim7, LumaSsimReport};
+pub use luma_stats::{LumaRect, LumaReport, LumaStats, RowSelection};
 pub use rgb_to_yuv::RgbToYuv;
 pub use rgba_f16::{Rgba8ToRgbaF16, RgbaF16ToRgba8};
 pub use tone_map::ToneMapSdr;
