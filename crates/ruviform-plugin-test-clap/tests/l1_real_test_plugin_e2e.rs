@@ -4608,3 +4608,80 @@ fn real_test_plugin_l1_readonly_typed_reject_and_positive_control() {
     host.execute(HostCommand::Deactivate { handle }).unwrap();
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
+
+#[test]
+#[ignore = "requires the workspace-built test_stateful cdylib and l1-runner"]
+fn owner_callback_runs_while_idle_processing_and_stopped() {
+    use ruviform_plugin_core::DirtyNotice;
+    // Isolate the opt-in fixture probe from concurrent tests. The runner
+    // inherits this flag only from the dedicated test process, not its parent.
+    const FLAG: &str = "RUVIFORM_RF1379_PROBE";
+    if std::env::var_os(FLAG).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "owner_callback_runs_while_idle_processing_and_stopped",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(FLAG, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    assert_fixture_present();
+    let descriptor = PluginDescriptor {
+        id: "org.ruviform-test.clap-test-stateful",
+        name: "test_stateful",
+        ..EXPECTED
+    };
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(descriptor, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, descriptor.id);
+    let receipt = |host: &mut PluginHost| {
+        let mut notices = Vec::new();
+        host.drain_dirty_notices(handle, &mut notices).unwrap();
+        assert_eq!(notices, [DirtyNotice::StateDirty]);
+    };
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    assert_eq!(host.service_control(handle), Err(HostError::Unsupported));
+    // The first callback queues a second one. Only the second emits a
+    // receipt and only if it is running on the plugin's init thread.
+    thread::sleep(Duration::from_millis(200));
+    receipt(&mut host);
+    host.execute(HostCommand::Activate {
+        handle,
+        config: config(),
+    })
+    .unwrap();
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+    for _ in 0..32 {
+        host_block_transport(
+            &mut host,
+            handle,
+            &mut [0.0; FRAMES],
+            &mut [0.0; FRAMES],
+            EventList::empty(FRAMES_U32),
+            None,
+        )
+        .0
+        .unwrap();
+        thread::sleep(Duration::from_millis(4));
+    }
+    thread::sleep(Duration::from_millis(100));
+    receipt(&mut host);
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    thread::sleep(Duration::from_millis(150));
+    receipt(&mut host);
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Activated)
+    );
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+    assert_eq!(host.service_control(handle), Err(HostError::InvalidHandle));
+}

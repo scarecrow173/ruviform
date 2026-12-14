@@ -243,15 +243,16 @@ use ruviform_media_core::{
 use ruviform_plugin_core::wire::{WIRE_MAX_FRAMES, WIRE_MAX_STRING_BYTES};
 use ruviform_plugin_core::{
     ActivationFacts, AdapterLoadProvenance, BufferView, BufferViewMut, BusDescriptor, BusDirection,
-    BusRole, ClearAspects, DeclaredTail, DirtyNotice, DirtyNoticeQueue, ErasedAudioPlugin,
-    ErasedControlPlugin, ErasedPlugin, Event, EventKind, EventList, GuiFocusTarget, GuiHandle,
-    GuiKeyDirection, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize, HostError, HostInput,
-    HostOutput, LifecycleState, ParamFlags, ParamId, ParamInfo, ParamInfoOwned, ParamNotice,
-    ParamNoticeQueue, ParamQuantization, ParentLease, PluginArtifactIdentity, PluginDescriptor,
-    PluginFactory, PluginInstanceFaces, PrepareError, PresetLocation, ProcessConfig,
-    ProcessContext, ProcessResult, ProcessStatus, ProcessorLatency, RescanAspects,
-    StateCaptureCapability, StateCaptureContext, StateCaptureResponse, StateCaptureScope, TailFact,
-    TransportInfo, erase_faces, sha256_hex, sort_events_by_frame_offset,
+    BusRole, ClearAspects, ControlService, DeclaredTail, DirtyNotice, DirtyNoticeQueue,
+    ErasedAudioPlugin, ErasedControlPlugin, ErasedPlugin, Event, EventKind, EventList,
+    GuiFocusTarget, GuiHandle, GuiKeyDirection, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiSize,
+    HostError, HostInput, HostOutput, LifecycleState, ParamFlags, ParamId, ParamInfo,
+    ParamInfoOwned, ParamNotice, ParamNoticeQueue, ParamQuantization, ParentLease,
+    PluginArtifactIdentity, PluginDescriptor, PluginFactory, PluginInstanceFaces, PrepareError,
+    PresetLocation, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus, ProcessorLatency,
+    RescanAspects, ServiceToken, StateCaptureCapability, StateCaptureContext, StateCaptureResponse,
+    StateCaptureScope, TailFact, TransportInfo, erase_faces, sha256_hex,
+    sort_events_by_frame_offset,
 };
 
 use crate::adapt::{
@@ -427,6 +428,7 @@ type ParamNoticeQueueShared = Arc<Mutex<ParamNoticeQueue>>;
 /// (the runner drives everything from its single command thread) and
 /// queues `clap_host_gui` requests for the session layer.
 struct BridgeShared {
+    requests: Requests,
     facts: Arc<ActivationFacts>,
     /// The instance's pending GUI-request queue — shared with the
     /// owning `ClapPlugin`; a throwaway instance (param enumeration)
@@ -447,6 +449,7 @@ impl BridgeShared {
     /// plugin's queue instead (`enumerate_params`'s throwaway).
     fn new() -> Self {
         Self {
+            requests: Requests::default(),
             facts: Arc::default(),
             gui_requests: Arc::new(Mutex::new(VecDeque::new())),
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
@@ -478,12 +481,55 @@ impl BridgeShared {
     }
 }
 
+const CALLBACK: u8 = 1;
+const RESTART: u8 = 2;
+const PROCESS: u8 = 4;
+const REQUESTS: u8 = CALLBACK | RESTART | PROCESS;
+// Preserve declaration invalidation through a service, even if a control
+// consumer has yet to observe it. Only a new activation clears this latch.
+const RESTART_DIRTY: u8 = 8;
+
+#[derive(Default, Clone)]
+struct Requests(Arc<std::sync::atomic::AtomicU8>);
+impl Requests {
+    fn token(&self) -> ServiceToken {
+        ServiceToken::new(Arc::clone(&self.0), REQUESTS)
+    }
+    fn notify(&self, bit: u8) {
+        self.0.fetch_or(bit, Ordering::Release);
+    }
+    fn begin_activation(&self) {
+        self.0.fetch_and(!RESTART_DIRTY, Ordering::AcqRel);
+    }
+    fn dirty(&self) -> bool {
+        self.0.load(Ordering::Acquire) & RESTART_DIRTY != 0
+    }
+    fn service(&self, callback: impl FnOnce()) -> Option<ControlService> {
+        let bits = self.0.fetch_and(!REQUESTS, Ordering::AcqRel) & REQUESTS;
+        if bits == 0 {
+            return None;
+        }
+        if bits & CALLBACK != 0 {
+            callback();
+        }
+        Some(ControlService {
+            callback_dispatched: bits & CALLBACK != 0,
+            restart_requested: bits & RESTART != 0,
+            process_requested: bits & PROCESS != 0,
+        })
+    }
+}
+
 impl SharedHandler<'_> for BridgeShared {
     fn request_restart(&self) {
-        self.facts.invalidate_generation();
+        self.requests.notify(RESTART | RESTART_DIRTY);
     }
-    fn request_process(&self) {}
-    fn request_callback(&self) {}
+    fn request_process(&self) {
+        self.requests.notify(PROCESS);
+    }
+    fn request_callback(&self) {
+        self.requests.notify(CALLBACK);
+    }
 }
 
 /// `ClapPlugin::drain_gui_requests`' body — moves the shared
@@ -1828,6 +1874,7 @@ struct GestureNotices {
 /// faces; every field is either read-only identity or a `Mutex` cell
 /// whose critical section is short and non-RT.
 struct ClapShared {
+    requests: Requests,
     facts: Arc<ActivationFacts>,
     descriptor: PluginDescriptor,
     params: &'static [ParamInfo],
@@ -1870,6 +1917,7 @@ impl ClapShared {
         plugin_id: CString,
     ) -> Arc<Self> {
         Arc::new(Self {
+            requests: Requests::default(),
             facts: Arc::default(),
             descriptor,
             params,
@@ -2329,8 +2377,10 @@ impl ErasedControlPlugin for ClapControlPlugin {
         let dirty_notices = Arc::clone(&self.shared.dirty_notices);
         let param_notices = Arc::clone(&self.shared.param_notices);
         let facts = Arc::clone(&self.shared.facts);
+        let requests = self.shared.requests.clone();
         let mut instance = PluginInstance::<BridgeHandlers>::new(
             move |()| BridgeShared {
+                requests,
                 facts,
                 gui_requests,
                 dirty_notices,
@@ -2358,6 +2408,7 @@ impl ErasedControlPlugin for ClapControlPlugin {
     /// stages the [`ClapActivation`] hand-off `prepare_audio` consumes.
     fn prepare_control(&mut self, config: &ProcessConfig) -> Result<(), PrepareError> {
         self.shared.facts.clear();
+        self.shared.requests.begin_activation();
         if config.min_frames() == 0
             || config.max_frames() == 0
             || config.max_frames() > WIRE_MAX_FRAMES
@@ -2793,13 +2844,36 @@ impl ErasedControlPlugin for ClapControlPlugin {
         drain_param_notice_queue(&self.shared.param_notices, out);
     }
     fn processor_latency(&mut self) -> Result<ProcessorLatency, HostError> {
-        self.shared.facts.latency()
+        let value = self.shared.facts.latency();
+        if value != Ok(ProcessorLatency::NotReady) && self.shared.requests.dirty() {
+            return Ok(ProcessorLatency::Stale);
+        }
+        value
+    }
+
+    fn service_token(&mut self) -> Result<Option<ServiceToken>, HostError> {
+        Ok(Some(self.shared.requests.token()))
+    }
+
+    fn service_control(&mut self) -> Result<Option<ControlService>, HostError> {
+        with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            Ok(self
+                .shared
+                .requests
+                .service(|| instance.call_on_main_thread_callback()))
+        })
     }
 
     fn declared_tail(&mut self) -> Result<DeclaredTail, HostError> {
         let value = self.shared.facts.tail();
         if !matches!(value, DeclaredTail::Unavailable) {
-            return with_instance(self.instance_key, HostError::PluginFailed, |_| Ok(value));
+            return with_instance(self.instance_key, HostError::PluginFailed, |_| {
+                Ok(if self.shared.requests.dirty() {
+                    DeclaredTail::Stale
+                } else {
+                    value
+                })
+            });
         }
         Ok(value)
     }
@@ -3707,6 +3781,121 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_all_prefixes_coalesce_and_preserve_reentrant_requests() {
+        let mut cases = 0;
+        for n in 1..=6_u32 {
+            for encoded in 0..3_u32.pow(n) {
+                let sequence: Vec<_> = (0..n)
+                    .map(|i| 1_u8 << ((encoded / 3_u32.pow(i)) % 3))
+                    .collect();
+                for split in 0..=sequence.len() {
+                    cases += 1;
+                    let requests = Requests::default();
+                    let expected = |seq: &[u8], extra: bool| {
+                        (!seq.is_empty() || extra).then_some(ControlService {
+                            callback_dispatched: seq.contains(&1) || extra,
+                            restart_requested: seq.contains(&2),
+                            process_requested: seq.contains(&4),
+                        })
+                    };
+                    let (first, last) = sequence.split_at(split);
+                    for &bit in first {
+                        requests.notify(bit);
+                    }
+                    assert_eq!(
+                        requests.service(|| requests.notify(CALLBACK)),
+                        expected(first, false)
+                    );
+                    for &bit in last {
+                        requests.notify(bit);
+                    }
+                    assert_eq!(requests.service(|| {}), expected(last, first.contains(&1)));
+                    assert!(!requests.token().pending());
+                    assert_eq!(requests.service(|| panic!()), None);
+                }
+            }
+        }
+        assert_eq!(cases, 7107);
+    }
+
+    #[test]
+    fn requests_before_and_after_clear_are_distinct_batches() {
+        let bridge = BridgeShared::new();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..10_000 {
+                    bridge.request_callback();
+                }
+                barrier.wait();
+                barrier.wait();
+                bridge.request_process();
+                bridge.request_restart();
+                barrier.wait();
+            });
+            barrier.wait();
+            let batch = bridge
+                .requests
+                .service(|| {
+                    barrier.wait();
+                    barrier.wait();
+                })
+                .unwrap();
+            assert!(
+                batch.callback_dispatched && !batch.restart_requested && !batch.process_requested
+            );
+            let next = bridge.requests.service(|| panic!()).unwrap();
+            assert!(next.restart_requested && next.process_requested);
+            assert!(!bridge.requests.token().pending());
+            assert!(bridge.requests.dirty());
+        });
+    }
+
+    #[test]
+    fn owner_drains_init_requests_only_after_successful_lookup() {
+        use crate::plugin::CALLBACK_COUNT;
+        use clack_plugin::entry::SinglePluginEntry;
+        let entry = PluginEntry::load_from_clack::<SinglePluginEntry<crate::GainClapPlugin>>(
+            c"requests.clap",
+        )
+        .unwrap();
+        let library = ClapLibrary::from_entry(entry, None).unwrap();
+        let factory = &library.factories()[0];
+        let mut faces = factory.create_faces().unwrap();
+        let mut sibling = factory.create_faces().unwrap();
+        let token = faces.control.service_token().unwrap().unwrap();
+        assert!(
+            !token.pending(),
+            "scanner requests are not instance requests"
+        );
+        assert_eq!(
+            faces.control.service_control(),
+            Err(HostError::PluginFailed)
+        );
+        CALLBACK_COUNT.set(0);
+        faces.control.init().unwrap();
+        sibling.control.init().unwrap();
+        assert!(token.pending());
+        std::thread::scope(|scope| {
+            let control = &mut faces.control;
+            assert_eq!(
+                scope
+                    .spawn(move || control.service_control())
+                    .join()
+                    .unwrap(),
+                Err(HostError::PluginFailed)
+            );
+        });
+        assert!(token.pending());
+        let first = faces.control.service_control().unwrap().unwrap();
+        assert!(first.callback_dispatched && first.process_requested);
+        assert_eq!(CALLBACK_COUNT.get(), 1);
+        assert!(!token.pending());
+        assert!(sibling.control.service_token().unwrap().unwrap().pending());
+        assert_eq!(faces.control.service_control(), Ok(None));
+    }
+
+    #[test]
     fn callbacks_mark_only_their_instance_without_querying() {
         let bridge = BridgeShared::new();
         let other = BridgeShared::new();
@@ -3730,7 +3919,17 @@ mod tests {
         other.request_restart();
         assert_eq!(bridge.facts.latency(), Ok(ProcessorLatency::Reported(0)));
         bridge.request_restart();
-        assert_eq!(bridge.facts.latency(), Ok(ProcessorLatency::Stale));
+        assert!(bridge.requests.dirty());
+        assert!(
+            bridge
+                .requests
+                .service(|| panic!())
+                .unwrap()
+                .restart_requested
+        );
+        assert!(bridge.requests.dirty());
+        bridge.requests.begin_activation();
+        assert!(!bridge.requests.dirty());
     }
 
     #[test]
@@ -4744,6 +4943,7 @@ mod tests {
     fn host_gui_verbs_enqueue_then_drain() {
         let queue: GuiRequestQueue = Arc::new(Mutex::new(VecDeque::new()));
         let shared = BridgeShared {
+            requests: Requests::default(),
             facts: Arc::default(),
             gui_requests: Arc::clone(&queue),
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
@@ -4795,6 +4995,7 @@ mod tests {
     fn host_gui_request_queue_bound_refuses() {
         let queue: GuiRequestQueue = Arc::new(Mutex::new(VecDeque::new()));
         let shared = BridgeShared {
+            requests: Requests::default(),
             facts: Arc::default(),
             gui_requests: Arc::clone(&queue),
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
@@ -4829,6 +5030,7 @@ mod tests {
     fn host_state_mark_dirty_enqueues_then_drains() {
         let queue: DirtyNoticeQueueShared = Arc::new(Mutex::new(DirtyNoticeQueue::new()));
         let shared = BridgeShared {
+            requests: Requests::default(),
             facts: Arc::default(),
             gui_requests: Arc::new(Mutex::new(VecDeque::new())),
             dirty_notices: Arc::clone(&queue),
@@ -4857,6 +5059,7 @@ mod tests {
     fn host_params_and_preset_load_enqueue_then_drain() {
         let queue: ParamNoticeQueueShared = Arc::new(Mutex::new(ParamNoticeQueue::new()));
         let shared = BridgeShared {
+            requests: Requests::default(),
             facts: Arc::default(),
             gui_requests: Arc::new(Mutex::new(VecDeque::new())),
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),
@@ -4942,6 +5145,7 @@ mod tests {
     fn host_params_flag_maps_cover_named_and_unknown_bits() {
         let queue: ParamNoticeQueueShared = Arc::new(Mutex::new(ParamNoticeQueue::new()));
         let shared = BridgeShared {
+            requests: Requests::default(),
             facts: Arc::default(),
             gui_requests: Arc::new(Mutex::new(VecDeque::new())),
             dirty_notices: Arc::new(Mutex::new(DirtyNoticeQueue::new())),

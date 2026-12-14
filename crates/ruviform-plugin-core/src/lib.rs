@@ -87,6 +87,7 @@
 mod boundary;
 mod bus;
 mod control_delivery;
+mod control_service;
 mod declarations;
 mod descriptor;
 mod event;
@@ -133,6 +134,7 @@ pub use control_delivery::{
     ResolvedControlSegment, materialize_control_chunk_call, materialize_control_chunk_priming,
     materialize_control_chunks, resolve_control_segments,
 };
+pub use control_service::{ControlService, ServiceToken};
 pub use declarations::{ActivationFacts, DeclaredTail, ProcessorLatency, TailFact, TailSnapshot};
 pub use descriptor::{
     AdapterLoadProvenance, OwnedPluginDescriptor, PluginArtifactIdentity, PluginDescriptor,

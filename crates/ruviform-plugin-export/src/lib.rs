@@ -125,6 +125,7 @@
 //! `docs/designs/issue-872-l1-oos-plugin-editor-host.md` (wire v6
 //! GUI floating — slice 2, Issue #883).
 
+use ruviform_plugin_core::{ControlService, ServiceToken};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -133,6 +134,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{Ordering, fence};
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use ruviform_media_core::MediaTime;
 #[cfg(windows)]
@@ -615,6 +617,8 @@ enum RetireOutcome {
 /// `Result<_, HostError>` (a hook error or panic already mapped), so
 /// the command side never re-derives success from a bare payload.
 pub(crate) enum ControlResult {
+    #[cfg(windows)]
+    Serviced(Option<ControlService>),
     /// A GUI verb, or an op whose wire reply is already final.
     #[cfg(windows)]
     Reply(Result<WireReply, HostError>),
@@ -625,6 +629,7 @@ pub(crate) enum ControlResult {
     Initialized {
         /// `init` verdict.
         init: Result<(), HostError>,
+        service: Option<ServiceToken>,
         /// Post-init parameter scan — `None` when `init` failed.
         scan: Option<Result<Vec<ParamInfoOwned>, HostError>>,
     },
@@ -653,19 +658,9 @@ pub(crate) enum ControlResult {
 /// everything `control_reply` needs to finish the bookkeeping once the
 /// UI thread's [`ControlResult`] lands.
 struct PendingControl {
-    /// The command envelope `seq` the eventual `Reply` echoes.
-    seq: u64,
-    /// The command envelope `instance` the `Reply` echoes.
     instance: u32,
-    /// Which op ran — selects the completion bookkeeping.
-    #[cfg_attr(
-        not(windows),
-        expect(
-            dead_code,
-            reason = "The synchronous path consumes the op before it can be queued."
-        )
-    )]
-    op: PendingOp,
+    // None is an internal owner callback, not a wire request.
+    command: Option<(u64, PendingOp)>,
 }
 
 /// The per-op completion bookkeeping `control_reply` applies. The
@@ -736,6 +731,9 @@ enum PendingOp {
 /// it, so framing, replies and the protocol-violation exits stay
 /// identical across kinds.
 trait RunnerCore {
+    fn owner_deadline(&mut self, _now: Instant) -> Option<Instant> {
+        None
+    }
     /// Resolves the envelope `instance` and dispatches `command`.
     /// `seq` is the command's wire sequence number — a deferred
     /// control op's `control_reply` echoes it in the eventual `Reply`,
@@ -851,7 +849,18 @@ fn serve(
         // control op's `Reply`. `None` means nothing to write: a
         // deferred control marshal whose reply has not landed, or a
         // doorbell the kind dropped.
-        let outbound = match loop_rx.recv() {
+        // Continuous audio traffic must not starve control work. No timer
+        // at all for video or runners without a registered service token.
+        let inbound = if let Some(deadline) = runner.owner_deadline(Instant::now()) {
+            match loop_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(message) => Ok(message),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+            }
+        } else {
+            loop_rx.recv()
+        };
+        let outbound = match inbound {
             Ok(LoopMsg::Frame(message)) => match message {
                 Message::Command { seq, instance, cmd } => {
                     match runner.dispatch(seq, instance, cmd) {
@@ -1046,6 +1055,7 @@ fn inbound_label(message: &Message) -> String {
 /// The message-loop state: factories (for `Scan` and `CreateInstance`)
 /// and the live-instance registry.
 struct Runner {
+    owner_clock: OwnerClock,
     factories: Vec<Box<dyn PluginFactory>>,
     /// Live instances by their wire `instance` envelope handle —
     /// at most [`wire::WIRE_MAX_INSTANCES`] entries. The key range is
@@ -1126,6 +1136,8 @@ struct Runner {
 /// forms a reference to it. `audio` is the `process_host` face — it
 /// stays on the command thread for the whole life of the entry.
 struct InstanceEntry {
+    service: Option<ServiceToken>,
+    serviced: OwnerBatches,
     /// The control/editor face — UI-thread-resident on Windows. An
     /// `Option` because teardown *takes* the `Box` and hands it to the
     /// UI thread (`RetireControl`) so it drops there, never on the
@@ -1225,11 +1237,218 @@ struct InstanceEntry {
 #[cfg(test)]
 mod retire_tests;
 
+const OWNER_INTERVAL: Duration = Duration::from_millis(16);
+const OWNER_BUDGET: usize = 8;
+
+#[derive(Default)]
+struct OwnerClock {
+    next: Option<Instant>,
+    cursor: u32,
+}
+impl OwnerClock {
+    fn due(&mut self, live: bool, now: Instant) -> bool {
+        if !live {
+            self.next = None;
+            return false;
+        }
+        if self.next.is_some_and(|deadline| deadline > now) {
+            return false;
+        }
+        self.next = Some(now + OWNER_INTERVAL);
+        true
+    }
+    fn select(&mut self, ready: &mut [u32]) -> usize {
+        // Stable across HashMap iterations, independent of insertion order.
+        ready.sort_unstable_by_key(|id| id.wrapping_sub(self.cursor));
+        let n = ready.len().min(OWNER_BUDGET);
+        if n > 0 {
+            self.cursor = ready[n - 1].wrapping_add(1);
+        }
+        n
+    }
+}
+
+#[derive(Default)]
+struct OwnerBatches {
+    restart: u64,
+    process: u64,
+    callback: u64,
+}
+impl OwnerBatches {
+    fn record(&mut self, observation: Option<ControlService>) {
+        if let Some(value) = observation {
+            self.restart = self
+                .restart
+                .saturating_add(u64::from(value.restart_requested));
+            self.process = self
+                .process
+                .saturating_add(u64::from(value.process_requested));
+            self.callback = self
+                .callback
+                .saturating_add(u64::from(value.callback_dispatched));
+        }
+    }
+}
+
+fn run_service(
+    control: &mut (dyn ErasedControlPlugin + 'static),
+) -> Result<Option<ControlService>, HostError> {
+    guarded(control, ErasedControlPlugin::service_control)?
+}
+
+#[cfg(windows)]
+pub(crate) enum OwnerRequest {
+    Wire(ControlRequest),
+    Service,
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    #[test]
+    fn idle_timer_disarms_and_never_replays_missed_ticks() {
+        let now = Instant::now();
+        let mut clock = OwnerClock::default();
+        assert!(!clock.due(false, now));
+        assert_eq!(clock.next, None);
+        assert!(clock.due(true, now));
+        assert!(!clock.due(true, now + Duration::from_millis(15)));
+        let late = now + Duration::from_secs(3);
+        assert!(clock.due(true, late));
+        assert_eq!(clock.next, Some(late + OWNER_INTERVAL));
+        assert!(!clock.due(true, late));
+        assert!(!clock.due(false, late));
+        assert_eq!(clock.next, None);
+    }
+    #[test]
+    fn service_budget_rotates_and_counters_do_not_wrap() {
+        let mut clock = OwnerClock::default();
+        let mut hits = [0_u32; 17];
+        let mut ids: Vec<_> = (0..17_u32).collect();
+        for _ in 0..17 {
+            ids.reverse();
+            let n = clock.select(&mut ids);
+            assert_eq!(n, 8);
+            for &id in &ids[..n] {
+                hits[id as usize] += 1;
+            }
+        }
+        assert_eq!(hits, [8; 17]);
+        let mut counters = OwnerBatches {
+            restart: u64::MAX,
+            ..OwnerBatches::default()
+        };
+        counters.record(None);
+        counters.record(Some(ControlService {
+            callback_dispatched: true,
+            restart_requested: true,
+            process_requested: false,
+        }));
+        assert_eq!(
+            (counters.restart, counters.process, counters.callback),
+            (u64::MAX, 0, 1)
+        );
+    }
+}
+
 impl Runner {
+    fn service_due(&mut self, now: Instant) -> Option<Instant> {
+        let live = self
+            .instances
+            .values()
+            .any(|entry| !entry.destroy_pending && entry.service.is_some());
+        if self.owner_clock.due(live, now) {
+            let mut ready = [0_u32; wire::WIRE_MAX_INSTANCES as usize];
+            let mut count = 0;
+            for (&id, entry) in &self.instances {
+                if !entry.destroy_pending
+                    && entry.service.as_ref().is_some_and(ServiceToken::pending)
+                    && !self.has_pending_control(id)
+                {
+                    ready[count] = id;
+                    count += 1;
+                }
+            }
+            let selected = self.owner_clock.select(&mut ready[..count]);
+            for &instance in &ready[..selected] {
+                self.dispatch_service(instance);
+            }
+        }
+        self.owner_clock.next
+    }
+
+    #[cfg(not(windows))]
+    fn dispatch_service(&mut self, instance: u32) {
+        let Some(entry) = self.instances.get_mut(&instance) else {
+            return;
+        };
+        let Some(face) = entry.control.as_deref_mut() else {
+            return;
+        };
+        if let Ok(observation) = run_service(face) {
+            entry.serviced.record(observation);
+        }
+    }
+
+    #[cfg(windows)]
+    fn dispatch_service(&mut self, instance: u32) {
+        let (Some(entry), Some(ui), Some(tx)) = (
+            self.instances.get_mut(&instance),
+            self.gui.as_ref(),
+            self.gui_reply_tx.clone(),
+        ) else {
+            return;
+        };
+        if entry.control.is_none() || entry.inflight_control != 0 || entry.destroy_pending {
+            return;
+        }
+        let reply_id = self.next_gui_reply_id;
+        if self.pending_control.contains_key(&reply_id) {
+            return;
+        }
+        self.next_gui_reply_id = self.next_gui_reply_id.wrapping_add(1);
+        // An internal completion has neither a wire sequence nor a Reply.
+        self.pending_control.insert(
+            reply_id,
+            PendingControl {
+                instance,
+                command: None,
+            },
+        );
+        entry.inflight_control += 1;
+        if ui
+            .control(entry.control_ptr, OwnerRequest::Service, reply_id, tx)
+            .is_err()
+        {
+            self.pending_control.remove(&reply_id);
+            entry.inflight_control -= 1;
+        }
+    }
+
+    #[cfg(windows)]
+    fn complete_service(&mut self, instance: u32, result: &Result<ControlResult, HostError>) {
+        let Some(entry) = self.instances.get_mut(&instance) else {
+            return;
+        };
+        entry.inflight_control = entry.inflight_control.saturating_sub(1);
+        if let Ok(ControlResult::Serviced(batch)) = result {
+            entry.serviced.record(*batch);
+        }
+        let destroy = entry.destroy_pending;
+        if !self.has_pending_control(instance) {
+            if destroy {
+                self.teardown_instance(instance);
+            } else {
+                self.release_held(instance);
+            }
+        }
+    }
+
     fn new(factories: Vec<Box<dyn PluginFactory>>) -> Self {
         Self {
             factories,
             instances: HashMap::new(),
+            owner_clock: OwnerClock::default(),
             #[cfg(windows)]
             gui: None,
             #[cfg(windows)]
@@ -1398,9 +1617,15 @@ impl Runner {
         let reply_id = *next_gui_reply_id;
         *next_gui_reply_id = next_gui_reply_id.wrapping_add(1);
         entry.inflight_control += 1;
-        match ui.control(control_ptr, request, reply_id, reply_tx) {
+        match ui.control(control_ptr, OwnerRequest::Wire(request), reply_id, reply_tx) {
             Ok(()) => {
-                pending_control.insert(reply_id, PendingControl { seq, instance, op });
+                pending_control.insert(
+                    reply_id,
+                    PendingControl {
+                        instance,
+                        command: Some((seq, op)),
+                    },
+                );
                 DispatchOutcome::DeferredControl
             }
             Err(error) => {
@@ -1533,9 +1758,8 @@ impl Runner {
                 pending_control.insert(
                     reply_id,
                     PendingControl {
-                        seq,
                         instance,
-                        op: PendingOp::Gui { closing },
+                        command: Some((seq, PendingOp::Gui { closing })),
                     },
                 );
                 DispatchOutcome::DeferredControl
@@ -1565,6 +1789,10 @@ impl Runner {
     ) -> Option<Message> {
         let pending = self.pending_control.remove(&reply_id)?;
         let instance = pending.instance;
+        let Some((seq, op)) = pending.command else {
+            self.complete_service(instance, &result);
+            return None;
+        };
         // rf#1316 round 4: an op whose instance was destroyed while its
         // marshal was still in flight still gets a defined reply — the
         // handle names no live instance, so `InvalidHandle` is the
@@ -1574,12 +1802,12 @@ impl Runner {
         // against, so the bookkeeping half is skipped entirely.
         let finished = self.instances.get_mut(&instance).map(|entry| {
             entry.inflight_control = entry.inflight_control.saturating_sub(1);
-            let result = entry.finish_control(pending.op, result);
+            let result = entry.finish_control(op, result);
             (result, entry.destroy_pending)
         });
         let Some((result, deferred_destroy)) = finished else {
             return Some(Message::Reply {
-                seq: pending.seq,
+                seq,
                 instance,
                 result: Err(HostError::InvalidHandle),
             });
@@ -1602,7 +1830,7 @@ impl Runner {
             }
         }
         Some(Message::Reply {
-            seq: pending.seq,
+            seq,
             instance,
             result,
         })
@@ -1740,6 +1968,8 @@ impl Runner {
         self.instances.insert(
             instance,
             InstanceEntry {
+                service: None,
+                serviced: OwnerBatches::default(),
                 control: Some(control),
                 #[cfg(windows)]
                 control_ptr,
@@ -2004,8 +2234,11 @@ impl Runner {
             .map(|(_, pending)| pending)
             .collect();
         for pending in orphaned {
+            let Some((seq, _)) = pending.command else {
+                continue;
+            };
             self.ready_replies.push_back(Message::Reply {
-                seq: pending.seq,
+                seq,
                 instance: pending.instance,
                 result: Err(HostError::InvalidHandle),
             });
@@ -2141,6 +2374,9 @@ impl Runner {
 }
 
 impl RunnerCore for Runner {
+    fn owner_deadline(&mut self, now: Instant) -> Option<Instant> {
+        self.service_due(now)
+    }
     fn dispatch(&mut self, seq: u64, instance: u32, command: WireCommand) -> DispatchOutcome {
         Runner::dispatch(self, seq, instance, command)
     }
@@ -2282,7 +2518,16 @@ pub(crate) fn run_control_on_face(
             } else {
                 None
             };
-            Ok(ControlResult::Initialized { init, scan })
+            let service = if init.is_ok() {
+                guarded(control, ErasedControlPlugin::service_token)??
+            } else {
+                None
+            };
+            Ok(ControlResult::Initialized {
+                init,
+                scan,
+                service,
+            })
         }
         WireCommand::Activate { config } => Ok(ControlResult::Prepared(
             guarded(control, |plugin| {
@@ -2637,11 +2882,19 @@ impl InstanceEntry {
                 }
                 result
             }
-            (PendingOp::Initialize, ControlResult::Initialized { init, scan }) => match init {
+            (
+                PendingOp::Initialize,
+                ControlResult::Initialized {
+                    init,
+                    scan,
+                    service,
+                },
+            ) => match init {
                 Ok(()) => {
                     self.lifecycle
                         .transition(LifecycleEvent::Initialize)
                         .map_err(HostError::Lifecycle)?;
+                    self.service = service;
                     if let Some(scan) = scan {
                         let scan = match scan {
                             Ok(rows) => ParameterScanResult::Complete(rows),

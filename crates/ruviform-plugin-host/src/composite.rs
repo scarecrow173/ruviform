@@ -1268,6 +1268,40 @@ impl PluginHost {
             Slot::OutOfProcessVideo(_) => Ok(ReportDrain::Unavailable),
         }
     }
+    /// Acquire an optional pending token once on the owner. Control thread only.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn service_token(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<Option<ruviform_plugin_core::ServiceToken>, HostError> {
+        match self.slot_mut(handle)? {
+            Slot::InProcess(inner) => {
+                let inner = *inner;
+                self.l0.service_token(inner)
+            }
+            Slot::OutOfProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
+        }
+    }
+
+    /// Serve at most one non-empty request batch on the owner. No implicit restart or playback.
+    ///
+    /// # Errors
+    /// Invalid handle, unavailable/busy control face, adapter error or unsupported remote route.
+    pub fn service_control(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<Option<ruviform_plugin_core::ControlService>, HostError> {
+        match self.slot_mut(handle)? {
+            Slot::InProcess(inner) => {
+                let inner = *inner;
+                self.l0.service_control(inner)
+            }
+            Slot::OutOfProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
+        }
+    }
+
     /// Read the activation latency without pipeline buffering. Control thread only.
     ///
     /// # Errors

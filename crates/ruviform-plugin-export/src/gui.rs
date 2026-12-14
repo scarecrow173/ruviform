@@ -189,7 +189,7 @@ impl Ui {
     pub(crate) fn control(
         &self,
         plugin: *mut dyn ErasedControlPlugin,
-        request: crate::ControlRequest,
+        request: crate::OwnerRequest,
         reply_id: u64,
         reply: mpsc::Sender<crate::LoopMsg>,
     ) -> Result<(), HostError> {
@@ -330,7 +330,7 @@ enum GuiRequest {
         plugin: SendControlPtr,
         /// The control request — the wire command plus any
         /// runner-minted capture context.
-        request: crate::ControlRequest,
+        request: crate::OwnerRequest,
         /// Correlates the deferred reply with the command loop's
         /// pending map — echoed back inside `LoopMsg::ControlReply`.
         reply_id: u64,
@@ -488,8 +488,15 @@ fn ui_thread_main(
                         // SAFETY: same `SendControlPtr` contract as
                         // `run_verb` — the control face is dereferenced
                         // only here; the request is consumed by this call.
-                        let result =
-                            crate::run_control_on_face(unsafe { &mut *plugin.0 }, &request);
+                        let control = unsafe { &mut *plugin.0 };
+                        let result = match request {
+                            crate::OwnerRequest::Wire(command) => {
+                                crate::run_control_on_face(control, &command)
+                            }
+                            crate::OwnerRequest::Service => {
+                                crate::run_service(control).map(crate::ControlResult::Serviced)
+                            }
+                        };
                         let _ = reply.send(crate::LoopMsg::ControlReply { reply_id, result });
                     }
                     GuiRequest::RetireControl {

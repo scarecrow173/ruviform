@@ -158,7 +158,14 @@ pub(crate) struct GainMainThread<'a> {
     shared: &'a GainShared,
 }
 
-impl<'a> PluginMainThread<'a, GainShared> for GainMainThread<'a> {}
+#[cfg(all(test, feature = "host"))]
+thread_local! { pub(crate) static CALLBACK_COUNT:std::cell::Cell<u32>=const {std::cell::Cell::new(0)}; }
+impl<'a> PluginMainThread<'a, GainShared> for GainMainThread<'a> {
+    #[cfg(all(test, feature = "host"))]
+    fn on_main_thread(&self) {
+        CALLBACK_COUNT.set(CALLBACK_COUNT.get() + 1);
+    }
+}
 
 /// The audio-thread object (`[audio-thread]`): owns the neutral
 /// [`GainProcessor`], its context and all per-block scratch.
@@ -236,11 +243,18 @@ impl clack_plugin::entry::DefaultPluginFactory for GainClapPlugin {
     }
 
     fn new_main_thread<'a>(
-        _host: HostMainThreadHandle<'a>,
+        host: HostMainThreadHandle<'a>,
         shared: &'a GainShared,
     ) -> Result<GainMainThread<'a>, PluginError> {
+        #[cfg(not(all(test, feature = "host")))]
+        let _ = host;
         // Nothing fallible here — but the failure arm documents the
         // `InitFailed` mapping for future fallible init work.
+        #[cfg(all(test, feature = "host"))]
+        {
+            host.shared().request_callback();
+            host.shared().request_process();
+        }
         Ok(GainMainThread { shared })
     }
 }
