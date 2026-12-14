@@ -493,7 +493,7 @@ jobs:
         run: |
           set -euo pipefail
           git lfs pull
-          mise run test al-analysis --test rf628_oracle
+          mise run test al-analysis --test rf628_oracle -- -- --color never --format pretty | node "$GITHUB_WORKSPACE/ci/consumer-verify/rf628-run.mjs"
       # OBS consumer oracle lane（Issue #281 / OBS-06）。rf628 oracle と独立に
       # Logging / non-interference の canonical test file を probe し、存在すれば
       # file ごとの canonical command で実行する。check/test lane の成否には
@@ -727,12 +727,14 @@ jobs:
             FIXTURE_VER=""
             audio_test_ver=$(grep -A3 '^name = "ruviform-audio-test"$' "$CONSUMER_DIR/Cargo.lock" 2>/dev/null | grep -m1 '^version = ' | sed -E 's/^version = "([^"]+)".*/\1/' || true)
             [ -n "$audio_test_ver" ] && FIXTURE_VER="ruviform-audio-test-${audio_test_ver}@${RUVIFORM_REV}"
-            if [ "${{ steps.oracle_probe.outputs.oracle }}" = "1" ]; then
-              rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (al-analysis --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test al-analysis --test rf628_oracle" "consumer oracle" "$(o '${{ steps.oracle.outcome }}')"
-            elif [ "${{ steps.oracle_probe.outputs.oracle }}" = "0" ]; then
+            if [ "${{ steps.oracle_probe.outcome }}" = "success" ] && [ "${{ steps.oracle_probe.outputs.oracle }}" = "1" ]; then
+              reason=""
+              case "${{ steps.oracle.outcome }}" in failure|cancelled) reason="テスト失敗または実行証拠不足。個別ログを確認";; esac
+              rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (al-analysis --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test al-analysis --test rf628_oracle" "consumer oracle" "$(o '${{ steps.oracle.outcome }}')" "$reason"
+            elif [ "${{ steps.oracle_probe.outcome }}" = "success" ] && [ "${{ steps.oracle_probe.outputs.oracle }}" = "0" ]; then
               rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (al-analysis --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test al-analysis --test rf628_oracle" "consumer oracle" "not_run" "consumer ref に rf628_oracle test 未同梱（scarecrow173/audio-lens#127 Owner — oracle test を含む consumer ref で再実行。dispatch ref/別 crate 代用の偽 pass 禁止）"
             else
-              rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (al-analysis --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test al-analysis --test rf628_oracle" "consumer oracle" "$(o '${{ steps.oracle_probe.outcome }}')" "oracle probe 未完了（consumer checkout/tuple 未確立）"
+              rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (al-analysis --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test al-analysis --test rf628_oracle" "consumer oracle" "$(case '${{ steps.oracle_probe.outcome }}' in success) echo fail;; *) o '${{ steps.oracle_probe.outcome }}';; esac)" "oracle probe 出力不正または未完了（consumer checkout/tuple 未確立）"
             fi
             # OBS consumer oracle lane（Issue #281 / OBS-06）— lane 行は実行 outcome を
             # 記録し、per-case の fixture_version/expected/observed は consumer emitter が
@@ -1079,7 +1081,7 @@ jobs:
         run: |
           set -euo pipefail
           git lfs pull
-          mise run test synvelis-recording --test rf628_oracle
+          mise run test synvelis-recording --test rf628_oracle -- -- --color never --format pretty | node "$GITHUB_WORKSPACE/ci/consumer-verify/rf628-run.mjs"
       - name: rf628 oracle RT-alloc lane (synvelis-recording --test rf628_oracle_rt_alloc)
         id: oracle_rt
         if: steps.gate.outputs.gate == 'run' && steps.resolution.outputs.tuple_ok == 'true' && steps.presence.outputs.presence == 'present' && steps.fetch.outcome == 'success' && steps.oracle_probe.outputs.oracle_rt == '1'
@@ -1087,7 +1089,7 @@ jobs:
         run: |
           set -euo pipefail
           git lfs pull
-          mise run test synvelis-recording --test rf628_oracle_rt_alloc
+          mise run test synvelis-recording --test rf628_oracle_rt_alloc -- -- --color never --format pretty | node "$GITHUB_WORKSPACE/ci/consumer-verify/rf628-run.mjs"
       # OBS consumer oracle lane（Issue #281 / OBS-06）。rf628 oracle と独立に
       # Logging / non-interference の canonical test file を probe し、存在すれば
       # file ごとの canonical command で実行する。check/test lane の成否には
@@ -1328,19 +1330,23 @@ jobs:
             FIXTURE_VER=""
             audio_test_ver=$(grep -A3 '^name = "ruviform-audio-test"$' "$CONSUMER_DIR/Cargo.lock" 2>/dev/null | grep -m1 '^version = ' | sed -E 's/^version = "([^"]+)".*/\1/' || true)
             [ -n "$audio_test_ver" ] && FIXTURE_VER="ruviform-audio-test-${audio_test_ver}@${RUVIFORM_REV}"
-            if [ "${{ steps.oracle_probe.outputs.oracle }}" = "1" ]; then
-              rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (synvelis-recording --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle" "consumer oracle" "$(o '${{ steps.oracle.outcome }}')"
-            elif [ "${{ steps.oracle_probe.outputs.oracle }}" = "0" ]; then
+            if [ "${{ steps.oracle_probe.outcome }}" = "success" ] && [ "${{ steps.oracle_probe.outputs.oracle }}" = "1" ]; then
+              reason=""
+              case "${{ steps.oracle.outcome }}" in failure|cancelled) reason="テスト失敗または実行証拠不足。個別ログを確認";; esac
+              rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (synvelis-recording --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle" "consumer oracle" "$(o '${{ steps.oracle.outcome }}')" "$reason"
+            elif [ "${{ steps.oracle_probe.outcome }}" = "success" ] && [ "${{ steps.oracle_probe.outputs.oracle }}" = "0" ]; then
               rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (synvelis-recording --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle" "consumer oracle" "not_run" "consumer ref に rf628_oracle test 未同梱（scarecrow173/synvelis#115 Owner — oracle test を含む consumer ref で再実行。dispatch ref/別 crate 代用の偽 pass 禁止）"
             else
-              rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (synvelis-recording --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle" "consumer oracle" "$(o '${{ steps.oracle_probe.outcome }}')" "oracle probe 未完了（consumer checkout/tuple 未確立）"
+              rec "${CONSUMER_NAME}-rf628-oracle|$DEF|$RUVIFORM_REV|rf628_oracle|$FIXTURE_VER" "rf628 oracle (synvelis-recording --test rf628_oracle) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle" "consumer oracle" "$(case '${{ steps.oracle_probe.outcome }}' in success) echo fail;; *) o '${{ steps.oracle_probe.outcome }}';; esac)" "oracle probe 出力不正または未完了（consumer checkout/tuple 未確立）"
             fi
-            if [ "${{ steps.oracle_probe.outputs.oracle_rt }}" = "1" ]; then
-              rec "${CONSUMER_NAME}-rf628-oracle-rt-alloc|$DEF|$RUVIFORM_REV|rf628_oracle_rt_alloc|$FIXTURE_VER" "rf628 oracle RT-alloc (synvelis-recording --test rf628_oracle_rt_alloc) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle_rt_alloc" "consumer oracle" "$(o '${{ steps.oracle_rt.outcome }}')"
-            elif [ "${{ steps.oracle_probe.outputs.oracle_rt }}" = "0" ]; then
+            if [ "${{ steps.oracle_probe.outcome }}" = "success" ] && [ "${{ steps.oracle_probe.outputs.oracle_rt }}" = "1" ]; then
+              reason=""
+              case "${{ steps.oracle_rt.outcome }}" in failure|cancelled) reason="テスト失敗または実行証拠不足。個別ログを確認";; esac
+              rec "${CONSUMER_NAME}-rf628-oracle-rt-alloc|$DEF|$RUVIFORM_REV|rf628_oracle_rt_alloc|$FIXTURE_VER" "rf628 oracle RT-alloc (synvelis-recording --test rf628_oracle_rt_alloc) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle_rt_alloc" "consumer oracle" "$(o '${{ steps.oracle_rt.outcome }}')" "$reason"
+            elif [ "${{ steps.oracle_probe.outcome }}" = "success" ] && [ "${{ steps.oracle_probe.outputs.oracle_rt }}" = "0" ]; then
               rec "${CONSUMER_NAME}-rf628-oracle-rt-alloc|$DEF|$RUVIFORM_REV|rf628_oracle_rt_alloc|$FIXTURE_VER" "rf628 oracle RT-alloc (synvelis-recording --test rf628_oracle_rt_alloc) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle_rt_alloc" "consumer oracle" "not_run" "consumer ref に rf628_oracle_rt_alloc test 未同梱（scarecrow173/synvelis#115 Owner — oracle test を含む consumer ref で再実行。dispatch ref/別 crate 代用の偽 pass 禁止）"
             else
-              rec "${CONSUMER_NAME}-rf628-oracle-rt-alloc|$DEF|$RUVIFORM_REV|rf628_oracle_rt_alloc|$FIXTURE_VER" "rf628 oracle RT-alloc (synvelis-recording --test rf628_oracle_rt_alloc) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle_rt_alloc" "consumer oracle" "$(o '${{ steps.oracle_probe.outcome }}')" "oracle probe 未完了（consumer checkout/tuple 未確立）"
+              rec "${CONSUMER_NAME}-rf628-oracle-rt-alloc|$DEF|$RUVIFORM_REV|rf628_oracle_rt_alloc|$FIXTURE_VER" "rf628 oracle RT-alloc (synvelis-recording --test rf628_oracle_rt_alloc) @ ruviform $RUVIFORM_REV" "mise run test synvelis-recording --test rf628_oracle_rt_alloc" "consumer oracle" "$(case '${{ steps.oracle_probe.outcome }}' in success) echo fail;; *) o '${{ steps.oracle_probe.outcome }}';; esac)" "oracle probe 出力不正または未完了（consumer checkout/tuple 未確立）"
             fi
             # OBS consumer oracle lane（Issue #281 / OBS-06）— lane 行は実行 outcome を
             # 記録し、per-case の fixture_version/expected/observed は consumer emitter が
