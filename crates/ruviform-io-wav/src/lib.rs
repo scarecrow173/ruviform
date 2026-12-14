@@ -18,6 +18,7 @@
 //!   base is `1/rate` (PCM units are interleaved frames).
 //! - **Classic RIFF by default**. Use [`WavMuxer::with_options`] for RF64
 //!   or a time-only bext. Use [`plan_wav`] for exact per-stream size limits.
+//! - The separate opt-in `rf64-read` feature provides raw packets, not a decoder.
 //! - **Not provided**: demux/decode (use `ruviform-io-symphonia`),
 //!   dither (upstream processing), resampling, channel remapping.
 //!
@@ -62,6 +63,8 @@ mod convert;
 mod encoder;
 mod muxer;
 mod native_f64;
+#[cfg(feature = "rf64-read")]
+mod rf64_reader;
 mod size;
 mod wav;
 
@@ -69,6 +72,8 @@ pub use bext::{BextTimeReference, BextTiming, observe_bext_timing, parse_bext_ti
 pub use encoder::WavEncoder;
 pub use muxer::{BoxedWavMuxer, WavMuxer, WavReceipt, open_boxed_muxer};
 pub use native_f64::NativeF64WavWriter;
+#[cfg(feature = "rf64-read")]
+pub use rf64_reader::{Rf64Facts, Rf64PcmReader};
 pub use size::{WavContainer, WavSizePlan, WavWriteOptions, plan_wav};
 
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
