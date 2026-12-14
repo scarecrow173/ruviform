@@ -97,6 +97,33 @@ description = "Check, lint and count the actual named SDK port tests in 11 isola
 raw_args = true
 run = "node tools/architecture/sdk-ports.mjs"
 
+[tasks.check-architecture]
+description = "Check manifest, catalog and layer changes (declarations, not resolved features)"
+run = [
+  "node --test tools/architecture/",
+  "mise run check-workspace-index",
+  "mise run check-architecture-layers",
+]
+
+[tasks.verify-sdk]
+description = "Check SDK architecture and resolved features; add --ports to run the host port matrix"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if (( $# > 1 )) || { (( $# == 1 )) && [[ "$1" != --ports ]]; }; then
+  echo "usage: mise run verify-sdk [--ports]" >&2
+  exit 2
+fi
+mise run check-architecture
+mise run check-sdk-features
+if (( $# == 1 )); then
+  mise run test-sdk-ports
+else
+  echo "NotRun: host port matrix (add --ports)"
+fi
+'''
+
 [tasks.check-ui-driver-boundary]
 description = "Issue #390 driver boundary guard: `cargo metadata` dependency-graph + syn public-signature leak inspection against fixtures/driver-lab/boundary.json (exit 0 pass / 1 violation / 2 tool error; writes only target/)"
 run = "cargo run -p ruviform-ui-test --bin gui-boundary-guard -- --offline"
@@ -708,8 +735,9 @@ run = 'cargo build --workspace{% if env.MISE_ENV is defined and env.MISE_ENV == 
 env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %}0{% else %}{{ env.CARGO_INCREMENTAL | default(value="1") }}{% endif %}' }
 
 [tasks.verify-full]
-description = "Workspace standard full verification: fmt-check, lint-full, test-full (profile selected by MISE_ENV)"
+description = "Workspace standard full verification: architecture, fmt-check, lint-full, test-full (profile selected by MISE_ENV)"
 run = [
+  "mise run check-architecture",
   "mise run fmt-check",
   "mise run lint-full",
   "mise run test-full",
