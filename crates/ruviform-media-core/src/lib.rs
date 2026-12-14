@@ -112,8 +112,10 @@ pub use observe::{
     TimingObservation, observe_timing,
 };
 pub use stream::{StreamDescriptor, StreamId, StreamKind};
-pub use time::{FrameRate, MediaDuration, MediaRange, MediaTime, Rounding, TimeBase};
-pub use timecode::Timecode;
+pub use time::{
+    ExactTimeDelta, FrameRate, MediaDuration, MediaRange, MediaTime, Rounding, TimeBase,
+};
+pub use timecode::{DayTimecode, Timecode};
 pub use timed_input::{
     ClockAnchor, ClockDomainId, InputStamp, MapRejection, MappedStamp, TimedInputEvent,
     map_stamp_to_frame, weaker_provenance,
@@ -218,6 +220,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn checked_label_and_exact_delta_allocate_nothing() {
+        let rate = FrameRate::new(30_000, 1_001).unwrap();
+        assert_no_alloc::assert_no_alloc(|| {
+            let pos = DayTimecode::parse("00:01:00;02", rate, true).unwrap();
+            let d = pos.to_media_time(0).unwrap().delta_since(MediaTime::ZERO);
+            assert_eq!(
+                d.cmp_abs_duration(MediaDuration::ZERO),
+                Ok(core::cmp::Ordering::Greater)
+            );
+        });
+    }
     /// RT contract: drop-frame labeling is pure integer math; a frame
     /// count round-trips through `floor(t * rate)` to the expected SMPTE
     /// label.

@@ -4,7 +4,8 @@
 //! and returns a [`SyncDecision`]. The engine decides; the caller
 //! (presentation scheduler) executes waits.
 
-use ruviform_media_core::MediaTime;
+use ruviform_media_core::{MediaDuration, MediaTime, TimeBase};
+use ruviform_media_io::Result;
 use ruviform_rt::MasterClock;
 
 /// What the engine decided for one frame.
@@ -49,6 +50,33 @@ impl Default for SyncThresholds {
     }
 }
 
+/// Exact, nonnegative display tolerances. Equality is always on time.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct ExactSyncThresholds {
+    early: MediaDuration,
+    drop_late: MediaDuration,
+}
+
+impl ExactSyncThresholds {
+    /// Rejects negative bounds; zero permits no error in that direction.
+    pub fn new(early: MediaDuration, drop_late: MediaDuration) -> Result<Self> {
+        if early.value() < 0 || drop_late.value() < 0 {
+            return Err(ruviform_media_core::Error::InvalidValue("threshold").into());
+        }
+        Ok(Self { early, drop_late })
+    }
+}
+
+impl Default for ExactSyncThresholds {
+    fn default() -> Self {
+        let frame = MediaDuration::new(3600, TimeBase::COMMON_90K);
+        Self {
+            early: frame,
+            drop_late: frame,
+        }
+    }
+}
+
 /// Decides per-frame present/wait/drop against the audio master.
 ///
 /// `floor` (set by [`Self::resync_at`]) drops frames that predate the
@@ -83,6 +111,57 @@ impl FrameScheduler {
         self.floor = Some(target);
     }
 
+    /// Reads the current master tick once, rejecting an unrepresentable time.
+    pub fn master_time_checked(clock: &MasterClock) -> Result<MediaTime> {
+        let (n, d) = clock.timebase();
+        let base = TimeBase::new(n, d)?;
+        let ticks =
+            i64::try_from(clock.tick()).map_err(|_| ruviform_media_core::Error::TimeOverflow)?;
+        Ok(MediaTime::new(ticks, base))
+    }
+
+    /// Uses a common caller-provided epoch and the seek floor, without rounding.
+    ///
+    /// ```
+    /// use ruviform_video::{FrameScheduler, SyncDecision};
+    /// use ruviform_rt::MasterClock;
+    /// let clock = MasterClock::new(1, 48_000).unwrap();
+    /// let now = FrameScheduler::master_time_checked(&clock).unwrap();
+    /// let scheduler = FrameScheduler::new(Default::default());
+    /// assert_eq!(scheduler.decide_exact(now, now, Default::default()), SyncDecision::Present);
+    /// ```
+    #[must_use]
+    pub fn decide_exact(
+        &self,
+        pts: MediaTime,
+        master_now: MediaTime,
+        limits: ExactSyncThresholds,
+    ) -> SyncDecision {
+        if self.floor.is_some_and(|floor| pts < floor) {
+            return SyncDecision::Drop;
+        }
+        let delta = pts.delta_since(master_now);
+        let early = delta.sign().is_gt();
+        let limit = if early {
+            limits.early
+        } else {
+            limits.drop_late
+        };
+        // Only checked nonnegative durations reach this branch.
+        if !matches!(
+            delta.cmp_abs_duration(limit),
+            Ok(std::cmp::Ordering::Greater)
+        ) {
+            SyncDecision::Present
+        } else if early {
+            SyncDecision::Wait(pts)
+        } else {
+            SyncDecision::Drop
+        }
+    }
+
+    /// Floating-point absolute seconds may lose ticks or misclassify exact
+    /// boundaries. Use [`Self::decide_exact`] when those differences matter.
     /// Classifies `pts` against `master_now`.
     ///
     /// `lateness = pts − master`: larger than `early` waits, more
@@ -111,8 +190,7 @@ impl FrameScheduler {
     #[must_use]
     pub fn master_time(clock: &MasterClock) -> MediaTime {
         let (num, den) = clock.timebase();
-        let base = ruviform_media_core::TimeBase::new(num, den)
-            .unwrap_or(ruviform_media_core::TimeBase::COMMON_90K);
+        let base = TimeBase::new(num, den).unwrap_or(TimeBase::COMMON_90K);
         MediaTime::new(i64::try_from(clock.tick()).unwrap_or(i64::MAX), base)
     }
 }

@@ -10,6 +10,76 @@
 use crate::error::{Error, Result};
 use crate::time::{FrameRate, MediaTime};
 
+/// Validated 24-hour timecode label at a fixed rate.
+/// Day offsets refer to *label cycles*, not necessarily 86,400 SI seconds.
+/// RT-suitable: copyable, no allocation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct DayTimecode {
+    rate: FrameRate,
+    day: u32,
+    frame: u32,
+}
+
+impl DayTimecode {
+    /// Parses exactly HH:MM:SS:FF (non-drop) or HH:MM:SS;FF (drop).
+    /// Only broadcast NDF rates and NTSC 30/60 nominal DF are accepted.
+    /// Missing label numbers and invalid fields are rejected rather than normalized.
+    pub fn parse(label: &str, rate: FrameRate, drop: bool) -> Result<Self> {
+        let skipped = match (rate.numerator(), rate.denominator(), drop) {
+            (30_000, 1_001, true) => 2,
+            (60_000, 1_001, true) => 4,
+            (_, _, true) => return Err(Error::UnsupportedDropFrameRate),
+            (24 | 25 | 30 | 50 | 60, 1, false) | (24_000 | 30_000 | 60_000, 1_001, false) => 0,
+            _ => return Err(Error::InvalidValue("frame_rate")),
+        };
+        let bytes = label.as_bytes();
+        let sep = if drop { b';' } else { b':' };
+        if bytes.len() != 11 || bytes[2] != b':' || bytes[5] != b':' || bytes[8] != sep {
+            return Err(Error::InvalidValue("label"));
+        }
+        let pair = |i: usize, limit: u32, field: &'static str| -> Result<u32> {
+            if !bytes[i].is_ascii_digit() || !bytes[i + 1].is_ascii_digit() {
+                return Err(Error::InvalidValue(field));
+            }
+            let v = u32::from(10 * (bytes[i] - b'0') + (bytes[i + 1] - b'0'));
+            if v >= limit {
+                return Err(Error::InvalidValue(field));
+            }
+            Ok(v)
+        };
+        let n = rate.nominal_fps();
+        let minute = 60 * pair(0, 24, "hours")? + pair(3, 60, "minutes")?;
+        let second = pair(6, 60, "seconds")?;
+        let label_frame = pair(9, n, "frames")?;
+        if second == 0 && !minute.is_multiple_of(10) && label_frame < skipped {
+            return Err(Error::InvalidValue("dropped_label"));
+        }
+        Ok(Self {
+            rate,
+            day: 86_400 * n - skipped * (1440 - 144),
+            frame: (minute * 60 + second) * n + label_frame - skipped * (minute - minute / 10),
+        })
+    }
+    /// Number of actual frames per label cycle, excluding omitted labels.
+    #[must_use]
+    pub const fn frames_in_day(self) -> u32 {
+        self.day
+    }
+    /// Zero-based position within this label cycle.
+    #[must_use]
+    pub const fn frame_of_day(self) -> u32 {
+        self.frame
+    }
+    /// Resolve the explicit signed cycle offset on the exact frame grid.
+    pub fn to_media_time(self, day_delta: i64) -> Result<MediaTime> {
+        let ticks = i128::from(day_delta) * i128::from(self.day) + i128::from(self.frame);
+        Ok(MediaTime::new(
+            i64::try_from(ticks).map_err(|_| Error::TimeOverflow)?,
+            self.rate.frame_duration(),
+        ))
+    }
+}
+
 /// A SMPTE-style timecode label: `HH:MM:SS:FF`, plus the drop-frame flag.
 ///
 /// Produced from a [`MediaTime`] by [`Timecode::from_media_time`] (non-drop

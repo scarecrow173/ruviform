@@ -14,7 +14,7 @@ mod sync;
 
 pub use pipeline::{FramePipeline, VideoStage};
 pub use session::VideoSession;
-pub use sync::{FrameScheduler, SyncDecision, SyncThresholds};
+pub use sync::{ExactSyncThresholds, FrameScheduler, SyncDecision, SyncThresholds};
 
 #[cfg(test)]
 mod tests {
