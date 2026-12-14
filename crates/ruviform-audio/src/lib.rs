@@ -14,6 +14,7 @@
 //! The engine uses the RT, graph, DSP, audio-analysis, observability and
 //! audio/media-core layers. Non-RT rendering also uses media-io, io-file and exec.
 
+pub mod clock_sync;
 mod denormal;
 mod graph;
 mod mixer;

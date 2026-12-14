@@ -230,3 +230,9 @@ Slice 3 で online weighted LSQ（`EstimatorKind::Online`/`OnlineLeastSquares` �
 4. ~~jitter 耐性を持つ streaming 推定器の設計~~ → **Slice 3 で計測済み・ただし λ 選択は未解決**: `OnlineLeastSquares`（`EstimatorKind::Online`）— λ=1.0 は batch LSQ の O(1)-state 等価、λ<1 の指数 forgetting は滑らかな誤差曲線を持ち、この計測 sweep では windowed の aliasing による壊滅的破綻は観測されなかったが（単一 jitter 実現の範囲）、最適 λ は scenario 依存（jitter_pair は最長 memory・overload は eff~2048・drift_pair d0 は eff~512 が各々最良）で単調収束ではない。残るのは製品化・選択規則の判断: media-core への昇格形（contract 型に online estimator を持ち込むか consumer/engine 責務のままか）、λ の既定値・適応/選択規則（対象 jitter/履歴特性での sweep 前提）、forgetting の validity window 意味論（`used_range` は全区間を主張するが実効重みは末尾 ~1/(1−λ) pairs）、実 backend jitter での再評価、および Windowed LSQ の適応 window・区間分割 fit の製品化判断。
 
 ~~旧 Leftover 4（`observe_timing` discontinuities → `ClockGap` 区間分割パイプライン）は Slice 2 で `ruviform-audio-test::clock_intervals` として実装済み~~ — `detect_gaps`/`fit_intervals`、9 scenario catalog での区間分割実測（`interval_catalog_report`）を含む。
+
+### D7 (#1328): 有限の観測窓と失効
+
+絶対 tick の f64 変換は 2^63 近傍で傾きを壊すため、整数原点を引いてから秒へ変換する。合成9シナリオと大原点の対照は `clock_fit_anchor`、許可と区間・資源の反例は `clock_sync_gate`。同点域 1e-9 frame は候補間の選択用であり、許容残差に足さない。時計推定・同意判定は非RT。既知の連続軸が失われたら、補間履歴を含む計画は再較正まで再利用しない。
+
+仮想経路の同一rate・時刻の近さは共通epochの証拠ではない。初回稼働中の正の callback 間隔最小値と、前ブロック長÷公称rate（ns切上げ）からの最大絶対差を記録する。収録ハンドオフ最大保持量はデバイスキュー占有ではない。Windows実機・物理2時計は今回 NotRun。分解能・対応点・独立性・遅延の未観測値は未確定とし、±2000 ppm や合成64 frameの検査値を製品の既定保証には採用しない。
