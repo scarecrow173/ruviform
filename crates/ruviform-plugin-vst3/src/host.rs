@@ -4113,7 +4113,7 @@ const FRAME_HEADER_BYTES: usize = 8;
 /// `[u32 LE comp_len][comp][u32 LE ctrl_len][ctrl]`. Each payload is
 /// capped by [`WIRE_MAX_STATE_BYTES`] inside `BridgeStream`, so the
 /// `u32` lengths cannot truncate.
-fn frame_state(comp: &[u8], ctrl: &[u8]) -> Vec<u8> {
+pub(crate) fn frame_state(comp: &[u8], ctrl: &[u8]) -> Vec<u8> {
     let mut blob = Vec::with_capacity(8 + comp.len() + ctrl.len());
     blob.extend_from_slice(&u32::try_from(comp.len()).unwrap_or(u32::MAX).to_le_bytes());
     blob.extend_from_slice(comp);
@@ -4127,7 +4127,7 @@ fn frame_state(comp: &[u8], ctrl: &[u8]) -> Vec<u8> {
 /// mismatch, trailing bytes). Callers must only feed it blobs of at
 /// least [`FRAME_HEADER_BYTES`]; shorter input is foreign state, not
 /// a truncated frame.
-fn unframe_state(blob: &[u8]) -> Option<(&[u8], &[u8])> {
+pub(crate) fn unframe_state(blob: &[u8]) -> Option<(&[u8], &[u8])> {
     let comp_len = u32::from_le_bytes(blob.get(..4)?.try_into().ok()?) as usize;
     let comp_end = 4usize.checked_add(comp_len)?;
     let comp = blob.get(4..comp_end)?;
