@@ -46,6 +46,8 @@ os-probe = ["os-pix"]
 # surface that wraps `Windows.Graphics.Capture` — raw WinRT would
 # duplicate its plumbing for a test-only lane.
 c2-poc = ["os-pix", "dep:windows-capture", "windows-sys/Win32_System_Diagnostics_ToolHelp", "windows-sys/Win32_System_ProcessStatus"]
+# C5 smoke: production CLAP bridge and C2 WGC without GPUI or product changes.
+c5-clap = ["c2-poc", "dep:ruviform-plugin-clap"]
 real-dock = [
     "os-probe",
     "dep:ruviform-ui-gpui",
@@ -77,6 +79,11 @@ required-features = ["real-dock"]
 name = "plugin-dock-lab"
 path = "src/bin/plugin-dock-lab.rs"
 required-features = ["lab-gui"]
+
+[[bin]]
+name = "plugin-dock-c5-clap"
+path = "src/bin/plugin-dock-c5-clap.rs"
+required-features = ["c5-clap"]
 
 [[bin]]
 name = "plugin-dock-c2-poc"
@@ -117,7 +124,7 @@ ruviform-ui = { path = "../ruviform-ui" }
 #   the real test_gain cdylib — the same path the L1 runner uses.
 ruviform-plugin-vst3 = { path = "../ruviform-plugin-vst3", features = ["host"] }
 # - ruviform-plugin-clap (`host` feature; optional — `real-dock`
-#   feature only, Issue #630 AC4 CLAP leg): the production CLAP host
+#   or `c5-clap`, Issue #630 AC4 CLAP leg): the production CLAP host
 #   bridge (`ClapLibrary::load`/`descriptors()`/`factories()`) that
 #   dlopens the real `ruviform_plugin_test_clap` cdylib's
 #   `test_editor` for the real-window CLAP lane. Optional so the

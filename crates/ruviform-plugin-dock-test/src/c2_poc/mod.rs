@@ -26,6 +26,8 @@
 #![expect(clippy::cast_precision_loss)]
 
 mod capture;
+#[cfg(feature = "c5-clap")]
+pub mod clap;
 mod input;
 mod lifecycle;
 mod win32;

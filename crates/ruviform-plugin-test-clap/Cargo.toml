@@ -28,6 +28,9 @@ path = "src/bin/ruviform-plugin-test-clap-l1-runner.rs"
 required-features = ["l1-runner"]
 
 [features]
+# #1242: keep the C5 editor state probe out of ordinary ABI fixtures.
+c5-fixture = ["l1-runner"]
+
 # `l1-runner` — the out-of-process L1 path: the runner binary plus the
 # production host bridge (`host` feature of `ruviform-plugin-clap`) and
 # the wire runtime (`ruviform-plugin-export`) it serves. Optional dep
