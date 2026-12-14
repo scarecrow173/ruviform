@@ -8,7 +8,7 @@
 //!
 //! - フレームは `start ∈ {0, hop, 2·hop, …}` で `start + window_len ≤ len`
 //!   を満たす先頭側のみ。末尾の余りは捨て、部分フレーム・centering・
-//!   overlap-add 正規化は行わない。
+//!   解析時の overlap-add 正規化は行わない。逆変換は有限区間の窓二乗和を返す。
 //! - 各フレームは `x[i]·w[i]`（`i < window_len`）を `fft_size` まで
 //!   ゼロ埋めして forward FFT（無正規化・負符号回転 — `FftPlan` 規約）。
 //!   `fft_size` は既定 `next_pow2(window_len)`。
@@ -295,6 +295,120 @@ impl StftPlan {
     #[must_use]
     pub fn memory_bytes(&self) -> usize {
         self.coeffs.len() * size_of::<f64>() + self.fft.memory_bytes()
+    }
+}
+
+const COVERAGE_FLOOR: f64 = 1e-12;
+
+/// Reconstruction of complete, uncentered frames only. A sample with
+/// insufficient weight is positive zero, not an observation of silence.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct StftReconstruction {
+    pub samples: Vec<f64>,
+    pub weight_sq: Vec<f64>,
+}
+impl StftReconstruction {
+    /// Whether the finite frame set covered this index above the weight floor.
+    #[must_use]
+    pub fn is_covered(&self, index: usize) -> Option<bool> {
+        self.weight_sq.get(index).map(|&w| w > COVERAGE_FLOOR)
+    }
+}
+
+fn zeros(len: usize) -> Result<Vec<f64>> {
+    let mut buffer = Vec::new();
+    std::alloc::Layout::array::<f64>(len).map_err(|_| Error::InvalidValue("capacity"))?;
+    buffer
+        .try_reserve_exact(len)
+        .map_err(|_| Error::InvalidValue("capacity"))?;
+    buffer.resize(len, 0.);
+    Ok(buffer)
+}
+
+fn require_finite(re: &[f64], im: &[f64]) -> Result<()> {
+    if re.iter().chain(im).any(|v| !v.is_finite()) {
+        return Err(Error::InvalidValue("nonfinite"));
+    }
+    Ok(())
+}
+
+fn require_real_spectrum(re: &[f64], im: &[f64]) -> Result<()> {
+    // STFT uses powers of two, including one (only DC).
+    let n = re.len();
+    let tol = 1e-11 * re.iter().chain(im).fold(1.0_f64, |m, v| m.max(v.abs()));
+    if im[0].abs() > tol
+        || (n > 1 && im[n / 2].abs() > tol)
+        || (1..n / 2).any(|k| (re[n - k] - re[k]).abs() > tol || (im[n - k] + im[k]).abs() > tol)
+    {
+        return Err(Error::InvalidValue("hermitian"));
+    }
+    Ok(())
+}
+
+impl StftPlan {
+    /// Reconstruct a real signal from full, frame-major complex spectra
+    /// obtained with this plan. No centering, padding or missing tail is
+    /// inferred. Returns both normalized samples and the finite sum of
+    /// squared window coefficients used at each sample.
+    /// **RT contract:** non-RT only. Output and scratch are allocated once.
+    pub fn inverse_overlap_add(
+        &self,
+        re: &[f64],
+        im: &[f64],
+        max_samples: usize,
+    ) -> Result<StftReconstruction> {
+        let n = self.fft_size;
+        if re.len() != im.len() || !re.len().is_multiple_of(n) {
+            return Err(Error::InvalidValue("length"));
+        }
+        if re.is_empty() {
+            return Ok(StftReconstruction {
+                samples: Vec::new(),
+                weight_sq: Vec::new(),
+            });
+        }
+        let len = (re.len() / n - 1)
+            .checked_mul(self.hop)
+            .and_then(|k| k.checked_add(self.window_len))
+            .ok_or(Error::InvalidValue("length"))?;
+        if len > max_samples {
+            return Err(Error::InvalidValue("max_samples"));
+        }
+        require_finite(re, im)?;
+        for (r, i) in re.chunks_exact(n).zip(im.chunks_exact(n)) {
+            require_real_spectrum(r, i)?;
+        }
+        let mut samples = zeros(len)?;
+        let mut weight_sq = zeros(len)?;
+        let mut real = zeros(n)?;
+        let mut imag = zeros(n)?;
+        let mut ws = FftWorkspace::try_new(&self.fft)?;
+        for (f, (r, i)) in re.chunks_exact(n).zip(im.chunks_exact(n)).enumerate() {
+            real.copy_from_slice(r);
+            imag.copy_from_slice(i);
+            self.fft.transform(&mut ws, &mut real, &mut imag, true)?;
+            require_finite(&real, &imag)?;
+            for (j, &w) in self.coeffs.iter().enumerate() {
+                let k = f * self.hop + j;
+                samples[k] += real[j] * w;
+                weight_sq[k] += w * w;
+                if !samples[k].is_finite() || !weight_sq[k].is_finite() {
+                    return Err(Error::InvalidValue("nonfinite"));
+                }
+            }
+        }
+        for (v, &weight) in samples.iter_mut().zip(&weight_sq) {
+            *v = if weight > COVERAGE_FLOOR {
+                *v / weight
+            } else {
+                0.
+            };
+            if !v.is_finite() {
+                return Err(Error::InvalidValue("nonfinite"));
+            }
+        }
+        Ok(StftReconstruction { samples, weight_sq })
     }
 }
 

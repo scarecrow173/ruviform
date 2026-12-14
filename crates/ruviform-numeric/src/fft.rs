@@ -281,6 +281,23 @@ impl FftPlan {
 }
 
 impl FftWorkspace {
+    // Fallible preparation for non-RT reconstruction with explicit size limits.
+    pub(crate) fn try_new(plan: &FftPlan) -> Result<Self> {
+        let mut stage = Vec::new();
+        if plan.n >= WS_MIN || !plan.stages.is_empty() {
+            let len = plan
+                .n
+                .checked_mul(2)
+                .and_then(|n| n.checked_add(WS_SKEW))
+                .ok_or(Error::InvalidValue("capacity"))?;
+            stage
+                .try_reserve_exact(len)
+                .map_err(|_| Error::InvalidValue("capacity"))?;
+            stage.resize(len, 0.);
+        }
+        Ok(Self { n: plan.n, stage })
+    }
+
     /// `plan` に対応する作業領域を全確保する。
     ///
     /// **RT 契約:** non-RT only — `n >= WS_MIN` または混合基数 plan では
