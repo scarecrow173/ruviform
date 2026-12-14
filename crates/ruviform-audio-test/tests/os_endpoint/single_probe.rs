@@ -5,7 +5,7 @@ use super::{
     Pair, default_host, emit_record, endpoint_record_at, enumerate_devices, thread,
 };
 use ruviform_audio_test::oracle::loopback::locate_probe;
-use std::sync::atomic::{AtomicU32, AtomicUsize};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
 
 const CODE: [f32; 13] = [1., 1., 1., 1., 1., -1., -1., 1., 1., -1., 1., -1., 1.];
 const ID: &str = "rf1381.audio.virtual-endpoint.single-probe";
@@ -25,13 +25,84 @@ fn explicit_pair() -> Option<Pair> {
     (render.stem == capture.stem).then_some(Pair { render, capture })
 }
 
+// Opening or starting capture is not proof that it delivered a frame.
+// Render silence until the first nonempty capture block was published.
+// This also permits loopbacks that start delivering only *after* render.
+#[derive(Default)]
+struct Emission {
+    position: usize,
+    start: Option<usize>,
+}
+impl Emission {
+    fn render(&mut self, lane: &mut [f32], armed: bool, delay: usize) {
+        lane.fill(0.);
+        if self.start.is_none() && armed && !lane.is_empty() {
+            self.start = self.position.checked_add(delay);
+        }
+        if let Some(start) = self.start {
+            for (i, sample) in lane.iter_mut().enumerate() {
+                if let Some(&x) = self
+                    .position
+                    .saturating_add(i)
+                    .checked_sub(start)
+                    .and_then(|n| CODE.get(n))
+                {
+                    *sample = 0.125 * x;
+                }
+            }
+        }
+        self.position = self.position.saturating_add(lane.len());
+    }
+}
+
+// Validate carried capture positions only. A missing position is not an
+// inferred zero, nor can continuity on one side prove a shared clock.
+#[derive(Default)]
+struct CaptureAxis {
+    next: Option<u64>,
+    missing: bool,
+}
+impl CaptureAxis {
+    fn observe(&mut self, position: Option<u64>, frames: usize) -> bool {
+        let Some(position) = position else {
+            self.missing = true;
+            self.next = None;
+            return true;
+        };
+        if self.next.is_some_and(|expected| expected != position) {
+            return false;
+        }
+        self.next = u64::try_from(frames)
+            .ok()
+            .and_then(|n| position.checked_add(n));
+        self.next.is_some()
+    }
+}
+
 struct Probe {
     samples: Vec<AtomicU32>,
     captured: AtomicUsize,
     rendered: AtomicUsize,
+    send_at: AtomicUsize,
+    capture_domain: AtomicU64,
+    missing_position: AtomicBool,
+    position_break: AtomicBool,
     error: AtomicBool,
 }
 impl Probe {
+    fn new(size: usize) -> Self {
+        Self {
+            samples: (0..size).map(|_| AtomicU32::new(0)).collect(),
+            captured: AtomicUsize::new(0),
+            rendered: AtomicUsize::new(0),
+            send_at: AtomicUsize::new(usize::MAX),
+            capture_domain: AtomicU64::new(0),
+            missing_position: AtomicBool::new(false),
+            position_break: AtomicBool::new(false),
+            error: AtomicBool::new(false),
+        }
+    }
+
     fn on_error(self: &Arc<Self>) -> Box<dyn FnMut(DeviceError) + Send> {
         let state = self.clone();
         Box::new(move |_| state.error.store(true, Ordering::Release))
@@ -64,15 +135,10 @@ pub(super) fn run() {
         );
     }
     let lag = usize::try_from(rate).unwrap() * 2;
-    let send = lag / 16;
+    let delay = lag / 16;
     let size = lag + CODE.len();
-    let state = Arc::new(Probe {
-        samples: (0..size).map(|_| AtomicU32::new(0)).collect(),
-        captured: AtomicUsize::new(0),
-        rendered: AtomicUsize::new(0),
-        error: AtomicBool::new(false),
-    });
-    let Some((rx, tx)) = open_pair(&capture, &render, input, output, &state, send) else {
+    let state = Arc::new(Probe::new(size));
+    let Some((rx, tx)) = open_pair(&capture, &render, input, output, &state, delay) else {
         return record(
             CaseResult::NotRun,
             rate,
@@ -84,6 +150,9 @@ pub(super) fn run() {
         return record(CaseResult::Unsupported, rate, "opened rates changed".into());
     }
     let domains = (rx.clock_domain(), tx.clock_domain());
+    state
+        .capture_domain
+        .store(domains.0.get(), Ordering::Release);
     if rx.start().is_err() {
         return record(CaseResult::Fail, rate, "capture start failed".into());
     }
@@ -96,13 +165,22 @@ pub(super) fn run() {
     drop((tx, rx));
     let n = state.captured.load(Ordering::Acquire);
     let rendered = state.rendered.load(Ordering::Acquire);
+    let start = state.send_at.load(Ordering::Acquire);
+    let sent = (start != usize::MAX
+        && start
+            .checked_add(CODE.len())
+            .is_some_and(|end| end <= rendered))
+    .then_some(start);
+    let broken = state.position_break.load(Ordering::Acquire);
+    let missing = state.missing_position.load(Ordering::Acquire);
     let header = format!(
-        "rate={rate} captured={n} sent_index={send} rendered={rendered} domains={domains:?} origin=capture[0] common_epoch=unproven latency=None"
+        "rate={rate} captured={n} sent_index={sent:?} capture_position_missing={missing} domain_or_position_break={broken} rendered={rendered} domains={domains:?} origin=capture[0] common_epoch=unproven latency=None"
     );
     if stopped.0.is_err()
         || stopped.1.is_err()
         || state.error.load(Ordering::Acquire)
-        || rendered < send + CODE.len()
+        || broken
+        || sent.is_none()
         || n != size
     {
         return record(
@@ -139,17 +217,29 @@ fn open_pair(
     input: AudioFormat,
     output: AudioFormat,
     state: &Arc<Probe>,
-    send: usize,
+    delay: usize,
 ) -> Option<Streams> {
     let rx = state.clone();
     let mut cursor = 0;
+    let mut axis = CaptureAxis::default();
     let input_stream = capture.device.open_input_stream(
         &InputStreamConfig {
             format: input,
             buffer_size: BufferSize::Default,
         },
-        Box::new(move |data, _| {
+        Box::new(move |data, info| {
             if let Some(lane) = data.channel(0) {
+                if cursor == rx.samples.len() || lane.is_empty() {
+                    return;
+                }
+                if info.clock_domain.get() != rx.capture_domain.load(Ordering::Acquire)
+                    || !axis.observe(info.frame_position, lane.len())
+                {
+                    rx.position_break.store(true, Ordering::Release);
+                }
+                if axis.missing {
+                    rx.missing_position.store(true, Ordering::Release);
+                }
                 for (slot, &v) in rx.samples[cursor..].iter().zip(lane) {
                     slot.store(v.to_bits(), Ordering::Relaxed);
                     cursor += 1;
@@ -162,7 +252,7 @@ fn open_pair(
         state.on_error(),
     );
     let tx = state.clone();
-    let mut position = 0usize;
+    let mut emission = Emission::default();
     let output_stream = render.device.open_output_stream(
         &OutputStreamConfig {
             format: output,
@@ -171,13 +261,14 @@ fn open_pair(
         Box::new(move |mut data, _| {
             data.data_mut().fill(0.);
             if let Some(lane) = data.channel_mut(0) {
-                for v in lane {
-                    if let Some(&x) = position.checked_sub(send).and_then(|i| CODE.get(i)) {
-                        *v = 0.125 * x;
-                    }
-                    position = position.saturating_add(1);
+                let armed = tx.captured.load(Ordering::Acquire) != 0
+                    && !tx.position_break.load(Ordering::Acquire)
+                    && !tx.error.load(Ordering::Acquire);
+                emission.render(lane, armed, delay);
+                if let Some(start) = emission.start {
+                    tx.send_at.store(start, Ordering::Release);
                 }
-                tx.rendered.store(position, Ordering::Release);
+                tx.rendered.store(emission.position, Ordering::Release);
             } else {
                 tx.error.store(true, Ordering::Release);
             }
@@ -186,4 +277,42 @@ fn open_pair(
     );
 
     Some((input_stream.ok()?, output_stream.ok()?))
+}
+
+#[test]
+fn one_shot_waits_for_capture_and_preserves_absolute_index_across_buffer_splits() {
+    for armed_at in [0, 1, 23] {
+        for chunk in 1..=CODE.len() + 1 {
+            let mut samples = [f32::NAN; 80];
+            let mut emission = Emission::default();
+            emission.render(&mut samples[..armed_at], false, 7);
+            assert_eq!(emission.start, None);
+            for lane in samples[armed_at..].chunks_mut(chunk) {
+                emission.render(lane, true, 7);
+            }
+            let start = armed_at + 7;
+            assert_eq!(emission.start, Some(start));
+            let mut expected = [0.0; 80];
+            expected[start..start + CODE.len()].copy_from_slice(&CODE.map(|v| v * 0.125));
+            assert_eq!(samples.map(f32::to_bits), expected.map(f32::to_bits));
+            assert_eq!(
+                locate_probe(&CODE, &samples, 67).unwrap().start_frame,
+                start
+            );
+        }
+    }
+}
+
+#[test]
+fn capture_axis_never_invents_an_origin_or_joins_known_gaps() {
+    let mut axis = CaptureAxis::default();
+    assert!(axis.observe(Some(405), 13));
+    assert!(axis.observe(Some(418), 2));
+    assert!(!axis.observe(Some(421), 1));
+    assert!(!axis.observe(Some(419), 1));
+    assert!(axis.observe(None, 3));
+    assert!(axis.missing);
+    assert!(axis.observe(Some(0), 1));
+    assert!(axis.missing);
+    assert!(!CaptureAxis::default().observe(Some(u64::MAX), 1));
 }
