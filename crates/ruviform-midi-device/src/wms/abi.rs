@@ -1,4 +1,4 @@
-//! Test-only `WinRT` projections for the in-box `Windows.Devices.Midi2` API.
+//! Shared `WinRT` projections for the in-box `Windows.Devices.Midi2` API.
 //! Source: microsoft/MIDI 7819759ebec1cc98eab68140ae7a932b423da1bf,
 //! src/in-box/{Inc/midi_sdk_idl_defs.h,Client/WinRT/core/*.idl}.
 //! Same IDL family as `examples/midi_wms_api_probe.rs`. Never fall back to
@@ -9,7 +9,8 @@ use std::ffi::c_void;
 use windows::{
     Foundation::{IClosable, TypedEventHandler},
     Win32::System::WinRT::{
-        RO_INIT_MULTITHREADED, RoGetActivationFactory, RoInitialize, RoUninitialize,
+        RO_INIT_MULTITHREADED, RoActivateInstance, RoGetActivationFactory, RoInitialize,
+        RoUninitialize,
     },
     core::{
         GUID, HRESULT, HSTRING, IInspectable, IInspectable_Vtbl, Interface, OutRef, Ref, Result,
@@ -20,8 +21,8 @@ use windows::{
 type Raw = *mut c_void;
 // One pointer per *uninvoked* method. All slots after the final method
 // needed by the observer are omitted.
-type Unused = *const c_void;
-type Getter<T> = unsafe extern "system" fn(Raw, OutRef<T>) -> HRESULT;
+pub(super) type Unused = *const c_void;
+pub(super) type Getter<T> = unsafe extern "system" fn(Raw, OutRef<T>) -> HRESULT;
 
 macro_rules! projection {
     ($interface:ident, $vtbl:ident, $iid:literal, {$($method:ident:$signature:ty),* $(,)?}) => {
@@ -54,8 +55,8 @@ projection!(Factory, FactoryVtbl, 0x8087b303_0519_c0de_31d1_ee0010009000, {
 });
 projection!(Session, SessionVtbl, 0x8087b303_0519_c0de_31d1_dd0010009000, {
     _id_name_open_connections: [Unused; 4],
-    connect: unsafe extern "system" fn(Raw, Ref<HSTRING>, OutRef<Connection>) -> HRESULT,
-    _with_settings: Unused,
+    _connect: Unused,
+    connect: unsafe extern "system" fn(Raw, Ref<HSTRING>, Ref<Settings>, OutRef<Connection>) -> HRESULT,
     disconnect: unsafe extern "system" fn(Raw, GUID) -> HRESULT
 });
 projection!(Connection, ConnectionVtbl, 0x8087b303_0519_c0de_31d1_dd0010006000, {
@@ -68,7 +69,11 @@ projection!(Connection, ConnectionVtbl, 0x8087b303_0519_c0de_31d1_dd0010006000, 
 projection!(Source, SourceVtbl, 0x8087b303_0519_c0de_31d1_cc001000f030, {
     _disconnect_reconnect_add_remove: [Unused; 4],
     _tag_get_set: [Unused; 2],
-    connection_id: Getter<GUID>, endpoint_id: Getter<HSTRING>
+    connection_id: Getter<GUID>, endpoint_id: Getter<HSTRING>,
+    _settings: Unused, is_open: Getter<u8>
+});
+projection!(Settings, SettingsVtbl, 0x8087b303_0519_c0de_31d1_dd0010007000, {
+    _wait: Unused, auto_reconnect: Getter<u8>
 });
 projection!(Events, EventsVtbl, 0x8087b303_0519_c0de_31d1_cc001000f050, {
     add: unsafe extern "system" fn(Raw, Raw, OutRef<i64>) -> HRESULT,
@@ -122,21 +127,31 @@ impl Drop for Apartment {
 }
 pub(super) fn diagnostics() -> Result<(HSTRING, HSTRING, u64, u64)> {
     let (mut a, mut b) = (HSTRING::new(), HSTRING::new());
-    let (mut frequency, mut immediate) = (0, 0);
+
     // SAFETY: the caller initialized the apartment. Query only the named
     // statics interfaces. Every output has its declared type and lifetime.
     unsafe {
         let d: Diagnostics = RoGetActivationFactory(&HSTRING::from(
             "Windows.Devices.Midi2.Diagnostics.MidiDiagnostics",
         ))?;
-        let clock: Clock =
-            RoGetActivationFactory(&HSTRING::from("Windows.Devices.Midi2.MidiClock"))?;
+
         (d.vtable().a)(d.as_raw(), (&mut a).into()).ok()?;
         (d.vtable().b)(d.as_raw(), (&mut b).into()).ok()?;
+    }
+    let (frequency, immediate) = clock()?;
+    Ok((a, b, frequency, immediate))
+}
+
+pub(super) fn clock() -> Result<(u64, u64)> {
+    let (mut frequency, mut immediate) = (0, 0);
+    // SAFETY: initialized apartment; exact clock statics and UInt64 out slots.
+    unsafe {
+        let clock: Clock =
+            RoGetActivationFactory(&HSTRING::from("Windows.Devices.Midi2.MidiClock"))?;
         (clock.vtable().immediate)(clock.as_raw(), (&mut immediate).into()).ok()?;
         (clock.vtable().frequency)(clock.as_raw(), (&mut frequency).into()).ok()?;
     }
-    Ok((a, b, frequency, immediate))
+    Ok((frequency, immediate))
 }
 
 // Even a failed second connection or failed assertion must close the session.
@@ -165,17 +180,37 @@ pub(super) fn pair(
         let factory: Factory =
             RoGetActivationFactory(&HSTRING::from("Windows.Devices.Midi2.MidiSession")).ok()?;
         let mut session = None;
-        let name = HSTRING::from("Ruviform diagnostic UMP");
+        let name = HSTRING::from("Ruviform UMP");
         (factory.vtable().create)(factory.as_raw(), (&name).into(), (&mut session).into())
             .ok()
             .ok()?;
         let session = session?;
         let guard = CloseSession(Some(session.cast::<IClosable>().ok()?));
+        // Check and pass the actual settings. At the pinned revision
+        // Source.Settings() may return null (separate m_settings member).
+        let settings = RoActivateInstance(&HSTRING::from(
+            "Windows.Devices.Midi2.MidiEndpointConnectionSettings",
+        ))
+        .ok()?
+        .cast::<Settings>()
+        .ok()?;
+        let mut reconnect = 1;
+        (settings.vtable().auto_reconnect)(settings.as_raw(), (&mut reconnect).into())
+            .ok()
+            .ok()?;
+        if reconnect != 0 {
+            return None;
+        }
         let open = |id: &HSTRING| {
             let mut connection = None;
-            (session.vtable().connect)(session.as_raw(), id.into(), (&mut connection).into())
-                .ok()
-                .ok()?;
+            (session.vtable().connect)(
+                session.as_raw(),
+                id.into(),
+                (&settings).into(),
+                (&mut connection).into(),
+            )
+            .ok()
+            .ok()?;
             connection
         };
         let (tx, rx) = (open(a)?, open(b)?);
@@ -206,12 +241,14 @@ impl Connection {
         Ok(id)
     }
     pub(super) fn open(&self) -> Result<bool> {
-        let mut ok = 0;
-        // SAFETY: WinRT Boolean is one byte; the object remains live.
+        let source = self.cast::<Source>()?;
+        let (mut ok, mut live) = (0, 0);
+        // SAFETY: QI returned Source; both WinRT Boolean outputs are bytes.
         unsafe {
             (self.vtable().open)(self.as_raw(), (&mut ok).into()).ok()?;
+            (source.vtable().is_open)(source.as_raw(), (&mut live).into()).ok()?;
         }
-        Ok(ok != 0)
+        Ok(ok != 0 && live != 0)
     }
     pub(super) fn send(&self, when: u64, words: &[u32]) -> Result<u32> {
         let len = u8::try_from(words.len()).unwrap();
@@ -239,20 +276,28 @@ impl Connection {
         let source = self.cast::<Events>()?;
         let handler = TypedEventHandler::<Events, Args>::new(move |_, args| {
             let (mut a, mut b, mut c, mut d, mut count, mut timestamp) = (0, 0, 0, 0, 0, 0);
-            let args = args.ok()?;
-            // SAFETY: only read event args in callback scope. All four
-            // out words and the independent byte count have disjoint slots.
-            unsafe {
-                (args.vtable().timestamp)(args.as_raw(), (&mut timestamp).into()).ok()?;
-                (args.vtable().fill)(
-                    args.as_raw(),
-                    (&mut a).into(),
-                    (&mut b).into(),
-                    (&mut c).into(),
-                    (&mut d).into(),
-                    (&mut count).into(),
-                )
-                .ok()?;
+            let mut read = || -> Result<()> {
+                let args = args.ok()?;
+                // SAFETY: only read event args in callback scope. All four
+                // out words and the independent byte count have disjoint slots.
+                unsafe {
+                    (args.vtable().timestamp)(args.as_raw(), (&mut timestamp).into()).ok()?;
+                    (args.vtable().fill)(
+                        args.as_raw(),
+                        (&mut a).into(),
+                        (&mut b).into(),
+                        (&mut c).into(),
+                        (&mut d).into(),
+                        (&mut count).into(),
+                    )
+                    .ok()?;
+                }
+                Ok(())
+            };
+            if read().is_err() {
+                // Never swallow a callback failure: zero is not a UMP word count.
+                observe(0, [0; 4], 0);
+                return Ok(());
             }
             observe(count, [a, b, c, d], timestamp);
             Ok(())

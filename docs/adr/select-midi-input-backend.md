@@ -145,14 +145,21 @@ port 型への additive 変更）は
 
 既定の WinMM は MIDI 1 のままで UMP は Unsupported。Windows MIDI Services
 のクライアント API とサービスを利用できる実 Windows と UMP 対応仮想 endpoint
-でのみ別途評価する。Linux の合成データ検証では **NotRun**、製品 port は未選択。
+でのみ別途評価する。実 Windows 外の疎通は **NotRun**。既定 backend は変更しない。
+
+- 明示 feature `windows-midi-services` の `wms::discover()` は [稼働中の仮想ペア](https://microsoft.github.io/MIDI/sdk-reference/Transports/Loopback/MidiLoopbackManager/) のみ列挙。
+  他の送受信者を外し、選択した `Loopback::qualify_isolated()` を MTA 制御スレッドで実行する。
+  **両方向にテスト送信する**（Note Off 2件・bend・中央復帰）。実機、名前による再選択、暗黙の再接続は禁止。
+  同じ接続上で MT2/4 の全語と時刻を確認できた場合だけ `MidiInputEnumerator`（MT2/4）と
+  `MidiOutputEnumerator`（即時 MT4 のみ）を返す。切断時は対全体を失効。再取得には再検証が必要。
+  全ハンドルの破棄でセッション終了。入力は端点ごとに 1024 イベント、属性と note は同時に格納または両方を欠落として数える。
 
 - [Microsoft の endpoint selector](https://microsoft.github.io/MIDI/sdk-reference/MidiEndpointConnection/)
   で列挙し、選択した device ID で [session](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/src/in-box/Client/WinRT/core/MidiSession.idl)
   の接続を作成。受信 handler 登録後に Open、切断時は ConnectionId で解除し
   decoder を reset。ID が違う端点へ自動で振り替えない。
 - [受信 FillWords](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/src/in-box/Client/WinRT/core/MidiMessageReceivedEventArgs.idl)
-  の返却語数のみ読み、[送信 SendSingleMessageWords](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/src/in-box/Client/WinRT/core/MidiEndpointConnection.idl)
+  の返却語数のみ読み、[送信 SendSingleMessageWordArray](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/src/in-box/Client/WinRT/core/MidiEndpointConnection.idl)
   の 2 語を別々に記録。両方向で非ゼロ group の MT 4、16 bit velocity、
   32 bit bend の完全一致と、欠落・非対応の区別が実測されるまで能力を申告しない。
   MT 2 の受信や WinMM 疎通を代用しない。
@@ -165,7 +172,8 @@ port 型への additive 変更）は
   [Microsoft の組込み診断 A/B](https://github.com/microsoft/MIDI/blob/7819759ebec1cc98eab68140ae7a932b423da1bf/samples/csharp-net/basics/Program.cs)
   に限り `SendSingleMessageWordArray` → `FillWords` を双方向で再接続前後に照合する。
   送信からコールバックまでの経過時間とプローブ内キューは OS の片道遅延・内部キューではない。
-  `NotRun`、対象テスト 0 件、クロスビルドだけでは採用不可。
+  同じ環境で `cargo test -p ruviform-midi-device --features windows-midi-services --test loopback qualified_ump_adapter -- --ignored --nocapture` を実行すると製品 API も照合できる。
+  `NotRun`、対象テスト 0 件、クロスビルドだけでは端点の実測・能力申告は不可。
 
 ## Consequences
 

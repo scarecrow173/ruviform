@@ -5,7 +5,7 @@ use super::{Capture, FIRST, Observation, PortDecoder, REOPEN};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[path = "wms_abi.rs"]
+#[path = "../../src/wms/abi.rs"]
 mod abi;
 
 #[test]
@@ -98,4 +98,75 @@ fn diagnostic_ump_round_trip() {
         }
     }
     eprintln!("WMS observed: diagnostic pair only; neither hardware nor default adapter verified");
+}
+
+/// Exercise the public driver on the SDK's diagnostic pair only, with
+/// fresh sessions to prevent a successful first qualification leaking.
+#[cfg(feature = "windows-midi-services")]
+#[test]
+#[ignore = "RVF_WMS_DIAGNOSTICS=1 and isolated Microsoft diagnostics pair"]
+fn qualified_ump_adapter() {
+    use ruviform_audio_core::midi_input::{MidiInputEnumerator, MidiReadStats};
+    use ruviform_audio_core::midi_output::MidiOutputEnumerator;
+    use ruviform_media_core::UmpDecoder;
+    use ruviform_midi_device::wms::Loopback;
+    if std::env::var("RVF_WMS_DIAGNOSTICS").as_deref() != Ok("1") {
+        eprintln!("WMS adapter NotRun: diagnostics not opted in");
+        return;
+    }
+    let Ok(pair) = Loopback::diagnostics() else {
+        eprintln!("WMS adapter NotRun: diagnostic pair unavailable");
+        return;
+    };
+    for tx in [0, 1] {
+        let backend = pair
+            .clone()
+            .qualify_isolated()
+            .expect("live pair must qualify independently");
+        let inputs = backend.input_ports().unwrap();
+        let outputs = backend.output_ports().unwrap();
+        let rx = 1 - tx;
+        assert_eq!(inputs[rx].info().id, pair.ids()[rx]);
+        assert_eq!(outputs[tx].info().id, pair.ids()[tx]);
+        let mut input = inputs[rx].open().unwrap();
+        let mut output = outputs[tx].open().unwrap();
+        let expected = UmpDecoder::new().decode_packet(&[
+            0x4581_3e00,
+            0xabcd_0000,
+            0x45e1_0000,
+            0x8123_4567,
+            0x45e1_0000,
+            0x8000_0000,
+        ]);
+        assert_eq!(expected.event_count, 3);
+        let start = Instant::now();
+        for event in expected.events() {
+            output.send(*event).unwrap();
+        }
+        let mut received = Vec::with_capacity(4);
+        while received.len() < 3 && start.elapsed() < Duration::from_secs(3) {
+            assert_eq!(
+                input.read(&mut received, 4).unwrap(),
+                MidiReadStats::default()
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            received.iter().map(|e| e.event).collect::<Vec<_>>(),
+            expected.events()
+        );
+        for event in &received {
+            assert!(event.stamp.ticks > 0);
+            assert_eq!(
+                Some(event.stamp.domain),
+                inputs[rx].info().capabilities.clock_domain
+            );
+        }
+        eprintln!(
+            "WMS qualified adapter {tx}->{rx} elapsed={:?}, received={received:?}",
+            start.elapsed()
+        );
+        output.close();
+        input.close();
+    }
 }

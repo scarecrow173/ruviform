@@ -105,5 +105,7 @@ mod os;
 mod queue;
 mod system;
 pub mod ump;
+#[cfg(all(feature = "windows-midi-services", any(windows, test)))]
+pub mod wms;
 
 pub use system::{SystemBackend, backend};
