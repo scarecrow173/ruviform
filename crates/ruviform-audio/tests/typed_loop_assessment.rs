@@ -45,6 +45,10 @@ fn feedback_pair_spec(fwd_delay: EdgeDelay, fb_delay: EdgeDelay) -> (GraphSpec, 
 
 /// Control-domain pair — same shape, `PortFormat::Control` ports.
 fn control_pair_spec() -> (GraphSpec, NodeId, NodeId) {
+    control_pair_delay(explicit(8))
+}
+
+fn control_pair_delay(delay: EdgeDelay) -> (GraphSpec, NodeId, NodeId) {
     let mut b = GraphBuilder::new();
     let io = || {
         vec![
@@ -56,7 +60,7 @@ fn control_pair_spec() -> (GraphSpec, NodeId, NodeId) {
     let (c, cp) = b.add_node(&node(NodeKind::Processor, io()));
     b.connect(&conn(pref(a, ap[1]), pref(c, cp[0])));
     let mut back = conn(pref(c, cp[1]), pref(a, ap[0]));
-    back.delay = explicit(8);
+    back.delay = delay;
     b.connect(&back);
     (b.build(), a, c)
 }
@@ -1026,4 +1030,174 @@ fn legacy_validator_graph_carries_no_sccs() {
     // path at all — it fails validation before any graph exists.
     let (spec, _, _) = feedback_pair_spec(EdgeDelay::Zero, explicit(1024));
     assert!(Validator::validate(&spec).is_err());
+}
+
+mod control_clock {
+    use super::*;
+    use assert_no_alloc::assert_no_alloc;
+    use ruviform_audio::typed::control::{
+        ControlError, ControlLimits, ControlPort, ControlSchedule,
+    };
+    use ruviform_media_core::{ClockDomainId, ClockEpochId, EngineFrame, PlanGeneration};
+    #[cfg(debug_assertions)]
+    #[global_allocator]
+    static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+    const GEN: PlanGeneration = PlanGeneration::new(3);
+    const LIMITS: ControlLimits = ControlLimits {
+        max_frames: 64,
+        max_nodes: 2,
+        max_connections: 2,
+        max_history_bytes: 64,
+    };
+
+    fn at(frame: u64) -> EngineFrame {
+        EngineFrame::new(ClockEpochId::new(1), frame)
+    }
+    fn caps() -> FeedbackCapabilities {
+        FeedbackCapabilities::new().permit(SignalDomain::Control, FeedbackClass::ControlModulation)
+    }
+    fn declarations(spec: &GraphSpec) -> Vec<ControlPort> {
+        spec.nodes()
+            .iter()
+            .map(|node| ControlPort {
+                input: node.ports()[0].id(),
+                clock: ClockDomainId::SAMPLE_CLOCK,
+                origin: at(17),
+                frames_per_tick: 4,
+                initial: 0.,
+            })
+            .collect()
+    }
+    fn prepare(spec: &GraphSpec) -> ControlSchedule {
+        ControlSchedule::prepare(spec, &caps(), &declarations(spec), GEN, LIMITS).unwrap()
+    }
+
+    #[test]
+    fn control_impulse_holds_across_odd_callbacks() {
+        let (spec, first, _) = control_pair_delay(explicit(16));
+        for blocks in [&[64, 64, 8][..], &[3, 14, 2, 35, 17, 51, 14]] {
+            let mut schedule = prepare(&spec);
+            assert_eq!(schedule.history_bytes(), 64);
+            let mut cursor = 17;
+            let mut ticks = 0;
+            let mut output = [0f32; 136];
+            for &n in blocks {
+                ticks += assert_no_alloc(|| {
+                    schedule.process(
+                        at(cursor),
+                        GEN,
+                        n,
+                        |node, t, input| {
+                            if node == first {
+                                if t == 0 { 1. } else { input * 0.5 }
+                            } else {
+                                input
+                            }
+                        },
+                        |pos, values| {
+                            assert_eq!(values[0].to_bits(), values[1].to_bits());
+                            output[usize::try_from(pos.frame() - 17).unwrap()] = values[0];
+                        },
+                    )
+                })
+                .unwrap();
+                cursor += u64::from(n);
+            }
+            assert_eq!(ticks, 34);
+            for (i, y) in output.into_iter().enumerate() {
+                let expected = match i {
+                    0..=3 => 1f32,
+                    64..=67 => 0.5,
+                    128..=131 => 0.25,
+                    _ => 0.,
+                };
+                assert_eq!(y.to_bits(), expected.to_bits());
+            }
+            let shifted = EngineFrame::new(ClockEpochId::new(2), cursor);
+            let next = PlanGeneration::new(4);
+            assert_eq!(
+                schedule.process(shifted, next, 1, |_, _, _| 1., |_, _| {}),
+                Err(ControlError::Discontinuity)
+            );
+            assert_no_alloc(|| schedule.reset(shifted, next));
+            assert_no_alloc(|| {
+                schedule.process(
+                    shifted,
+                    next,
+                    64,
+                    |_, _, v| v,
+                    |_, values| assert!(values.iter().all(|v| *v == 0.)),
+                )
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn control_clock_and_budget_rejections() {
+        let (spec, _, _) = control_pair_delay(explicit(16));
+        let mut ports = declarations(&spec);
+        assert!(ControlSchedule::prepare(&spec, &audio_caps(), &ports, GEN, LIMITS).is_err());
+        for bytes in [63, 64, 65] {
+            let result = ControlSchedule::prepare(
+                &spec,
+                &caps(),
+                &ports,
+                GEN,
+                ControlLimits {
+                    max_history_bytes: bytes,
+                    ..LIMITS
+                },
+            );
+            assert_eq!(result.is_ok(), bytes >= 64);
+        }
+        for delay in [
+            EdgeDelay::Zero,
+            explicit(15),
+            explicit(u64::MAX),
+            EdgeDelay::Declared,
+        ] {
+            let (bad, _, _) = control_pair_delay(delay);
+            assert!(
+                ControlSchedule::prepare(&bad, &caps(), &declarations(&bad), GEN, LIMITS).is_err()
+            );
+        }
+        assert!(ControlSchedule::prepare(&spec, &caps(), &ports[..1], GEN, LIMITS).is_err());
+        ports[1].clock = ClockDomainId::UNKNOWN;
+        assert!(ControlSchedule::prepare(&spec, &caps(), &ports, GEN, LIMITS).is_err());
+        ports = declarations(&spec);
+        ports[1].frames_per_tick = 0;
+        assert!(ControlSchedule::prepare(&spec, &caps(), &ports, GEN, LIMITS).is_err());
+        let audio = feedback_pair_spec(EdgeDelay::Zero, explicit(64)).0;
+        assert!(
+            ControlSchedule::prepare(&audio, &caps(), &declarations(&audio), GEN, LIMITS).is_err()
+        );
+    }
+
+    #[test]
+    fn control_work_is_per_tick() {
+        let (spec, first, _) = control_pair_delay(explicit(16));
+        let mut schedule = prepare(&spec);
+        let mut ticks = 0;
+        let now = std::time::Instant::now();
+        for i in 0..750 {
+            ticks += schedule
+                .process(
+                    at(17 + i * 64),
+                    GEN,
+                    64,
+                    |id, _, v| if id == first { v * 0.5 + 0.25 } else { v },
+                    |_, values| {
+                        std::hint::black_box(values);
+                    },
+                )
+                .unwrap();
+        }
+        eprintln!(
+            "ticks={ticks}, frames=48000, history={} B, elapsed={:?}",
+            schedule.history_bytes(),
+            now.elapsed()
+        );
+        assert_eq!(ticks, 12000);
+    }
 }
