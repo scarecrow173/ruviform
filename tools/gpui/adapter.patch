@@ -202,9 +202,8 @@ index 3fc77d7..a73e514 100644
 +            ..WindowOptions::default()
          }
      }
-@@ -1461,4 +1489,5 @@ mod gpui_driver {
-             .map(|s| s.inbox.clone())
-             .unwrap_or_default();
+@@ -1460,3 +1488,4 @@ mod gpui_driver {
+             .map_or_default(|s| s.inbox.clone());
 +        let title = spec.title.clone();
          let created = cx.open_window(options, move |window, cx| {
              let scale = window.scale_factor();
