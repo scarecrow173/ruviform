@@ -494,6 +494,13 @@ impl IPlugViewTrait for TestEditorView {
             }
         }
         let result = self.record(format!("kd:{key:04x}:{key_code:04x}:{modifiers:04x}"));
+        #[cfg(all(windows, feature = "c3-fixture"))]
+        if result == kResultOk
+            && let Ok(state) = self.state.try_borrow()
+            && let Some(window) = state.hwnd
+        {
+            display_marker::wire_key(window);
+        }
         if result == kResultOk && key_code == POPUP_VK {
             self.popup_toggle()
         } else {
@@ -648,6 +655,14 @@ impl IRvfEditorOpsTrait for TestEditorView {
         }
     }
 }
+
+#[cfg(all(windows, feature = "c3-fixture"))]
+#[expect(unsafe_code)]
+#[path = "display_marker.rs"]
+mod display_marker;
+#[cfg(all(feature = "c3-fixture", any(windows, test)))]
+#[path = "display_token.rs"]
+mod display_token;
 
 /// Windows child-window management — the only Win32 surface in this
 /// crate. The window class deliberately registers
@@ -879,7 +894,10 @@ mod win32 {
         };
         // SAFETY: `forward` is `DefWindowProcW` or the recorded
         // previous proc; arguments pass through unchanged.
-        unsafe { forward(hwnd, msg, wparam, lparam) }
+        let result = unsafe { forward(hwnd, msg, wparam, lparam) };
+        #[cfg(feature = "c3-fixture")]
+        super::display_marker::message(hwnd, msg, wparam);
+        result
     }
 
     /// Appends one JSONL line for `msg` when it belongs to the
@@ -923,7 +941,12 @@ mod win32 {
     /// `DefWindowProcW` is untouched: nothing module-owned outlives
     /// the window.
     fn maybe_install_recorder(hwnd: HWND) {
-        if input_log_path().is_none() {
+        install_observer(hwnd, false);
+    }
+
+    // C4 uses the same forwarding lifetime but needs no input log.
+    fn install_observer(hwnd: HWND, optical: bool) {
+        if !optical && input_log_path().is_none() {
             return;
         }
         // SAFETY: `hwnd` is a window this module just created on the
@@ -985,7 +1008,11 @@ mod win32 {
         if child.is_null() {
             None
         } else {
-            maybe_install_recorder(child);
+            #[cfg(feature = "c3-fixture")]
+            let optical = super::display_marker::install(child);
+            #[cfg(not(feature = "c3-fixture"))]
+            let optical = false;
+            install_observer(child, optical);
             Some(child as usize)
         }
     }
