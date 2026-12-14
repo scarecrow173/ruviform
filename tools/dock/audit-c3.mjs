@@ -1,8 +1,8 @@
-// Historical VST3 phase-3 C3.1–C3.4 only. No real-window or Dock verdict.
+// VST3 phase-3 C3.1–C3.4; --with-fallback also requires C3.9. No Dock verdict.
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 
-const required = new Map([
+const historical = new Map([
   ['environment/phase3-c3', null],
   ['dock-surface/ui-thread', 'Attached'],
   ['route/out-of-process', null],
@@ -26,7 +26,42 @@ export function classify({ carryover_calls: carry, native_zone_calls: total,
 
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 
-export function auditRun(text, name) {
+
+// C3.9 is not inferred from the C3.4 context probe or the presence of a
+// row in a run. Callers select the augmented manifest before scoring it.
+function validFallback(m) {
+  const f = m.fallback;
+  const calls = f?.attempts;
+  if (!Array.isArray(calls) || calls.length !== 2) return false;
+  const [first, retry] = calls;
+  const id = first?.session;
+  return m.native_dock_pass === false && f.native_dock_pass === false
+    && m.gate === 'Err(Unsupported)' && m.expected_capabilities === true
+    && Number.isSafeInteger(m.runner_pid) && m.runner_pid > 0
+    && Number.isSafeInteger(m.baseline_matched) && m.baseline_matched >= 4 && m.baseline_matched <= 8
+    && Number.isSafeInteger(m.negotiated_mask) && m.negotiated_mask > 0 && m.negotiated_mask <= 0xffffffff
+    && (m.negotiated_mask & 0x11) === 1 && m.wire_version === 18
+    && Array.isArray(m.window_pair) && m.window_pair.length === 2
+    && m.window_pair.every(i => Number.isSafeInteger(i) && i > 0) && m.window_pair[0] !== m.window_pair[1]
+    && f.same_request === true && f.attached_floating === true && f.degraded_floating === true
+    && f.degraded_event_only === true && Array.isArray(f.events)
+    && f.events.length === 1 && f.events[0] === 'Degraded { mode: Floating }'
+    && f.state === 'Attached { mode: Floating }' && typeof f.open_outcome === 'string'
+    && f.open_outcome.startsWith('Ok(Degraded { mode: Floating,')
+    && Number.isSafeInteger(id?.slot) && id.slot >= 0
+    && Number.isSafeInteger(id.generation) && id.generation >= 0
+    && retry?.session?.slot === id.slot && retry.session.generation === id.generation
+    && [first, retry].every(a => Array.isArray(a.size)
+      && a.size.length === 2 && a.size[0] === 640 && a.size[1] === 480)
+    && first.mode === 'Docked' && first.error === 'Unsupported'
+    && retry.mode === 'Floating' && retry.error === null
+    && m.closed === true && m.retired === true && m.destroyed === true && m.orphans === 0
+    && Array.isArray(m.close_events) && m.close_events.length === 1 && m.close_events[0] === 'Closed';
+}
+
+export function auditRun(text, name, withFallback = false) {
+  const required = new Map(historical);
+  if (withFallback) required.set('C3.9/explicit-floating-fallback', 'Degraded');
   const seen = new Map();
   const errors = [];
   let native = null;
@@ -75,6 +110,7 @@ export function auditRun(text, name) {
       || m.session_failed_plugin_failed_state !== true || m.session_closed !== true
       || m.destroyed !== true || m.orphans !== 0 || m.sibling_open_ok !== true
       || m.sibling_instance_ok !== true)) errors.push(key + ': open failure evidence');
+    if (row.case === 'C3.9' && !validFallback(m)) errors.push(key + ': invalid fallback contract');
     if (row.case === 'C3.3') {
       const p = m.audio_plane ?? {};
       const t = m.during_trigger ?? {};
@@ -100,13 +136,14 @@ export function auditRun(text, name) {
 }
 
 if (import.meta.main) {
-  const paths = process.argv.slice(2);
+  const withFallback = process.argv[2] === '--with-fallback';
+  const paths = process.argv.slice(withFallback ? 3 : 2);
   if (!paths.length) {
-    console.error('usage: node tools/dock/audit-c3.mjs <phase3-lifecycle.jsonl> [...]');
+    console.error('usage: node tools/dock/audit-c3.mjs [--with-fallback] <phase3-lifecycle.jsonl> [...]');
     process.exitCode = 2;
   }
   for (const path of paths) {
-    const report = auditRun(readFileSync(path, 'utf8'), basename(path));
+    const report = auditRun(readFileSync(path, 'utf8'), basename(path), withFallback);
     console.log(JSON.stringify(report));
     if (!report.complete) process.exitCode = 1;
   }
