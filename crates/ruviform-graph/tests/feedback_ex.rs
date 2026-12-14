@@ -179,11 +179,12 @@ fn fb_003_explicit_delay_on_acyclic_edge_is_fine() {
     b.connect(&d);
     b.connect(&conn(pref(proc, pp[1]), pref(sink, kp[0])));
     let spec = b.build();
-    assert!(Validator::validate(&spec).is_ok());
+    assert!(Validator::validate(&spec).unwrap().is_node_dag());
     assert!(
         FeedbackValidator::new(permitted_audio_dsp())
             .validate(&spec)
-            .is_ok()
+            .unwrap()
+            .is_node_dag()
     );
 }
 
@@ -478,6 +479,7 @@ fn fb_012_admitted_scc_is_recorded_on_validated_graph() {
     let validated = FeedbackValidator::new(permitted_audio_dsp())
         .validate(&spec)
         .expect("permitted quantified-delay feedback validates");
+    assert!(!validated.is_node_dag());
     let sccs = validated.feedback_sccs();
     assert_eq!(sccs.len(), 1);
     let scc = &sccs[0];
@@ -811,6 +813,7 @@ fn fb_019_self_loop_explicit_is_a_singleton_region() {
         .validate(&spec)
         .expect("permitted self-loop validates");
     assert_regions_partition(&validated);
+    assert!(!validated.is_node_dag());
     assert_eq!(validated.mapping().node_order(), &[a]);
     let regions = validated.mapping().regions();
     assert_eq!(regions.len(), 1);
@@ -846,6 +849,8 @@ fn fb_020_dag_order_is_identical_under_both_validators() {
     let feedback = FeedbackValidator::new(permitted_audio_dsp())
         .validate(&spec)
         .expect("acyclic spec validates");
+    assert!(legacy.is_node_dag());
+    assert!(feedback.is_node_dag());
     assert_eq!(
         legacy.mapping().node_order(),
         feedback.mapping().node_order()
@@ -893,10 +898,16 @@ fn fb_021_cross_domain_zero_cycle_orders_by_bound_domain() {
     b.connect(&conn(pref(c, cp[1]), pref(a, ap[0]))); // c→a control zero
     let spec = b.build();
 
-    let validated = FeedbackValidator::new(permitted_audio_dsp())
+    let errors = Validator::validate(&spec).unwrap_err();
+    assert!(has_error(&errors, |err| matches!(
+        err,
+        ValidationError::ZeroDelayCycle { .. }
+    )));
+    let validated = FeedbackValidator::new(FeedbackCapabilities::new())
         .validate(&spec)
-        .expect("per-domain acyclic spec validates");
+        .expect("acyclic projections require no feedback capability");
     assert_eq!(validated.feedback_sccs(), []);
+    assert!(!validated.is_node_dag());
     assert_regions_partition(&validated);
     assert_bound_domain_zero_edges_forward(&validated);
     assert_eq!(validated.mapping().node_order(), &[a, c]);
@@ -940,6 +951,7 @@ fn fb_022_cross_domain_zero_cycle_insertion_order_inverted() {
         .validate(&spec)
         .expect("per-domain acyclic spec validates");
     assert_eq!(validated.feedback_sccs(), []);
+    assert!(!validated.is_node_dag());
     assert_regions_partition(&validated);
     assert_bound_domain_zero_edges_forward(&validated);
     assert_eq!(
@@ -1024,5 +1036,17 @@ fn fb_023_edge_schedule_class_marks_forward_and_closing() {
     assert_eq!(
         validated.mapping().edge_schedule_class(dag_edge),
         Some(EdgeScheduleClass::Forward)
+    );
+}
+
+#[test]
+fn fb_024_empty_graph_is_a_node_dag() {
+    let spec = GraphBuilder::new().build();
+    assert!(Validator::validate(&spec).unwrap().is_node_dag());
+    assert!(
+        FeedbackValidator::new(FeedbackCapabilities::new())
+            .validate(&spec)
+            .unwrap()
+            .is_node_dag()
     );
 }

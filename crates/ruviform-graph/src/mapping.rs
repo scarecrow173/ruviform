@@ -10,16 +10,13 @@
 //! ([`SignalDomain::Audio`] today), so every intra-region edge left
 //! pointing backward *in a bound domain* is necessarily
 //! delay-declared and can be honored by a delay line rather than a
-//! same-quantum read. Edges in unbound domains impose no
-//! same-quantum ordering constraint — their quantum is not yet
-//! defined (see [`SCHEDULE_BOUND_DOMAINS`]).
+//! same-quantum read. Other domains impose no same-quantum ordering
+//! constraint on this mapping (see [`SCHEDULE_BOUND_DOMAINS`]).
 //! Ports take insertion order over nodes→ports; connections take
 //! insertion order.
 //!
-//! The order is a *schedule shape*, not an executable plan: bounded
-//! feedback passes and delay-line execution remain the compiler's
-//! separate gate (the typed audio compiler still rejects every
-//! non-zero-delay edge).
+//! This is a *schedule shape*, not an executable plan: the compiler
+//! must check the execution contract and resource limits separately.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,14 +27,9 @@ use crate::ids::{
 use crate::port::SignalDomain;
 
 /// Domains whose delay quantum is bound to the node schedule
-/// quantum — only [`SignalDomain::Audio`] today. The typed audio
-/// compiler executes audio blocks and its `LoopAssessor` marks
-/// every non-Audio feedback SCC `Unsupported`; the design doc
-/// leaves the Control/TimedEvent quantum basis undecided. A `Zero`
-/// edge in an unbound domain therefore imposes no same-quantum
-/// ordering constraint on [`StableHandleMap::node_order`] — its
-/// intra-region honesty belongs to the domain contract that
-/// eventually binds its quantum, not to this schedule shape.
+/// quantum — only [`SignalDomain::Audio`] here. Control and timed
+/// events require their own scheduling rules; a `Zero` edge in those
+/// domains imposes no same-quantum ordering on this mapping.
 const SCHEDULE_BOUND_DOMAINS: &[SignalDomain] = &[SignalDomain::Audio];
 
 /// One condensation-DAG supernode — a maximal set of nodes mutually
@@ -48,12 +40,9 @@ const SCHEDULE_BOUND_DOMAINS: &[SignalDomain] = &[SignalDomain::Audio];
 /// [`Self::members`] reproduces the flat order, and each region's
 /// members occupy one contiguous block of it.
 ///
-/// Singleton regions are ordinary DAG nodes. A region with more
-/// than one member is a cyclic structure — the node-level view of
-/// the feedback SCCs [`crate::FeedbackValidator`] judges per domain
-/// — which bounded feedback scheduling must treat as a unit. A
-/// singleton carrying a self-edge is cyclic too; consumers detect
-/// self-edges from the spec's connections.
+/// Multi-member regions and singletons with a self-edge are cyclic.
+/// A region can span domains without a cycle in any one projection;
+/// use [`crate::ValidatedGraph::is_node_dag`] for the combined graph.
 #[derive(Clone, Debug)]
 pub struct ScheduleRegion {
     /// Member nodes in intra-region schedule order — the sequence
@@ -111,9 +100,7 @@ impl StableHandleMap {
     /// in deterministic intra-region order driven by bound-domain
     /// zero-delay edges (see [`Self::regions`]). The order is
     /// deterministic and total but is **not** by itself an
-    /// executable schedule — bounded feedback passes and
-    /// delay-line execution are still unimplemented, and the typed
-    /// audio compiler rejects non-zero-delay edges outright.
+    /// executable schedule. The engine owns delay-line admission.
     pub(crate) fn new(spec: &GraphSpec) -> Self {
         let (node_order, regions) = schedule_order(spec);
         let port_order: Vec<PortId> = spec
@@ -211,8 +198,7 @@ impl StableHandleMap {
     /// included), [`EdgeScheduleClass::Forward`] otherwise. This is
     /// the single authoritative implementation of the Issue #316
     /// block-quantized forward/closing distinction (ADR D2): the
-    /// `LoopAssessor` quantum gate consumes it today and the
-    /// compiler applies the same rule when the execution path opens.
+    /// audio loop assessor and closing-ring planner use the same rule.
     ///
     /// Returns `None` when either endpoint is absent from the
     /// schedule — unreachable through [`crate::ValidatedGraph`],
@@ -359,8 +345,7 @@ fn schedule_order(spec: &GraphSpec) -> (Vec<NodeId>, Vec<ScheduleRegion>) {
 /// unbound domains carry no same-quantum constraint: their `Zero`
 /// does not mean zero *schedule* quanta until the domain contract
 /// binds one, so they neither order members nor can violate the
-/// guarantee — non-Audio feedback SCCs are `Unsupported` at
-/// assessment and the compiler rejects every non-zero delay anyway.
+/// guarantee for the bound domains.
 ///
 /// The bound-domain zero-edge subgraph is acyclic inside any
 /// region of a validated spec — a zero-only cycle in a domain is
