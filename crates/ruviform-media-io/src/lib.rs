@@ -100,12 +100,13 @@ pub use capability::{Capabilities, Features};
 pub use codec::{CodecDescriptor, CodecFormat, CodecId};
 pub use container_observation::{
     CONTAINER_OBSERVATION_SEMANTICS_VERSION, ContainerFactProvenance, ContainerObservation,
-    IsobmffBrands, IsobmffChunkFact, IsobmffChunkMap, IsobmffChunkOffsets,
+    ExtensibleFacts, IsobmffBrands, IsobmffChunkFact, IsobmffChunkMap, IsobmffChunkOffsets,
     IsobmffCompositionOffsetEntry, IsobmffCompositionOffsets, IsobmffEditList,
     IsobmffEditListEntry, IsobmffMediaHeaderFacts, IsobmffMovieFacts, IsobmffObservation,
     IsobmffSampleEntry, IsobmffSampleSizes, IsobmffSampleTable, IsobmffSampleToChunkEntry,
     IsobmffSkippedBox, IsobmffSoundSampleEntry, IsobmffSyncSamples, IsobmffTimeToSampleEntry,
-    IsobmffTrackFacts, IsobmffVideoSampleEntry,
+    IsobmffTrackFacts, IsobmffVideoSampleEntry, OrderStatus, Subformat, WavChunk, WavFormat,
+    WavObservation,
 };
 pub use decode::{DecodeMode, Decoder};
 pub use demux::{
