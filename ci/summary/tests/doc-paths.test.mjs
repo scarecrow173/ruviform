@@ -29,6 +29,8 @@ function fixture(t) {
 
 for (const path of [
   "notes/implementation-plans/story.md", "docs/ARCHIVE-2027/x", "plans/a.md", "docs/archive/a.zip", "Docs/PlAnS/notes.json", "notes/Archived/shot.png",
+  "docs/計画/a.md", ".agents/アーカイブ/shot.png", "docs/roadmaps/a.md", "docs/archive_2026-12/a.json",
+  ".agents/tasks/fix.md", "docs/実装計画/next.md", "notes/plans-20261214/d.md",
   "a space/.planning/note", "crates/my-lib/src/plan/note.md", ".agents/ARCHIVES/file",
 ]) {
   test("reject tracked " + path, (t) => {
@@ -48,7 +50,7 @@ for (const path of [
 
 test("allows source modules and similar names but detects a staged rename", (t) => {
   const { git, write, check, cwd } = fixture(t);
-  for (const path of ["crates/io/src/archive/mod.rs", "ui/core/src/plan/a.ts", "docs/planet/plan.md"]) {
+  for (const path of ["crates/io/src/archive/mod.rs", "ui/core/src/plan/a.ts", "docs/planet/plan.md", "crates/task/src/tasks/mod.rs", "docs/計画法/a.md", "ui/example/src/roadmap/x.ts"]) {
     write(path);
     git("add", "--", path);
   }

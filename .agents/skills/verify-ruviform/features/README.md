@@ -18,10 +18,8 @@ plugin-dock scenario lanes, and the driver-lab semantic journeys.
   `cargo build -p ruviform-ui-test --bin dummy_app --bin rvf-ctl`.
 - Run `rvf-ctl doctor` and require `verdict: "pass"` before driving
   the `rvf.uitest.v1` surface.
-- Real-window features require an interactive desktop session. On a
-  headless host every real-window lane records `not_run` +
-  `environment_blocked` and still exits 0 — that fail-closed honesty
-  is the designed outcome, never a green run.
+- Real windows need an interactive desktop. Distinguish ignored tests
+  from attempted but blocked sessions; neither is an execution pass.
 - Record results under `evidence/<issue-or-rf>/` with the verdict
   vocabulary of `POLICIES.md` §3.
 
@@ -69,7 +67,7 @@ plugin-dock scenario lanes, and the driver-lab semantic journeys.
 - [Drive a real OS window under test](./windowed-uitest.md) — the
   windowed `rvf.uitest.v1` path: real GPUI windows, real capture,
   close-policy drives (interactive desktop required).
-- [Run the real plugin-dock scenario](./plugin-dock-real.md) — 22
+- [Run the real plugin-dock scenario](./plugin-dock-real.md) —
   real-window dock cases incl. the `test_editor` child HWND and the
   honest `real-dcomp-pixel` verdict (interactive desktop required).
 - [Exercise driver-lab semantic journeys](./driver-lab.md) — the

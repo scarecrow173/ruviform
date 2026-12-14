@@ -36,3 +36,64 @@ test("verify-ruviform: all feature recipes are linked and navigable", () => {
     assert.throws(() => checkMap(index, changed), token);
   }
 });
+
+// The recipes point to mise rather than maintaining copies of cargo argv.
+// These two sets of selectors are literal, single-line entries in mise.toml.
+const mise = read("../../../../mise.toml");
+
+function verifyRoutes(config, docs) {
+  const tasks = new Map();
+  for (const block of config.split(/(?=^\[tasks\.)/m)) {
+    const name = /^\[tasks\.([\w-]+)\]$/m.exec(block)?.[1];
+    if (name) tasks.set(name, block.split("\n"));
+  }
+  for (const [file, text] of docs) {
+    const commands = [...text.matchAll(/`(?:mise\s+run\s+([\w-]+)(?=[\s`])|((?:check|test|bench)-[\w-]+)`)/g)];
+    assert.ok(commands.length, file + ": missing task reference");
+    for (const [, explicit, short] of commands) {
+      const task = explicit ?? short;
+      assert.ok(tasks.has(task), file + ": unknown task " + task);
+    }
+  }
+  for (const [lane, target] of Object.entries({
+    "test-ui-driver-contract": "driver_contract", "test-ui-component-view": "component_view",
+    "test-ui-parity": "driver_parity", "test-ui-native-slot": "native_slot_contract",
+  })) {
+    assert.ok(tasks.get(lane)?.includes('run = "cargo test -p ruviform-ui-test --test ' + target + '"'), lane);
+    assert.ok(read("../../../../crates/ruviform-ui-test/tests/" + target + ".rs").length, target);
+  }
+  const windowed = tasks.get("test-ui-windowed-uitest");
+  assert.ok(windowed?.includes('env = { RVF_WINDOWED_UITEST = "1" }'), "explicit opt-in required");
+  assert.ok(windowed.includes('run = "cargo test -p ruviform-ui-gpui --features uitest --test windowed_uitest -- --ignored --test-threads=1"'),
+    "windowed selector must actually run ignored tests serially");
+  const dock = docs.get("plugin-dock-real.md");
+  assert.match(dock, /real_catalog\.rs\)/);
+  assert.doesNotMatch(dock + "\n" + docs.get("README.md"),
+    /\b\d+\s+(?:catalog cases|real-window dock cases|`case` rows)/i, "do not duplicate catalog size");
+  const recipe = docs.get("windowed-uitest.md");
+  assert.match(recipe, /mise run test-ui-windowed-uitest/);
+  assert.doesNotMatch(recipe, /cargo\s+test\b|test body is a no-op/, "obsolete windowed recipe");
+}
+
+test("verification recipes name real tasks; driver-lab and windowed selectors stay executable", () => {
+  const files = ["../SKILL.md", ...readdirSync(base).filter(file => file.endsWith(".md"))];
+  const docs = new Map(files.map(file => [file, read(file)]));
+  verifyRoutes(mise, docs);
+  for (const [from, to] of [
+    ["--test windowed_uitest -- --ignored", "--test windowed_uitest --"],
+    ["--ignored --test-threads=1", "--ignored --test-threads=2"],
+    ['env = { RVF_WINDOWED_UITEST = "1" }', 'env = { RVF_WINDOWED_UITEST = "0" }'],
+    ["--test driver_contract\"", "--test driver_parity\""],
+    ["[tasks.test-ui-plugin-dock-real-headless]", "[tasks.unrelated]"],
+  ]) {
+    assert.throws(() => verifyRoutes(mise.replaceAll(from, to), docs), from);
+  }
+  const stale = new Map(docs);
+  stale.set("plugin-dock-real.md", stale.get("plugin-dock-real.md") + "\n22 catalog cases");
+  assert.throws(() => verifyRoutes(mise, stale), /catalog size/);
+  for (const bad of ["`mise run\n missing-task`", "`test-ui-stale`", "`cargo test -p ruviform-ui-gpui`"]) {
+    const changed = new Map(docs);
+    changed.set("windowed-uitest.md", changed.get("windowed-uitest.md") + "\n" + bad);
+    assert.throws(() => verifyRoutes(mise, changed), bad);
+  }
+});
