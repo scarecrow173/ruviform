@@ -1,6 +1,9 @@
 // Included by both test_gain runner integration suites. Exercise the actual
 // source → PluginNode → IPC → fixture ABI → PCM path, never an event echo.
-fn install_gain_chunks(rig: &mut AttachRig, stride: u32, linear: bool) {
+#[global_allocator]
+static COUNTER_ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+fn install_gain_chunks(rig: &mut AttachRig, stride: u32, linear: bool, with_midi: bool) {
     use ruviform_media_core::{MediaDuration, MediaRange};
     use ruviform_plugin_core::{
         ControlChunkGrid, ControlChunkPlan, ControlInterpolation, ControlRateDomain, ControlShape,
@@ -21,6 +24,10 @@ fn install_gain_chunks(rig: &mut AttachRig, stride: u32, linear: bool) {
         }),
     )
     .unwrap();
+    if with_midi {
+        plan.event(MediaTime::new(90, base), 0, EventKind::Midi(note_on(64)))
+            .unwrap();
+    }
     rig.control.install_plan(Arc::new(plan.build()), 0).unwrap();
     rig.control.request(TransportCommand::Play, 0).unwrap();
     let segment = |start, end, first, last, interpolation| ControlStreamSegment {
@@ -71,7 +78,7 @@ fn chunk_pcm_case(stride: u32, linear: bool, frames: u32) {
     cfg.bounds.max_frames = frames;
     cfg.process_config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), min, frames).unwrap();
     let mut rig = build_attached_rig(host, handle, &cfg);
-    install_gain_chunks(&mut rig, stride, linear);
+    install_gain_chunks(&mut rig, stride, linear, false);
     let lookahead = u32::try_from(L1_LOOKAHEAD).unwrap();
     assert_eq!(rig.host.latency_frames(handle), Some(frames * lookahead));
     let mut compared = 0;
@@ -88,7 +95,7 @@ fn chunk_pcm_case(stride: u32, linear: bool, frames: u32) {
         // Pace outside the callback. Do not count missing or passthrough PCM as evidence.
         std::thread::sleep(std::time::Duration::from_millis(25));
         let start = std::time::Instant::now();
-        rig.rt.process(n, &RtContext::mint()).unwrap();
+        assert_no_alloc::assert_no_alloc(|| rig.rt.process(n, &RtContext::mint())).unwrap();
         worst = worst.max(start.elapsed());
         let counters = rig.host.audio_counters(handle).unwrap();
         assert_eq!(counters.dropped_submits, 0, "drop at {call}");
@@ -243,4 +250,112 @@ fn check_measured_scope(stride: u32, frames: u32, linear: bool) {
         evaluate_control_delivery(&cap, &request),
         ControlDeliveryVerdict::Rejected(_)
     ));
+}
+
+// Do not certify from the sender's count. Equal-offset priming and authored
+// controls can disappear without any audible change; ask the fixture instead.
+#[test]
+#[ignore = "requires the workspace test_gain cdylib and l1-runner"]
+fn attach_real_gain_chunk_density_before_and_after_wire_limit() {
+    const FLAG: &str = "RUVIFORM_RF1334_COUNTS";
+    if std::env::var_os(FLAG).is_none() {
+        // Avoid mutating the test process's environment or other L1 children.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "attach_integration::attach_real_gain_chunk_density_before_and_after_wire_limit",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(FLAG, "1")
+            .output()
+            .unwrap();
+        let trace = String::from_utf8_lossy(&output.stderr);
+        eprint!("{trace}");
+        assert!(output.status.success() && trace.contains("density matrix complete"));
+        return;
+    }
+    assert_fixture_present();
+    for merged in [255, 256, 257, 1023, 1024, 1025] {
+        gain_density(merged, false);
+        gain_density(merged, true);
+    }
+    eprintln!("density matrix complete");
+}
+
+fn gain_density(merged: u32, with_midi: bool) {
+    use ruviform_plugin_core::ProcessConfig;
+
+    // TransportFrame 48 kHz, stride 1, seek to 13: one held priming
+    // value, one authored value at 80, and one grid value per frame.
+    // The optional MIDI coevent occupies a wire slot. This fixture decodes
+    // only gain, so its marker cannot be used as evidence of MIDI delivery.
+    let frames = merged - 2 - u32::from(with_midi);
+    let n = usize::try_from(frames).unwrap();
+    let (host, handle) = fixture_host(frames, 1, gain_descriptor());
+    let mut cfg = attach_config();
+    cfg.bounds.max_frames = frames;
+    cfg.process_config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, frames).unwrap();
+    let mut rig = build_attached_rig(host, handle, &cfg);
+    install_gain_chunks(&mut rig, 1, true, with_midi);
+    let lookahead = u32::try_from(L1_LOOKAHEAD).unwrap();
+    assert_eq!(rig.host.latency_frames(handle), Some(frames * lookahead));
+    let mut peak = std::time::Duration::ZERO;
+    for call in 0..lookahead + 2 {
+        let tag = 0.5 + f32::from(u16::try_from(call).unwrap()) / 64.0;
+        {
+            let mut slot = rig.rt.input_writer(rig.src_out, n).unwrap();
+            slot.data.channel_mut(0).unwrap()[..n].fill(tag);
+            slot.data.channel_mut(1).unwrap()[..n].fill(-tag);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let start = std::time::Instant::now();
+        assert_no_alloc::assert_no_alloc(|| rig.rt.process(n, &RtContext::mint())).unwrap();
+        peak = peak.max(start.elapsed());
+        let snapshot = rig.control.snapshot();
+        let counters = rig.host.audio_counters(handle).unwrap();
+        assert_eq!(snapshot.chunk_calls_rejected, 0);
+        assert_eq!(snapshot.chunk_values_skipped, 0);
+        assert_eq!(snapshot.chunk_capacity_dropped_segments, 0);
+        assert_eq!(counters.dropped_submits, 0);
+        assert_liveness(&rig);
+        if merged == 1025 {
+            // Over the L1 event ceiling: rejected before even the first
+            // lookahead submit. No child ABI result is claimed here.
+            assert_eq!(snapshot.endpoint_errors, 1);
+            assert_eq!(counters.passthrough_submits, 0);
+            assert!(is_silent(&drain_sink(&mut rig.rt, rig.sink_in)));
+            eprintln!("density={merged} midi={with_midi} endpoint_rejected=1 abi=not_run");
+            return;
+        }
+        assert_eq!(snapshot.endpoint_errors, 0);
+        assert_eq!(
+            counters.passthrough_submits,
+            u64::from((call + 1).min(lookahead))
+        );
+        let Some(source) = call.checked_sub(lookahead) else {
+            continue;
+        };
+        let pcm = drain_sink(&mut rig.rt, rig.sink_in);
+        let count = frames + 1 + u32::from(source == 0);
+        let observed = pcm[1][0] * 2048.0;
+        assert_eq!(
+            observed.to_bits(),
+            f32::from(u16::try_from(count).unwrap()).to_bits(),
+            "source={source} observed={observed} expected={count}"
+        );
+        let amplitude = 0.5 + f32::from(u16::try_from(source).unwrap()) / 64.0;
+        for offset in 0..frames {
+            let absolute = 13 + source * frames + offset;
+            let expected = amplitude * (0.5 + f32::from(u16::try_from(absolute).unwrap()) / 8192.0);
+            let i = usize::try_from(offset).unwrap();
+            assert!((pcm[0][i] - expected).abs() < 1e-6, "frame {absolute}");
+            if i != 0 {
+                assert!((pcm[1][i] + expected).abs() < 1e-6, "frame {absolute}");
+            }
+        }
+        eprintln!(
+            "density={merged} midi={with_midi} source={source} abi_events={observed} peak_callback={peak:?}"
+        );
+    }
 }

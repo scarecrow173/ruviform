@@ -355,7 +355,7 @@ pub struct ControlDeliveryRequest {
     /// provenance; per-law support is enforced per segment (design
     /// D4 defined rejection), not by this negotiation.
     pub required_interpolation: ControlInterpolation,
-    /// Declared update-rate need — `None` = rate not a requirement.
+    /// A nonzero rate in `required_domain`; `None` means no rate requirement.
     pub required_rate: Option<RateBudget>,
     /// Tolerated additional delivery latency in frames —
     /// `None` = latency not a requirement.
@@ -391,7 +391,7 @@ pub enum ControlDeliveryRejection {
         /// The domain that was required.
         domain: ControlRateDomain,
     },
-    /// `max_rate` is unreported or below `required_rate`.
+    /// Rate is zero, unreported, in a different domain, or below `required_rate`.
     RateUnsupported,
     /// `latency_frames` is unreported or above `max_latency_frames`.
     LatencyUnsupported,
@@ -465,7 +465,9 @@ fn check_dimensions(
     }
     if let Some(required_rate) = req.required_rate {
         let satisfied = cap.max_rate.is_some_and(|cap_rate| {
-            cap_rate.domain == required_rate.domain
+            required_rate.updates_per_second != 0
+                && required_rate.domain == req.required_domain
+                && cap_rate.domain == required_rate.domain
                 && cap_rate.updates_per_second >= required_rate.updates_per_second
         });
         if !satisfied {
@@ -817,6 +819,93 @@ mod tests {
             evaluate_control_delivery(&cap, &req),
             ControlDeliveryVerdict::Accepted
         );
+    }
+
+    #[test]
+    fn rate_must_be_nonzero_and_measured_in_the_delivered_domain() {
+        let mut cap = capable();
+        let mut req = request(ControlDeliveryClass::AudioRateStream);
+        // AudioSample support cannot certify a TransportFrame stream,
+        // even if the request copies the backend's advertised RateBudget.
+        req.required_rate = cap.max_rate;
+        let rejected = ControlDeliveryVerdict::Rejected(ControlDeliveryRejection::RateUnsupported);
+        assert_eq!(evaluate_control_delivery(&cap, &req), rejected);
+        cap.audio_rate_delivery = CapabilityLevel::Unsupported;
+        cap.precision = ControlDeliveryClass::FrameAccurateEvent;
+        req.on_degrade = ControlDegradationPolicy::DegradeWithExplicitConsent(ControlConsent {
+            allowed_downgrades: DowngradeSet::single(ControlDeliveryClass::FrameAccurateEvent),
+            max_error: None,
+        });
+        assert_eq!(evaluate_control_delivery(&cap, &req), rejected);
+        for rate in [0, 1] {
+            cap.max_rate = Some(RateBudget {
+                domain: ControlRateDomain::TransportFrame,
+                updates_per_second: rate,
+            });
+            req.required_rate = cap.max_rate;
+            let expected = if rate == 0 {
+                rejected
+            } else {
+                ControlDeliveryVerdict::Degraded {
+                    delivered_class: ControlDeliveryClass::FrameAccurateEvent,
+                }
+            };
+            assert_eq!(evaluate_control_delivery(&cap, &req), expected);
+        }
+    }
+
+    #[test]
+    fn verified_audio_sample_limits_are_inclusive_and_reject_in_dimension_order() {
+        let mut req = request(ControlDeliveryClass::AudioRateStream);
+        req.required_domain = ControlRateDomain::AudioSample;
+        req.max_latency_frames = Some(0);
+        let mut cases = 0;
+        for domain in [false, true] {
+            for rate in [47_999, 48_000, 48_001] {
+                for latency in [None, Some(0), Some(1)] {
+                    let mut cap = capable();
+                    if !domain {
+                        cap.supported_domains =
+                            DomainSupport::single(ControlRateDomain::TransportFrame);
+                    }
+                    cap.latency_frames = latency;
+                    req.required_rate = Some(RateBudget {
+                        domain: ControlRateDomain::AudioSample,
+                        updates_per_second: rate,
+                    });
+                    for streams in 7..=9 {
+                        for values in 65_535..=65_537 {
+                            req.budget = ControlResourceBudget {
+                                max_streams_per_block: streams,
+                                max_values_per_block: values,
+                            };
+                            let expected = if !domain {
+                                Some(ControlDeliveryRejection::DomainUnsupported {
+                                    domain: ControlRateDomain::AudioSample,
+                                })
+                            } else if rate > 48_000 {
+                                Some(ControlDeliveryRejection::RateUnsupported)
+                            } else if latency != Some(0) {
+                                Some(ControlDeliveryRejection::LatencyUnsupported)
+                            } else if streams > 8 || values > 65_536 {
+                                Some(ControlDeliveryRejection::BudgetExceeded)
+                            } else {
+                                None
+                            };
+                            assert_eq!(
+                                evaluate_control_delivery(&cap, &req),
+                                expected.map_or(
+                                    ControlDeliveryVerdict::Accepted,
+                                    ControlDeliveryVerdict::Rejected
+                                )
+                            );
+                            cases += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 162);
     }
 
     #[test]

@@ -117,6 +117,8 @@ pub(crate) struct TestGainProcessor {
     /// at apply time. Persists across blocks — events update it at
     /// their offsets and the tail state carries into the next block.
     gain: f64,
+    /// Opt-in test channel, sampled at non-RT activation only.
+    count_probe: bool,
 }
 
 impl TestGainProcessor {
@@ -127,6 +129,7 @@ impl TestGainProcessor {
     pub(crate) const fn new() -> Self {
         Self {
             gain: GAIN_PARAM.default_value,
+            count_probe: false,
         }
     }
 
@@ -160,6 +163,7 @@ impl PluginProcessor for TestGainProcessor {
         _context: &mut ProcessContext,
     ) -> Result<(), PrepareError> {
         self.gain = GAIN_PARAM.default_value;
+        self.count_probe = std::env::var_os("RUVIFORM_RF1334_COUNTS").is_some();
         Ok(())
     }
 
@@ -230,6 +234,15 @@ impl PluginProcessor for TestGainProcessor {
             {
                 self.gain = GAIN_PARAM.denormalize(param.value);
             }
+        }
+        // Count what survived the real ABI decoder, not what the host sent.
+        // Preserve all left-channel PCM; the right marker is exact through
+        // the fixture's 1024-event limit. No I/O or allocation on this path.
+        if self.count_probe
+            && let Some(right) = outputs.first_mut().and_then(|bus| bus.channel_mut(1))
+            && let Some(marker) = right.first_mut()
+        {
+            *marker = f32::from(u16::try_from(events.len()).unwrap_or(u16::MAX)) / 2048.0;
         }
         if processed_any {
             ProcessResult::CONTINUE
