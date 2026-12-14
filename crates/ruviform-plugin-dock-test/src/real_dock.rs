@@ -197,7 +197,7 @@ use ruviform_ui::native_slot::{
     SurfaceSlotId,
 };
 use ruviform_ui::view::{AttachEpochAllocator, ComponentKey, ComponentSnapshot, ViewHost};
-use ruviform_ui::{CloseDecision, LogicalPosition, WindowId, WindowSpec};
+use ruviform_ui::{CloseDecision, LogicalPosition, LogicalSize, WindowId, WindowSpec};
 use ruviform_ui_gpui::os_ime::{self, ImeDelivery, OsImeOutcome};
 use ruviform_ui_gpui::os_input::{OsInputOutcome, OsKey, PreflightScope};
 use ruviform_ui_gpui::{
@@ -561,6 +561,10 @@ pub fn run_all_with_format(
     // dock cases on the sentinel window A alone. `window_titles`
     // (mount order) is the window-identity digest's canonical input;
     // `WindowSpec::default().title` is window A's "ruviform".
+    // `primary_monitor_window_specs` keeps every window inside the
+    // primary display and out of A's measured editor area.
+    let [window_spec_a, window_spec_b, window_spec_c, window_spec_d] =
+        primary_monitor_window_specs();
     let (mounts, window_titles, view_d) = if format == PluginFormat::Vst3 {
         let view_b = ViewInstanceId::new(632).expect("view instance id 632 is non-zero");
         let view_c = ViewInstanceId::new(633).expect("view instance id 633 is non-zero");
@@ -584,25 +588,10 @@ pub fn run_all_with_format(
             .mount(sv_fader_dock_fixture().spec)
             .expect("fader dock fixture spec mounts");
         host_d.drain_events();
-        let window_spec_b = WindowSpec {
-            title: "ruviform plugin-dock B".to_string(),
-            position: Some(LogicalPosition::new(1450, 80)),
-            ..WindowSpec::default()
-        };
-        let window_spec_c = WindowSpec {
-            title: "ruviform plugin-dock C".to_string(),
-            position: Some(LogicalPosition::new(2900, 80)),
-            ..WindowSpec::default()
-        };
-        let window_spec_d = WindowSpec {
-            title: "ruviform fader-dock D".to_string(),
-            position: Some(LogicalPosition::new(4350, 80)),
-            ..WindowSpec::default()
-        };
         (
             vec![
                 RealWindowMount {
-                    window: WindowSpec::default(),
+                    window: window_spec_a.clone(),
                     view: ViewMount { host, theme: None },
                 },
                 RealWindowMount {
@@ -628,7 +617,7 @@ pub fn run_all_with_format(
                 },
             ],
             vec![
-                WindowSpec::default().title,
+                window_spec_a.title.clone(),
                 window_spec_b.title,
                 window_spec_c.title,
                 window_spec_d.title,
@@ -638,10 +627,10 @@ pub fn run_all_with_format(
     } else {
         (
             vec![RealWindowMount {
-                window: WindowSpec::default(),
+                window: window_spec_a.clone(),
                 view: ViewMount { host, theme: None },
             }],
-            vec![WindowSpec::default().title],
+            vec![window_spec_a.title],
             view,
         )
     };
@@ -745,6 +734,35 @@ pub fn run_all_with_format(
 /// [`plugin_dock_view_spec`] — the `bind_native_slot` lookup key.
 fn slot_key() -> ComponentKey {
     ComponentKey(PLUGIN_DOCK_SLOT_KEY.to_string())
+}
+
+/// Deterministic single-primary-monitor placement for the real lane.
+///
+/// GPUI's Windows backend validates an explicitly positioned window
+/// against the display selected at creation (the primary display when
+/// `display_id` is unset) and falls back to default centered bounds if
+/// the window center is outside it. The earlier multi-monitor row at
+/// x=1450/2900/4350 therefore fell back to overlapping centered windows
+/// on the primary display. Keep the editor window in the left 1600 px
+/// and stack small auxiliary windows in the remaining right strip; each
+/// center stays inside the 1920x1080 reference display, so the positions
+/// are honored instead of falling back over window A.
+fn primary_monitor_window_specs() -> [WindowSpec; 4] {
+    let aux = |title: &str, y| WindowSpec {
+        title: title.to_string(),
+        logical_size: LogicalSize::new(280, 300),
+        position: Some(LogicalPosition::new(1620, y)),
+        ..WindowSpec::default()
+    };
+    [
+        WindowSpec {
+            position: Some(LogicalPosition::new(320, 80)),
+            ..WindowSpec::default()
+        },
+        aux("ruviform plugin-dock B", 20),
+        aux("ruviform plugin-dock C", 350),
+        aux("ruviform fader-dock D", 680),
+    ]
 }
 
 /// The `{"lane": real_catalog::LANE}` spec extras shared by the
@@ -17357,8 +17375,11 @@ fn real_clap_editor_resize_case(
 /// generation 1, and `Closed` is terminal). The oracle: every
 /// generation-1 child HWND dead, a new child contract under the
 /// container on a disjoint HWND set, session-1 events
-/// `[Attached{Docked}, Detached, Failed{PluginFailed}, Closed]`,
-/// session-2 events `[Attached{Docked}, Closed]`.
+/// `[Attached{Docked}, Failed{PluginFailed}, Closed]`, session-2
+/// events `[Attached{Docked}, Closed]`. The refused reattach does
+/// not emit `Detached`: `PluginEditorSession::complete_detach`
+/// publishes that event only after the replacement parent commits,
+/// while the refused lease leaves the old embedded GUI live.
 #[expect(clippy::too_many_arguments)]
 #[expect(clippy::too_many_lines)]
 fn observe_clap_redock_lifecycle(
@@ -17484,7 +17505,6 @@ fn observe_clap_redock_lifecycle(
             EditorSessionEvent::Attached {
                 mode: AttachMode::Docked,
             },
-            EditorSessionEvent::Detached,
             EditorSessionEvent::Failed {
                 cause: SessionFailCause::PluginFailed,
             },
@@ -17685,9 +17705,8 @@ fn real_clap_editor_redock_case(
                           generation 1 and a FRESH session's open(Docked) \
                           minted a new attach generation under the \
                           container (HWND sets disjoint) — session-1 events \
-                          [Attached{Docked}, Detached, Failed{PluginFailed}, \
-                          Closed], session-2 events [Attached{Docked}, \
-                          Closed] — no pixels",
+                          [Attached{Docked}, Failed{PluginFailed}, Closed], \
+                          session-2 events [Attached{Docked}, Closed] — no pixels",
             evidence: "clap-editor-redock:close-reopen-generation",
         },
         observe_clap_redock_lifecycle,
@@ -18431,6 +18450,42 @@ fn real_clap_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 14] {
 mod tests {
     use super::*;
     use crate::real_catalog::{REAL_CATALOG, REAL_CLAP_CATALOG};
+
+    /// The VST3 four-window layout must keep every logical client
+    /// rect inside the 1920x1080 primary reference display without
+    /// overlap. This is the regression oracle for the run3 occlusion:
+    /// positions whose centers fall outside the creation display are
+    /// discarded by GPUI's Windows backend and all secondary windows
+    /// fall back over the measured editor window.
+    #[test]
+    fn vst3_window_layout_is_inside_primary_and_non_overlapping() {
+        let specs = primary_monitor_window_specs();
+        let rects: Vec<(i32, i32, i32, i32)> = specs
+            .iter()
+            .map(|spec| {
+                let position = spec.position.expect("explicit position");
+                let right = position.x + spec.logical_size.width as i32;
+                let bottom = position.y + spec.logical_size.height as i32;
+                (position.x, position.y, right, bottom)
+            })
+            .collect();
+        for &(left, top, right, bottom) in &rects {
+            assert!(left >= 0 && top >= 0);
+            assert!(right <= 1920 && bottom <= 1080);
+            assert!((left + right) / 2 < 1920 && (top + bottom) / 2 < 1080);
+        }
+        for (index, &(left, top, right, bottom)) in rects.iter().enumerate() {
+            for &(other_left, other_top, other_right, other_bottom) in &rects[index + 1..] {
+                assert!(
+                    right <= other_left
+                        || other_right <= left
+                        || bottom <= other_top
+                        || other_bottom <= top,
+                    "rectangles {index} and a later window overlap"
+                );
+            }
+        }
+    }
 
     /// The declared slot spec must never claim capabilities the
     /// Windows surface backend refuses — capability honesty is the
