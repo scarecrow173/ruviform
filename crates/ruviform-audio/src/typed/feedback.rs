@@ -4,23 +4,13 @@
 //! behaviour inside an admissible feedback SCC, and the typed
 //! outcomes a compile-time assessment produces.
 //!
-//! Everything here is non-RT compile/publish contract data —
-//! collected once per admissible SCC when a plan is compiled, never
-//! read on the audio callback path (the same placement rule as
-//! [`ProcessorIoGeometry`](crate::typed::ProcessorIoGeometry)).
-//! [`LoopAssessor`] evaluates the SCCs a
-//! [`FeedbackValidator`](ruviform_graph::FeedbackValidator) recorded
-//! on a [`ValidatedGraph`](ruviform_graph::ValidatedGraph) as a pure
-//! analysis API — it is never called by the compiler or runtime, and
-//! the compiler keeps rejecting every non-zero-delay edge with
-//! [`CompileError::UnsupportedEdgeDelay`](crate::typed::CompileError),
-//! so no `FeedbackValidator`-admitted cyclic spec can execute under
-//! undefined semantics. Bounded scheduling itself remains
-//! unimplemented.
-//!
-//! Design contract:
-//! `f0fccbd03243:docs/designs/issue-316-explicit-delay-feedback-graph-design.md`
-//! D5–D8.
+//! [`LoopAssessor`] analyzes the per-domain SCCs recorded by
+//! [`FeedbackValidator`](ruviform_graph::FeedbackValidator) off RT.
+//! [`Compiler::compile`](crate::typed::Compiler::compile) rejects
+//! nonzero delays; [`Compiler::compile_feedback`](crate::typed::Compiler::compile_feedback)
+//! checks declarations, stability and budgets before building an
+//! audio plan. The callback uses the prepared ring layout, not
+//! the assessor or a convergence loop.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -398,21 +388,14 @@ pub enum LoopAssessmentOutcome {
 /// `issue-316-feedback-bounded-scheduling` D1/D2; design doc
 /// D6/D7).
 ///
-/// This is a **separate bounded-state class** from the PDC
-/// [`DelayLine`](crate::typed::DelayLine): PDC rings compensate
-/// merge-point latency inside the DAG schedule and are accounted in
-/// `total_latency`; feedback rings hold loop history and are never
-/// merged into `DelaySpec`/`total_latency` (design doc D7: feedback
-/// delay ≠ PDC delay). `Forward` `Explicit` edges — DAG edges,
-/// inter-region edges, and intra-region forward edges — do not get
-/// a [`Self`]: they execute through the existing inline-feed
-/// delay-line mechanism with any `quanta >= 1`.
+/// The closing rings occupy the prefix of
+/// [`PreparedPlan::delays`](crate::typed::PreparedPlan::delays).
+/// They share the delay arena with PDC, but carry signal history:
+/// their delay is not added to the group's declared latency.
+/// Admitted forward delays use inline feed instead.
 ///
-/// Execution contract (fixed by the scheduling ADR; the runtime
-/// mechanism lands with the execution-path slice):
-///
-/// - **feed** — immediately after the producer's `process` and its
-///   output `mark_written`, the producer's current block is pushed
+/// - **feed** — after the whole node schedule runs, each marked
+///   producer's current block is pushed
 ///   through the edge's channel map into the ring (post-producer
 ///   feed). Because the consumer materializes before the producer
 ///   runs on a closing edge, only already-fed history is readable
@@ -437,8 +420,8 @@ pub enum LoopAssessmentOutcome {
 ///   zero-fill precedent); state carry-over is a consumer opt-in
 ///   deferred to a later slice.
 ///
-/// **RT contract:** non-RT only — plan metadata produced at
-/// compile; never read or mutated on the callback path.
+/// **RT contract:** computed off RT; the callback uses the count
+/// of closing rings to identify their preallocated delay lines.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeedbackRingSpec {
     /// The closing [`ruviform_graph::Connection`] this ring serves.
@@ -565,20 +548,10 @@ impl core::fmt::Display for FeedbackRingSpecError {
 
 impl core::error::Error for FeedbackRingSpecError {}
 
-/// The feedback-loop payload a [`PreparedPlan`](crate::typed::PreparedPlan)
-/// carries (Issue #316, design doc D8): per-SCC assessment reports
-/// plus the closing-edge ring specs execution will allocate.
-///
-/// Always empty while the execution path is closed — the compiler
-/// still rejects every non-zero-delay edge with
-/// [`CompileError::UnsupportedEdgeDelay`](crate::typed::CompileError),
-/// so no admissible SCC can reach a published plan. The fields fix
-/// the storage shape ahead of the execution-path slice: `reports`
-/// holds the [`LoopReport`] of every `Stable`-assessed SCC in
-/// `feedback_sccs()` order (a plan publishes only when every
-/// assessment is `Stable` — design doc D8), and `rings` holds
-/// [`FeedbackRingSpec::closing`]'s output in connection declaration
-/// order.
+/// Feedback data in a [`PreparedPlan`](crate::typed::PreparedPlan).
+/// Empty for ordinary compilation. The explicit feedback compiler
+/// records admitted loop reports in validated SCC order and closing
+/// rings in connection order, after checking every group.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FeedbackPlan {
     /// `Stable` loop reports in `feedback_sccs()` order — the

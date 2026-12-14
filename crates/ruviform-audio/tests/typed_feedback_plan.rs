@@ -2,7 +2,7 @@
 //! [`FeedbackRingSpec::closing`] derives the post-producer-feed ring
 //! each `Closing` `Explicit` edge needs under block-quantized
 //! scheduling, [`FeedbackPlan`] is the storage payload
-//! `PreparedPlan::feedback` carries, and the compile path keeps
+//! `PreparedPlan::feedback` carries, and the default path keeps
 //! rejecting every non-zero-delay edge (`UnsupportedEdgeDelay`).
 
 mod common;
@@ -218,12 +218,7 @@ fn acyclic_spec_derives_no_rings() {
 }
 
 #[test]
-fn prepared_plan_carries_empty_feedback_while_path_closed() {
-    // The storage field exists ahead of the execution-path slice:
-    // an ordinary compiled plan carries the default (empty)
-    // `FeedbackPlan`, and the same admitted feedback spec that
-    // derives rings still fails compile with the defined delay
-    // error — nothing about storage opens execution.
+fn default_compilation_carries_empty_feedback_and_rejects_nonzero_delays() {
     let chain = common::chain();
     let graph = common::validate(&chain.spec);
     let mut factory = MockFactory::default();
@@ -478,6 +473,37 @@ mod execution {
             owner.collect();
             output
         }
+    }
+
+    #[test]
+    fn same_validated_loop_requires_explicit_admission_and_separates_delay_from_latency() {
+        let fixture = fixture(64, Some(explicit(1)), false);
+        assert!(!fixture.graph.is_node_dag());
+        let compiler = Compiler::new(config(BLOCK));
+        let (owner, _rt) = GraphRuntime::new(&config(BLOCK), 8, 8);
+        let mut factory = fixture.factory();
+        let standard = compiler.compile(
+            &fixture.graph,
+            &mut factory,
+            owner.registry(),
+            owner.allocator(),
+            1,
+        );
+        assert!(matches!(
+            standard,
+            Err(CompileError::UnsupportedEdgeDelay { .. })
+        ));
+
+        let plan = compiler
+            .compile_feedback(&fixture.graph, &mut factory, &owner, &fixture.options)
+            .unwrap()
+            .plan;
+        assert_eq!(plan.feedback.reports.len(), 1);
+        assert_eq!(plan.feedback.rings.len(), 1);
+        assert_eq!(plan.feedback.rings[0].delay_frames, 64);
+        assert_eq!(plan.delays[0].delay, 64);
+        assert!(plan.delays[1..].iter().any(|d| d.delay == 1));
+        assert_eq!(plan.total_latency, 7);
     }
 
     #[test]

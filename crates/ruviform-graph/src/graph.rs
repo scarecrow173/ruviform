@@ -48,11 +48,10 @@ pub struct PortRef {
 ///
 /// `quanta >= 1` is enforced at construction — a zero "explicit"
 /// delay is unrepresentable and must be spelled [`EdgeDelay::Zero`],
-/// which keeps "zero-total-delay cycles are always rejected" a
-/// structural property rather than a checked one. The quantum unit
-/// is the receiving port's [`crate::SignalDomain`]: one sample frame
-/// for Audio; Control/TimedEvent quanta are bound by their domain
-/// contracts (currently `Unsupported` at execution).
+/// so an explicit edge contributes positive delay in its domain.
+/// The unit depends on the receiving port's [`crate::SignalDomain`]:
+/// one sample frame for Audio; other domains must define their
+/// own clock and scheduling contract before execution.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DelayAmount {
     quanta: u64,
@@ -81,10 +80,10 @@ impl DelayAmount {
 ///
 /// `Declared` delay is representable in IR, but carries no quantity:
 /// it is a legacy declaration marker that can prove neither cycle
-/// legality nor execution semantics. Any cyclic SCC containing a
-/// declared edge is rejected as
-/// [`crate::ValidationError::DelayedCycleUnsupported`] by both
-/// validators.
+/// legality nor execution semantics. Both validators reject a
+/// declared edge inside a cycle in the projection they evaluate
+/// (all edges for [`crate::Validator`], one signal domain at a time
+/// for [`crate::FeedbackValidator`]).
 ///
 /// [`EdgeDelay::Explicit`] carries a [`DelayAmount`] and is judged
 /// per domain by [`crate::FeedbackValidator`]: a cycle is admissible

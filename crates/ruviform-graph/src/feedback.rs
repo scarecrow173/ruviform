@@ -67,7 +67,9 @@ pub struct FeedbackCapabilities {
 
 impl FeedbackCapabilities {
     /// Empty capability set — denies every feedback class in every
-    /// domain (identical admissibility to the M1 [`crate::Validator`]).
+    /// domain. This does not reject cycles spanning multiple domains
+    /// with acyclic projections. Use [`crate::Validator::validate`]
+    /// when the whole node graph must be a DAG.
     #[must_use]
     pub fn new() -> Self {
         Self::default()

@@ -235,7 +235,7 @@ pub struct ScheduledNode {
     pub latency_accum: u32,
 }
 
-/// PDC ring spec — one per compensated edge.
+/// Delay arena entry for a signal delay or merge-point compensation.
 #[derive(Clone, Debug)]
 pub struct DelaySpec {
     /// Ring channel count (bound input's layout).
@@ -256,7 +256,8 @@ pub struct PreparedPlan {
     pub max_frames: usize,
     /// Arena shape — logical channels per slot.
     pub slots: Vec<SlotSpec>,
-    /// PDC ring specs (prefix of the runtime's delay arena).
+    /// Active delay specs: closing feedback rings first, followed
+    /// by inline signal delays and merge-point compensation.
     pub delays: Vec<DelaySpec>,
     /// Schedule in `StableHandleMap` runtime index order.
     pub schedule: Vec<ScheduledNode>,
@@ -325,9 +326,9 @@ pub struct CompiledPlan {
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum CompileError {
-    /// `EdgeDelay::Declared`/`EdgeDelay::Explicit` carry no execution
-    /// semantics until bounded feedback scheduling lands (Issue #316);
-    /// every non-zero-delay edge is rejected.
+    /// [`Compiler::compile`] rejects any nonzero edge delay.
+    /// [`Compiler::compile_feedback`] is a separate opt-in for
+    /// explicitly quantified, admitted audio feedback loops.
     UnsupportedEdgeDelay {
         /// Rejected connection.
         connection: ConnectionId,

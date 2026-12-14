@@ -1,11 +1,12 @@
 //! Non-RT graph validation: referential integrity, direction, domain,
 //! format hierarchy, explicit channel maps, capacity, required
-//! connections, and cycle rejection.
+//! connections, and cycle policy.
 //!
 //! Every rule collects *all* failures into [`ValidationErrors`] — the
 //! validator never stops at the first problem so a caller can repair a
 //! spec in one pass. Success yields the immutable [`ValidatedGraph`]
-//! snapshot, which always describes a DAG (all cycles are rejected).
+//! snapshot. Only [`Validator::validate`] guarantees a node-level DAG;
+//! [`FeedbackValidator`] judges each signal domain separately.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -297,10 +298,10 @@ impl Validator {
 /// [`StableHandleMap`] order is the formal condensation-DAG schedule
 /// order — deterministic, with a bound-domain-aware intra-region
 /// member order — a schedule *shape*, not an executable plan.
-/// Bounded feedback passes and delay-line execution remain
-/// unimplemented, so the typed audio compiler keeps rejecting every
-/// non-zero-delay edge with a defined `UnsupportedEdgeDelay`
-/// failure.
+/// Even with no admitted per-domain SCC, edges in different domains
+/// can form a node-level cycle. Use [`ValidatedGraph::is_node_dag`]
+/// to test that property. Execution requires separate admission by
+/// the relevant compiler.
 #[derive(Clone, Debug)]
 pub struct FeedbackValidator {
     capabilities: FeedbackCapabilities,
@@ -574,7 +575,7 @@ fn check_cycles(
 /// M1 frozen contract — full-graph node-level SCC analysis. Every
 /// cyclic SCC is rejected: any non-`Zero` edge (`Declared` or
 /// `Explicit`) → `DelayedCycleUnsupported`; all-zero edges →
-/// `ZeroDelayCycle`. A validated graph is therefore always a DAG.
+/// `ZeroDelayCycle`. Only this policy guarantees a node-level DAG.
 fn check_cycles_legacy(
     spec: &GraphSpec,
     resolved: &[(&Connection, &PortSpec, &PortSpec)],
@@ -914,10 +915,32 @@ impl ValidatedGraph {
         &self.mapping
     }
 
+    /// Does the graph remain acyclic when all signal domains are combined?
+    ///
+    /// For example, an Audio edge A → B and a Control edge B → A
+    /// make this false, even though [`Self::feedback_sccs`] is empty.
+    /// A delayed self-loop is also cyclic. This is a structural query,
+    /// not a test of whether the graph can be compiled or executed.
+    ///
+    /// Non-RT. Reuses the node-level SCC partition and scans at most
+    /// all connections without allocating.
+    #[must_use]
+    pub fn is_node_dag(&self) -> bool {
+        // Each nonempty region must be a singleton. A self-edge is
+        // the only cycle that does not reduce the number of regions.
+        self.mapping.regions().len() == self.spec.nodes().len()
+            && self
+                .spec
+                .connections()
+                .iter()
+                .all(|edge| edge.from().node != edge.to().node)
+    }
+
     /// The admissible feedback SCCs a [`FeedbackValidator`] pass
     /// permitted, in deterministic domain-then-discovery order —
     /// empty for the legacy [`Validator`] (always a DAG) and for
-    /// acyclic specs. Each entry names the SCC's member nodes, the
+    /// acyclic specs. The converse is not true: see [`Self::is_node_dag`].
+    /// Each entry names the SCC's member nodes, the
     /// domain projection it was judged in, and the smallest
     /// `Explicit` quantum inside it. These are structural facts
     /// only: admissibility is not executability — contract, gain,
