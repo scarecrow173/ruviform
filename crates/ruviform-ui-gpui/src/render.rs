@@ -670,12 +670,17 @@ impl RvfView {
         cx: &mut Context<Self>,
     ) -> Result<(), ViewError> {
         let generation = self.host.generation();
-        let result = self.host.update(spec, generation).map(|_| ());
-        if result.is_ok() {
+        let result = self.host.update(spec, generation);
+        if let Ok(ops) = &result {
+            // Host events are bounded; a large replacement can evict the
+            // earliest removals. Only the returned delta is authoritative.
+            for op in ops {
+                self.reconcile_owned_state(op);
+            }
             self.prime_bounds_registry();
         }
         self.flush_events(cx);
-        result
+        result.map(|_| ())
     }
 
     /// Creates a view projecting `host` with a callback receiving
@@ -950,9 +955,38 @@ impl RvfView {
         }
     }
 
-    /// Drain host events: intents → sink, `Removed`/`Unmounted` ops
-    /// release the component's tab-strip focus handle (Issue #480),
-    /// the rest are dropped. Repaint after semantic changes.
+    fn forget_key(&mut self, key: &ComponentKey) {
+        self.tab_focus.remove(key);
+        self.control_focus.remove(key);
+        self.drags.remove(key);
+        self.inputs.remove(key);
+    }
+
+    // Idempotent even when both the complete update result and the
+    // bounded notification stream contain this op. Never redispatch.
+    fn reconcile_owned_state(&mut self, op: &ProjectionOp) {
+        match op {
+            ProjectionOp::Removed { key } | ProjectionOp::Unmounted { key } => self.forget_key(key),
+            ProjectionOp::Updated { key } => {
+                if self.host.input_enabled(key) != Some(true) {
+                    self.tab_focus.remove(key);
+                }
+                if self
+                    .drags
+                    .get(key)
+                    .is_some_and(|d| self.host.active_gesture_id(key) != Some(&d.gesture_id))
+                {
+                    self.drags.remove(key);
+                }
+                if let Some(editor) = self.inputs.get_mut(key) {
+                    editor.validation_error = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Deliver intent notifications once, then repaint.
     pub(crate) fn flush_events(&mut self, cx: &mut Context<Self>) {
         for event in self.host.drain_events() {
             match event {
@@ -968,22 +1002,15 @@ impl RvfView {
                     });
                     (self.intent_handler)(Intent::new(command_id, COMMAND_INTENT_OP, params));
                 }
-                // The key can never render a strip again under this
-                // identity — drop the handle so `tab_focus` stays
-                // bounded by the mounted tree. gpui releases the last
-                // clone through `release_dropped_focus_handles`, which
-                // blurs a focused handle on the next effect flush.
-                ViewEvent::Op(ProjectionOp::Removed { key } | ProjectionOp::Unmounted { key }) => {
-                    self.tab_focus.remove(&key);
-                    self.inputs.remove(&key);
-                }
-                ViewEvent::Op(ProjectionOp::Updated { key }) => {
-                    if let Some(editor) = self.inputs.get_mut(&key) {
-                        editor.validation_error = None;
-                    }
-                }
+                ViewEvent::Op(op) => self.reconcile_owned_state(&op),
                 _ => {}
             }
+        }
+        if self.host.spec().is_none() {
+            self.tab_focus.clear();
+            self.control_focus.clear();
+            self.drags.clear();
+            self.inputs.clear();
         }
         cx.notify();
     }
@@ -2592,6 +2619,7 @@ fn collect_drawn(
 
 #[cfg(all(test, feature = "gpui-test"))]
 mod tests {
+    mod reconcile;
     mod theme;
     use super::*;
     use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
@@ -3141,8 +3169,7 @@ mod tests {
             assert_eq!(v.host.observe(&strip_b).and_then(|s| s.selected), Some(1));
         });
 
-        // `selection: Some → None` is an `Updated` op — the key stays
-        // mounted, so the handle stays (it may regain selection).
+        // A mounted but spec-driven strip is not a keyboard target.
         view.update(cx, |v, cx| {
             let mut spec = v.host.spec().expect("spec").clone();
             if let ComponentSpec::Panel(p) = &mut spec.root {
@@ -3158,10 +3185,18 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |v, _cx| {
-            assert!(
-                v.tab_focus.contains_key(&strip_b),
-                "Updated op keeps the mounted strip's handle"
-            );
+            assert!(!v.tab_focus.contains_key(&strip_b));
+        });
+        cx.update(|window, app| {
+            assert_ne!(
+                view.read(app).focused_tab_key(window),
+                Some(strip_b.clone())
+            )
+        });
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert_eq!(v.host.observe(&strip_b).unwrap().selected, Some(0))
         });
     }
 
