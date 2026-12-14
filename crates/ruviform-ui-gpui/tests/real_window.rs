@@ -46,6 +46,9 @@
 
 #![cfg(all(any(windows, target_os = "linux"), feature = "real-scenario"))]
 
+#[path = "real_window/receipts.rs"]
+mod receipts;
+
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::{Mutex, MutexGuard};
@@ -2457,14 +2460,16 @@ fn real_os_input_button_table_keyboard() {
             }
             gui.settle().unwrap();
             assert_eq!(gui.drain_intents().len(), 0);
-            for k in [
+            let mut counts = [0; 6];
+            let mut intents = Vec::new();
+            for (count, k) in counts.iter_mut().zip([
                 OsKey::Tab,
                 OsKey::Down,
                 OsKey::Enter,
                 OsKey::Tab,
                 OsKey::Space,
                 OsKey::Enter,
-            ] {
+            ]) {
                 if !gui.window_os_foreground(w).unwrap_or(false) {
                     return record("not_run", "foreground lost");
                 }
@@ -2474,17 +2479,24 @@ fn real_os_input_button_table_keyboard() {
                 }
                 gui.settle().unwrap();
                 gui.settle().unwrap();
+                let step = gui.drain_intents();
+                *count = step.len();
+                intents.extend(step);
             }
             let observed = gui.observe(&target, &ComponentKey::from("jobs")).unwrap();
-            let intents = gui.drain_intents();
             let table = json!({"kind":"action","control_id":"jobs","target":"jobs.select","action":"select","params":{"row":1}});
             let button = json!({"kind":"action","control_id":"run","target":"run.start","action":"start","params":{"dataset":"ds-1"}});
-            let ok = observed.selected == Some(1)
+            let ok = receipts::keyboard_counts_match(counts)
+                && observed.selected == Some(1)
                 && intents.iter().all(|i| i.expect_receipt)
                 && action_rows(&intents) == [table, button.clone(), button];
             record(
                 if ok { "pass" } else { "fail" },
-                &format!("actions={} selected={:?}", intents.len(), observed.selected),
+                &format!(
+                    "actions={} per_key={counts:?} selected={:?}",
+                    intents.len(),
+                    observed.selected
+                ),
             );
             assert!(ok, "real keyboard did not produce the expected actions");
         },
@@ -2524,7 +2536,8 @@ fn real_os_input_text_area() {
             }
         })
         .collect();
-    let result = RealOsGuiTest::run(mounts, RealWindowOptions::default(), move |gui| {
+    let mut legs = receipts::TextAreaLegs::default();
+    let result = RealOsGuiTest::run(mounts, RealWindowOptions::default(), |gui| {
         let windows = gui.windows();
         assert_eq!(windows.len(), 2);
         let targets = windows
@@ -2532,22 +2545,24 @@ fn real_os_input_text_area() {
             .map(|w| gui.resolve_target(&TargetQuery::new(*w, view)).unwrap())
             .collect::<Vec<_>>();
         let saved = os_input::cursor_position().ok();
-        let result = drive_text_area(gui, &targets);
+        let result = drive_text_area(gui, &targets, &mut legs);
         if let Some((x, y)) = saved {
             let _ = os_input::move_to(x, y);
         }
-        match result {
-            Ok(()) => text_area_evidence(
-                "keyboard",
-                "pass",
-                "two pinned windows; physical selection and exact Ctrl+Enter action",
-            ),
-            Err(note) => text_area_evidence("keyboard", "not_run", &note),
-        }
+        result
     });
-    if let Err(error) = result {
-        text_area_evidence("keyboard", "environment_blocked", &error.to_string());
+    let (verdict, note) = match result {
+        Ok(Ok(())) => (
+            "pass",
+            "two pinned windows; physical selection and exact Ctrl+Enter action".to_string(),
+        ),
+        Ok(Err(reason)) => ("not_run", reason),
+        Err(error) => ("environment_blocked", error.to_string()),
+    };
+    for (leg, observed, detail) in legs.complete(&note) {
+        text_area_evidence(leg, observed, &detail);
     }
+    text_area_evidence("keyboard", verdict, &note);
 }
 
 #[cfg(windows)]
@@ -2571,8 +2586,11 @@ fn require_real_injection(outcome: Result<OsInputOutcome, ScenarioError>) -> Res
 }
 
 #[cfg(windows)]
-fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Result<(), String> {
-    let key = ComponentKey::from("body");
+fn measure_text_area_selection(
+    gui: &mut RealOsGuiTest,
+    targets: &[ScenarioTarget],
+    key: &ComponentKey,
+) -> Result<(&'static str, String), String> {
     let mut scales = Vec::new();
     for target in targets {
         if !acquire_os_foreground(gui, target.window).is_ok_and(|s| s.is_target)
@@ -2589,14 +2607,14 @@ fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Resul
                 .scale_factor,
         );
         // Right of the last glyph on the first row must collapse at byte 5.
-        require_real_injection(gui.os_pointer_move_to(target, &key, (0.75, 0.06)))?;
+        require_real_injection(gui.os_pointer_move_to(target, key, (0.75, 0.06)))?;
         require_real_injection(gui.os_mouse_down(target))?;
         require_real_injection(gui.os_mouse_up(target))?;
         assert!(
             try_settle_until(
                 gui,
                 |g| g
-                    .text_area_state(target, &key)
+                    .text_area_state(target, key)
                     .map(|state| state.is_some_and(|s| s.painted
                         && s.selection == ruviform_ui::text_edit::TextSelection::caret(5))),
                 40
@@ -2605,19 +2623,21 @@ fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Resul
             "pointer did not select first-line end"
         );
     }
-    if scales[0].to_bits() == scales[1].to_bits() {
-        text_area_evidence(
-            "multi-dpi",
-            "not_run",
-            &format!("same measured scale: {scales:?}"),
-        );
+    Ok(if scales[0].to_bits() == scales[1].to_bits() {
+        ("not_run", format!("same measured scale: {scales:?}"))
     } else {
-        text_area_evidence(
-            "multi-dpi",
-            "pass",
-            &format!("both measured selections at {scales:?}"),
-        );
-    }
+        ("pass", format!("both measured selections at {scales:?}"))
+    })
+}
+
+#[cfg(windows)]
+fn drive_text_area(
+    gui: &mut RealOsGuiTest,
+    targets: &[ScenarioTarget],
+    legs: &mut receipts::TextAreaLegs,
+) -> Result<(), String> {
+    let key = ComponentKey::from("body");
+    legs.dpi = Some(measure_text_area_selection(gui, targets, &key)?);
     let (sibling, target) = (&targets[0], &targets[1]);
     let before = gui
         .text_area_state(sibling, &key)
@@ -2657,14 +2677,13 @@ fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Resul
             .unwrap(),
             "composition and final draft not both observed"
         );
-        text_area_evidence(
-            "ime",
+        legs.ime = Some((
             "pass",
-            "marked update, IMM32 delivery, committed draft and byte caret",
-        );
+            "marked update, IMM32 delivery, committed draft and byte caret".into(),
+        ));
         ("A😀\n漢\nあ", 9)
     } else {
-        text_area_evidence("ime", "not_run", &format!("{outcome:?}"));
+        legs.ime = Some(("not_run", format!("{outcome:?}")));
         ("A😀\n\nあ", 6)
     };
     gui.settle().unwrap();
@@ -2673,13 +2692,12 @@ fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Resul
     {
         assert_eq!((a.width(), a.height()), (b.width(), b.height()));
         assert_ne!(a.pixels(), b.pixels(), "no visual change");
-        text_area_evidence(
-            "pixels",
+        legs.pixels = Some((
             "pass",
-            "equal-sized before/after frames differ; text and selection checked separately",
-        );
+            "equal-sized before/after frames differ; text and selection checked separately".into(),
+        ));
     } else {
-        text_area_evidence("pixels", "not_run", "one or both real captures unavailable");
+        legs.pixels = Some(("not_run", "one or both real captures unavailable".into()));
     }
     assert!(gui.drain_intents().is_empty(), "input must not submit");
     require_real_injection(gui.os_commit_text_area(target))?;
@@ -2689,6 +2707,9 @@ fn drive_text_area(gui: &mut RealOsGuiTest, targets: &[ScenarioTarget]) -> Resul
     assert_eq!(intents.len(), 1);
     assert!(intents[0].expect_receipt);
     let intent = serde_json::to_value(&intents[0].intent).unwrap();
+    assert_eq!(intent["kind"], "action");
+    assert_eq!(intent["control_id"], "body");
+    assert_eq!(intent["target"], "doc");
     assert_eq!(intent["action"], "write");
     assert_eq!(
         intent["params"],
@@ -2716,7 +2737,7 @@ fn real_os_input_reconcile_drag() {
             verdict,
             OS_INPUT_MECHANISM,
             note,
-        )
+        );
     };
     let result = RealOsGuiTest::run(
         vec![RealWindowMount {
@@ -2775,11 +2796,15 @@ fn retire_during_pointer_capture(
         gui.settle()?;
         Ok(())
     })();
+    let gesture = gui.drain_intents();
     require_real_injection(gui.os_mouse_up(target))?;
     mutation.expect("apply replacement and restore");
     gui.settle().unwrap();
     gui.settle().unwrap();
-    let gesture = gui.drain_intents();
+    assert!(
+        gui.drain_intents().is_empty(),
+        "release revived a retired operation"
+    );
     let begins = begin_rows(&gesture);
     assert_eq!(begins.len(), 1);
     assert_eq!(begins[0].0, "gain");
@@ -2790,13 +2815,18 @@ fn retire_during_pointer_capture(
     );
     require_real_injection(gui.os_press_key(target, OsKey::Tab))?;
     gui.settle().unwrap();
+    assert!(gui.drain_intents().is_empty(), "Tab emitted a command");
     require_real_injection(gui.os_press_key(target, OsKey::Right))?;
     gui.settle().unwrap();
     gui.settle().unwrap();
     let keys = gui.drain_intents();
     let commits = commit_rows(&keys);
-    assert_eq!(begin_rows(&keys).len(), 1);
+    let begins = begin_rows(&keys);
+    assert_eq!(begins.len(), 1);
     assert_eq!(commits.len(), 1);
+    assert_eq!(begins[0].0, "gain");
+    assert!(begins[0].2);
+    assert_eq!(begins[0].3, commits[0].3);
     assert!(commits[0].2);
     assert_eq!(commits[0].0, "gain");
     Ok(())
