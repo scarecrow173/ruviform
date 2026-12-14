@@ -114,6 +114,17 @@ pub(crate) struct Ui {
 }
 
 impl Ui {
+    #[cfg(test)]
+    pub(crate) fn disconnected() -> Self {
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        Self {
+            tx,
+            tid: 0,
+            join: thread::spawn(|| {}),
+        }
+    }
+
     /// Spawns the UI thread and waits for its message queue to exist —
     /// a `PostThreadMessageW` before the queue exists is dropped, so
     /// the thread reports its id only after `PeekMessageW` forced the
