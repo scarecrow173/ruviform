@@ -30,6 +30,29 @@ pub struct SourceFrame(pub u64);
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EngineFrame(pub u64);
 
+impl EngineFrame {
+    /// Map an epoch-stamped transport position to this reader's clock.
+    /// `self` corresponds to `origin`: both clocks must refer to the same
+    /// scheduler, rate and continuous interval. Renew the correspondence
+    /// after seek/loop. An epoch mismatch or out-of-range result is `None`.
+    /// Neither [musical offsets](ruviform_media_core::TempoMap::beat_to_media)
+    /// nor [mapped stamps](ruviform_media_core::map_stamp_to_frame) alone
+    /// establish a reader origin; use [`FrameMap`] for source coordinates.
+    ///
+    /// **RT contract:** RT-suitable — checked integer arithmetic only.
+    #[must_use]
+    pub fn checked_at_transport(
+        self,
+        origin: ruviform_media_core::EngineFrame,
+        point: ruviform_media_core::EngineFrame,
+    ) -> Option<Self> {
+        if let Some(delta) = point.checked_offset(origin) {
+            self.0.checked_add(delta).map(Self)
+        } else {
+            self.0.checked_sub(origin.checked_offset(point)?).map(Self)
+        }
+    }
+}
 /// A half-open span of source frames — `[start, start + frames)`.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.
