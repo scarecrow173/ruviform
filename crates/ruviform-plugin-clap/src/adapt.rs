@@ -68,7 +68,7 @@ pub(crate) const MAX_CHANNELS: usize = 2;
 /// Maximum input events translated per block. Hosts may attach
 /// arbitrary event counts; the per-block scan must stay bounded, so
 /// oversized lists are a defined rejection rather than unbounded work.
-pub(crate) const MAX_EVENTS_PER_BLOCK: usize = 256;
+pub(crate) const MAX_EVENTS_PER_BLOCK: usize = ruviform_plugin_core::wire::WIRE_MAX_EVENTS as usize;
 
 /// Retry bound for the atomic lifecycle CAS — two threads (audio and
 /// main) can contend, and contention beyond this cap means concurrent

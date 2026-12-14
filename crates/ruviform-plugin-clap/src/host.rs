@@ -58,7 +58,7 @@
 //!   an unconnected output channel is dropped by definition.
 //! - **Events** — `EventKind::ParamValue` maps to `ParamValueEvent`
 //!   (normalized → plain via [`ParamInfo::denormalize`]) pushed into a
-//!   persistent [`EventBuffer`], bounded at `MAX_EVENTS_PER_BLOCK`;
+//!   persistent [`EventBuffer`], bounded at `MAX_INPUT_EVENTS`;
 //!   `EventKind::Midi` maps to structured `NoteOn`/`NoteOff` events
 //!   or raw `clap_event_midi` bytes for the remaining channel-voice
 //!   kinds (canonical `u32` ↔ CLAP unit/`u7` via [`MidiValue`]).
@@ -258,10 +258,10 @@ use crate::adapt::{
     UmpDecoderPool, decode_clap_midi, translate_output_event, translate_output_notice,
 };
 
-/// Upper bound of param events forwarded per block — the same scale as
-/// the plugin-side adapter's `MAX_EVENTS_PER_BLOCK`. Excess events are
-/// dropped by definition rather than growing the persistent
-/// [`EventBuffer`] on the RT path.
+/// Input must fit the entire L1 wire batch, including priming and authored
+/// events sharing offsets with grid points. Output retains its own bound.
+const MAX_INPUT_EVENTS: usize = crate::adapt::MAX_EVENTS_PER_BLOCK;
+/// Maximum output reports accepted from a plugin in one callback.
 const MAX_EVENTS_PER_BLOCK: usize = 256;
 
 /// Defensive caps on plugin-reported enumeration counts. `count()` /
@@ -1478,8 +1478,8 @@ fn push_midi_event(
 /// the cached [`ParamInfo`]'s `denormalize`); `EventKind::Midi` →
 /// structured note events, raw MIDI bytes or UMP `Midi2` packets
 /// (see [`push_midi_event`]). Unknown parameter ids, non-event kinds,
-/// out-of-block offsets and events past [`MAX_EVENTS_PER_BLOCK`] are
-/// dropped by definition — the buffer never grows on the RT path.
+/// out-of-block offsets are ignored. The caller rejects oversized lists in full
+/// before translation; the local bound is a defensive cap.
 /// MIDI defined skips accumulate in `stats` (see [`InputMidiStats`]).
 fn push_events(
     buffer: &mut EventBuffer,
@@ -1496,7 +1496,7 @@ fn push_events(
     // free, since stale attributes cannot leak across them.
     let mut ump = UmpEncoder::new();
     let frame_bound = u32::try_from(frames).unwrap_or(u32::MAX);
-    for event in events.iter().take(MAX_EVENTS_PER_BLOCK) {
+    for event in events.iter().take(MAX_INPUT_EVENTS) {
         if event.frame_offset() >= frame_bound {
             continue;
         }
@@ -2963,7 +2963,7 @@ impl ErasedAudioPlugin for ClapAudioPlugin {
             .sum();
         self.input_ports = AudioPorts::with_capacity(total_in, in_channels.len());
         self.output_ports = AudioPorts::with_capacity(total_out, out_channels.len());
-        self.input_events = EventBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
+        self.input_events = EventBuffer::with_capacity(MAX_INPUT_EVENTS);
         self.output_events = BoundedOutputBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
         // Report collection buffers — reserved once; `process` pushes
         // inside capacity (defined drop past it).
@@ -3021,7 +3021,8 @@ impl ErasedAudioPlugin for ClapAudioPlugin {
         };
 
         let frames = usize::try_from(events.block_frames()).unwrap_or(usize::MAX);
-        if !(self.min_frames..=self.max_frames).contains(&frames) {
+        if events.len() > MAX_INPUT_EVENTS || !(self.min_frames..=self.max_frames).contains(&frames)
+        {
             return ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE);
         }
         if !channels_match_declared(inputs, outputs, frames) {
@@ -4263,6 +4264,39 @@ mod tests {
         plugin.stop_processing().expect("stop_processing");
         // `drop` runs the symmetric teardown — stop (already stopped),
         // deactivate, `plugin.destroy`.
+    }
+
+    #[test]
+    fn complete_wire_batch_or_reject_before_processing() {
+        let mut plugin = prepared_plugin();
+        let limit = ruviform_plugin_core::wire::WIRE_MAX_EVENTS as usize;
+        let point = |value| {
+            Event::new(
+                0,
+                EventKind::ParamValue(ParamEvent {
+                    param_id: ParamId(0),
+                    value: ParamValue::new(value).unwrap(),
+                }),
+            )
+        };
+        let mut points = vec![point(0.0); limit];
+        points[limit - 1] = point(0.25);
+        let list = EventList::new(&points, FRAMES_U32).unwrap();
+        let (ok, [left, _]) = drive_block(&mut *plugin, list);
+        assert_eq!(ok.status, ProcessStatus::Continue);
+        assert_eq!(left, vec![0.25_f32; FRAMES]);
+        points[limit - 1] = point(0.0);
+        points.push(point(0.0));
+        let list = EventList::new(&points, FRAMES_U32).unwrap();
+        let (failed, _) = drive_block(&mut *plugin, list);
+        assert_eq!(failed.status, ProcessStatus::Error);
+        let (next, [left, _]) = drive_block(&mut *plugin, EventList::empty(FRAMES_U32));
+        assert_eq!(next.status, ProcessStatus::Continue);
+        assert_eq!(
+            left,
+            vec![0.25_f32; FRAMES],
+            "failed batch must not mutate gain"
+        );
     }
 
     #[test]

@@ -3333,7 +3333,7 @@ impl Vst3AudioPlugin {
             outputs,
             usize::try_from(events.block_frames()).unwrap_or(usize::MAX),
         );
-        if frames > self.max_frames {
+        if frames > self.max_frames || events.len() > MAX_EVENTS_PER_BLOCK {
             // A block beyond the negotiated maximum cannot be honestly
             // split in v1 — defined rejection, like the plugin-side
             // adapter's own oversized-block path.
@@ -5656,6 +5656,39 @@ mod tests {
         plugin.stop_processing().expect("stop_processing");
         // `drop` runs the symmetric teardown — stop (already stopped),
         // setActive(false), terminate on both objects, release.
+    }
+
+    #[test]
+    fn complete_wire_batch_or_reject_before_processing() {
+        let mut plugin = prepared_plugin();
+        let limit = ruviform_plugin_core::wire::WIRE_MAX_EVENTS as usize;
+        let point = |value| {
+            Event::new(
+                0,
+                EventKind::ParamValue(ParamEvent {
+                    param_id: ParamId(0),
+                    value: ParamValue::new(value).unwrap(),
+                }),
+            )
+        };
+        let mut points = vec![point(0.0); limit];
+        points[limit - 1] = point(0.25);
+        let list = EventList::new(&points, FRAMES_U32).unwrap();
+        let (ok, [left, _]) = drive_block(&mut *plugin, list, None);
+        assert_eq!(ok.status, ProcessStatus::Continue);
+        assert_eq!(left, vec![0.125_f32; FRAMES]);
+        points[limit - 1] = point(0.0);
+        points.push(point(0.0));
+        let list = EventList::new(&points, FRAMES_U32).unwrap();
+        let (failed, _) = drive_block(&mut *plugin, list, None);
+        assert_eq!(failed.status, ProcessStatus::Error);
+        let (next, [left, _]) = drive_block(&mut *plugin, EventList::empty(FRAMES_U32), None);
+        assert_eq!(next.status, ProcessStatus::Continue);
+        assert_eq!(
+            left,
+            vec![0.125_f32; FRAMES],
+            "failed batch must not mutate gain"
+        );
     }
 
     #[test]
