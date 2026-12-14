@@ -1,5 +1,5 @@
 //! RFC 8794 §6.2 and RFC 9559 §10.3. A narrow, conservative proof for
-//! unknown-size Segment on a complete immutable byte snapshot. Unsupported
+//! a single finite or unknown-size Segment on an immutable snapshot. Unsupported
 //! elements, unknown children and incomplete structures use the unmodified
 //! demuxer. No EOF error conversion. Never inspect codec payloads.
 use ruviform_media_io::MediaSource;
@@ -245,7 +245,22 @@ struct Patch {
     encoded: [u8; 8],
     width: usize,
 }
-fn prove(mut bytes: &[u8], cancel: Option<&AtomicBool>) -> Option<Patch> {
+#[derive(Debug, Clone, Copy)]
+enum Restart {
+    Finite,
+    Unknown(Patch),
+}
+
+// An eligible finite document needs no virtual length substitution. Do not
+// use its proof as evidence for an unknown-size Segment in other consumers.
+fn prove(bytes: &[u8], cancel: Option<&AtomicBool>) -> Option<Patch> {
+    match prove_for_restart(bytes, cancel)? {
+        Restart::Finite => None,
+        Restart::Unknown(patch) => Some(patch),
+    }
+}
+
+fn prove_for_restart(mut bytes: &[u8], cancel: Option<&AtomicBool>) -> Option<Restart> {
     let mut budget = Budget {
         elements: 131_072,
         metadata: 2 * 1024 * 1024,
@@ -258,20 +273,25 @@ fn prove(mut bytes: &[u8], cancel: Option<&AtomicBool>) -> Option<Patch> {
     let (_, header) = budget.element(&mut bytes)?;
     budget.children(EBML, header, 1)?;
     let (id, size, width) = budget.header(&mut bytes)?;
-    if id != SEGMENT || size != maximum(width) || bytes.len() as u64 >= size {
+    let actual = bytes.len() as u64;
+    let unknown = size == maximum(width);
+    if id != SEGMENT || actual >= maximum(width) || (!unknown && size != actual) {
         return None;
     }
     budget.children(SEGMENT, bytes, 1)?;
+    if !unknown {
+        return Some(Restart::Finite);
+    }
     let start = len - bytes.len() - width;
     let encoded = ((1u64 << (width * 7)) | bytes.len() as u64).to_be_bytes();
-    Some(Patch {
+    Some(Restart::Unknown(Patch {
         start,
         encoded,
         width,
-    })
+    }))
 }
 #[derive(Clone)]
-pub(crate) struct Snapshot(Arc<dyn AsRef<[u8]> + Send + Sync>, Patch);
+pub(crate) struct Snapshot(Arc<dyn AsRef<[u8]> + Send + Sync>, Restart);
 impl AsRef<[u8]> for Snapshot {
     fn as_ref(&self) -> &[u8] {
         self.0.as_ref().as_ref()
@@ -279,11 +299,15 @@ impl AsRef<[u8]> for Snapshot {
 }
 impl Snapshot {
     pub(crate) fn stream(&self) -> Box<dyn MediaSource> {
-        Box::new(View {
-            source: Cursor::new(self.clone()),
-            patch: self.1,
-            pos: 0,
-        })
+        let source = Cursor::new(self.clone());
+        match self.1 {
+            Restart::Finite => Box::new(source),
+            Restart::Unknown(patch) => Box::new(View {
+                source,
+                patch,
+                pos: 0,
+            }),
+        }
     }
 }
 struct View<S> {
@@ -331,18 +355,21 @@ pub(super) fn view(
 ) -> (Box<dyn MediaSource>, Option<Snapshot>) {
     fn own<T: Default + AsRef<[u8]> + Send + Sync + 'static>(
         source: &mut dyn Any,
-        patch: Patch,
+        restart: Restart,
     ) -> Option<Snapshot> {
         let cursor = source.downcast_mut::<Cursor<T>>()?;
-        Some(Snapshot(Arc::new(std::mem::take(cursor.get_mut())), patch))
+        Some(Snapshot(
+            Arc::new(std::mem::take(cursor.get_mut())),
+            restart,
+        ))
     }
     // Reuse only a proof tied to the exact immutable bytes, across independent
     // read cursors. Never snapshot a file/live source or duplicate its payload.
-    if let Some(patch) = snapshot(&source).and_then(|s| prove(s, cancel))
-        && let Some(data) = own::<Vec<u8>>(&mut source, patch)
-            .or_else(|| own::<Box<[u8]>>(&mut source, patch))
-            .or_else(|| own::<Arc<[u8]>>(&mut source, patch))
-            .or_else(|| own::<&'static [u8]>(&mut source, patch))
+    if let Some(restart) = snapshot(&source).and_then(|s| prove_for_restart(s, cancel))
+        && let Some(data) = own::<Vec<u8>>(&mut source, restart)
+            .or_else(|| own::<Box<[u8]>>(&mut source, restart))
+            .or_else(|| own::<Arc<[u8]>>(&mut source, restart))
+            .or_else(|| own::<&'static [u8]>(&mut source, restart))
     {
         return (data.stream(), Some(data));
     }
@@ -426,19 +453,45 @@ mod tests {
                 } else {
                     expected = Some(packet);
                 }
-                if unknown {
+                for _ in 0..2 {
                     assert!(d.read_packet().unwrap().is_none());
                     d.seek(ruviform_media_core::MediaTime::new(
                         0,
                         ruviform_media_core::TimeBase::COMMON_90K,
                     ))
                     .unwrap();
-                    assert_eq!(d.read_packet().unwrap().unwrap().data, &PACKET[4..]);
+                    let again = d.read_packet().unwrap().unwrap();
+                    assert_eq!(again.data, &PACKET[4..]);
+                    assert_eq!(again.stream, expected.as_ref().unwrap().stream);
+                    assert_eq!(again.pts, expected.as_ref().unwrap().pts);
                 }
                 assert!(d.read_packet().unwrap().is_none());
                 assert!(d.read_packet().unwrap().is_none());
             }
         }
+    }
+    #[test]
+    fn finite_restart_requires_one_complete_document_with_exact_size() {
+        let bytes = sample(false, b"webm", PACKET);
+        let (_, restart) = view(Cursor::new(bytes.clone()), None);
+        let mut copy = Vec::new();
+        restart.unwrap().stream().read_to_end(&mut copy).unwrap();
+        assert_eq!(copy, bytes);
+        let denied = |b| assert!(view(Cursor::new(b), None).1.is_none());
+        for cut in [1, 10, 128] {
+            denied(bytes[..bytes.len() - cut].to_vec());
+        }
+        denied([bytes.clone(), element(0xec, &[0])].concat());
+        denied([bytes.clone(), bytes.clone()].concat());
+        denied(sample(false, b"webm", &[0x81, 0, 0, 0x84, 1, 0, 1, 2]));
+        let mut positioned = Cursor::new(bytes.clone());
+        positioned.set_position(1);
+        assert!(view(positioned, None).1.is_none());
+        assert!(
+            view(Cursor::new(bytes), Some(&AtomicBool::new(true)))
+                .1
+                .is_none()
+        );
     }
     #[test]
     fn only_complete_single_documents_are_eligible() {
