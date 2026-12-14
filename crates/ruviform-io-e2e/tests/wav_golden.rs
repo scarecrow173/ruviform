@@ -358,32 +358,28 @@ fn data_chunk_at_classic_riff_limit_finalizes() {
     );
 }
 
-/// Negative boundary: one more whole frame pushes `data_bytes` past
-/// what the `data` size field can declare → `write_packet` rejects
-/// with `InvalidData`; `finalize` independently rejects because the
-/// `RIFF` size field would overflow `u32`. No receipt exists either
-/// way — RF64 is honestly out of scope.
+/// Reject lengths that cannot be represented before writing. Unlike a
+/// failed sink write, rejected input does not poison the accepted prefix.
 #[test]
 fn data_chunk_past_classic_riff_limit_is_rejected() {
     let spec = s16_stereo_spec();
     let mut muxer = WavMuxer::new(DevNull::new(), &[spec.stream_info()]).expect("muxer");
     fill_to_boundary(&mut muxer);
-    // +4 bytes keeps data_bytes ≤ u32::MAX, so the write itself is
-    // accepted — the *finalize* RIFF-size check is what must reject.
-    muxer
-        .write_packet(packet(64, S16_STEREO_BLOCK_ALIGN, vec![0_u8; 4]))
-        .expect("write still inside u32 data limit");
-    // +64 more bytes crosses u32::MAX on the data chunk itself.
-    let err = muxer
-        .write_packet(packet(65, S16_STEREO_BLOCK_ALIGN, vec![0_u8; 64]))
-        .expect_err("data chunk past u32::MAX must be rejected");
-    assert_eq!(err.kind(), ruviform_media_io::ErrorKind::InvalidData);
-    let err = muxer
+    // +4 overflows RIFF size only; +64 also exceeds the data field.
+    for extra in [4, 64] {
+        let err = muxer
+            .write_packet(packet(64, S16_STEREO_BLOCK_ALIGN, vec![0_u8; extra]))
+            .expect_err("classic RIFF overflow must fail before writing");
+        assert_eq!(err.kind(), ruviform_media_io::ErrorKind::InvalidData);
+        assert!(muxer.receipt().is_none());
+    }
+    let receipt = muxer
         .finalize()
-        .expect_err("RIFF size overflow must fail finalize");
-    assert_eq!(err.kind(), ruviform_media_io::ErrorKind::InvalidData);
-    assert!(
-        muxer.receipt().is_none(),
-        "no completion receipt may exist past the boundary"
+        .expect("only the accepted prefix finalizes");
+    assert_eq!(receipt.total_bytes, MAX_DATA_BYTES);
+    assert_eq!(
+        receipt.total_frames,
+        MAX_DATA_BYTES / u64::try_from(S16_STEREO_BLOCK_ALIGN).expect("align")
     );
+    assert_eq!(muxer.into_sink().len, 44 + MAX_DATA_BYTES);
 }
