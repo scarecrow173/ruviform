@@ -2406,3 +2406,90 @@ fn os_input_receipt_leg(
     }
     Ok(receipts)
 }
+
+/// Real keyboard only. Never substitute semantic actions when activation,
+/// foreground or keyboard preflight is unavailable.
+#[cfg(windows)]
+#[test]
+fn real_os_input_button_table_keyboard() {
+    let _guard = real_os_input_lock();
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../ruviform-ui-test/fixtures/driver-lab/parity/selection-command.json"
+    ))
+    .unwrap();
+    let view = ViewInstanceId::new(1403).unwrap();
+    let mut host = ViewHost::new(view, AttachEpochAllocator::new().mint());
+    host.mount(serde_json::from_value(fx["view"].clone()).unwrap())
+        .unwrap();
+    host.drain_events();
+    let record = |verdict: &str, note: &str| {
+        driver_lab::emit_evidence(
+            "rf1403-button-table-keyboard",
+            "real-os",
+            "pass",
+            verdict,
+            OS_INPUT_MECHANISM,
+            note,
+        );
+    };
+    let result = RealOsGuiTest::run(
+        vec![RealWindowMount {
+            window: WindowSpec::default(),
+            view: ViewMount { host, theme: None },
+        }],
+        RealWindowOptions::default(),
+        move |gui| {
+            let w = gui.windows()[0];
+            let target = gui.resolve_target(&TargetQuery::new(w, view)).unwrap();
+            if !gui
+                .capabilities()
+                .contains(&ScenarioCapability::RealOsPointerOrKeyboard)
+            {
+                return record("unsupported", "no real keyboard capability");
+            }
+            if !acquire_os_foreground(gui, w).is_ok_and(|fg| fg.is_target)
+                || !gui.os_input_preflight(PreflightScope::Keyboard).effective
+            {
+                return record(
+                    "environment_blocked",
+                    "foreground or keyboard preflight unavailable",
+                );
+            }
+            gui.settle().unwrap();
+            assert_eq!(gui.drain_intents().len(), 0);
+            for k in [
+                OsKey::Tab,
+                OsKey::Down,
+                OsKey::Enter,
+                OsKey::Tab,
+                OsKey::Space,
+                OsKey::Enter,
+            ] {
+                if !gui.window_os_foreground(w).unwrap_or(false) {
+                    return record("not_run", "foreground lost");
+                }
+                match gui.os_press_key(&target, k).expect("OS key transport") {
+                    OsInputOutcome::Injected { .. } => {}
+                    other => return record("not_run", &format!("{}: {other:?}", k.name())),
+                }
+                gui.settle().unwrap();
+                gui.settle().unwrap();
+            }
+            let observed = gui.observe(&target, &ComponentKey::from("jobs")).unwrap();
+            let intents = gui.drain_intents();
+            let table = json!({"kind":"action","control_id":"jobs","target":"jobs.select","action":"select","params":{"row":1}});
+            let button = json!({"kind":"action","control_id":"run","target":"run.start","action":"start","params":{"dataset":"ds-1"}});
+            let ok = observed.selected == Some(1)
+                && intents.iter().all(|i| i.expect_receipt)
+                && action_rows(&intents) == [table, button.clone(), button];
+            record(
+                if ok { "pass" } else { "fail" },
+                &format!("actions={} selected={:?}", intents.len(), observed.selected),
+            );
+            assert!(ok, "real keyboard did not produce the expected actions");
+        },
+    );
+    if let Err(e) = result {
+        record("environment_blocked", &format!("session unavailable: {e}"));
+    }
+}

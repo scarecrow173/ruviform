@@ -1547,3 +1547,51 @@ fn observes_viz_semantic_synvelis_oracle_through_seam() {
         assert_eq!(mark.label, want["label"].as_str().expect("label"));
     }
 }
+
+#[test]
+fn table_cursor_and_button_keys_share_the_existing_action_contract() {
+    let fx = fixture("selection-command.json");
+    let mut o = GpuiObserver::new();
+    let w = mount_parity(&mut o, &fx);
+    let press = |o: &mut GpuiObserver, keys: &str| {
+        for k in keys.split_whitespace() {
+            o.press_key(w, k).unwrap();
+            o.settle(|_, _| {});
+        }
+    };
+    press(&mut o, "tab up end down home down ctrl-enter");
+    assert_eq!(o.intents().len(), 0);
+    press(&mut o, "enter");
+    assert_eq!(action_summaries(&o), fx["expect"]["table"]["intents"]);
+    press(&mut o, "tab space enter ctrl-enter tab");
+    assert_eq!(o.focused_tab(w), Some(key("mixer_tabs")));
+    press(&mut o, "space enter");
+    let table = &fx["expect"]["table"]["intents"][0];
+    let button = &fx["expect"]["button"]["intents"][0];
+    assert_eq!(action_summaries(&o), json!([table, button, button]));
+    press(&mut o, "shift-tab enter shift-tab space");
+    assert_eq!(
+        action_summaries(&o),
+        json!([table, button, button, button, table])
+    );
+}
+
+#[test]
+fn empty_and_display_only_tables_are_not_tab_stops() {
+    for empty in [true, false] {
+        let mut fx = fixture("selection-command.json");
+        let table = &mut fx["view"]["root"]["children"][0];
+        if empty {
+            table["rows"] = json!([]);
+        } else {
+            table["selection"] = Value::Null;
+        }
+        let mut o = GpuiObserver::new();
+        let w = mount_parity(&mut o, &fx);
+        for k in ["tab", "enter"] {
+            o.press_key(w, k).unwrap();
+            o.settle(|_, _| {});
+        }
+        assert_eq!(action_summaries(&o), fx["expect"]["button"]["intents"]);
+    }
+}

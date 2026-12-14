@@ -64,6 +64,8 @@ pub enum OsKey {
     End,
     /// Enter — submit a focused Input.
     Enter,
+    /// Space — activate a focused command surface.
+    Space,
     /// Backspace — delete the last character of a focused Input.
     Backspace,
 }
@@ -83,6 +85,7 @@ impl OsKey {
             Self::Home => "home",
             Self::End => "end",
             Self::Enter => "enter",
+            Self::Space => "space",
             Self::Backspace => "backspace",
         }
     }
@@ -91,7 +94,7 @@ impl OsKey {
     fn vk(self) -> u16 {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
             VK_BACK, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
-            VK_TAB, VK_UP,
+            VK_SPACE, VK_TAB, VK_UP,
         };
         match self {
             Self::Tab => VK_TAB,
@@ -104,6 +107,7 @@ impl OsKey {
             Self::Home => VK_HOME,
             Self::End => VK_END,
             Self::Enter => VK_RETURN,
+            Self::Space => VK_SPACE,
             Self::Backspace => VK_BACK,
         }
     }
