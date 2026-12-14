@@ -10,10 +10,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { CLAP_PIN, checkClapPin } from "../clap-pin.mjs";
 import assert from "node:assert/strict";
 
 import {
   CLAP_PLUGINS,
+  PRESET_CASES,
   VST3_DECLARED_UNCREATABLE,
   applyVst3DeclaredUncreatable,
   canonicalLegs,
@@ -25,6 +27,7 @@ import {
   resolveValidators,
   run,
   spawnCapture,
+  sha256File,
   stageVst3Bundle,
 } from "../run.mjs";
 
@@ -322,6 +325,7 @@ test("run() records tool + artifact digests when present", () => {
   const vst3 = join(dir, "vst3-validator.exe");
   const dll = join(dir, "clap.dll");
   writeFileSync(clap, "clap-bytes");
+  writeFileSync(clap + ".pin.json", JSON.stringify({ ...CLAP_PIN, sha256: sha256File(clap) }));
   writeFileSync(vst3, "vst3-bytes");
   writeFileSync(dll, "dll-bytes");
   // A validator that is not a real executable would fail to spawn —
@@ -597,4 +601,76 @@ test("VST3_DECLARED_UNCREATABLE covers the fixture suite's spawn-fail class", ()
   assert.ok(declared);
   assert.equal(declared[0].className, "test_spawn_fail");
   assert.ok(declared[0].reason.length > 0);
+});
+
+test("clap pin: bind the exact source, lock and local executable, not the version string", () => {
+  const binary = join(mkdtempSync(join(tmpdir(), "rf867-pin-")), "validator");
+  writeFileSync(binary, "local build");
+  const receipt = { ...CLAP_PIN, sha256: sha256File(binary) };
+  const save = value => writeFileSync(binary + ".pin.json", JSON.stringify(value));
+  assert.equal(checkClapPin(binary).verified, false);
+  writeFileSync(binary + ".pin.json", "{");
+  assert.equal(checkClapPin(binary).verified, false);
+  for (const field of ["commit", "tree", "cargoLockSha256", "source", "sha256", "schema"]) {
+    save({ ...receipt, [field]: "wrong" });
+    assert.equal(checkClapPin(binary).verified, false, field);
+  }
+  save(receipt);
+  assert.equal(checkClapPin(binary).verified, true);
+  writeFileSync(binary, "different build");
+  assert.equal(checkClapPin(binary).verified, false);
+});
+
+test("run: pre-fix CLAP receipt cannot qualify even with a matching local binary digest", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rf867-old-"));
+  const clap = join(dir, "clap-validator");
+  const dll = join(dir, "fixture");
+  writeFileSync(clap, "same version");
+  writeFileSync(dll, "fixture");
+  writeFileSync(clap + ".pin.json", JSON.stringify({
+    ...CLAP_PIN, sha256: sha256File(clap), commit: "47e242404df89f3c8454aaf1c02bb0caca6db2ce",
+  }));
+  const report = run({
+    clapValidator: clap, clapDll: dll, clapProduction: true, clapProductionDll: dll,
+    vst3Validator: null, build: false, evidenceDir: dir,
+  });
+  assert.equal(report.tools.clapValidator.verified, false);
+  const legs = report.legs.filter(row => row.kind === "clap-validator");
+  assert.equal(legs.length, CLAP_PLUGINS.length + 1);
+  for (const row of legs) {
+    assert.equal(row.status, "NotRun");
+    assert.match(row.details, /mismatch: commit/);
+  }
+  assert.equal(report.evaluation.exitCode, 1);
+});
+
+test("CLAP report: empty, unknown and nonzero success-only reports do not pass", () => {
+  for (const proc of [
+    clapProc({ stdout: clapJson({}) }),
+    clapProc({ stdout: clapJson({ success: 1, unknown: 1 }) }),
+    clapProc({ stdout: clapJson({ skipped: 1 }) }),
+    clapProc({ status: 1, stdout: clapJson({ success: 1 }) }),
+  ]) {
+    const result = normalizeClapLeg({
+      proc, plugin: CLAP_PLUGINS[0], extraArgs: [], validator: "v", dll: "d", durationMs: 0,
+    });
+    assert.equal(result.status, "Failed");
+  }
+});
+
+test("fixture preset proof needs exactly one success for each library case", () => {
+  const cases = PRESET_CASES.map(name => clapCase(name, "success", null, "plugin-library"));
+  const verdict = results => normalizeClapLeg({
+    proc: clapProc({ stdout: JSON.stringify({ results }) }),
+    plugin: CLAP_PLUGINS[0], extraArgs: [], validator: "v", dll: "d", durationMs: 0,
+    requirePresets: true,
+  }).status;
+  assert.equal(verdict(cases), "Passed");
+  assert.equal(verdict([...cases, cases[0]]), "Failed");
+  for (const name of PRESET_CASES) {
+    const rest = cases.filter(c => c.test["plugin-library"].test !== name);
+    assert.equal(verdict(rest), "Failed");
+    assert.equal(verdict([...rest, clapCase(name, "skipped", null, "plugin-library")]), "Failed");
+    assert.equal(verdict([...rest, clapCase(name, "success", null, "plugin-instance")]), "Failed");
+  }
 });

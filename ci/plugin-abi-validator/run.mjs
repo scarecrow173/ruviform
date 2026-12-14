@@ -5,9 +5,8 @@
 // test-plugin artifacts built by this workspace:
 //
 //   * clap-validator (free-audio/clap-validator, pinned upstream commit
-//     build — post-0.4.1 master containing the preset-discovery
-//     deadlock fix) against `ruviform_plugin_test_clap.dll` — one run
-//     per plugin id.
+//     build — see clap-pin.mjs for the exact source and build receipt)
+//     against `ruviform_plugin_test_clap.dll` — one run per plugin id.
 //   * Steinberg VST3 SDK `validator` (built from the pinned SDK source
 //     revision) against a staged `.vst3` bundle wrapping the cdylib
 //     named by `--vst3-dll` (default: the `ruviform-plugin-test-vst3`
@@ -70,6 +69,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CLAP_PIN, checkClapPin } from "./clap-pin.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -134,12 +134,9 @@ export const CLAP_PLUGINS = [
   },
 ];
 
-// No library-level exclusions are declared: the pinned clap-validator
-// build (upstream commit 47e2424 — post-0.4.1 master containing the
-// free-audio/clap-validator PR#41 MetadataReceiver deadlock fix)
-// completes the preset-discovery crawl/load library cases, which the
-// 0.4.1 release binary deadlocked on. Supplying the old 0.4.1 binary
-// again surfaces those cases as honest tool-side failures.
+// No library-level exclusions: #867 retains the #41 preset-discovery
+// fix and incorporates the upstream #44 result-handling fix. The
+// mutating-case exclusions remain distinct fixture contracts.
 
 // Issue #732: the production CLAP adapter lives in a separate cdylib
 // (`ruviform_plugin_clap.dll`, plugin id `org.ruviform.clap-gain-poc`),
@@ -156,7 +153,8 @@ export const CLAP_PRODUCTION_PLUGINS = [
 const USAGE = `Usage: node ci/plugin-abi-validator/run.mjs [options]
 
 Options:
-  --clap-validator <path>   clap-validator executable
+  --clap-validator <path>   pinned clap-validator executable with adjacent .pin.json
+                            (node ci/plugin-abi-validator/clap-pin.mjs <checkout at ${CLAP_PIN.commit}>)
   --vst3-validator <path>   Steinberg VST3 SDK validator executable
   --validator-dir <dir>     directory containing clap-validator[.exe] and vst3-validator[.exe]
   --clap-dll <path>         ruviform_plugin_test_clap.dll (default: <repo>/target/debug/...)
@@ -272,7 +270,7 @@ function gitHead() {
 
 // Normalizes a finished clap-validator invocation into a leg verdict.
 // Pure — the contract tests drive it with canned process results.
-export function normalizeClapLeg({ proc, plugin, extraArgs, validator, dll, durationMs }) {
+export function normalizeClapLeg({ proc, plugin, extraArgs, validator, dll, durationMs, requirePresets = false }) {
   const args = ["validate", "--json", ...extraArgs, "--plugin-id", plugin.id, dll];
   const leg = {
     kind: "clap-validator",
@@ -299,11 +297,19 @@ export function normalizeClapLeg({ proc, plugin, extraArgs, validator, dll, dura
     // No JSON — validator crashed or was killed before reporting.
   }
 
+  let invalidReport = false;
+  const presets = [];
   if (Array.isArray(parsed)) {
     const counts = { success: 0, skipped: 0, warning: 0, failed: 0, crashed: 0 };
     for (const item of parsed) {
       const code = item?.status?.code;
-      if (code in counts) counts[code] += 1;
+      if (typeof code !== "string" || !Object.hasOwn(counts, code)) {
+        invalidReport = true;
+        continue;
+      }
+      counts[code] += 1;
+      const name = item.test?.["plugin-library"]?.test;
+      if (requirePresets && PRESET_CASES.includes(name)) presets.push({ name, code });
       if (code === "failed" || code === "crashed") {
         leg.failedCases.push({
           test: item.test?.["plugin-instance"]?.test || item.test?.["plugin-library"]?.test || "?",
@@ -321,6 +327,9 @@ export function normalizeClapLeg({ proc, plugin, extraArgs, validator, dll, dura
   if (proc.error) {
     leg.status = "Failed";
     leg.details = `spawn error: ${proc.error.message}`;
+  } else if (invalidReport || (leg.counts && !parsed.length)) {
+    leg.status = "Failed";
+    leg.details = "empty report or unknown CLAP result status";
   } else if (plugin.expectCreateDecline && leg.counts) {
     // Declared create-decline expectation (e.g. test_spawn_fail): the
     // fixture contract is enumerable-but-uncreatable, so every
@@ -365,6 +374,9 @@ export function normalizeClapLeg({ proc, plugin, extraArgs, validator, dll, dura
   } else if (leg.counts && (leg.counts.failed > 0 || leg.counts.crashed > 0)) {
     leg.status = "Failed";
     leg.details = `${leg.counts.failed} failed, ${leg.counts.crashed} crashed test case(s)`;
+  } else if (leg.counts && (proc.status !== 0 || leg.counts.success === 0)) {
+    leg.status = "Failed";
+    leg.details = "no successful cases or nonzero validator exit";
   } else if (leg.counts) {
     leg.status = "Passed";
     leg.details =
@@ -374,8 +386,24 @@ export function normalizeClapLeg({ proc, plugin, extraArgs, validator, dll, dura
     leg.status = "Failed";
     leg.details = "unparseable validator output";
   }
+  if (requirePresets) {
+    leg.presetDiscovery = presets;
+    if (leg.status === "Passed" && (presets.length !== PRESET_CASES.length ||
+        !PRESET_CASES.every(name => presets.some(p => p.name === name && p.code === "success")))) {
+      leg.status = "Failed";
+      leg.details = "fixture preset discovery must run each required library case successfully once";
+    }
+  }
   return leg;
 }
+
+// The production gain adapter has no preset factory. Only the shared
+// fixture library promises this surface; never count a skip as proof.
+export const PRESET_CASES = Object.freeze([
+  "preset-discovery-crawl",
+  "preset-discovery-descriptor-consistency",
+  "preset-discovery-load",
+]);
 
 // Runs an external validator capturing stdout/stderr through files
 // instead of pipes. clap-validator spawns sandboxed child processes
@@ -409,7 +437,7 @@ export function spawnCapture(exe, args, { timeout } = {}) {
 // result. `extraArgs` carries the declared exclusion scope (target-
 // level exclusions merged with the plugin's own, e.g. the fault
 // fixture's param exclusion).
-export function runClapLeg({ validator, dll, plugin, extraArgs = [] }) {
+export function runClapLeg({ validator, dll, plugin, extraArgs = [], requirePresets = false }) {
   const args = ["validate", "--json", ...extraArgs, "--plugin-id", plugin.id, dll];
   const started = Date.now();
   let proc;
@@ -427,6 +455,7 @@ export function runClapLeg({ validator, dll, plugin, extraArgs = [] }) {
     extraArgs,
     validator,
     dll,
+    requirePresets,
     durationMs: Date.now() - started,
   });
 }
@@ -646,6 +675,7 @@ export function run(opts) {
   mkdirSync(evidenceDir, { recursive: true });
 
   const tools = resolveValidators(opts);
+  const clapPin = tools.clap ? checkClapPin(tools.clap) : null;
   const clapDll = resolve(opts.clapDll || join(REPO_ROOT, "target", "debug", "ruviform_plugin_test_clap.dll"));
   const clapProduction = opts.clapProduction === true;
   const clapProdDll = resolve(
@@ -692,10 +722,8 @@ export function run(opts) {
             "clap-validator",
             plugin.name,
             plugin.id,
-            "clap-validator binary not found — provision the pinned " +
-              "upstream-commit build (upstream 47e2424; see " +
-              "docs/specs/issue-630-preset-discovery-reeval.md) or pass " +
-              "--clap-validator / CLAP_VALIDATOR"
+            `clap-validator not found: build ${CLAP_PIN.commit} with clap-pin.mjs, ` +
+              "then pass --clap-validator / CLAP_VALIDATOR"
           ),
         );
       }
@@ -709,6 +737,11 @@ export function run(opts) {
             `artifact missing: ${target.dll} — run without --no-build or pass ${target.dllOption}`,
           ),
         );
+      }
+    } else if (!clapPin.verified) {
+      for (const plugin of target.plugins) {
+        legs.push(notRunLeg("clap-validator", plugin.name, plugin.id,
+          `Unverified CLAP pin: ${clapPin.reason}; rebuild ${CLAP_PIN.commit} with clap-pin.mjs`));
       }
     } else if (build.ran && !build.ok) {
       for (const plugin of target.plugins) {
@@ -736,6 +769,7 @@ export function run(opts) {
           dll: target.dll,
           plugin,
           extraArgs,
+          requirePresets: target.fixture,
         });
         if (exclusions.length > 0) {
           leg.exclusions = exclusions.map((e) => ({
@@ -842,7 +876,7 @@ export function run(opts) {
       node: process.version,
     },
     tools: {
-      clapValidator: tools.clap ? { path: tools.clap, sha256: sha256File(tools.clap) } : null,
+      clapValidator: clapPin,
       vst3Validator: tools.vst3 ? { path: tools.vst3, sha256: sha256File(tools.vst3) } : null,
     },
     artifacts: {
