@@ -1302,6 +1302,36 @@ pub(crate) enum OwnerRequest {
     Service,
 }
 
+/// Reserve the internal completion *before* publishing to the UI queue.
+/// A rejected send did not borrow the control face: release the reservation,
+/// never consume its mailbox and never manufacture a wire reply.
+#[cfg(any(windows, test))]
+fn queue_owner_service(
+    pending: &mut HashMap<u64, PendingControl>,
+    inflight: &mut u32,
+    next_id: &mut u64,
+    instance: u32,
+    send: impl FnOnce(u64) -> Result<(), HostError>,
+) {
+    let reply_id = *next_id;
+    if *inflight != 0 || pending.contains_key(&reply_id) {
+        return;
+    }
+    *next_id = next_id.wrapping_add(1);
+    pending.insert(
+        reply_id,
+        PendingControl {
+            instance,
+            command: None,
+        },
+    );
+    *inflight += 1;
+    if send(reply_id).is_err() {
+        pending.remove(&reply_id);
+        *inflight -= 1;
+    }
+}
+
 #[cfg(test)]
 mod owner_tests {
     use super::*;
@@ -1320,6 +1350,69 @@ mod owner_tests {
         assert!(!clock.due(false, late));
         assert_eq!(clock.next, None);
     }
+    #[test]
+    fn owner_send_failure_retry_and_eof_never_create_wire_sequences() {
+        let mut r = Runner::new(Vec::new());
+        let mut inflight = 0;
+        let mut next = u64::MAX;
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        queue_owner_service(&mut r.pending_control, &mut inflight, &mut next, 5, |id| {
+            tx.send(id).map_err(|_| HostError::Ipc)
+        });
+        assert_eq!((inflight, next), (0, 0));
+        assert!(r.pending_control.is_empty() && r.ready_replies.is_empty());
+
+        // A live wire transaction may own the wrapped id. Do not replace
+        // it, nor publish a second request while a prior one is in flight.
+        r.pending_control.insert(
+            0,
+            PendingControl {
+                instance: 8,
+                command: Some((17, PendingOp::Initialize)),
+            },
+        );
+        queue_owner_service(&mut r.pending_control, &mut inflight, &mut next, 5, |_| {
+            panic!("reply id collision")
+        });
+        assert_eq!((inflight, next), (0, 0));
+        let wire = r.pending_control.remove(&0).unwrap();
+        assert_eq!(wire.instance, 8);
+        assert!(matches!(wire.command, Some((17, PendingOp::Initialize))));
+
+        let (tx, rx) = mpsc::channel();
+        queue_owner_service(&mut r.pending_control, &mut inflight, &mut next, 5, |id| {
+            tx.send(id).map_err(|_| HostError::Ipc)
+        });
+        assert_eq!(rx.try_recv().unwrap(), 0);
+        assert_eq!((inflight, next), (1, 1));
+        assert!(r.pending_control[&0].command.is_none());
+        queue_owner_service(&mut r.pending_control, &mut inflight, &mut next, 5, |_| {
+            panic!("already inflight")
+        });
+        assert_eq!((inflight, next), (1, 1));
+
+        r.pending_control.insert(1, wire);
+        r.normalize_all();
+        assert!(r.pending_control.is_empty());
+        assert!(matches!(
+            r.ready_replies.pop_front(),
+            Some(Message::Reply {
+                instance: 8,
+                seq: 17,
+                result: Err(HostError::InvalidHandle)
+            })
+        ));
+        assert!(r.ready_replies.is_empty());
+        #[cfg(windows)]
+        assert!(
+            r.control_reply(0, Ok(ControlResult::Serviced(None)))
+                .is_none()
+        );
+        r.normalize_all();
+        assert!(r.ready_replies.is_empty());
+    }
+
     #[test]
     fn service_budget_rotates_and_counters_do_not_wrap() {
         let mut clock = OwnerClock::default();
@@ -1399,30 +1492,17 @@ impl Runner {
         ) else {
             return;
         };
-        if entry.control.is_none() || entry.inflight_control != 0 || entry.destroy_pending {
+        if entry.control.is_none() || entry.destroy_pending {
             return;
         }
-        let reply_id = self.next_gui_reply_id;
-        if self.pending_control.contains_key(&reply_id) {
-            return;
-        }
-        self.next_gui_reply_id = self.next_gui_reply_id.wrapping_add(1);
-        // An internal completion has neither a wire sequence nor a Reply.
-        self.pending_control.insert(
-            reply_id,
-            PendingControl {
-                instance,
-                command: None,
-            },
+        let ptr = entry.control_ptr;
+        queue_owner_service(
+            &mut self.pending_control,
+            &mut entry.inflight_control,
+            &mut self.next_gui_reply_id,
+            instance,
+            |id| ui.control(ptr, OwnerRequest::Service, id, tx),
         );
-        entry.inflight_control += 1;
-        if ui
-            .control(entry.control_ptr, OwnerRequest::Service, reply_id, tx)
-            .is_err()
-        {
-            self.pending_control.remove(&reply_id);
-            entry.inflight_control -= 1;
-        }
     }
 
     #[cfg(windows)]
@@ -1817,7 +1897,7 @@ impl Runner {
         // `has_pending_control` is false — `finish_control` just
         // completed this op's whole transaction (hook + bookkeeping),
         // so a later marshal is now safe to start. A pending destroy
-        // tears down here (emitting its deferred `Ok` replies and
+        // starts teardown here (gating destroy replies on retirement and
         // cancelling still-held commands with `InvalidHandle`); with no
         // destroy, the next held command releases into the freed slot.
         // `has_pending_control` staying true is the defensive case —

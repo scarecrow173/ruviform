@@ -197,6 +197,34 @@ mod windows {
     }
 
     #[test]
+    fn dead_ui_releases_internal_reservation_without_taking_the_face() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        let ui = Ui::disconnected();
+        let mut r = Runner::new(Vec::new());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut inflight = 0;
+        let mut face: Box<dyn ErasedControlPlugin> = Box::new(Probe(&DROPS));
+        let ptr: *mut dyn ErasedControlPlugin = &mut *face;
+        crate::queue_owner_service(
+            &mut r.pending_control,
+            &mut inflight,
+            &mut r.next_gui_reply_id,
+            5,
+            |id| ui.control(ptr, crate::OwnerRequest::Service, id, tx),
+        );
+        assert_eq!((inflight, r.next_gui_reply_id), (0, 1));
+        assert!(r.pending_control.is_empty() && r.ready_replies.is_empty());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+        ui.shutdown();
+        drop(face);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn dead_ui_cannot_ack_or_drop_control_on_command_thread() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut r = Runner::new(Vec::new());
