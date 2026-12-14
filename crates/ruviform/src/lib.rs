@@ -8,8 +8,8 @@ pub mod media {
     pub mod io {
         pub use ruviform_media_core::StreamId;
         pub use ruviform_media_io::{
-            Capabilities, DecodeMode, Decoder, Demuxer, Error, ErrorKind, Frame, MediaSource,
-            StreamInfo,
+            Capabilities, CodecId, DecodeMode, Decoder, Demuxer, Error, ErrorKind, Frame,
+            MediaSource, Packet, PacketFlags, StreamInfo,
         };
     }
     #[cfg(feature = "media-reader")]
@@ -34,6 +34,8 @@ pub mod media {
         }
         #[cfg(feature = "codec-symphonia")]
         pub mod symphonia {
+            #[cfg(feature = "codec-opus")]
+            pub use ruviform_io_symphonia::{OpusCanonicalDecoder, UntrimmedOpusDemuxer};
             pub use ruviform_io_symphonia::{SymphoniaDemuxer, capabilities, open_demuxer};
         }
         #[cfg(feature = "codec-wav")]
@@ -70,9 +72,12 @@ pub mod audio {
     pub mod engine {
         pub use ruviform_audio::typed::{Compiler, CompilerConfig, GraphRuntime, PreparedPlan};
     }
-    #[cfg(feature = "audio-device")]
+    /// Non-RT enumeration; an OS host additionally requires `audio-device`.
+    #[cfg(feature = "audio-device-port")]
     pub mod device {
-        pub use ruviform_audio_core::device::{Device, DeviceEnumerator, DeviceError};
+        pub use ruviform_audio_core::device::{
+            Device, DeviceEnumerator, DeviceError, DeviceResult,
+        };
     }
 }
 #[cfg(feature = "numeric")]
@@ -82,7 +87,7 @@ pub mod numeric {
         pub use ruviform_numeric::fft::{Fft, FftPlan, FftWorkspace};
     }
 }
-#[cfg(any(feature = "music", feature = "midi-device"))]
+#[cfg(any(feature = "music", feature = "midi-device-port"))]
 pub mod music {
     #[cfg(feature = "music")]
     pub mod time {
@@ -94,10 +99,12 @@ pub mod music {
             ClockEpochId, EngineFrame, PlanGeneration, TransportSnapshot,
         };
     }
-    #[cfg(feature = "midi-device")]
+    /// Non-RT enumeration; a system backend additionally requires `midi-device`.
+    #[cfg(feature = "midi-device-port")]
     pub mod midi {
-        pub use ruviform_audio_core::midi_input::MidiInputEnumerator;
-        pub use ruviform_audio_core::midi_output::MidiOutputEnumerator;
+        pub use ruviform_audio_core::device::{DeviceError, DeviceResult};
+        pub use ruviform_audio_core::midi_input::{MidiInputEnumerator, MidiInputPort};
+        pub use ruviform_audio_core::midi_output::{MidiOutputEnumerator, MidiOutputPort};
     }
 }
 #[cfg(feature = "plugin-host")]
