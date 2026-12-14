@@ -414,14 +414,24 @@ pub(crate) fn window_at_point(x: i32, y: i32) -> Option<(u64, String, String)> {
     Some((h, class, window_text(h)))
 }
 
-/// `PostThreadMessageW(WM_QUIT)` — ends a thread's message loop
-/// (the WGC capture thread's exit path).
-pub(crate) fn post_quit_to_thread(thread_id: u32) {
-    // SAFETY: fire-and-forget quit post to a thread id the caller
-    // observed alive; failure is benign (thread already gone).
+/// Force creation of the owner message queue before publishing its ID.
+pub(crate) fn prepare_capture_queue() -> u32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PM_NOREMOVE};
+    let mut msg = MSG::default();
+    // SAFETY: valid writable MSG; do not remove a pending message.
     unsafe {
-        let _ = PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
+        PeekMessageW(&raw mut msg, ptr::null_mut(), 0, 0, PM_NOREMOVE);
     }
+    current_thread_id()
+}
+
+/// Post once, retaining the OS error before any other API call.
+pub(crate) fn post_quit_to_thread(thread_id: u32) -> Result<(), String> {
+    // SAFETY: the owner published this ID after queue creation. No pointers.
+    if unsafe { PostThreadMessageW(thread_id, WM_QUIT, 0, 0) } == 0 {
+        return Err(last_error("PostThreadMessageW(WM_QUIT)"));
+    }
+    Ok(())
 }
 
 /// Current thread id — recorded by the WGC capture thread so the

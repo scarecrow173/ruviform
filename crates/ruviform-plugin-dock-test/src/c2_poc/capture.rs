@@ -77,7 +77,8 @@ pub(crate) struct FrameSink {
     /// The capture thread's id — recorded so the orchestrator can
     /// `PostThreadMessageW(WM_QUIT)` when no frames arrive to carry
     /// the stop request (hidden/minimized target).
-    pub thread_id: Mutex<Option<u32>>,
+    thread_id: std::sync::OnceLock<u32>,
+    done: AtomicBool,
     /// Terminal error from the capture thread's `start` call.
     pub error: Mutex<Option<String>>,
 }
@@ -94,7 +95,8 @@ impl FrameSink {
             first_frame_at: Mutex::new(None),
             arrivals: Mutex::new(Vec::new()),
             stop_requested: AtomicBool::new(false),
-            thread_id: Mutex::new(None),
+            thread_id: std::sync::OnceLock::new(),
+            done: AtomicBool::new(false),
             error: Mutex::new(None),
         }
     }
@@ -121,7 +123,7 @@ impl FrameSink {
     /// frames entirely the orchestrator pairs this with
     /// [`win32::post_quit_to_thread`] on [`Self::thread_id`].
     pub(crate) fn request_stop(&self) {
-        self.stop_requested.store(true, Ordering::Relaxed);
+        self.stop_requested.store(true, Ordering::Release);
     }
 }
 
@@ -147,15 +149,6 @@ impl GraphicsCaptureApiHandler for WgcHandler {
         frame: &mut Frame,
         capture_control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
-        // Record the capture thread id once — the orchestrator's
-        // forced-quit path needs it when the target stops producing
-        // frames before `request_stop` can ride a frame.
-        {
-            let mut tid = self.sink.thread_id.lock().unwrap();
-            if tid.is_none() {
-                *tid = Some(win32::current_thread_id());
-            }
-        }
         let seq = self.sink.frames.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut first = self.sink.first_frame_at.lock().unwrap();
@@ -183,7 +176,7 @@ impl GraphicsCaptureApiHandler for WgcHandler {
         if let Ok(mut latest) = self.sink.latest.lock() {
             *latest = Some(frame_out);
         }
-        if self.sink.stop_requested.load(Ordering::Relaxed) {
+        if self.sink.stop_requested.load(Ordering::Acquire) {
             capture_control.stop();
         }
         Ok(())
@@ -193,7 +186,7 @@ impl GraphicsCaptureApiHandler for WgcHandler {
 /// A running WGC capture — owns the sink and the thread handle.
 pub(crate) struct WgcCapture {
     sink: Arc<FrameSink>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
     target: u64,
 }
 
@@ -226,12 +219,20 @@ impl WgcCapture {
         let thread = std::thread::Builder::new()
             .name("rf1242-c2-wgc".into())
             .spawn(move || {
-                let result = WgcHandler::start(settings);
-                if let Err(error) = result
+                let owner = win32::prepare_capture_queue();
+                let _ = sink_for_error.thread_id.set(owner);
+                let result = if sink_for_error.stop_requested.load(Ordering::Acquire) {
+                    Ok(())
+                } else {
+                    WgcHandler::start(settings).map_err(|e| format!("WGC start: {e}"))
+                };
+                if let Err(error) = &result
                     && let Ok(mut slot) = sink_for_error.error.lock()
                 {
-                    *slot = Some(error.to_string());
+                    *slot = Some(error.clone());
                 }
+                sink_for_error.done.store(true, Ordering::Release);
+                result
             })
             .map_err(|e| format!("capture thread spawn failed: {e}"))?;
         // Give `start` a beat to either deliver `on_open`/first frame
@@ -254,35 +255,126 @@ impl WgcCapture {
         self.target
     }
 
-    /// Stops the capture: requests handler shutdown, force-quits the
-    /// thread's message loop (covers the no-frames-arrive case), and
-    /// joins. Bounded — a wedged capture thread is recorded, not
-    /// waited on forever.
-    pub(crate) fn stop(mut self) {
+    /// Explicit stop and early-return drop share one take-once deadline.
+    pub(crate) fn stop(mut self) -> Result<(), String> {
+        self.finish()
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        let started = Instant::now();
+        let Some(thread) = self.thread.take() else {
+            return Ok(());
+        };
         self.sink.request_stop();
-        if let Some(tid) = *self.sink.thread_id.lock().unwrap() {
-            win32::post_quit_to_thread(tid);
+        let mut worker = Shutdown {
+            started,
+            sink: &self.sink,
+            thread: Some(thread),
+        };
+        let result =
+            crate::dock_shutdown::wait_for_exit(&mut worker, std::time::Duration::from_secs(10));
+        if let Err(error) = &result {
+            let reason = format!(
+                "target={} elapsed_ms={} remaining_worker={} {error}",
+                self.target,
+                started.elapsed().as_millis(),
+                worker.thread.is_some()
+            );
+            CLEANUP_FAILURE.with(|f| {
+                f.borrow_mut().get_or_insert(reason);
+            });
         }
-        if let Some(thread) = self.thread.take() {
-            // `start`'s message loop exits on WM_QUIT; join with a
-            // detached fallback so teardown never wedges the lane.
-            let _ = thread.join();
-        }
+        result
     }
 }
 
 impl Drop for WgcCapture {
     fn drop(&mut self) {
-        // `stop` consumes self; a dropped capture still gets the
-        // quit post so the thread cannot outlive the lane.
-        self.sink.request_stop();
-        if let Some(tid) = *self.sink.thread_id.lock().unwrap() {
-            win32::post_quit_to_thread(tid);
-        }
+        let _ = self.finish();
     }
 }
 
-// ---------------------------------------------------------------------
+struct Shutdown<'a> {
+    started: Instant,
+    sink: &'a FrameSink,
+    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+impl crate::dock_shutdown::StopProbe for Shutdown<'_> {
+    fn elapsed(&self) -> std::time::Duration {
+        self.started.elapsed()
+    }
+    fn ready(&self) -> Option<u32> {
+        self.sink.thread_id.get().copied()
+    }
+    fn done(&self) -> bool {
+        self.sink.done.load(Ordering::Acquire)
+    }
+    fn finished(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+        self.thread.as_ref().is_some_and(|handle| {
+            // SAFETY: owned joining handle stays live. The zero-time poll also
+            // covers native thread-local destructors after Rust's entry returned.
+            handle.is_finished()
+                && unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } == WAIT_OBJECT_0
+        })
+    }
+    fn post(&mut self, owner: u32) -> Result<(), String> {
+        win32::post_quit_to_thread(owner)
+    }
+    fn wait(&mut self, duration: std::time::Duration) {
+        std::thread::sleep(duration);
+    }
+    fn join(&mut self) -> Result<(), String> {
+        self.thread
+            .take()
+            .ok_or("missing capture worker")?
+            .join()
+            .map_err(|_| "capture worker panicked".to_owned())?
+    }
+}
+
+// Orchestrator-local; capture callbacks never access the host or recorder.
+thread_local! {
+    static CLEANUP_FAILURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn ensure_clean() -> Result<(), String> {
+    CLEANUP_FAILURE.with(|f| f.borrow().clone().map_or(Ok(()), Err))
+}
+
+pub(super) fn checked_run(
+    path: &std::path::Path,
+    run: fn(&std::path::Path) -> Result<i32, String>,
+) -> Result<i32, String> {
+    ensure_clean()?;
+    let result = run(path);
+    if let Err(reason) = ensure_clean() {
+        // The original recorder has flushed and dropped, including on early return.
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .map_err(|e| format!("{reason}; cannot append failure: {e}"))?;
+        let mut rec = super::Recorder {
+            out: std::io::BufWriter::new(file),
+        };
+        rec.row_json(
+            "lane",
+            "capture-shutdown",
+            "Required",
+            "Fail",
+            None,
+            serde_json::json!({"reason":reason}),
+            "capture termination was not clean",
+        );
+        return Err(reason);
+    }
+    result
+}
+
 // DWM thumbnail comparison arm
 // ---------------------------------------------------------------------
 

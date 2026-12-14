@@ -646,6 +646,10 @@ fn row(
 /// Never in practice — `expect`s cover infallible-by-construction
 /// values (fixed buffer views, in-domain fault normalizations).
 pub fn run(evidence_path: &Path) -> Result<i32, String> {
+    super::capture::checked_run(evidence_path, run_lifecycle)
+}
+
+fn run_lifecycle(evidence_path: &Path) -> Result<i32, String> {
     let mut rec = Recorder::create(evidence_path)?;
 
     // -- environment ---------------------------------------------------
@@ -821,12 +825,17 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
         2.42,
     );
     case_c3_2(&mut host, &mut rec, dock_hwnd, descriptor.id);
-    case_c3_3(&mut host, &mut rec, dock_hwnd, descriptor.id);
-    case_c3_4(&mut host, &mut rec, dock_hwnd, descriptor.id);
+    if super::capture::ensure_clean().is_ok() {
+        case_c3_3(&mut host, &mut rec, dock_hwnd, descriptor.id);
+    }
+    if super::capture::ensure_clean().is_ok() {
+        case_c3_4(&mut host, &mut rec, dock_hwnd, descriptor.id);
+    }
 
     // -- lane teardown ----------------------------------------------------
     dock_stop.store(true, Ordering::Relaxed);
     let _ = dock_join.join();
+    super::capture::ensure_clean()?;
     row(
         &mut rec,
         "lane",
@@ -1119,7 +1128,7 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     steps.push(json!({"step": "fault_armed", "armed": armed}));
     if !armed {
         if let Some(c) = capture {
-            c.stop();
+            let _ = c.stop();
         }
         let _ = destroy_instance(host, handle);
         row(
@@ -1227,7 +1236,7 @@ fn case_c3_2(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     });
     metrics.insert("wgc_frames_during_wedge".into(), json!(wgc_during));
     if let Some(c) = capture {
-        c.stop();
+        let _ = c.stop();
     }
 
     // Timeout firing: a control command must hit `command_timeout`
@@ -2023,7 +2032,7 @@ fn case_c3_3(host: &mut PluginHost, rec: &mut Recorder, dock_hwnd: u64, plugin_i
     };
     metrics.insert("wgc_frames_during_trigger".into(), json!(wgc_during));
     if let Some(c) = capture {
-        c.stop();
+        let _ = c.stop();
     }
 
     // --- stop the pump; slice the during-trigger window -------------
