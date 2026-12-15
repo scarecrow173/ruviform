@@ -47,6 +47,9 @@ mod gpui_driver {
     /// Consumer observation seam (Issue #429) — `gpui-test` only.
     #[cfg(feature = "gpui-test")]
     pub mod observe;
+    /// True GPU-backed framebuffer readback while using the in-memory platform.
+    #[cfg(feature = "gpui-offscreen-test")]
+    pub mod offscreen;
     /// OS-level IME composition drive + delivered `WM_IME_*` message
     /// observation for real-window verification (Issue #389 —
     /// IMM32 on Windows, `Unsupported` elsewhere).
@@ -1871,6 +1874,8 @@ pub use gpui_driver::observe::{
     ComponentDrawn, ComponentObservation, DrawnBar, DrawnCell, DrawnMark, DrawnPlan,
     DrawnWaveformChannel, GpuiObserver, ViewDrawn, ViewObservation,
 };
+#[cfg(feature = "gpui-offscreen-test")]
+pub use gpui_driver::offscreen::{OffscreenError, OffscreenFrame, render_offscreen};
 #[cfg(feature = "gpui")]
 pub use gpui_driver::os_ime;
 #[cfg(feature = "gpui")]
