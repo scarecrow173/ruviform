@@ -1875,7 +1875,7 @@ pub use gpui_driver::capture::{OsCapturedFrame, OsWindowGeometry};
 #[cfg(feature = "gpui-test")]
 pub use gpui_driver::observe::{
     ComponentDrawn, ComponentObservation, DrawnBar, DrawnCell, DrawnMark, DrawnPlan,
-    DrawnWaveformChannel, GpuiObserver, ViewDrawn, ViewObservation,
+    DrawnWaveformChannel, GpuiObserver, SimulatedFrame, SimulatedInput, ViewDrawn, ViewObservation,
 };
 #[cfg(feature = "gpui-offscreen-test")]
 pub use gpui_driver::offscreen::{OffscreenError, OffscreenFrame, render_offscreen};

@@ -21,7 +21,13 @@ struct Active {
 }
 
 #[derive(Default)]
-pub(super) struct State(Rc<RefCell<Option<Active>>>);
+pub(super) struct State(
+    Rc<RefCell<Option<Active>>>,
+    #[cfg(feature = "gpui-test")] Measurements,
+);
+
+#[cfg(feature = "gpui-test")]
+type Measurements = Rc<RefCell<Vec<(ComponentKey, ruviform_ui::LogicalRect)>>>;
 
 fn clear(active: &mut Option<Active>, window: &mut Window) {
     if let Some(drag) = active.take()
@@ -180,6 +186,16 @@ fn listen(
 }
 
 impl RvfView {
+    #[cfg(feature = "gpui-test")]
+    pub(crate) fn painted_splitters(&self) -> Vec<(ComponentKey, ruviform_ui::LogicalRect)> {
+        self.splitter.1.borrow().clone()
+    }
+
+    #[cfg(feature = "gpui-test")]
+    pub(super) fn clear_splitter_bounds(&self) {
+        self.splitter.1.borrow_mut().clear();
+    }
+
     pub(super) fn cancel_splitter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.splitter.0.borrow().is_some() {
             clear(&mut self.splitter.0.borrow_mut(), window);
@@ -282,10 +298,17 @@ impl RvfView {
             }
         });
         let (border, accent) = (self.palette.border, self.palette.accent);
+        #[cfg(feature = "gpui-test")]
+        let measurement = (Rc::clone(&self.splitter.1), handle.key.clone());
         let handle = canvas(
             move |bounds, w, _| handle.prepaint(bounds, &mut state.borrow_mut(), w),
             move |bounds, (handle, preview), w, _| {
                 let Some(hit) = handle else { return };
+                #[cfg(feature = "gpui-test")]
+                measurement
+                    .0
+                    .borrow_mut()
+                    .push((measurement.1, super::logical_rect_of(hit.bounds)));
                 w.set_cursor_style(
                     if horizontal {
                         CursorStyle::ResizeLeftRight

@@ -45,6 +45,12 @@ semantic capability のみ宣言し、`VisualCapture` は未宣言。
 pixel framebuffer ではないため、golden 比較の pixel evidence に
 昇格しない(Issue #314 slice 2。実 capture は slice 3)。
 
+`gpui-test` の [継続セッション例](tests/live_observer.rs) は同じ
+`GpuiGuiTest` で `resolve_target` → `observer_mut().inspect_frame` →
+`simulate` → `settle` → `drain_intents` を繰り返す。各入力前に最新の
+描画を再取得する。`simulate` が成功しても、操作結果は別途検証する。
+実OSや実画素、意味操作へのフォールバックは使わない。
+
 ## 層・許可依存
 
 - 層: Optional platform adapter(利用側層)。
