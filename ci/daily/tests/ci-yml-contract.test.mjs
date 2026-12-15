@@ -257,6 +257,10 @@ test("CI: Linux owns shared lint; Windows/macOS retain OS-L1 checks", () => {
   const job = (id) => ciJob(ci, id);
   const verify = job("verify");
   const mac = job("verify-macos");
+  assert.ok(verify.includes("MISE_ENABLE_TOOLS: rust,prek,actionlint,node"),
+    "verify lane must activate node for the fmt-check helper");
+  assert.ok(verify.includes("mise install --locked rust prek actionlint node\n"),
+    "verify lane must install node for the fmt-check helper");
   for (const command of ["mise exec -- prek run --all-files", "mise run fmt-check", "mise run lint-full"]) {
     assert.ok(verify.includes("if: matrix.os == 'ubuntu-latest'\n        run: " + command),
       command + " must be Linux-only");

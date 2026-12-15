@@ -38,12 +38,12 @@ run = [
 # and produce build artifacts only under target/.
 
 [tasks.fmt]
-description = "Format workspace sources with `cargo fmt --all` (rewrites source files in place)"
-run = "cargo fmt --all"
+description = "Format the `cargo fmt --all` target set with batched rustfmt invocations (rewrites source files in place)"
+run = "node tools/fmt-workspace.mjs"
 
 [tasks.fmt-check]
-description = "Check workspace formatting with `cargo fmt --all -- --check` (non-destructive; shared with CI)"
-run = "cargo fmt --all -- --check"
+description = "Check the `cargo fmt --all` target set with batched rustfmt invocations (non-destructive; shared with CI)"
+run = "node tools/fmt-workspace.mjs --check"
 
 [tasks.check]
 description = "Verify one Cargo package: mise run check <package> [cargo flags] (required package)"

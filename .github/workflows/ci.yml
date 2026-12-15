@@ -66,7 +66,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       # actionlint is required by the staged-file hygiene hook in this lane.
-      MISE_ENABLE_TOOLS: rust,prek,actionlint
+      MISE_ENABLE_TOOLS: rust,prek,actionlint,node
       CARGO_INCREMENTAL: "0"
       # checkout-sha artifact leg name (Issue #366 sha evidence)
       CHECKOUT_LEG: verify-${{ matrix.os }}
@@ -115,7 +115,7 @@ jobs:
       - name: Restore CI-required tools from mise.lock
         run: |
           mise trust
-          mise install --locked rust prek actionlint
+          mise install --locked rust prek actionlint node
 
       # cpal's ALSA backend links via alsa-sys, whose build script
       # requires the ALSA development headers (pkg-config).
