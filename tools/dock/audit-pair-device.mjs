@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { auditPair } from './audit-pair.mjs';
+import { auditPair, auditedClapPair } from './audit-pair.mjs';
 import { check, digest, natural, positive, records } from './native-common.mjs';
 
 const roles = [
@@ -79,10 +79,22 @@ export async function auditDual(dir) {
   const result=await auditPair(dir);
   check(result.verdict==='PairReplacementObserved','base pair verdict missing');
   const pair=Object.fromEntries((await readBounded(join(dir,'pair.jsonl'),22)).map(r=>[r.sub,r.metrics]));
-  const reports=await readBounded(join(dir,'pair-device.jsonl'),2);
   const sha=createHash('sha256');
   const b=await readBounded(join(dir,'audio.jsonl'),25000,sha);
   check(sha.digest('hex')===pair.wasapi.samples_sha256,'B trace digest');
+  return verifySideFiles(dir,pair,b);
+}
+
+export async function auditClapDual(dir) {
+  const {rows,audio,result:base}=await auditedClapPair(dir);
+  check(base.verdict==='ClapPairReplacementObserved','CLAP child or base pair evidence missing');
+  const pair=Object.fromEntries(rows.map(r=>[r.sub,r.metrics]));
+  const result=await verifySideFiles(dir,pair,audio);
+  return {...result,verdict:'ClapDualWasapiPairObserved',output_endpoint_count:1};
+}
+
+async function verifySideFiles(dir,pair,b) {
+  const reports=await readBounded(join(dir,'pair-device.jsonl'),2);
   const separate=[];
   for (const [i,r] of roles.entries()) {
     const hash=createHash('sha256');
@@ -93,8 +105,10 @@ export async function auditDual(dir) {
 }
 if (process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
-    check(process.argv.length===3,'usage: node tools/dock/audit-pair-device.mjs NEW_OUTPUT_DIRECTORY');
-    console.log(JSON.stringify(await auditDual(process.argv[2])));
+    const args=process.argv.slice(2);
+    check(args.length===1 || (args.length===2 && args[0]==='--clap'),
+      'usage: node tools/dock/audit-pair-device.mjs [--clap] NEW_OUTPUT_DIRECTORY');
+    console.log(JSON.stringify(await (args.length===2?auditClapDual(args[1]):auditDual(args[0]))));
   } catch (e) {
     console.log(JSON.stringify({verdict:'InvalidOrIncomplete',native_dock_pass:false,problem:e.message}));
     process.exitCode=1;
