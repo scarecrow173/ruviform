@@ -145,10 +145,47 @@ enum Phase {
     WaitDestroyedC,
 }
 
+/// What the check actually observed, independently of the example's
+/// overall Windows real-input lane name.
+#[derive(Clone, Copy)]
+enum CheckScope {
+    AdapterContract,
+    DockModel,
+    MountedView,
+    OsGeometry,
+    OsInput,
+    RuntimeJob,
+}
+
+impl CheckScope {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::AdapterContract => "adapter_contract",
+            Self::DockModel => "dock_model",
+            Self::MountedView => "mounted_view",
+            Self::OsGeometry => "os_geometry",
+            Self::OsInput => "os_input",
+            Self::RuntimeJob => "runtime_job",
+        }
+    }
+}
+
 struct Check {
     name: &'static str,
+    scope: CheckScope,
     ok: bool,
     detail: String,
+}
+
+impl Check {
+    fn json(&self) -> Value {
+        json!({"name":self.name,"scope":self.scope.label(),"ok":self.ok,"detail":self.detail})
+    }
+}
+
+/// These claims are not exercised by this smoke on any verdict path.
+fn dock_not_run() -> Value {
+    json!({"rendered_dock_interaction":"NotRun","native_plugin_dock":"NotRun"})
 }
 
 struct State {
@@ -348,6 +385,7 @@ fn unsupported_doc(meta: &Value) -> Value {
             std::env::consts::OS
         )],
         "checks": [],
+        "dock_claims": dock_not_run(),
         "environment": meta,
         "preflight": Value::Null,
         "run": Value::Null,
@@ -369,6 +407,7 @@ fn blocked_doc(meta: &Value, preflight: &PreflightReport, reasons: &[String]) ->
         "verdict": "environment_blocked",
         "problems": reasons,
         "checks": [],
+        "dock_claims": dock_not_run(),
         "environment": meta,
         "preflight": preflight_json(preflight),
         "run": Value::Null,
@@ -727,9 +766,16 @@ fn gain_commits(intents: &[(WindowId, Intent)], window: WindowId) -> Vec<f64> {
 // Checks / phase plumbing
 // ---------------------------------------------------------------------------
 
-fn record(st: &mut State, name: &'static str, ok: bool, detail: impl Into<String>) {
+fn record(
+    st: &mut State,
+    name: &'static str,
+    scope: CheckScope,
+    ok: bool,
+    detail: impl Into<String>,
+) {
     st.checks.push(Check {
         name,
+        scope,
         ok,
         detail: detail.into(),
     });
@@ -994,6 +1040,7 @@ fn enter_measure(st: &mut State, drv: &mut dyn WindowDriver, query: &GpuiDriver)
     record(
         st,
         "component_bounds_and_geometry",
+        CheckScope::OsGeometry,
         st.geom_a0.is_some() && has_gain,
         format!(
             "geom_a0={:?} gain_bound={has_gain} monitors={}",
@@ -1023,6 +1070,7 @@ fn enter_api_checks(st: &mut State, drv: &mut dyn WindowDriver) {
     record(
         st,
         "focus_release_unsupported",
+        CheckScope::AdapterContract,
         matches!(rel, Err(UiError::Unsupported { .. })),
         format!("focus(bravo,false) -> {rel:?}"),
     );
@@ -1031,6 +1079,7 @@ fn enter_api_checks(st: &mut State, drv: &mut dyn WindowDriver) {
     record(
         st,
         "focus_unknown_window_host_error",
+        CheckScope::AdapterContract,
         matches!(unk, Err(UiError::Host { .. })),
         format!("focus(unknown,true) -> {unk:?}"),
     );
@@ -1038,6 +1087,7 @@ fn enter_api_checks(st: &mut State, drv: &mut dyn WindowDriver) {
         record(
             st,
             "capabilities_declared",
+            CheckScope::AdapterContract,
             format!("{c:?}").contains("multi_window: Supported"),
             format!("{c:?}"),
         );
@@ -1110,6 +1160,7 @@ fn enter_dock_ops(st: &mut State) {
     record(
         st,
         "dock_detach_reattach_two_phase_move",
+        CheckScope::DockModel,
         ok,
         format!("owner_v1={owner_v1:?} owner_v2={owner_v2:?} {detail}"),
     );
@@ -1154,6 +1205,7 @@ fn enter_eval_move(st: &mut State) {
     record(
         st,
         "window_move_real_input",
+        CheckScope::OsInput,
         moved >= 1 && (changed_left || changed_right),
         format!(
             "moved_events={moved} g0={:?} left={:?} right={:?} down={:?} up={:?}",
@@ -1170,6 +1222,7 @@ fn enter_eval_move(st: &mut State) {
     record(
         st,
         "window_minimize_restore_real_input",
+        CheckScope::OsInput,
         st.geom_a_down.is_none() && st.geom_a_up.is_some(),
         format!(
             "down_geom={:?} down_err={:?} up_geom={:?} up_err={:?}",
@@ -1217,6 +1270,7 @@ fn enter_measure_c(st: &mut State, query: &GpuiDriver) {
     record(
         st,
         "regenerate_fresh_window_id_bounds",
+        CheckScope::OsGeometry,
         fresh_id && has_gain && st.geom_c.is_some(),
         format!("charlie={c} fresh_id={fresh_id} gain_bound={has_gain}"),
     );
@@ -1258,7 +1312,13 @@ fn enter_dock_reattach(st: &mut State) {
         detail,
         "owner_b={owner_b:?} owner_c={owner_c:?} detached_a={detached_a}"
     );
-    record(st, "dock_view_ownership_survives_regen", ok, detail);
+    record(
+        st,
+        "dock_view_ownership_survives_regen",
+        CheckScope::DockModel,
+        ok,
+        detail,
+    );
     set_phase(st, Phase::ClickCloseC);
 }
 
@@ -1272,6 +1332,7 @@ fn enter_eval_regen(st: &mut State) {
     record(
         st,
         "regenerated_view_state_is_fresh",
+        CheckScope::MountedView,
         ok,
         format!("last_gain_commit={last:?} expected≈0.55 (default 0.5 + step 0.05)"),
     );
@@ -1458,6 +1519,7 @@ fn tick_alpha_input(st: &mut State, deadline_hit: bool) {
                 record(
                     st,
                     "keyboard_commit_end_max",
+                    CheckScope::OsInput,
                     ok,
                     format!("alpha gain commits={commits:?} expected≈1.0 (End)"),
                 );
@@ -1482,6 +1544,7 @@ fn tick_alpha_input(st: &mut State, deadline_hit: bool) {
             record(
                 st,
                 "view_state_survives_update_view",
+                CheckScope::MountedView,
                 ok,
                 format!(
                     "prev={:?} last={last:?} expected≈{expected:?} (Left -0.05)",
@@ -1829,6 +1892,7 @@ fn final_verdict(st: &mut State) -> Result<(), String> {
         record(
             st,
             "per_window_focus_real_click",
+            CheckScope::OsInput,
             focus_ok,
             format!(
                 "focused_true={:?} focused={:?} fg_alpha={fg_alpha} fg_bravo={fg_bravo}",
@@ -1842,6 +1906,7 @@ fn final_verdict(st: &mut State) -> Result<(), String> {
         record(
             st,
             "close_veto_defer_approve_real_input",
+            CheckScope::OsInput,
             close_ok,
             format!("bravo trace={b_trace:?} close_count={}", st.b_close_count),
         );
@@ -1851,6 +1916,7 @@ fn final_verdict(st: &mut State) -> Result<(), String> {
         record(
             st,
             "close_default_approve_real_input",
+            CheckScope::OsInput,
             a_close_ok,
             format!("alpha trace={a_trace:?}"),
         );
@@ -1867,6 +1933,7 @@ fn final_verdict(st: &mut State) -> Result<(), String> {
         record(
             st,
             "window_job_cancelled_app_job_survives",
+            CheckScope::RuntimeJob,
             st.window_jobs_cancelled > 0 && win_cancelled && !app_cancelled,
             format!(
                 "cancelled_count={} win_event={win_cancelled} app_cancelled={app_cancelled} \
@@ -1899,11 +1966,7 @@ fn final_verdict(st: &mut State) -> Result<(), String> {
 }
 
 fn verdict_doc(st: &State, problems: &[String]) -> Value {
-    let checks: Vec<Value> = st
-        .checks
-        .iter()
-        .map(|c| json!({"name": c.name, "ok": c.ok, "detail": c.detail}))
-        .collect();
+    let checks: Vec<Value> = st.checks.iter().map(Check::json).collect();
     let geom = |g: &Option<OsWindowGeometry>| {
         g.as_ref()
             .map(|g| json!({"x": g.origin_x, "y": g.origin_y, "w": g.width, "h": g.height}))
@@ -1917,6 +1980,7 @@ fn verdict_doc(st: &State, problems: &[String]) -> Value {
         "verdict": if problems.is_empty() { "pass" } else { "fail" },
         "problems": problems,
         "checks": checks,
+        "dock_claims": dock_not_run(),
         "preflight": preflight_json(&st.preflight),
         "traces": st.traces.iter().map(|(w, t)| (format!("{w:?}"), t.clone())).collect::<BTreeMap<_, _>>(),
         "focused": st.focused.iter().map(|(w, f)| (format!("{w:?}"), *f)).collect::<BTreeMap<_, _>>(),
@@ -1971,4 +2035,42 @@ fn write_verdict(doc: &Value, out: Option<&std::path::Path>) -> Result<(), Strin
         println!("{text}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::*;
+
+    #[test]
+    fn passing_dock_model_check_is_not_real_docking_evidence() {
+        let row = Check {
+            name: "dock_detach_reattach_two_phase_move",
+            scope: CheckScope::DockModel,
+            ok: true,
+            detail: "model passed".into(),
+        }
+        .json();
+        assert_eq!(row["scope"], "dock_model");
+        assert_eq!(row["ok"], true);
+        assert_eq!(dock_not_run()["rendered_dock_interaction"], "NotRun");
+        assert_eq!(dock_not_run()["native_plugin_dock"], "NotRun");
+    }
+
+    #[test]
+    fn unsupported_and_blocked_never_emit_pass_or_claim_rendered_dock() {
+        let meta = json!({"os":"test"});
+        let preflight = PreflightReport {
+            effective: false,
+            checks: Vec::new(),
+        };
+        let unsupported = unsupported_doc(&meta);
+        let blocked = blocked_doc(&meta, &preflight, &[String::from("test preflight blocker")]);
+        assert_eq!(unsupported["verdict"], "unsupported");
+        assert_eq!(blocked["verdict"], "environment_blocked");
+        for doc in [unsupported, blocked] {
+            assert_eq!(doc["checks"], json!([]));
+            assert_eq!(doc["dock_claims"], dock_not_run());
+            assert!(doc["run"].is_null());
+        }
+    }
 }
