@@ -3,6 +3,9 @@
 #[cfg(feature = "c4-device")]
 #[path = "device_audio.rs"]
 mod device_audio;
+#[cfg(feature = "c4-device")]
+#[path = "functional.rs"]
+pub(in crate::c2_poc) mod functional;
 #[path = "performance.rs"]
 pub(super) mod performance;
 
@@ -231,11 +234,7 @@ struct Live {
 }
 
 impl Live {
-    fn begin(
-        host: &mut PluginHost,
-        plugin_id: &str,
-        env: &[(&'static str, &'static str)],
-    ) -> Result<Self, String> {
+    fn begin(host: &mut PluginHost, plugin_id: &str, env: &[(&str, &str)]) -> Result<Self, String> {
         let (handle, _, pid) = prepare_instance(host, plugin_id, env)?;
         let mut sessions = PluginEditorSessions::new();
         match open_floating_session(host, &mut sessions, handle, pid) {

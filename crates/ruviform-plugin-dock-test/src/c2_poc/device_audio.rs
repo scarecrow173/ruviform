@@ -654,9 +654,11 @@ fn collect(
     let stopped = unsafe { stream.client.Stop() };
     drop(task);
     rows.truncate(used);
-    let problem = outcome
-        .err()
-        .or_else(|| stopped.is_err().then_some("WASAPI stop failed"));
+    let problem = if stopped.is_err() {
+        Some("WASAPI stop failed")
+    } else {
+        outcome.err()
+    };
     if used == 0 && problem.is_some() {
         return Err(problem.unwrap_or("stopped").into());
     }

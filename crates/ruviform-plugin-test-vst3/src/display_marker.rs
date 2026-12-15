@@ -8,7 +8,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     SetDIBitsToDevice,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    KillTimer, SetTimer, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_PAINT, WM_TIMER,
+    KillTimer, SetTimer, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_TIMER,
 };
 
 #[link(name = "kernel32")]
@@ -30,6 +31,7 @@ use super::display_token::State;
 // One test editor per dedicated L1 child. Popups and other windows never
 // inherit the optical token; close retires its generation even on HWND reuse.
 thread_local! {
+    static FUNCTIONAL: Cell<bool> = const { Cell::new(false) };
     static EDITOR: Cell<State> = const { Cell::new(State {
         window: 0, generation: 0, seq: 0, kind: 0, event: 0
     }) };
@@ -48,6 +50,7 @@ pub(super) fn install(hwnd: HWND) -> bool {
     else {
         return false;
     };
+    FUNCTIONAL.set(std::env::var("RVF_FUNCTIONAL_MARKER").as_deref() == Ok("1"));
     EDITOR.set(State {
         window: hwnd as usize,
         generation: prior + 1,
@@ -84,6 +87,10 @@ pub(super) fn message(hwnd: HWND, msg: u32, wparam: usize) {
     match msg {
         WM_KEYDOWN => input(hwnd as usize, 2),
         WM_LBUTTONDOWN => input(hwnd as usize, 3),
+        // Only the functional fixture marks a held motion or release. C4
+        // continues to count its original down-only stimuli.
+        WM_MOUSEMOVE if FUNCTIONAL.get() && wparam == 1 => input(hwnd as usize, 3),
+        WM_LBUTTONUP if FUNCTIONAL.get() => input(hwnd as usize, 3),
         WM_TIMER if wparam == TIMER => {
             // SAFETY: matched, current HWND and a static client rectangle.
             unsafe {
