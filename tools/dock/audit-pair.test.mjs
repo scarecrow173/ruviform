@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pair, clapPair } from './audit-pair.mjs';
+import { auditClapDual, auditDual } from './audit-pair-device.mjs';
 
 const jsonl = rows => rows.map(r => JSON.stringify(r)+'\n').join('');
 
@@ -173,5 +174,74 @@ test('CLAP CLI binds B callback digest and PID-specific child receipt files',()=
     const bad=spawnSync(process.execPath,cmd);
     assert.equal(bad.status,1);
     assert.match(JSON.parse(bad.stdout).problem,/child key/);
+  } finally {rmSync(out,{recursive:true,force:true});}
+});
+
+test('CLAP dual route uses the same audited pair snapshot and all three child logs',async()=>{
+  const f=clapFixture();
+  // Leave enough simulated clock space between each non-device check
+  // and the following native event for a one-second dual-stream witness.
+  function stretch(o) {
+    for (const [k,v] of Object.entries(o)) {
+      if (v && typeof v==='object') stretch(v);
+      else if (['qpc','start','end'].includes(k)) o[k]=v*25;
+    }
+  }
+  f.rows.forEach(stretch);
+  f.child.forEach(rows=>rows.forEach(stretch));
+  const endpoint_hash='d'.repeat(64);
+  const guid=i=>'00000000-1111-2222-3333-00000000000'+i;
+  const clock={endpoint_hash,host_pid:f.m.identity.host,qpc_hz:1000,period_frames:480};
+  const callbacks=(count,epoch,offset=0)=>Array.from({length:count},(_,i)=>{
+    const tick=epoch+10*i+1, tag=offset?'isolation':'primary';
+    return {seq:i,frames:480,submitted:480*i,start_qpc:tick,end_qpc:tick+1,
+      position:480*i,position_qpc:tick,legs:[{status:'Observed',stimulus:tag,output:tag,
+        stimulus_block:offset+i+8,output_block:offset+i+6}]};
+  });
+  const b=callbacks(Math.ceil(f.m['B-final'].display.qpc/10)+20,0);
+  const hash=rows=>createHash('sha256').update(jsonl(rows)).digest('hex');
+  Object.assign(f.m.wasapi,{...clock,session_guid:guid(1),sample_count:b.length,samples_sha256:hash(b)});
+  const out=mkdtempSync(join(tmpdir(),'rf1242-clap-dual-'));
+  function archive(){
+    writeFileSync(join(out,'clap-pair.jsonl'),jsonl(f.rows));
+    writeFileSync(join(out,'audio.jsonl'),jsonl(b));
+    for (const [pid,rows] of f.child) writeFileSync(join(out,'child-'+pid+'.jsonl'),jsonl(rows));
+  }
+  try {
+    archive();
+    const sides=[
+      ['A-original',f.m.A,48000,f.m['a-audio'].end+10],
+      ['A-replacement',f.m['new-A'],96000,f.m['new-A-audio'].end+10]
+    ].map(([role,owner,offset,start],i)=>{
+      const samples=callbacks(100,start,offset);
+      const wasapi={...clock,reason:'cancelled',rate:48000,channels:2,backend:'wasapi-shared',
+        session_guid:guid(i+2),requested_frames:480,device_xruns:null,underruns:null,warmup:8,
+        signal_offset:offset,samples_file:role+'.jsonl',samples_sha256:hash(samples),sample_count:samples.length};
+      writeFileSync(join(out,wasapi.samples_file),jsonl(samples));
+      return {role,owner_pid:owner.pid,owner_handle:owner.handle,start,end:start+1005,
+        endpoint_returned:true,hardware_output:'NotRun',device_xrun:'NotRun',native_dock_pass:false,wasapi};
+    });
+    const reports=join(out,'pair-device.jsonl');
+    writeFileSync(reports,jsonl(sides));
+    const got=await auditClapDual(out);
+    assert.equal(got.verdict,'ClapDualWasapiPairObserved');
+    assert.equal(got.sessions,3);
+    assert.equal(got.output_endpoint_count,1);
+    assert.equal(got.physical_output,'NotRun');
+    assert.equal(got.device_xrun,'NotRun');
+    const cmd=[fileURLToPath(new URL('./audit-pair-device.mjs',import.meta.url)),'--clap',out];
+    assert.deepEqual(JSON.parse(execFileSync(process.execPath,cmd)),got);
+    await assert.rejects(()=>auditDual(out)); // default VST3 cannot read a CLAP archive
+    sides[1].owner_pid=f.m.A.pid;
+    writeFileSync(reports,jsonl(sides));
+    await assert.rejects(()=>auditClapDual(out),/unbound owner/);
+    sides[1].owner_pid=f.m['new-A'].pid;
+    writeFileSync(reports,jsonl(sides));
+    writeFileSync(join(out,'child-'+f.m.B.pid+'.jsonl'),jsonl(f.child.get(f.m.A.pid)));
+    await assert.rejects(()=>auditClapDual(out),/child key/);
+    archive();
+    const samples=sides[1].wasapi.samples_file;
+    writeFileSync(join(out,samples),jsonl(callbacks(2,1500,96000)));
+    await assert.rejects(()=>auditClapDual(out),/wrong isolation trace digest/);
   } finally {rmSync(out,{recursive:true,force:true});}
 });
