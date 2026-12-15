@@ -17,8 +17,8 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-const CLASS: &str = "RuviformClapTestEditor";
-const RUNNER: &str = "ruviform-plugin-test-clap-l1-runner.exe";
+pub(super) const CLASS: &str = "RuviformClapTestEditor";
+pub(super) const RUNNER: &str = "ruviform-plugin-test-clap-l1-runner.exe";
 const TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(16);
 
@@ -120,24 +120,24 @@ fn trial(out: &mut File) -> Result<(), String> {
     )
 }
 
-struct Trial {
-    host: PluginHost,
-    handle: PluginHandle,
-    pid: u32,
+pub(super) struct Trial {
+    pub(super) host: PluginHost,
+    pub(super) handle: PluginHandle,
+    pub(super) pid: u32,
 }
 
-struct Surface {
-    gui: super::GuiHandle,
-    container: u64,
-    editor: u64,
+pub(super) struct Surface {
+    pub(super) gui: super::GuiHandle,
+    pub(super) container: u64,
+    pub(super) editor: u64,
 }
 
 impl Trial {
-    fn exec(&mut self, command: HostCommand) -> Result<HostReply, String> {
+    pub(super) fn exec(&mut self, command: HostCommand) -> Result<HostReply, String> {
         self.host.execute(command).map_err(|e| e.to_string())
     }
 
-    fn open(&mut self, generation: u32) -> Result<Surface, String> {
+    pub(super) fn open(&mut self, generation: u32) -> Result<Surface, String> {
         // The child owns a floating L1 container. Do not pass the dock as
         // owner: owned windows sit above their owner, defeating occlusion.
         let reply = self.exec(HostCommand::OpenGui {
@@ -169,7 +169,7 @@ impl Trial {
         .ok_or_else(|| "missing CLAP editor or wrong PID/parent/class".into())
     }
 
-    fn close(&mut self, surface: &Surface) -> Result<(), String> {
+    pub(super) fn close(&mut self, surface: &Surface) -> Result<(), String> {
         self.exec(HostCommand::CloseGui {
             handle: self.handle,
         })?;
@@ -181,7 +181,7 @@ impl Trial {
         Ok(())
     }
 
-    fn save(&mut self) -> Result<Vec<u8>, String> {
+    pub(super) fn save(&mut self) -> Result<Vec<u8>, String> {
         match self.exec(HostCommand::SaveState {
             handle: self.handle,
         })? {
@@ -439,4 +439,15 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(value, "{b:02x}");
     }
     value
+}
+
+/// Record independent operator-driven CLAP controls (requires both
+/// c5-clap and c4-device). This cannot advertise a native capability.
+///
+/// # Errors
+/// Returns an error on missing or ambiguous evidence, unsupported platform
+/// prerequisites, failed teardown, or I/O errors.
+#[cfg(feature = "c4-device")]
+pub fn interactive(args: &[std::ffi::OsString]) -> Result<(), String> {
+    super::lifecycle::interactive_clap::run(args)
 }

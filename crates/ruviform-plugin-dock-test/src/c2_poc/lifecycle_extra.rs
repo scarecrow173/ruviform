@@ -79,9 +79,29 @@ impl Surface {
         editor: u64,
         x: i32,
     ) -> Result<Self, String> {
+        Self::start_for(
+            handle,
+            pid,
+            container,
+            editor,
+            x,
+            EDITOR_CLASS,
+            green_fraction,
+        )
+    }
+
+    fn start_for(
+        handle: PluginHandle,
+        pid: u32,
+        container: u64,
+        editor: u64,
+        x: i32,
+        editor_class: &str,
+        fraction: fn(&crate::ospix::PixelCapture) -> f64,
+    ) -> Result<Self, String> {
         require(
             win32::container(pid) == Some(container)
-                && win32::editor(container, pid) == Some(editor),
+                && win32::editor_named(container, pid, editor_class) == Some(editor),
             "editor no longer belongs to dedicated child",
         )?;
         ensure_container_visible(container)?;
@@ -90,9 +110,9 @@ impl Surface {
         let capture = dock.capture(handle, container)?;
         let (frame, _) = poll_until(Duration::from_secs(4), Duration::from_millis(17), || {
             let frame = capture.sink().latest()?;
-            (frame.seq > 0 && green_fraction(&captured_to_pixel(&frame)) > 0.4).then_some(frame)
+            (frame.seq > 0 && fraction(&captured_to_pixel(&frame)) > 0.4).then_some(frame)
         })
-        .ok_or("no green WGC buffer on this generation")?;
+        .ok_or("no expected WGC buffer on this generation")?;
         dock.present(frame.clone());
         settle(80);
         let surface = Self {
@@ -100,13 +120,17 @@ impl Surface {
             capture: Some(capture),
             frame,
         };
-        surface.verify()?;
+        surface.verify_with(fraction)?;
         surface.dock.shared.relay.set(true);
         Ok(surface)
     }
 
     fn verify(&self) -> Result<f64, String> {
-        let fraction = green_fraction(&screen_capture_client(self.dock.hwnd())?);
+        self.verify_with(green_fraction)
+    }
+
+    fn verify_with(&self, color: fn(&crate::ospix::PixelCapture) -> f64) -> Result<f64, String> {
+        let fraction = color(&screen_capture_client(self.dock.hwnd())?);
         require(
             self.dock.hwnd() != 0
                 && self.dock.shared.accepts(self.frame.route.as_ref())
@@ -207,6 +231,17 @@ impl Surface {
         frame: &CapturedFrame,
         keys: Vec<input::PendingKey>,
     ) -> Result<(), String> {
+        self.reject_for(host, target, frame, keys, green_fraction)
+    }
+
+    fn reject_for(
+        &self,
+        host: &mut PluginHost,
+        target: PluginHandle,
+        frame: &CapturedFrame,
+        keys: Vec<input::PendingKey>,
+        color: fn(&crate::ospix::PixelCapture) -> f64,
+    ) -> Result<(), String> {
         let before = self.dock.shared.stale_frames.get();
         let rejected = self.dock.shared.stale_inputs.get();
         let mut marked = frame.clone();
@@ -218,7 +253,7 @@ impl Surface {
         self.dock.present(marked);
         input::dispatch_batch(host, target, &self.dock, keys);
         settle(50);
-        self.verify()?;
+        self.verify_with(color)?;
         require(
             self.dock.shared.stale_frames.get() == before + 1
                 && self.dock.shared.stale_inputs.get() == rejected + 2,
