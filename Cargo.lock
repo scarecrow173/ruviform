@@ -6249,6 +6249,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruviform-vcs"
+version = "0.1.0"
+
+[[package]]
 name = "ruviform-video"
 version = "0.1.0"
 dependencies = [

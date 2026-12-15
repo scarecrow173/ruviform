@@ -425,6 +425,15 @@
       "feature": null
     },
     {
+      "name": "ruviform-vcs",
+      "layer": "foundation",
+      "role": "library",
+      "summary": "版間のキー照合と3-way競合判定",
+      "entry": "ruviform_vcs::classify",
+      "source": "crates/ruviform-vcs/src/lib.rs",
+      "feature": null
+    },
+    {
       "name": "ruviform-video",
       "layer": "processing",
       "role": "library",

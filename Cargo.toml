@@ -23,6 +23,7 @@ members = [
     "crates/ruviform-numeric",
     "crates/ruviform-rt",
     "crates/ruviform-exec",
+    "crates/ruviform-vcs",
     # 共有観測プリミティブ（Issue #101 候補・Issue #121 新設 — counter pair・L1 diagnostics が初消費者）
     "crates/ruviform-observability",
     "crates/ruviform-media-core",
