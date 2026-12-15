@@ -170,6 +170,21 @@ test('early budget stop must exactly match first raw regression; do not hide the
   await assert.rejects(check(), /incomplete/);
 });
 
+test('resize continuation evidence does not silence the independent p99 failure', async t => {
+  const dir = temporary(t);
+  const manifest = trial(dir);
+  const resize = manifest[4];
+  writeAudio(dir,resize,6000,s => { s.end_qpc += 6; });
+  resize.audio.acquisition.callback_ticks = {n:6000,p5:56,p50:56,p95:56,p99:56,max:56};
+  resize.resize_p99_continue = {opt_in:'RVF_C4_RESIZE_P99_CONTINUE=1',observed_p99_ticks:56,
+    closed_p99_ticks:50,limit_p99_ticks:55,waived_stop_conditions:['resize: callback p99 > closed + 10%']};
+  writeFileSync(join(dir,'run.jsonl'),jsonl(manifest));
+  const report = await audit(dir);
+  assert.equal(report.verdict,'Fail');
+  assert.equal(report.lanes['C4.2'].failures[0],'resize: callback p99 > closed + 10%');
+  assert.equal(cli(dir).status,1);
+});
+
 test('streamed samples reject gaps, reversal, fake deadline and wrong second route even with new SHA', async t => {
   const dir = temporary(t);
   for (const [edit,re] of [

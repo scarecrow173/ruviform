@@ -15,8 +15,10 @@ test('preflight isolates outputs, duration, fixtures and platform before any chi
     assert.throws(() => plan(arg,env,'linux','x64'), /NotRun/);
     assert.throws(() => plan([dir],env,'win32','x64'), /overwrite/);
     for (const bad of [{RVF_C4_SECONDS:'59'},{RVF_C4_MACHINE:' '},
-      {RUVIFORM_L1_REAL_PLUGIN_DIR:'elsewhere'},{RVF_C4_ETW_CONTROL:'on'}])
+      {RUVIFORM_L1_REAL_PLUGIN_DIR:'elsewhere'},{RVF_C4_ETW_CONTROL:'on'},
+      {RVF_C4_RESIZE_P99_CONTINUE:'yes'}])
       assert.throws(() => run(bad));
+    run({RVF_C4_RESIZE_P99_CONTINUE:'1'});
     const {builds} = run({RVF_C4_SECONDS:'1800'});
     assert.ok(builds.every(b => ['--locked','--release','x86_64-pc-windows-msvc'].every(f=>b.includes(f))));
     assert.ok(builds[0].includes('c3-fixture') && builds[1].includes('c4-device'));

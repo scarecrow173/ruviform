@@ -20,6 +20,7 @@ export function plan(args, env, platform, arch) {
   if (env.RUVIFORM_L1_REAL_PLUGIN_DIR !== undefined) throw Error('unset RUVIFORM_L1_REAL_PLUGIN_DIR');
   if (!['60','1800'].includes(env.RVF_C4_SECONDS ?? '60')) throw Error('RVF_C4_SECONDS: 60 or 1800 per arm');
   if (!['0','1'].includes(env.RVF_C4_ETW_CONTROL ?? '0')) throw Error('RVF_C4_ETW_CONTROL: 0 or 1');
+  if (!['0','1'].includes(env.RVF_C4_RESIZE_P99_CONTINUE ?? '0')) throw Error('RVF_C4_RESIZE_P99_CONTINUE: 0 or 1');
   const out = resolve(args[0]);
   if (existsSync(out)) throw Error('new output root required; refusing to overwrite');
   const build = ['+1.100.0','build','--release','--locked','--target',target,
@@ -90,6 +91,7 @@ async function run() {
     rustc:read('rustc',['+1.100.0','--version','--verbose']),
     sdk:process.env.WindowsSDKVersion || null, machine:process.env.RVF_C4_MACHINE,
     control_requested:!clap && process.env.RVF_C4_ETW_CONTROL === '1',
+    resize_p99_continue_requested:!clap && process.env.RVF_C4_RESIZE_P99_CONTINUE === '1',
     capture_started:new Date().toISOString(), native_dock_pass:false};
   mkdirSync(out);
   const save = () => writeFileSync(join(out,'lab.json'),JSON.stringify(summary,null,2) + '\n');
