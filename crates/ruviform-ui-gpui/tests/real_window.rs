@@ -48,6 +48,8 @@
 
 #[path = "real_window/receipts.rs"]
 mod receipts;
+#[path = "real_window/semantic_tree.rs"]
+mod semantic_tree;
 
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
@@ -871,6 +873,7 @@ fn begin_rows(intents: &[ruviform_ui_test::MintedIntent]) -> Vec<(String, f64, b
 /// honestly unclaimed.
 #[test]
 fn real_os_input_scenario() {
+    #[cfg(windows)]
     let _real_os_input_guard = real_os_input_lock();
     let _ = env_logger::builder().is_test(false).try_init();
     let view = ViewInstanceId::new(313).expect("nonzero");
@@ -919,19 +922,14 @@ fn real_os_input_scenario() {
 /// default parallel test threads otherwise let two foreground-targeted
 /// windows race each other; the canonical lane also passes
 /// `--test-threads=1` so the serialization is visible at the command
-/// line, not only implicit in this guard. Non-Windows builds use a
-/// zero-sized guard because the keyboard/pointer injection widget lane
-/// is Windows-only and the scenario lane honestly reports unsupported
-/// or environment-blocked there rather than competing for foreground.
+/// line, not only implicit in this guard. Non-Windows builds do not
+/// inject input, so they do not acquire this guard.
 #[cfg(windows)]
 fn real_os_input_lock() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
-
-#[cfg(not(windows))]
-fn real_os_input_lock() {}
 
 #[cfg(windows)]
 #[test]
