@@ -994,3 +994,118 @@ fn rd03_manual_pool_seeded_at_construction() {
     );
     assert_eq!(slices[0][0], expected(0), "content starts at source 0");
 }
+
+#[test]
+fn matching_frame_alone_does_not_identify_the_latest_seek() {
+    let (mut h, mut p, mut c) = Prefetch::manual(open_reader(FRAMES), config()).unwrap();
+    let ctx = RtContext::mint();
+    for _ in 0..2 {
+        h.seek_discard_pending(SourceFrame(5)).unwrap();
+        assert_eq!(p.pump().unwrap(), PumpOutcome::Pushed);
+    }
+    assert_eq!(c.discard_pending(&ctx).boundary, Some(5));
+    assert_eq!(c.generation(), 2);
+    assert_eq!(c.discard_pending(&ctx).boundary, Some(5));
+    assert_eq!(c.generation(), 3);
+}
+
+#[test]
+fn exact_planar_seeks_past_old_markers_and_preserves_unused_tail() {
+    let reader = open_reader(FRAMES);
+    let format = reader.metadata().canonical;
+    let cfg = PrefetchConfig {
+        block_count: 1,
+        block_frames: 7,
+        ..config()
+    };
+    let (mut h, mut p, mut c) = Prefetch::manual(reader, cfg).unwrap();
+    h.seek(SourceFrame(13)).unwrap();
+    assert_eq!(p.pump().unwrap(), PumpOutcome::Pushed);
+    assert_eq!(p.pump().unwrap(), PumpOutcome::Pushed);
+    h.seek(SourceFrame(2)).unwrap();
+    assert_eq!(p.pump().unwrap(), PumpOutcome::Pushed);
+
+    let range = ruviform_media_reader::RequestedRange {
+        start: SourceFrame(13),
+        frames: 16,
+    };
+    let pcm = Prefetch::prepare_exact_planar(&mut h, &mut p, &mut c, format, range, 128).unwrap();
+    assert_eq!(c.generation(), 4);
+    assert_eq!(c.position(), SourceFrame(29));
+    assert_eq!(pcm.len(), 2);
+    for plane in pcm {
+        assert_eq!(plane, (13..29).map(expected).collect::<Vec<_>>());
+    }
+    let mut left = [0.; 5];
+    let mut right = [0.; 5];
+    let report = c.fill(
+        &mut [&mut left, &mut right],
+        SourceFrame(29),
+        &RtContext::mint(),
+    );
+    assert_eq!(report.written, 5);
+    assert_eq!(left, [29, 30, 31, 32, 33].map(expected));
+    assert_eq!(right, left);
+    assert_eq!(h.telemetry().underrun_frames(), 0);
+    let range = ruviform_media_reader::RequestedRange {
+        start: SourceFrame(4797),
+        frames: 3,
+    };
+    let pcm = Prefetch::prepare_exact_planar(&mut h, &mut p, &mut c, format, range, 24).unwrap();
+    assert_eq!(pcm[0], [4797, 4798, 4799].map(expected));
+    assert_eq!(c.position(), SourceFrame(4800));
+    assert_eq!(c.close().dropped, 0);
+    assert_eq!(p.close_audit().free_reclaimed, 1);
+}
+
+#[test]
+fn exact_planar_rejects_bad_requests_before_changing_any_endpoint() {
+    use ruviform_media_reader::RequestedRange;
+    let reader = open_reader(FRAMES);
+    let format = reader.metadata().canonical;
+    let (mut h, mut p, mut c) = Prefetch::manual(reader, config()).unwrap();
+    let (mut other, mut op, mut oc) = Prefetch::manual(open_reader(FRAMES), config()).unwrap();
+    for (start, frames, bytes) in [(0, 0, 8), (0, 1, 7), (4799, 2, 16), (u64::MAX, 1, 8)] {
+        let range = RequestedRange {
+            start: SourceFrame(start),
+            frames,
+        };
+        assert_eq!(
+            Prefetch::prepare_exact_planar(&mut h, &mut p, &mut c, format, range, bytes)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidValue
+        );
+    }
+    let range = RequestedRange {
+        start: SourceFrame(10),
+        frames: 1,
+    };
+    let mut different = format;
+    different.sample_rate = ruviform_audio_core::SampleRate::new(44100).unwrap();
+    assert!(Prefetch::prepare_exact_planar(&mut h, &mut p, &mut c, different, range, 8).is_err());
+    assert!(Prefetch::prepare_exact_planar(&mut h, &mut p, &mut oc, format, range, 8).is_err());
+    assert!(Prefetch::prepare_exact_planar(&mut h, &mut op, &mut c, format, range, 8).is_err());
+    assert!(Prefetch::prepare_exact_planar(&mut other, &mut p, &mut c, format, range, 8).is_err());
+    h.seek(SourceFrame(3)).unwrap();
+    assert!(Prefetch::prepare_exact_planar(&mut h, &mut p, &mut c, format, range, 8).is_err());
+    assert_eq!(p.pump().unwrap(), PumpOutcome::Pushed);
+    assert_eq!(c.discard_pending(&RtContext::mint()).boundary, Some(3));
+    assert_eq!(c.generation(), 2);
+    assert_eq!(oc.generation(), 1);
+}
+
+#[test]
+fn exact_planar_rejected_seek_at_current_position_is_still_a_fault() {
+    let fail = Arc::new(AtomicBool::new(false));
+    let reader = open_seeded_reader(FRAMES, fail.clone());
+    let format = reader.metadata().canonical;
+    let (mut h, mut p, mut c) = Prefetch::manual(reader, config()).unwrap();
+    fail.store(true, Ordering::Relaxed);
+    let range = ruviform_media_reader::RequestedRange {
+        start: SourceFrame(0),
+        frames: 1,
+    };
+    assert!(Prefetch::prepare_exact_planar(&mut h, &mut p, &mut c, format, range, 8).is_err());
+    assert_eq!(h.telemetry().fault_events(), 1);
+}
