@@ -70,8 +70,8 @@ impl std::error::Error for CanonicalError {}
 ///
 /// Returns [`CanonicalError::Absent`] when an [`ScriptValue::Absent`]
 /// is reached (top level or inside an array) and
-/// [`CanonicalError::Unsupported`] if a string cannot be JSON-escaped
-/// (in practice unreachable).
+/// [`CanonicalError::Unsupported`] for a typed time with a zero
+/// denominator or a string that cannot be JSON-escaped.
 pub fn canonical_value(value: &ScriptValue) -> Result<String, CanonicalError> {
     let mut out = String::new();
     write_value(value, &mut out)?;
@@ -166,6 +166,11 @@ fn write_value(value: &ScriptValue, out: &mut String) -> Result<(), CanonicalErr
             })?;
             out.push_str(&escaped);
             Ok(())
+        }
+        ScriptValue::Time { timebase, .. } if timebase.denominator == 0 => {
+            Err(CanonicalError::Unsupported {
+                reason: "timebase denominator must be non-zero".to_string(),
+            })
         }
         ScriptValue::Bytes(_) | ScriptValue::Time { .. } | ScriptValue::ResourceId { .. } => {
             // Canonical form equals the codec tag record so that

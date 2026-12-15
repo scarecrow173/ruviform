@@ -62,10 +62,12 @@ impl LinearResampler {
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) -> (usize, usize) {
         let mut produced = 0;
         let mut pos = self.pos;
+        let last = input.len().saturating_sub(1);
         while produced < output.len() {
             let i0 = pos.floor() as usize;
-            // Need taps at input[i0] and input[i0 + 1].
-            if i0 + 1 >= input.len() {
+            // Need taps at input[i0] and input[i0 + 1]. Check before
+            // adding: a large finite step can saturate the index conversion.
+            if i0 >= last {
                 break;
             }
             let t = (pos - i0 as f64) as f32;
@@ -75,7 +77,7 @@ impl LinearResampler {
         }
         // Keep `input[len - 1]` (or `input[i0]`) as the next call's
         // x0 tap: never consume the last index.
-        let consumed = (pos.floor() as usize).min(input.len().saturating_sub(1));
+        let consumed = (pos.floor() as usize).min(last);
         self.pos = pos - consumed as f64;
         (consumed, produced)
     }

@@ -62,10 +62,10 @@ pub use data::{
 pub use demo::DemoService;
 pub use detect::{BackendReport, BackendState};
 pub use dock::{
-    Axis, DockError, DockEvent, DockNode, DockPath, DockTarget, DockTree, DockWorkspace, DropZone,
-    LAYOUT_SCHEMA_VERSION, LayoutSnapshot, MonitorHint, MoveReport, MoveToken, RestoredLayout,
-    ViewInstanceId, ViewLocation, WindowCloseDisposition, WindowGeometry, WindowPlacement,
-    WindowSnapshot,
+    Axis, DockError, DockEvent, DockNode, DockPath, DockProjection, DockProjectionError,
+    DockTarget, DockTree, DockView, DockWorkspace, DropZone, LAYOUT_SCHEMA_VERSION, LayoutSnapshot,
+    MonitorHint, MoveReport, MoveToken, RestoredLayout, ViewInstanceId, ViewLocation,
+    WindowCloseDisposition, WindowGeometry, WindowPlacement, WindowSnapshot,
 };
 pub use driver::{
     Capability, DriverEvent, LogicalPosition, LogicalSize, WindowCapabilities, WindowDriver,

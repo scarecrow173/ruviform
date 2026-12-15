@@ -223,9 +223,10 @@ pub struct ShutdownReport {
     /// export is disabled.
     #[cfg(feature = "tracing-export")]
     pub emit: Option<EmitStats>,
-    /// Whether attached logging writers were flushed/closed during
-    /// this drain (`false` for a reconfigure retire — logging is
-    /// runner-level and stays open).
+    /// Whether all attached logging writers flushed successfully and joined
+    /// during runner shutdown (also `true` if there were no writers).
+    /// `false` for any flush or worker failure, or for a reconfigure retire
+    /// (logging is runner-level and stays open). Not a durability guarantee.
     pub writers_closed: bool,
     /// A debug session was in a non-`Disabled` state when the
     /// inspector was dropped — its retained records are gone.
@@ -1008,15 +1009,14 @@ impl ObservationRunner {
         // Final step — writer flush/close (logging only). The health
         // handle stays attached so post-shutdown sink counters
         // (flush failures, abandoned workers) remain readable.
+        report.writers_closed = true;
         #[cfg(feature = "logging")]
         if let Some(attachment) = self.logging.as_mut() {
-            // Dropping each guard drains + flushes + joins its
-            // worker (bounded wait, then abandon).
+            // Close every sink even if an earlier worker failed.
             for guard in std::mem::take(&mut attachment.guards) {
-                drop(guard);
+                report.writers_closed &= guard.close();
             }
         }
-        report.writers_closed = true;
 
         self.state = RunnerState::Stopped;
         self.shutdowns_total += 1;

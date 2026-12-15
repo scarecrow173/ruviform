@@ -204,3 +204,84 @@ fn queued_external_cancel_preserves_body_result() {
 fn offline_external_cancel_preserves_body_result() {
     check_external_cancel!(OfflineJob::spawn);
 }
+
+// Retaining a clone of the public Progress must not retain a job's event stream.
+#[test]
+fn offline_progress_result_does_not_keep_events_open() {
+    let mut job = OfflineJob::spawn(|scope| {
+        scope.progress().reset(1);
+        scope.progress().bump();
+        Ok::<_, ()>(scope.progress().clone())
+    });
+    until(|| job.is_finished());
+    let saved = job.try_wait().unwrap().unwrap();
+    assert_eq!(saved.completed(), 1);
+    assert_eq!(job.events().recv_timeout(LIMIT), Ok(JobEvent::Started));
+    assert_eq!(
+        job.events().recv_timeout(LIMIT),
+        Ok(JobEvent::Progress {
+            completed: 0,
+            total: 1
+        })
+    );
+    assert_eq!(
+        job.events().recv_timeout(LIMIT),
+        Ok(JobEvent::Progress {
+            completed: 1,
+            total: 1
+        })
+    );
+    assert_eq!(
+        job.events().recv_timeout(LIMIT),
+        Ok(JobEvent::Finished {
+            outcome: JobOutcome::Completed
+        })
+    );
+    saved.bump();
+    assert_eq!(
+        job.events().recv_timeout(LIMIT),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(saved.completed(), 2);
+}
+
+#[test]
+fn queued_progress_result_does_not_keep_saturated_events_open() {
+    let pool = pool();
+    let mut job = pool
+        .submit(|scope| {
+            scope.progress().reset(1024);
+            for _ in 0..1024 {
+                scope.progress().bump();
+            }
+            Ok::<_, ()>(scope.progress().clone())
+        })
+        .unwrap();
+    until(|| job.is_finished());
+    let saved = job.try_wait().unwrap().unwrap();
+    // No receiver read while the job was producing events; shutdown joins the
+    // worker so a slow teardown cannot be confused with a retained sender.
+    pool.shutdown();
+    assert_eq!(saved.completed(), 1024);
+    assert_eq!(job.events().recv_timeout(LIMIT), Ok(JobEvent::Started));
+    let mut progress = 0;
+    loop {
+        match job.events().recv_timeout(LIMIT) {
+            Ok(JobEvent::Progress {
+                completed,
+                total: 1024,
+            }) => {
+                assert_eq!(completed, progress);
+                progress += 1;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            other => panic!("a saturated event channel must still close: {other:?}"),
+        }
+    }
+    assert!(progress > 0 && progress < saved.completed());
+    saved.bump();
+    assert_eq!(
+        job.events().try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+}
