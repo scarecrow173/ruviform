@@ -1029,11 +1029,11 @@ mod execution {
             let wet = io.input(1).unwrap();
             let frames = io.frames();
             let mut out = io.output(0).unwrap();
-            for ch in 0..2 {
+            for (ch, history) in self.history.iter_mut().enumerate() {
                 let input = dry.channel(ch).unwrap();
                 let feedback = wet.channel(ch).unwrap();
                 for (i, y) in out.channel_mut(ch).unwrap().iter_mut().enumerate() {
-                    let slot = &mut self.history[ch][(self.cursor + i) % 7];
+                    let slot = &mut history[(self.cursor + i) % 7];
                     *y = *slot;
                     *slot = input[i] + 0.5 * feedback[i];
                 }

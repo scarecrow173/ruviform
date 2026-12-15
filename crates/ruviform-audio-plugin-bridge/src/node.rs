@@ -427,12 +427,12 @@ impl<'io> CallSink<'_, 'io> {
                 frames: len,
                 ..WindowedIn::default()
             };
-            for c in 0..channels {
+            for (c, channel) in win.channels.iter_mut().enumerate().take(channels) {
                 let plane: &[f32] = match view.and_then(|v| v.channel(c)) {
                     Some(plane) if buf_off + len <= plane.len() => &plane[buf_off..buf_off + len],
                     _ => silent.get(c).map_or(&[][..], |s| &s[..len.min(s.len())]),
                 };
-                win.channels[c] = Some(plane);
+                *channel = Some(plane);
             }
             win
         })
