@@ -79,6 +79,8 @@ use ruviform_rt::{Consumer, Producer, channel};
 use crate::mapping::SourceFrame;
 use crate::reader::SourceReader;
 
+mod exact;
+
 /// Marker slack beyond the pool size in the data ring, so `Boundary` /
 /// `Fault` / `End` markers never stall behind a ring full of blocks.
 const MARKER_SLACK: usize = 8;
@@ -1312,7 +1314,7 @@ enum Step {
     Ended,
 }
 
-/// Pool/ring configuration for [`Prefetch::new`].
+/// Pool/ring configuration for [`Prefetch::manual`] and [`Prefetch::spawn`].
 ///
 /// `channels`/`sample_rate` must equal the reader stream's canonical
 /// format — validated at construction. `block_count` fixes the pool

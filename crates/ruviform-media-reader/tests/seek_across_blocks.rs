@@ -301,3 +301,33 @@ fn missing_initial_pts_after_flush_uses_the_request_not_the_decoder_zero() {
     assert_eq!(audio.pts().time.value(), 10);
     assert_eq!(audio.pts().provenance, Estimated);
 }
+
+#[test]
+fn exact_planar_distinguishes_preroll_short_decode_fault_and_missed_seek() {
+    for (order, start, result) in [
+        (&[0, 4, 8, 12][..], 10, None),
+        (&[0, 4, 12], 10, Some(ErrorKind::InvalidData)),
+        (&[0, 4], 6, Some(ErrorKind::UnexpectedEos)),
+        (&[0, 4, 255], 6, Some(ErrorKind::UnexpectedEos)),
+    ] {
+        let reader = open(order, DecodeMode::Canonical);
+        let format = reader.metadata().canonical;
+        let cfg = PrefetchConfig {
+            block_frames: 2,
+            block_count: 1,
+            channels: 1,
+            sample_rate: 48000,
+        };
+        let (mut h, mut p, mut c) = Prefetch::manual(reader, cfg).unwrap();
+        let range = ruviform_media_reader::RequestedRange {
+            start: SourceFrame(start),
+            frames: 4,
+        };
+        let pcm = Prefetch::prepare_exact_planar(&mut h, &mut p, &mut c, format, range, 16);
+        if let Some(kind) = result {
+            assert_eq!(pcm.unwrap_err().kind(), kind, "{order:?}");
+        } else {
+            assert_eq!(pcm.unwrap()[0], [10., 11., 12., 13.].map(|x| x / 32768.));
+        }
+    }
+}

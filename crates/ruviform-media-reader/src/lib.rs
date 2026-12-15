@@ -15,8 +15,8 @@
 //! - **Playback (canonical)**: [`SourceReader::read_planar`] and the
 //!   prefetch path carry planar `f32` in the stream's declared rate and
 //!   layout. This is the bounded-cache representation.
-//! - **Observation (native)**: [`DecodeMode::Native`] yields
-//!   [`Frame::NativeAudio`] — native-scale `f64`, original
+//! - **Observation (native)**: [`DecodeMode::Native`](ruviform_media_io::DecodeMode::Native) yields
+//!   [`Frame::NativeAudio`](ruviform_media_io::Frame::NativeAudio) — native-scale `f64`, original
 //!   PTS/timebase provenance and native format facts preserved. The
 //!   reader never forces the `f32` playback representation onto that
 //!   path.
