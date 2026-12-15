@@ -4909,3 +4909,122 @@ fn c5_editor_state_live_l1() {
         host.execute(HostCommand::Destroy { handle }).unwrap();
     }
 }
+
+/// ABI/IPC control for the Windows-only pair lane. No GUI is opened, and
+/// these short host blocks are not WASAPI or device-continuity evidence.
+#[cfg(feature = "c5-fixture")]
+#[test]
+#[ignore = "requires separately built c5-fixture and dedicated L1 runner"]
+fn c5_editor_pair_exit_and_recreate_preserves_other() {
+    const ID: &str = "org.ruviform-test.clap-test-editor";
+    const INITIAL: &[u8] = b"RCE1\x00\x00\x00\x00\xff\xff\xff\xff";
+    const MARKED: &[u8] = b"RCE1\x10\x32\x54\x76\xef\xcd\xab\x89";
+    let mut spec = OutOfProcessSpec::new(
+        PluginDescriptor {
+            id: ID,
+            name: "test_editor",
+            ..EXPECTED
+        },
+        runner_program(),
+    );
+    spec.isolation = ruviform_plugin_host::OutOfProcessIsolation::Dedicated;
+    assert_fixture_present();
+    let mut host = PluginHost::new();
+    host.register_out_of_process(spec).unwrap();
+    let first = instantiate(&mut host, ID);
+    let sibling = instantiate(&mut host, ID);
+    let snapshot = |h: &mut PluginHost, handle| match h.execute(HostCommand::SaveState { handle }) {
+        Ok(HostReply::State { bytes }) => bytes,
+        other => panic!("missing CLAP state {other:?}"),
+    };
+    for handle in [first, sibling] {
+        drive_to_processing(&mut host, handle);
+    }
+    host.execute(HostCommand::RestoreState {
+        handle: sibling,
+        bytes: MARKED.to_vec(),
+    })
+    .unwrap();
+    let pcm = |h: &mut PluginHost, handle, level: f32, events| {
+        let left = [level; FRAMES];
+        let right = [-level * 0.5; FRAMES];
+        let mut ol = [0.0; FRAMES];
+        let mut or = [0.0; FRAMES];
+        let (status, d) = host_block(h, handle, &[&left, &right], &mut ol, &mut or, events);
+        assert_eq!(status, Ok(ProcessResult::CONTINUE));
+        if d.passthrough == 0 && d.dropped == 0 {
+            assert!(ol.iter().all(|&sample| sample_eq(sample, left[0])));
+            assert!(or.iter().all(|&sample| sample_eq(sample, right[0])));
+            true
+        } else {
+            false
+        }
+    };
+    let phase = |h: &mut PluginHost, a, level| {
+        let mut matched = [0, 0];
+        for _ in 0..20 {
+            let events = EventList::empty(FRAMES_U32);
+            matched[0] += u32::from(pcm(h, a, level, events));
+            matched[1] += u32::from(pcm(h, sibling, -0.25, events));
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            matched.iter().all(|&n| n >= 8),
+            "insufficient real blocks: {matched:?}"
+        );
+    };
+    phase(&mut host, first, 0.5);
+    let fault = [Event::new(
+        0,
+        EventKind::ParamValue(ParamEvent {
+            param_id: ParamId(0),
+            value: ParamValue::new(2.42 / 9.0).unwrap(),
+        }),
+    )];
+    let _ = pcm(
+        &mut host,
+        first,
+        0.5,
+        EventList::new(&fault, FRAMES_U32).unwrap(),
+    );
+    let limit = Instant::now() + NOTIFY_TIMEOUT;
+    let mut survivors = 0;
+    while host.lifecycle_state(first) != Some(LifecycleState::Failed) && Instant::now() < limit {
+        survivors += u32::from(pcm(&mut host, sibling, -0.25, EventList::empty(FRAMES_U32)));
+        thread::sleep(Duration::from_millis(15));
+    }
+    for _ in 0..8 {
+        survivors += u32::from(pcm(&mut host, sibling, -0.25, EventList::empty(FRAMES_U32)));
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(survivors >= 4);
+    assert_eq!(host.lifecycle_state(first), Some(LifecycleState::Failed));
+    let (failed, exit) = wait_host_notification(&mut host);
+    assert_eq!(failed, first);
+    assert_eq!(exit.code, Some(42));
+    assert_eq!(snapshot(&mut host, sibling), MARKED);
+    host.execute(HostCommand::Destroy { handle: first })
+        .unwrap();
+    let replacement = instantiate(&mut host, ID);
+    assert_ne!(first, replacement);
+    assert_ne!(sibling, replacement);
+    drive_to_processing(&mut host, replacement);
+    assert_eq!(snapshot(&mut host, replacement), INITIAL);
+    assert_eq!(
+        host.execute(HostCommand::SaveState { handle: first }),
+        Err(HostError::InvalidHandle)
+    );
+    phase(&mut host, replacement, -0.125);
+    assert_eq!(snapshot(&mut host, sibling), MARKED);
+    assert!(host.try_recv_notification().is_none());
+    for handle in [replacement, sibling] {
+        for cmd in [
+            HostCommand::StopProcessing { handle },
+            HostCommand::Deactivate { handle },
+            HostCommand::Destroy { handle },
+        ] {
+            host.execute(cmd).unwrap();
+        }
+        assert_eq!(host.lifecycle_state(handle), None);
+    }
+}

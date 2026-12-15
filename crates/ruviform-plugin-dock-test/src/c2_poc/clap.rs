@@ -451,3 +451,13 @@ fn hex(bytes: &[u8]) -> String {
 pub fn interactive(args: &[std::ffi::OsString]) -> Result<(), String> {
     super::lifecycle::interactive_clap::run(args)
 }
+
+/// Test-only A/B/A′ isolation sequence using the real CLAP editor.
+///
+/// # Errors
+/// Requires a clean interactive Windows desktop, matching fixtures, and
+/// complete child/audio/capture evidence with verified resource cleanup.
+#[cfg(feature = "c4-device")]
+pub fn pair(args: &[std::ffi::OsString]) -> Result<(), String> {
+    super::lifecycle::pair_clap(args)
+}

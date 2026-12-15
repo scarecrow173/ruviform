@@ -38,6 +38,8 @@ pub use extra::functional::run as run_functional;
 #[cfg(feature = "c4-device")]
 pub use extra::performance::device::run as run_device;
 pub use extra::performance::run as run_perf;
+#[cfg(all(feature = "c4-device", feature = "c5-clap"))]
+pub(super) use extra::replacement::run_clap as pair_clap;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -560,6 +562,16 @@ fn open_floating_session(
     handle: PluginHandle,
     runner_pid: u32,
 ) -> Result<(PluginEditorSessionId, u64, u64), String> {
+    open_floating_session_for(host, sessions, handle, runner_pid, EDITOR_CLASS)
+}
+
+fn open_floating_session_for(
+    host: &mut PluginHost,
+    sessions: &mut PluginEditorSessions,
+    handle: PluginHandle,
+    runner_pid: u32,
+    class: &str,
+) -> Result<(PluginEditorSessionId, u64, u64), String> {
     let id = sessions
         .begin_session(handle)
         .map_err(|e| format!("begin_session: {e}"))?;
@@ -576,7 +588,12 @@ fn open_floating_session(
         Some(Err(e)) => return Err(format!("session.open: {e}")),
         None => return Err("session vanished before open".to_string()),
     }
-    let (container, editor) = observe_editor_windows(runner_pid)
+    let ((container, editor), _) =
+        super::poll_until(NOTIFY_TIMEOUT, Duration::from_millis(50), || {
+            let container = win32::container(runner_pid)?;
+            let editor = win32::editor_named(container, runner_pid, class)?;
+            Some((container, editor))
+        })
         .ok_or_else(|| format!("editor HWNDs absent or ambiguous for runner {runner_pid}"))?;
     ensure_container_visible(container)?;
     Ok((id, container, editor))

@@ -174,9 +174,11 @@ impl Surface {
             (r - 40).abs() <= 4 && (g - 52).abs() <= 4 && (b - 48).abs() <= 4
         });
         let green = green_fraction(&screen);
+        let blue = color_fraction(&screen, |r, g, b| b > 150 && b > r + 60 && b > g + 60);
         require(
             slate > 0.95
                 && green < 0.01
+                && blue < 0.01
                 && self.dock.shared.presented_seq.load(Ordering::Relaxed) == 0
                 && self.dock.shared.stale_frames.get() == before + 1
                 && self.dock.shared.latest.lock().is_ok_and(|s| s.is_none())
@@ -185,7 +187,7 @@ impl Surface {
             "stale frame, DIB or input survived loss",
         )?;
         Ok(
-            json!({"cleared_ms":start.elapsed().as_millis(),"slate":slate,"green":green,"stale_rejected":true}),
+            json!({"cleared_ms":start.elapsed().as_millis(),"slate":slate,"green":green,"blue":blue,"stale_rejected":true}),
         )
     }
 
@@ -291,6 +293,34 @@ impl Live {
         }
     }
 
+    #[cfg(all(feature = "c4-device", feature = "c5-clap"))]
+    fn begin_named(
+        host: &mut PluginHost,
+        plugin_id: &str,
+        runner: &str,
+        editor_class: &str,
+    ) -> Result<Self, String> {
+        let (handle, pid) = crate::c2_poc::instantiate_named(host, plugin_id, runner)?;
+        let mut sessions = PluginEditorSessions::new();
+        let setup = super::drive_to_processing(host, handle).and_then(|()| {
+            super::open_floating_session_for(host, &mut sessions, handle, pid, editor_class)
+        });
+        match setup {
+            Ok((id, container, editor)) => Ok(Self {
+                handle,
+                pid,
+                container,
+                editor,
+                sessions,
+                id,
+            }),
+            Err(error) => {
+                let destroyed = destroy_instance(host, handle);
+                Err(format!("{error}; destroyed={destroyed}"))
+            }
+        }
+    }
+
     fn surface(&self, x: i32) -> Result<Surface, String> {
         Surface::start(self.handle, self.pid, self.container, self.editor, x)
     }
@@ -341,6 +371,21 @@ impl Live {
     }
 
     fn cleanup(&mut self, host: &mut PluginHost, metrics: &mut Value) -> Result<(), String> {
+        self.cleanup_for(
+            host,
+            metrics,
+            &crate::c2_poc::runner_file_name(),
+            EDITOR_CLASS,
+        )
+    }
+
+    fn cleanup_for(
+        &mut self,
+        host: &mut PluginHost,
+        metrics: &mut Value,
+        runner: &str,
+        editor_class: &str,
+    ) -> Result<(), String> {
         let start = Instant::now();
         let close = if self.sessions.session(self.id).is_some() {
             self.close(host)
@@ -349,10 +394,12 @@ impl Live {
         };
         let destroyed = destroy_instance(host, self.handle);
         let gone = poll_until(Duration::from_secs(4), Duration::from_millis(20), || {
-            let absent = !win32::fixture_runners().ok()?.contains(&self.pid);
+            let absent = !win32::fixture_runners_named(runner)
+                .ok()?
+                .contains(&self.pid);
             (absent
                 && fixture_windows(CONTAINER_CLASS, self.pid).is_empty()
-                && fixture_windows(EDITOR_CLASS, self.pid).is_empty()
+                && fixture_windows(editor_class, self.pid).is_empty()
                 && win32::enum_windows()
                     .iter()
                     .all(|&h| win32::window_pid(h) != self.pid))

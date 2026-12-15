@@ -47,8 +47,15 @@ fn qpc() -> Option<i64> {
 }
 
 pub(super) fn install(hwnd: HWND) -> bool {
-    let Some(path) = std::env::var_os("RVF_CLAP_FUNCTIONAL_INPUT_LOG") else {
-        return true;
+    let single = std::env::var_os("RVF_CLAP_FUNCTIONAL_INPUT_LOG");
+    let pair = std::env::var_os("RVF_CLAP_PAIR_LOG_DIR");
+    let path = match (single, pair) {
+        (Some(path), None) => std::path::PathBuf::from(path),
+        (None, Some(root)) => {
+            std::path::Path::new(&root).join(format!("child-{}.jsonl", std::process::id()))
+        }
+        (None, None) => return true,
+        (Some(_), Some(_)) => return false,
     };
     if !std::env::current_exe().is_ok_and(|p| {
         p.file_stem() == Some(std::ffi::OsStr::new("ruviform-plugin-test-clap-l1-runner"))

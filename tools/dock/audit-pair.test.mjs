@@ -7,7 +7,7 @@ import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pair } from './audit-pair.mjs';
+import { pair, clapPair } from './audit-pair.mjs';
 
 const jsonl = rows => rows.map(r => JSON.stringify(r)+'\n').join('');
 
@@ -115,5 +115,63 @@ test('CLI binds raw callback digest and rejects truncation',()=>{
     const bad=spawnSync(process.execPath,cmd);
     assert.equal(bad.status,1);
     assert.match(JSON.parse(bad.stdout).problem,/digest/);
+  } finally {rmSync(out,{recursive:true,force:true});}
+});
+
+function clapFixture() {
+  const f=fixture(), child=new Map();
+  f.rows.forEach(r=>r.case='CLAP-pair');
+  Object.assign(f.m.identity,{abi:'clap',fixture_id:'org.ruviform-test.clap-test-editor',
+    editor_class:'RuviformClapTestEditor'});
+  f.m['exit-A'].lost.blue=0;
+  Object.assign(f.m.wasapi,{endpoint_returned:true,owner_handle:f.m.B.handle});
+  for (const [,v] of Object.entries(f.m)) {
+    if (!v.wire) continue;
+    const digits=n=>n.toString(16).padStart(4,'0');
+    const k=digits(v.wire+32)+':'+digits(v.wire)+':0000';
+    v.editor_title='rvf-test-editor-attach-1|kd:'+k+',ku:'+k;
+    const xs=child.get(v.pid)??[];
+    xs.push({pid:v.pid,hwnd:v.editor,generation:v.wgc.generation,event:v.wgc.event,kind:1,
+      qpc:v.start+1,msg:0,wp:0,lp:0});
+    child.set(v.pid,xs);
+  }
+  return {...f,child};
+}
+
+test('explicit CLAP lane audits its distinct child logs; no VST3 promotion',()=>{
+  const f=clapFixture();
+  assert.equal(clapPair(f.rows,f.audio,f.child).verdict,'ClapPairReplacementObserved');
+  assert.throws(()=>pair(f.rows,f.audio));
+  const vst3=fixture();
+  assert.throws(()=>clapPair(vst3.rows,vst3.audio,f.child));
+});
+
+for (const [name,change] of Object.entries({
+  'similarly named wrong fixture': f=>f.m.identity.fixture_id='test_editor',
+  'journal from prior A': f=>f.child.set(f.m['new-A'].pid,f.child.get(f.m.A.pid)),
+  'stale key did reach B': f=>f.child.get(f.m.B.pid).push({...f.child.get(f.m.B.pid)[0]}),
+  'wrong child event time': f=>f.child.get(f.m.B.pid)[1].qpc=f.m['surviving-B'].wgc.qpc+1,
+  'missing release title': f=>f.m['B-final'].editor_title='not the child receipt',
+  'second endpoint confused with B': f=>f.m.wasapi.owner_handle=f.m.A.handle,
+  'missing B endpoint return': f=>f.m.wasapi.endpoint_returned=false,
+  'remaining blue A on screen': f=>f.m['exit-A'].lost.blue=0.2
+})) test('CLAP pair rejects '+name,()=>{
+  const f=clapFixture();change(f);
+  assert.throws(()=>clapPair(f.rows,f.audio,f.child));
+});
+
+test('CLAP CLI binds B callback digest and PID-specific child receipt files',()=>{
+  const out=mkdtempSync(join(tmpdir(),'rf1242-clap-pair-'));
+  try {
+    const f=clapFixture();
+    writeFileSync(join(out,'clap-pair.jsonl'),jsonl(f.rows));
+    writeFileSync(join(out,'audio.jsonl'),jsonl(f.audio));
+    for(const [pid,rows] of f.child) writeFileSync(join(out,'child-'+pid+'.jsonl'),jsonl(rows));
+    const cmd=[fileURLToPath(new URL('./audit-clap-pair.mjs',import.meta.url)),out];
+    assert.equal(JSON.parse(execFileSync(process.execPath,cmd)).verdict,'ClapPairReplacementObserved');
+    writeFileSync(join(out,'child-'+f.m['new-A'].pid+'.jsonl'),jsonl(f.child.get(f.m.A.pid)));
+    const bad=spawnSync(process.execPath,cmd);
+    assert.equal(bad.status,1);
+    assert.match(JSON.parse(bad.stdout).problem,/child key/);
   } finally {rmSync(out,{recursive:true,force:true});}
 });
