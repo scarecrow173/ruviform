@@ -50,6 +50,8 @@ c2-poc = ["os-pix", "dep:windows-capture", "windows-sys/Win32_System_Diagnostics
 c5-clap = ["c2-poc", "dep:ruviform-plugin-clap"]
 # #1242: WASAPI shared-mode measurement is an explicit native test lane.
 c4-device = ["c2-poc", "dep:windows"]
+# Passive query of the actual WGC Context D3D11 device, never a reset.
+c3-loss-probe = ["c2-poc", "dep:wgc-device-abi"]
 real-dock = [
     "os-probe",
     "dep:ruviform-ui-gpui",
@@ -176,6 +178,11 @@ serde_json = "1"
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
+# Same COM binding version as windows-capture 1.5, no new locked version.
+wgc-device-abi = { package = "windows", version = "=0.61.3", optional = true, features = [
+    "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Performance",
+] }
 # Already locked Windows bindings; COM audio is not linked into the paced control.
 windows = { version = "0.62.2", optional = true, features = [
     "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Multimedia",

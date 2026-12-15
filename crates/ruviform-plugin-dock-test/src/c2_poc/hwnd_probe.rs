@@ -288,6 +288,15 @@ fn observe() -> Result<Value, String> {
 /// Invalid arguments, observation, or fixture cleanup failures.
 pub fn run() -> Result<u8, String> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|arg| arg == "--watch-dxgi-loss") {
+        #[cfg(feature = "c3-loss-probe")]
+        return super::device_loss::run(&args);
+        #[cfg(not(feature = "c3-loss-probe"))]
+        {
+            eprintln!("NotRun: --watch-dxgi-loss needs --features c3-loss-probe");
+            return Ok(2);
+        }
+    }
     match args.as_slice() {
         [kind, raw] if kind == "--owned-helper" => {
             let n = raw
