@@ -7,10 +7,13 @@ fn main() -> Result<(), String> {
         return ruviform_plugin_dock_test::c2_poc::clap::pair(&args);
     }
     #[cfg(feature = "c4-device")]
-    if args
-        .first()
-        .is_some_and(|a| a == "--interactive" || a == "--observe" || a == "--observe-popup")
-    {
+    if args.first().is_some_and(|a| {
+        a == "--interactive"
+            || a == "--floating"
+            || a == "--observe"
+            || a == "--observe-popup"
+            || a == "--observe-floating"
+    }) {
         return ruviform_plugin_dock_test::c2_poc::clap::interactive(&args);
     }
     #[cfg(feature = "c4-device")]
@@ -19,14 +22,16 @@ fn main() -> Result<(), String> {
     }
     let [path] = args.as_slice() else {
         return Err(
-            "usage: plugin-dock-c5-clap OUTPUT.jsonl, or (--interactive | --pair | --exposure) NEW_DIRECTORY (c4-device)"
+            "usage: plugin-dock-c5-clap OUTPUT.jsonl, or (--interactive | --floating | --pair | --exposure) NEW_DIRECTORY (c4-device)"
                 .to_owned(),
         );
     };
     if [
         "--interactive",
+        "--floating",
         "--observe",
         "--observe-popup",
+        "--observe-floating",
         "--pair",
         "--exposure",
     ]

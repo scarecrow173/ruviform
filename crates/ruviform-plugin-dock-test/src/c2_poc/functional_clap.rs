@@ -23,6 +23,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "functional_clap_floating.rs"]
+mod floating;
+
 fn blue(p: &PixelCapture) -> f64 {
     color_fraction(p, controls::blue)
 }
@@ -641,7 +644,7 @@ fn exercise(
     result
 }
 
-fn execute(out: &Path) -> Result<(), String> {
+fn execute(out: &Path, direct: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let fixture = exe.with_file_name("ruviform_plugin_test_clap.dll");
     let runner = exe.with_file_name(RUNNER);
@@ -649,7 +652,12 @@ fn execute(out: &Path) -> Result<(), String> {
     let library = ClapLibrary::load(&fixture).map_err(|e| e.to_string())?;
     let descriptor =
         controls::editor(library.descriptors()).ok_or("missing or ambiguous CLAP editor")?;
-    let mut rec = Recorder::create(&out.join("functional-clap.jsonl"))?;
+    let log_name = if direct {
+        "floating-clap.jsonl"
+    } else {
+        "functional-clap.jsonl"
+    };
+    let mut rec = Recorder::create(&out.join(log_name))?;
     row(
         &mut rec,
         "identity",
@@ -683,7 +691,11 @@ fn execute(out: &Path) -> Result<(), String> {
     let did = (|| {
         lifecycle::drive_to_processing(&mut t.host, handle)?;
         let ed = t.open(1)?;
-        exercise(&mut t, ed, out, &mut rec)
+        if direct {
+            floating::exercise(&mut t, ed, out, &mut rec)
+        } else {
+            exercise(&mut t, ed, out, &mut rec)
+        }
     })();
     if did.is_err() {
         let _ = t.exec(HostCommand::CloseGui { handle });
@@ -797,11 +809,18 @@ pub(in crate::c2_poc) fn run(args: &[OsString]) -> Result<(), String> {
             &action.to_string_lossy(),
         );
     }
+    if let [mode, editor, pid] = args
+        && mode == "--observe-floating"
+    {
+        return super::floating::observe_for(editor, pid, CLASS);
+    }
     let [mode, out] = args else {
-        return Err("usage: plugin-dock-c5-clap --interactive NEW_DIR".into());
+        return Err("usage: plugin-dock-c5-clap (--interactive | --floating) NEW_DIR".into());
     };
     require(
-        mode == "--interactive" && !cfg!(debug_assertions) && cfg!(target_arch = "x86_64"),
+        (mode == "--interactive" || mode == "--floating")
+            && !cfg!(debug_assertions)
+            && cfg!(target_arch = "x86_64"),
         "interactive release x64 CLAP fixture only",
     )?;
     for (key, _) in std::env::vars_os() {
@@ -831,5 +850,8 @@ pub(in crate::c2_poc) fn run(args: &[OsString]) -> Result<(), String> {
     )?;
     let out = Path::new(out);
     fs::create_dir(out).map_err(|e| format!("new output directory required: {e}"))?;
-    execute(&fs::canonicalize(out).map_err(|e| e.to_string())?)
+    execute(
+        &fs::canonicalize(out).map_err(|e| e.to_string())?,
+        mode == "--floating",
+    )
 }
