@@ -20,6 +20,58 @@ export function playbackDeadline(a, s, frames) {
   return s.position_qpc + Number(n > 0n ? (n + d - 1n) / d : n / d);
 }
 
+// Match the callback and its two-block lookback against the host call,
+// NOT against a guessed display time. A temporal overlap is not a cause.
+// Keep only bounded excerpts even on a long run with continuous losses.
+function resizeDiagnostics(row, strict) {
+  const {activity, start_qpc, end_qpc} = row;
+  const windows = activity.resize_qpc;
+  if (strict || windows !== undefined) {
+    check(Array.isArray(windows) && activity.resize_every === 6 &&
+      windows.length === activity.resizes && activity.resizes === Math.ceil(activity.steps / 6) &&
+      windows.every((w,i) => Array.isArray(w) && w.length === 2 && w.every(positive) &&
+        w[0] >= (i ? windows[i-1][1] : start_qpc) && w[0] <= w[1] && w[1] <= end_qpc),
+    'resize: invalid SetGuiSize timing or count');
+  }
+  const counters = row.host_counters_including_warmup;
+  const delta = {};
+  for (const key of ['slot_busy','channel_full','dropped_submits','results_failed','results_dropped']) {
+    const a = counters?.before?.[0], b = counters?.after?.[0];
+    delta[key] = a?.pid === row.pid && b?.pid === row.pid &&
+      natural(a[key]) && natural(b[key]) && b[key] >= a[key] ? b[key] - a[key] : null;
+  }
+  const overlap = [], outside = [], events = [], history = [null,null];
+  let index = 0, longest = null;
+  return {
+    observe(s, previous) {
+      const duration = s.end_qpc - s.start_qpc;
+      let call = null;
+      if (windows) {
+        while (index < windows.length && windows[index][1] < s.start_qpc) ++index;
+        const w = windows[index];
+        if (w && w[0] <= s.end_qpc) call = index;
+        (call === null ? outside : overlap).push(duration);
+      }
+      const status = s.legs[0].status;
+      const late = s.end_qpc > s.deadline_qpc;
+      const slot = s.seq % 2;
+      const event = {seq:s.seq, ticks:duration, padding:s.padding,
+        interval_ticks:previous ? s.start_qpc - previous.start_qpc : null,
+        resize_index:call, status, late};
+      const excerpt = () => ({...event, two_blocks_earlier:history[slot]});
+      if (events.length < 8 && (late || status !== 'Observed')) events.push(excerpt());
+      if (!longest || duration > longest.ticks) longest = excerpt();
+      history[slot] = event;
+    },
+    report() {
+      return {host_delta_including_warmup:delta, first_faults:events, longest,
+        set_gui_size: windows ? {calls:windows.length,
+          call_ticks:quantiles(windows.map(([a,b]) => b-a)),
+          overlap_ticks:quantiles(overlap), outside_ticks:quantiles(outside)} : null};
+    }
+  };
+}
+
 export async function measureAudio(dir, header, row) {
   const {arm, audio: a} = row;
   actual(a);
@@ -42,10 +94,18 @@ export async function measureAudio(dir, header, row) {
   const ticks = [], legs = a.streams.map(count);
   let frames = 0, previous, late = 0, first, minFrames = Infinity, maxFrames = 0;
   const target = header.seconds * a.rate;
+  const targetTicks = header.seconds * a.qpc_hz;
+  const strict = a.coverage === 'frames+qpc-v1';
+  check(positive(targetTicks) && (strict || !Object.hasOwn(a, 'coverage')), invalid('unknown capture window'));
+  const resize = arm === 'resize' ? resizeDiagnostics(row, strict) : null;
   for await (const s of records(join(dir, samplesFile), false, hash)) {
     actual(s);
     const require = (ok, problem) => check(ok, arm + ' sample ' + ticks.length + ': ' + problem);
-    require(s.seq === ticks.length && s.submitted === frames && frames < target &&
+    // Reject padding past the FIRST callback satisfying both floors. A v1
+    // frame-only acquisition may not supply a tail or lose its original gap.
+    const needMore = frames < target || (strict && previous.end_qpc - first < targetTicks);
+    require(needMore && frames < target + a.rate, 'unexpected extra callback');
+    require(s.seq === ticks.length && s.submitted === frames &&
       s.frames === a.period_frames && s.frames <= a.buffer_frames && natural(s.padding) &&
       s.frames + s.padding <= a.buffer_frames, 'sequence, submitted frames or padding');
     require(positive(s.start_qpc) && positive(s.end_qpc) && s.end_qpc > s.start_qpc &&
@@ -77,19 +137,19 @@ export async function measureAudio(dir, header, row) {
         'silent, misrouted or spurious receipt');
       ++legs[i][leg.status];
     });
+    resize?.observe(s, previous);
     previous = s;
   }
   check(hash.digest('hex') === a.samples_sha256, invalid('audio digest mismatch'));
   check(a.sample_count === ticks.length && frames >= target && previous.position > a.epoch_frame &&
     previous.position_qpc > a.epoch_qpc && legs.every(l => l.Observed > 0),
     invalid('incomplete audio window or silent path'));
-  // A sample count alone does not establish real duration. Allow edge periods,
-  // and retain the full time delta for comparison with an independent capture.
+  // Keep the historical edge rule only for existing frame-only captures.
   const span = previous.end_qpc - first;
   check(span > header.seconds * a.qpc_hz / 2, invalid('shortened real-time observation'));
-  const targetTicks = header.seconds * a.qpc_hz;
-  const short = span + frameTicks(maxFrames, a.qpc_hz) < targetTicks ||
-    row.end_qpc - row.start_qpc < targetTicks;
+  if (strict) check(span >= targetTicks, invalid('truncated callback span'));
+  const short = !strict && (span + frameTicks(maxFrames, a.qpc_hz) < targetTicks ||
+    row.end_qpc - row.start_qpc < targetTicks);
   const callbackTicks = quantiles(ticks);
   const claimed = a.acquisition;
   const agrees = (observed, summary) => Object.keys(observed).every(k => observed[k] === summary?.[k]);
@@ -98,7 +158,8 @@ export async function measureAudio(dir, header, row) {
     legs.every((leg,i) => agrees(leg, claimed.legs[i])), invalid('runner budget does not match samples'));
   return {callback_ticks: callbackTicks, qpc_hz: a.qpc_hz, frames, min_frames: minFrames,
     max_frames: maxFrames, late, legs, first_qpc: first, last_qpc: previous.end_qpc,
-    short, device: null};
+    callback_span_ticks:span, target_ticks:targetTicks, tail_callbacks:ticks.length - Math.ceil(target / a.period_frames),
+    ...(resize && {resize:resize.report()}), short, device: null};
 }
 
 // Normalized per-session WPR/ETW evidence, exported independently of the runner.

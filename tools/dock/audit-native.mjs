@@ -116,7 +116,7 @@ function checkArm(h, row, runs) {
     check(previous.end_qpc <= row.start_qpc && base.pid === row.pid && base.handle === row.handle &&
       row.qpc_hz === base.qpc_hz &&
       row.audio?.streams?.[0]?.generation === base.audio.streams[0].generation &&
-      ['endpoint_hash','requested_frames','buffer_frames','period_frames','clock_hz']
+      ['endpoint_hash','requested_frames','buffer_frames','period_frames','clock_hz','coverage']
         .every(k => row.audio?.[k] === base.audio[k]), name + ': changed device, clock or instance');
   }
   if (two(name)) {

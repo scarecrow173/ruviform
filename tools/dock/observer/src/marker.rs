@@ -151,7 +151,7 @@ mod tests {
                 seq: 257,
                 event: 6,
                 kind: 3,
-                qpc: 0x01020304
+                qpc: 0x0102_0304
             }
         );
         assert_eq!(read(&img, STRIDE, 74, &mut hint), None);

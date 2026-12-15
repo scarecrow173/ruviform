@@ -172,6 +172,8 @@ impl FrameSink {
 /// can wire the callback to the orchestrator's slot.
 struct WgcHandler {
     sink: Arc<FrameSink>,
+    #[cfg(feature = "c4-device")]
+    copies: crate::dock_device_pixels::FrameCopies,
 }
 
 impl GraphicsCaptureApiHandler for WgcHandler {
@@ -181,7 +183,11 @@ impl GraphicsCaptureApiHandler for WgcHandler {
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
         // `Context.flags` is the `Arc<FrameSink>` `Settings` carried;
         // the D3D device/context fields stay crate-managed.
-        Ok(Self { sink: ctx.flags })
+        Ok(Self {
+            sink: ctx.flags,
+            #[cfg(feature = "c4-device")]
+            copies: crate::dock_device_pixels::FrameCopies::default(),
+        })
     }
 
     fn on_frame_arrived(
@@ -229,6 +235,13 @@ impl GraphicsCaptureApiHandler for WgcHandler {
             copied: Instant::now(),
             width,
             height,
+            #[cfg(feature = "c4-device")]
+            bgra: if self.sink.trace.get().is_some() {
+                self.copies.copy(pixels)
+            } else {
+                Arc::new(pixels.to_vec())
+            },
+            #[cfg(not(feature = "c4-device"))]
             bgra: Arc::new(pixels.to_vec()),
             seq,
         };

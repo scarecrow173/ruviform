@@ -128,6 +128,9 @@ mod clap_controls;
 #[path = "c2_poc/bench.rs"]
 mod dock_bench;
 #[cfg(any(test, all(windows, feature = "c4-device")))]
+#[path = "c2_poc/device_pixels.rs"]
+mod dock_device_pixels;
+#[cfg(any(test, all(windows, feature = "c4-device")))]
 #[path = "c2_poc/device_plan.rs"]
 mod dock_device_plan;
 #[cfg(any(test, all(windows, feature = "c4-device")))]

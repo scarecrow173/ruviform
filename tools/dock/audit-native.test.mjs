@@ -190,6 +190,89 @@ test('streamed samples reject gaps, reversal, fake deadline and wrong second rou
   await assert.rejects(measureAudio(dir, header, row), /incomplete/);
 });
 
+test('strict acquisition ends at the first complete QPC + frame window, no synthetic padding', async t => {
+  const dir = temporary(t);
+  const r = arm('closed');
+  const read = () => measureAudio(dir,header,r);
+  const drift = (s,i) => {
+    for (const key of ['start_qpc','end_qpc','position_qpc','deadline_qpc']) s[key] -= i;
+  };
+  writeAudio(dir,r,6000,drift);
+  assert.equal((await read()).short,true, 'legacy short recording retains its gap');
+  writeAudio(dir,r,6001,drift);
+  await assert.rejects(read(), /extra callback/);
+  r.audio.coverage = 'frames+qpc-v1';
+  await assert.rejects(read(), /truncated callback span/);
+  writeAudio(dir,r,6002,drift);
+  const m = await read();
+  assert.equal(m.tail_callbacks,2);
+  assert.equal(m.callback_ticks.n,6002);
+  assert.equal(m.short,false);
+  assert.ok(m.callback_span_ticks >= m.target_ticks);
+  writeAudio(dir,r,6003,drift);
+  await assert.rejects(read(), /extra callback/);
+  writeAudio(dir,r,6101,(s,i) => {
+    for (const key of ['start_qpc','end_qpc','position_qpc','deadline_qpc']) s[key] -= i * 2000;
+  });
+  await assert.rejects(read(), /extra callback/);
+  r.audio.coverage = 'sleep';
+  await assert.rejects(read(), /unknown capture window/);
+});
+
+test('resize stop preserves p99, Missing and tail SubmitDropped independent of display and coverage', async t => {
+  const dir = temporary(t);
+  const rows = arms.slice(0,4).map(arm);
+  const resize = rows[3];
+  const ticks = [482,356,410,757];
+  const {activity, pid, start_qpc:start} = resize;
+  activity.resize_every = 6;
+  activity.resize_qpc = Array.from({length:600}, (_,i) =>
+    [start + i*1000000, start + i*1000000 + 200]);
+  resize.host_counters_including_warmup = {
+    before:[{pid,slot_busy:3,channel_full:7}], after:[{pid,slot_busy:4,channel_full:7}]};
+  rows.forEach((r,i) => {
+    r.audio.coverage = 'frames+qpc-v1';
+    const v = ticks[i];
+    writeAudio(dir,r,6001,(s,n) => {
+      s.end_qpc = s.start_qpc + v;
+      if (r === resize && (n === 12 || n === 6000))
+        Object.assign(s.legs[0],{output_block:null,output:null,status:n === 12 ? 'Missing' : 'SubmitDropped'});
+    });
+    r.audio.acquisition.callback_ticks = {n:6001,p5:v,p50:v,p95:v,p99:v,max:v};
+  });
+  resize.audio.acquisition.legs[0] = {Observed:5999,Missing:1,SubmitDropped:1};
+  resize.halt = 'resize: callback p99 > closed + 10%';
+  const stop = {kind:'end', run_id, qpc_hz, cleanup:clean, error:resize.halt};
+  const check = () => {
+    writeFileSync(join(dir,'run.jsonl'),jsonl([{...header,monitor_count:2},...rows,stop]));
+    return audit(dir);
+  };
+  const result = await check();
+  const lane = result.lanes['C4.2'];
+  assert.deepEqual(lane.failures,[resize.halt,'resize: route 0 added Missing','resize: route 0 added SubmitDropped']);
+  assert.ok(lane.not_run.some(r => r.includes('display outside')));
+  assert.ok(!lane.not_run.some(r => r.includes('shorter')));
+  assert.equal(result.lanes['C4.5'].verdict,'Fail');
+  assert.equal(result.lanes['C4.4'].verdict,'NotRun');
+  const m = result.metrics.resize;
+  assert.equal(m.tail_callbacks,1);
+  const diag = m.resize;
+  assert.equal(diag.host_delta_including_warmup.slot_busy,1);
+  assert.equal(diag.host_delta_including_warmup.channel_full,0);
+  assert.equal(diag.host_delta_including_warmup.results_dropped,null);
+  assert.equal(diag.set_gui_size.overlap_ticks.n,600);
+  assert.equal(diag.set_gui_size.outside_ticks.n,5401);
+  assert.deepEqual(diag.first_faults.map(s => s.seq),[12,6000]);
+  assert.equal(diag.first_faults[0].resize_index,null);
+  assert.equal(diag.first_faults[0].two_blocks_earlier.resize_index,1);
+  activity.resize_qpc[1][0] = start;
+  await assert.rejects(check(), /SetGuiSize/);
+  delete activity.resize_qpc;
+  await assert.rejects(check(), /SetGuiSize/);
+  delete resize.audio.coverage;
+  await assert.rejects(check(), /changed device/);
+});
+
 test('deadline is hardware correlated, signed and rounded up in non-frame clock units', () => {
   const clock = {clock_hz:384000, epoch_frame:100, qpc_hz};
   const at = position => playbackDeadline(clock, {position_qpc:500000, position}, 480);
