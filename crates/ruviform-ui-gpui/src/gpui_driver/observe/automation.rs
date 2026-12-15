@@ -36,6 +36,8 @@ pub struct SimulatedFrame {
     pub dock_highlight: Option<LogicalRect>,
     /// Clipped hit rectangles of enabled splitters, in paint order.
     pub splitters: Vec<(ComponentKey, LogicalRect)>,
+    /// Feasible first-pane lengths for the same visible, interactive keys.
+    pub splitter_ranges: BTreeMap<ComponentKey, ruviform_ui::view::SplitterRange>,
     /// Key for the focused component when the renderer has a keyed focus handle.
     pub focused: Option<ComponentKey>,
     /// Toolkit pointer capture, without a raw hitbox ID.
@@ -177,6 +179,7 @@ impl GpuiObserver {
                     leaves: v.painted_dock_leaves(),
                     dock_highlight: v.painted_dock_highlight(),
                     splitters: v.painted_splitters(),
+                    splitter_ranges: v.splitter_ranges(),
                     focused: v.observed_focus(win),
                     captured: win.captured_hitbox().is_some(),
                     active: win.is_window_active(),

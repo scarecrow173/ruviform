@@ -263,3 +263,51 @@ fn splitter_rejects_subtree_reorder_descendant_ratio_and_concurrent_resize() {
         assert_eq!(dock.tree(w()), Some(&before));
     }
 }
+
+#[test]
+fn both_caps_bound_releases_without_rewriting_the_restored_model() {
+    use ruviform_ui::view::SplitterLimits;
+    let build = |dock: &DockWorkspace, max| {
+        DockProjection::build_with_splitter_limits(
+            dock,
+            w(),
+            "test",
+            7,
+            |_| {
+                Some(SplitterLimits {
+                    minimum: [25., 50.],
+                    maximum: max,
+                })
+            },
+            |v| Some(definition(v)),
+        )
+    };
+    for (pointer, expected) in [(-500., 0.4_f64), (800., 0.625)] {
+        let mut dock = fixture();
+        let mut p = build(&dock, [Some(125.), Some(120.)]).unwrap().unwrap();
+        let ComponentSpec::DockSplit { split, splitter } = &p.spec().root else {
+            panic!()
+        };
+        let range = splitter.range(split.axis, split.ratio, 200.).unwrap();
+        assert_eq!(
+            (range.minimum, range.maximum, range.current),
+            (80., 125., 100.)
+        );
+        assert!(splitter.ratio(0., 245., 10.).is_none());
+        assert!(splitter.ratio(0., 246., 10.).is_none());
+        let mut host = mount(&p);
+        let intent = action(&p, &mut host, pointer);
+        assert_eq!(dock.drain_events(), []);
+        assert_eq!(p.resize(&mut dock, w(), &intent).unwrap(), Some(expected));
+        assert!(p.resize(&mut dock, w(), &intent).is_err());
+    }
+    let dock = fixture();
+    for max in [Some(24.), Some(f64::NAN), Some(f64::INFINITY)] {
+        assert!(build(&dock, [max, None]).is_err());
+    }
+    let p = project(&dock, 2);
+    let spec = serde_json::to_value(p.spec()).unwrap();
+    assert!(!spec.to_string().contains("maximum"));
+    let spec: ruviform_ui::view::ViewSpec = serde_json::from_value(spec).unwrap();
+    assert_eq!(&spec, p.spec());
+}

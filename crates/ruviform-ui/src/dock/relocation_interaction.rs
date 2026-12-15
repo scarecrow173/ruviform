@@ -2,10 +2,14 @@
 use super::{
     DockPath, DockProjection, DockProjectionError, DockView, DockWorkspace, ViewInstanceId,
 };
-use crate::{WindowId, behavior::CommandIntent, view::ViewHost};
+use crate::{
+    WindowId,
+    behavior::CommandIntent,
+    view::{SplitterLimits, ViewHost},
+};
 use std::collections::BTreeMap;
 
-type Constraints = dyn Fn(WindowId, &DockPath) -> Option<[f64; 2]> + Send + Sync;
+type Constraints = dyn Fn(WindowId, &DockPath) -> Option<SplitterLimits> + Send + Sync;
 
 /// One local operation accepted by the dock model. Re-project the changed
 /// window and settle the normal application receipt before the next input.
@@ -22,14 +26,14 @@ pub enum DockChange {
 
 #[derive(Default)]
 pub(super) struct Interaction {
-    minima: Option<Box<Constraints>>,
+    limits: Option<Box<Constraints>>,
     generation: u64,
     active: BTreeMap<WindowId, DockProjection>,
 }
 
 impl Interaction {
-    pub(super) fn enable(&mut self, minima: Box<Constraints>) {
-        self.minima = Some(minima);
+    pub(super) fn enable(&mut self, limits: Box<Constraints>) {
+        self.limits = Some(limits);
     }
 
     pub(super) fn build(
@@ -39,7 +43,7 @@ impl Interaction {
         namespace: &str,
         lookup: &mut impl FnMut(ViewInstanceId) -> Option<DockView>,
     ) -> Result<Option<DockProjection>, DockProjectionError> {
-        let Some(minima) = &self.minima else {
+        let Some(limits) = &self.limits else {
             return DockProjection::build(workspace, window, namespace, lookup);
         };
         // Aborted and failed preparations also consume the generation.
@@ -48,12 +52,12 @@ impl Interaction {
             .checked_add(1)
             .ok_or(DockProjectionError::StaleSelection)?;
         let generation = self.generation;
-        let Some(mut projection) = DockProjection::build_with_splitters(
+        let Some(mut projection) = DockProjection::build_with_splitter_limits(
             workspace,
             window,
             namespace,
             generation,
-            |path| minima(window, path),
+            |path| limits(window, path),
             lookup,
         )?
         else {

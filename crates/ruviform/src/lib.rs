@@ -149,6 +149,7 @@ pub mod ui {
     }
     #[cfg(feature = "ui")]
     pub mod docking {
+        pub use ruviform_ui::view::{SplitterLimits, SplitterRange};
         pub use ruviform_ui::{
             Axis, DockChange, DockDestination, DockMountReceipt, DockNode, DockOperation, DockPath,
             DockProjection, DockProjectionError, DockRelocationError, DockRelocator, DockTarget,

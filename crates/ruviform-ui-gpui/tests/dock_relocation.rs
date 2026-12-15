@@ -677,4 +677,77 @@ mod desktop {
         assert_eq!(app.dock.borrow().workspace().owner_of(id(2)), Some(source));
         app.check(source, 2);
     }
+
+    #[test]
+    fn splitter_tabs_to_measured_range_and_keyboard_commit_preserves_focus() {
+        use ruviform_ui::{Axis, DockChange};
+        for (zone, axis, wrong, positive) in [
+            (DropZone::Right, Axis::Horizontal, "up", "right"),
+            (DropZone::Bottom, Axis::Vertical, "right", "down"),
+        ] {
+            let (mut app, _, _) = Session::two();
+            let main = app.main;
+            let receipt = app.prepare(DockDestination::Redock(DockTarget::Zone {
+                window: main,
+                anchor: id(1),
+                zone,
+            }));
+            app.publish(receipt, Duration::ZERO).unwrap();
+            app.settle();
+            let frame = app.frame(main);
+            let (key, rect) = frame.splitters[0].clone();
+            let range = frame.splitter_ranges[&key];
+            assert_eq!(range.axis, axis);
+            assert!((range.minimum - 40.).abs() < 1e-6);
+            assert!((range.maximum + 40. - range.extent).abs() < 1e-6);
+            let center = if axis == Axis::Horizontal {
+                rect.x + rect.width / 2.
+            } else {
+                rect.y + rect.height / 2.
+            };
+            assert!((center - range.current).abs() < 1.0);
+            for _ in 0..4 {
+                app.input(main, Input::Key("tab".into()));
+                if app.frame(main).focused.as_ref() == Some(&key) {
+                    break;
+                }
+            }
+            assert_eq!(app.frame(main).focused, Some(key.clone()));
+            app.input(main, Input::Key(wrong.into()));
+            app.input(main, Input::Key(format!("shift-{positive}")));
+            assert_eq!(app.observer.intents().len(), 0);
+            app.input(main, Input::Key(positive.into()));
+            let intents = app.observer.intents();
+            assert_eq!(intents.len(), 1);
+            let action = serde_json::from_value(intents[0].params["intent"].clone()).unwrap();
+            let mut dock = app.dock.borrow_mut();
+            let Some(DockChange::Resized(ratio)) = dock.apply_action(main, &action).unwrap() else {
+                panic!("missing resize")
+            };
+            assert!((ratio * range.extent - range.current - 8.).abs() < 1e-6);
+            let spec = dock
+                .project(main, |v| Some(definition(v)))
+                .unwrap()
+                .unwrap()
+                .spec()
+                .clone();
+            app.observer.driver().update_view(main, spec).unwrap();
+            drop(dock);
+            app.settle();
+            let frame = app.frame(main);
+            assert_eq!(frame.focused, Some(key.clone()));
+            assert!((frame.splitter_ranges[&key].current - range.current - 8.).abs() < 1e-6);
+            app.input(main, Input::Key("tab".into()));
+            assert_ne!(app.frame(main).focused, Some(key));
+            app.input(main, Input::Key(positive.into()));
+            // Any child intent belongs to the tab itself, never a resize.
+            assert!(
+                !app.observer
+                    .intents()
+                    .iter()
+                    .skip(1)
+                    .any(|i| i.params["intent"]["action"] == "dock.resize")
+            );
+        }
+    }
 }

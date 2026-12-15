@@ -179,10 +179,28 @@ impl DockRelocator {
     /// The same policy is applied to both hosts prepared by [`Self::mount`].
     #[must_use]
     pub fn with_interaction(
-        mut self,
+        self,
         minima: impl Fn(WindowId, &super::DockPath) -> Option<[f64; 2]> + Send + Sync + 'static,
     ) -> Self {
-        self.interaction.enable(Box::new(minima));
+        self.with_interaction_limits(move |w, path| minima(w, path).map(Into::into))
+    }
+
+    /// Like [`Self::with_interaction`], including per-pane adjustment caps
+    /// on every initial, updated and relocated projection. For example,
+    /// a left browser and flexible timeline might specify
+    /// `SplitterLimits { minimum: [180., 240.], maximum: [Some(360.), None] }`
+    /// on their root split. Steering a focused GPUI separator with the
+    /// parallel arrows (8 logical pixels), Home or End follows the same
+    /// action, receipt and re-projection route as a pointer release.
+    #[must_use]
+    pub fn with_interaction_limits(
+        mut self,
+        limits: impl Fn(WindowId, &super::DockPath) -> Option<crate::view::SplitterLimits>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.interaction.enable(Box::new(limits));
         self
     }
 
