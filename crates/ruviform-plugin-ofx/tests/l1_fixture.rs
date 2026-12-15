@@ -2,9 +2,12 @@
 
 use ruviform_media_core::{FrameRate, MediaDuration, MediaTime, TimeBase};
 use ruviform_plugin_core::{
-    HostError, LifecycleState, ParamId, PlainParamValue, PluginDescriptor, VideoProcessConfig,
+    HostError, LifecycleState, ParamId, PlainParamValue, PluginDescriptor, PluginHandle,
+    VideoProcessConfig,
 };
-use ruviform_plugin_host::{PluginHost, VideoHostCommand, VideoHostReply, VideoOutOfProcessSpec};
+use ruviform_plugin_host::{
+    PluginHost, VideoHostCommand, VideoHostReply, VideoOutOfProcessSpec, VideoPluginHost,
+};
 use ruviform_video_core::{
     ColorInfo, ColorPrimaries, ColorRange, MatrixCoefficients, PixelFormat,
     TransferCharacteristics, VideoFrame,
@@ -64,6 +67,40 @@ fn real_ofx_l1_admission_gain_rgba_and_terminal_reuse() {
         }),
         Ok(VideoHostReply::ParamValue(PlainParamValue::Double(2.0)))
     ));
+    assert_rendered_fixture(&mut video, handle);
+    for command in [
+        VideoHostCommand::StopProcessing { handle },
+        VideoHostCommand::Deactivate { handle },
+        VideoHostCommand::Destroy { handle },
+    ] {
+        assert!(matches!(video.execute(command), Ok(VideoHostReply::Ok)));
+    }
+    assert_eq!(video.lifecycle_state(handle), None);
+    assert_eq!(
+        video
+            .execute(VideoHostCommand::Initialize { handle })
+            .unwrap_err(),
+        HostError::InvalidHandle
+    );
+    let VideoHostReply::Instantiated { handle: next } = video.execute(instantiate()).unwrap()
+    else {
+        panic!("expected a fresh OFX instance");
+    };
+    assert_ne!(handle, next);
+    assert!(matches!(
+        video.execute(VideoHostCommand::GetParamValue {
+            handle: next,
+            id: ParamId(0),
+        }),
+        Ok(VideoHostReply::ParamValue(PlainParamValue::Double(1.0)))
+    ));
+    assert!(matches!(
+        video.execute(VideoHostCommand::Destroy { handle: next }),
+        Ok(VideoHostReply::Ok)
+    ));
+}
+
+fn assert_rendered_fixture(video: &mut VideoPluginHost<'_>, handle: PluginHandle) {
     let pts = MediaTime::new(90_000, TimeBase::COMMON_90K);
     let at = MediaTime::new(45_000, TimeBase::COMMON_90K);
     let duration = Some(MediaDuration::new(3003, TimeBase::COMMON_90K));
@@ -96,34 +133,4 @@ fn real_ofx_l1_admission_gain_rgba_and_terminal_reuse() {
     assert_eq!(frame.pts(), at);
     assert_eq!(frame.duration(), duration);
     assert_eq!(frame.color(), color);
-    for command in [
-        VideoHostCommand::StopProcessing { handle },
-        VideoHostCommand::Deactivate { handle },
-        VideoHostCommand::Destroy { handle },
-    ] {
-        assert!(matches!(video.execute(command), Ok(VideoHostReply::Ok)));
-    }
-    assert_eq!(video.lifecycle_state(handle), None);
-    assert_eq!(
-        video
-            .execute(VideoHostCommand::Initialize { handle })
-            .unwrap_err(),
-        HostError::InvalidHandle
-    );
-    let VideoHostReply::Instantiated { handle: next } = video.execute(instantiate()).unwrap()
-    else {
-        panic!("expected a fresh OFX instance");
-    };
-    assert_ne!(handle, next);
-    assert!(matches!(
-        video.execute(VideoHostCommand::GetParamValue {
-            handle: next,
-            id: ParamId(0),
-        }),
-        Ok(VideoHostReply::ParamValue(PlainParamValue::Double(1.0)))
-    ));
-    assert!(matches!(
-        video.execute(VideoHostCommand::Destroy { handle: next }),
-        Ok(VideoHostReply::Ok)
-    ));
 }
