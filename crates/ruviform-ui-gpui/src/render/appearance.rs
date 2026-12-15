@@ -68,9 +68,7 @@ impl Body {
         }
         if let Some((first, rest)) = &self.family {
             root = root.font_family(first.clone());
-            root.text_style()
-                .get_or_insert_with(Default::default)
-                .font_fallbacks = Some(rest.clone());
+            root.text_style().font_fallbacks = Some(rest.clone());
         }
         if let Some(weight) = self.weight {
             root = root.font_weight(weight);

@@ -110,7 +110,7 @@ Ruviform ワークスペースのクレート別資料。メンバーは [worksp
 | --- | --- |
 | [`ruviform-edit`](ruviform-edit/README.md) | NLE 非破壊編集データモデル + 評価射影（全 API 非 RT） |
 | [`ruviform-ui`](ruviform-ui/README.md) | WebView 非依存の GUI 基盤コア（host 抽象・IPC v1・service/job ランタイム・bounded data・assets・描画責務契約 — Issue #156） |
-| [`ruviform-ui-gpui`](ruviform-ui-gpui/README.md) | GPUI 0.2.2 の標準 Driver adapter（feature `gpui` で driver-neutral Window/Host 実装・最小 Window fixture — Issue #386） |
+| [`ruviform-ui-gpui`](ruviform-ui-gpui/README.md) | GPUI の標準 Driver adapter（feature `gpui` で driver-neutral Window/Host 実装・最小 Window fixture — Issue #386） |
 | [`ruviform-ui-theme`](ruviform-ui-theme/README.md) | Driver 非依存 DTCG design-token interpreter（`rvf-dtcg-profile.v1` の parse/validate/alias/mode/override → 型付き不変 `ResolvedTheme`。serde/serde_json のみ依存 — Issue #385） |
 | [`ruviform-ui-test`](ruviform-ui-test/README.md) | テスト専用 GUI Host 制御基盤（`rvf.uitest.v1` 制御ポート・stdio/loopback TCP・FakeHost・fixture/clock/fault/観測 — Issue #312。本番クレートは本クレートに依存しない） |
 | [`ruviform-audio-test`](ruviform-audio-test/README.md) | テスト専用決定論的 Audio/MIDI test runtime（VirtualClock・PCM fixture・MIDI trace・scripted port-trait backend・pipeline wiring・独立 oracle・JSON run metadata — Issue #628 deterministic core + scripted backend + pipeline wiring + close-out。本番クレートは本クレートに依存しない） |

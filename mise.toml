@@ -906,7 +906,7 @@ run = "cargo test -p ruviform-io-file -p ruviform-io-archive"
 # implementation lives behind the non-default `gpui` feature so
 # `cargo check --workspace` stays headless; these tasks are the
 # feature-enabled verification entry points. The crate compiles the
-# real GPUI 0.2.2 backend (GPU/font/OS-window stacks) — build times
+# real GPUI backend (GPU/font/OS-window stacks) — build times
 # are heavy, and actual window-on-screen behavior is manual
 # verification on a real OS session (RF388/RF389 own real-OS
 # evidence), not a CI headless pass.
@@ -990,12 +990,11 @@ run = "cargo test -p ruviform-ui-gpui --features real-scenario --test real_windo
 # tests/real_window.rs {theme, scale} story matrix under
 # `real-scenario` on Linux inside `xvfb-run` — a virtual X display
 # with no GPU or physical screen. GPUI renders through its normal
-# Linux path (Blade → lavapipe software Vulkan in CI) into real X11
+# Linux path (wgpu → lavapipe software Vulkan in CI) into real X11
 # windows, and pixels are read back by the X11 `GetImage` backend in
 # gpui_driver::capture — real OS-window pixels, honestly recorded
-# as CapturePath::RealWindow with os_class=linux (true
-# render-target offscreen readback is not exposed by gpui 0.2.2 —
-# see the ui-gpui-offscreen-verify job). Requires
+# as CapturePath::RealWindow with os_class=linux, not a render-target
+# readback (see the ui-gpui-offscreen-verify job). Requires
 # xvfb, openbox, mesa vulkan drivers (lavapipe ≥ 24.2 — older mesa
 # hardcodes depth-24 PutImage against gpui's depth-32 ARGB windows
 # and every present fails BadMatch), fonts, x11-utils (the xprop

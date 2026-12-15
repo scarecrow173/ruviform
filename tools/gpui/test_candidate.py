@@ -48,9 +48,9 @@ class CandidateTests(unittest.TestCase):
             candidate.lock_guard(packages, False)
 
     def test_trial_pins_both_optional_adapter_dependencies_only(self):
-        changes = Path(candidate.ROOT, "tools/gpui/adapter.patch").read_text("utf-8")
-        manifest = "\n".join(line[1:] for line in changes.splitlines()
-                             if line.startswith(("+gpui =", "+gpui_platform =")))
+        manifest = ('gpui = { version = "=0.3.0", optional = true }\n'
+                    'gpui_platform = { version = "=0.3.0", optional = true, '
+                    'default-features = false, features = ["x11", "wayland", "font-kit"] }')
         rev = candidate.FORK_REV
         deps = candidate.tomllib.loads(candidate.pin_candidate(manifest, rev))
         self.assertEqual(set(deps), {"gpui", "gpui_platform"})
@@ -66,6 +66,22 @@ class CandidateTests(unittest.TestCase):
                 candidate.pin_candidate(manifest, bad)
         with self.assertRaisesRegex(ValueError, "adapter manifest"):
             candidate.pin_candidate(manifest.replace("wayland", "other"), rev)
+
+    def test_production_manifest_and_locked_family_match_the_fork(self):
+        path = candidate.ROOT / "crates" / candidate.UI / "Cargo.toml"
+        manifest = candidate.tomllib.loads(path.read_text("utf-8"))
+        self.assertEqual(manifest["features"]["default"], [])
+        for name in ("gpui", "gpui_platform"):
+            dep = manifest["dependencies"][name]
+            self.assertTrue(dep["optional"])
+            self.assertIn("dep:" + name, manifest["features"]["gpui"])
+            self.assertEqual((dep["git"], dep["rev"], dep["version"]),
+                             (candidate.FORK, candidate.FORK_REV, "=0.3.0"))
+        platform = manifest["dependencies"]["gpui_platform"]
+        self.assertFalse(platform["default-features"])
+        self.assertCountEqual(platform["features"], ["x11", "wayland", "font-kit", candidate.CHILD])
+        lock = candidate.tomllib.loads((candidate.ROOT / "Cargo.lock").read_text("utf-8"))
+        candidate.lock_guard(lock["package"], True, candidate.FORK_REV)
 
     def test_trial_requires_a_single_exact_fork_source_across_the_family(self):
         rev = "b2" * 20

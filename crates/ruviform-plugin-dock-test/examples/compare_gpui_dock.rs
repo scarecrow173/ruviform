@@ -522,7 +522,7 @@ fn main() -> ExitCode {
     };
     println!(
         "{}",
-        json!({"catalog":outcome.as_ref().ok(),"problem":outcome.as_ref().err(),"pin":"keep-rf2","windows_executed_by_this_tool":false,"vst3_expected":REAL_CATALOG.len(),"clap_expected":REAL_CLAP_CATALOG.len()})
+        json!({"catalog":outcome.as_ref().ok(),"problem":outcome.as_ref().err(),"pin":"not-evaluated","windows_executed_by_this_tool":false,"vst3_expected":REAL_CATALOG.len(),"clap_expected":REAL_CLAP_CATALOG.len()})
     );
     code
 }

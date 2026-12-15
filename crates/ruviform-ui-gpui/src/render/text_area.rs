@@ -6,7 +6,7 @@ use super::{
     MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Range, RvfView, Styled,
     Subscription, UTF16Selection, ViewHost, Window, canvas, div, px,
 };
-use gpui::{ElementInputHandler, IntoElement, MouseDownEvent, ScrollWheelEvent};
+use gpui::{ElementInputHandler, IntoElement, MouseDownEvent, ScrollEvent};
 use paint::Viewport;
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::text_edit::{EditOp, TextAreaSpec, TextDraft, TextSelection};
@@ -567,7 +567,7 @@ impl RvfView {
                         .get(&down)
                         .is_some_and(|a| a.focus == focus && a.valid(&v.host, &down))
                     {
-                        window.focus(&focus);
+                        window.focus(&focus, cx);
                         v.area_pointer(&down, ev.position, ev.modifiers.shift, false, window, cx);
                     }
                 }),
@@ -587,7 +587,7 @@ impl RvfView {
                     }
                 }),
             )
-            .on_scroll_wheel(cx.listener(move |v, ev: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(move |v, ev: &ScrollEvent, window, cx| {
                 if let Some(a) = v.areas.get(&wheel) {
                     a.viewport
                         .borrow_mut()

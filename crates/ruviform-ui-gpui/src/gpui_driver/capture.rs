@@ -59,11 +59,8 @@ pub struct OsWindowGeometry {
 }
 
 /// `raw_parent` sentinel recorded on Linux (see
-/// [`super::surface::raw_parent_of`]): gpui 0.2.2's X11
-/// `PlatformWindow` does not implement `HasWindowHandle` — the call
-/// panics — so the X11 window id cannot be captured at open. The
-/// X11 backend resolves it lazily: the process's own toplevel is
-/// the window gpui tagged `_NET_WM_PID` = our pid at open.
+/// [`super::surface::raw_parent_of`]). Resolve the process's X11 toplevel
+/// lazily via the `_NET_WM_PID` property GPUI sets at open.
 /// `usize::MAX` cannot collide with a real handle (XIDs are 29-bit
 /// resource ids; HWND/NSView never reach it either).
 #[cfg(target_os = "linux")]
@@ -582,10 +579,8 @@ mod backend {
 /// protocol (`GetImage` on the window drawable), Issue #314
 /// RF-GT-05 offscreen lane.
 ///
-/// `raw_parent` is [`X11_RESOLVE_BY_PID`] — gpui 0.2.2's X11
-/// `PlatformWindow` does not implement `HasWindowHandle`, so the
-/// driver records the sentinel at open and this backend resolves
-/// the window id lazily through `_NET_WM_PID` (see [`own_window`]).
+/// For [`X11_RESOLVE_BY_PID`], resolve the window through `_NET_WM_PID`
+/// (see [`own_window`]).
 /// A fresh `x11rb` connection can query and read the window gpui
 /// created on its own connection — X resources are server-global.
 ///

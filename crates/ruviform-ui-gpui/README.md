@@ -1,7 +1,7 @@
 # ruviform-ui-gpui
 
 `ruviform-ui` の driver-neutral Window/Host 契約(`ruviform_ui::driver`、
-Issue #386)に対する GPUI 0.2.2 標準 Driver 実装。`gpui` 型は
+Issue #386)に対する GPUI 標準 Driver 実装。`gpui` 型は
 crate 内 `mod gpui_driver` に封じ込め、公開面は中立型のみ —
 `GpuiDriver`(`WindowDriver` 実装)と `IntentSink`(view 側 typed
 Rust action ingress)。
@@ -30,9 +30,9 @@ Rust action ingress)。
 ## capability 宣言
 
 `resize`/`focus`/`scale_factor`/`multi_window` = Supported、
-`ime`/`native_surface_slot` = Unsupported(Issue #388/#389 が実装時に
-宣言点を反転。silent degrade はしない — `focus(false)` は gpui
-0.2.2 に OS-level deactivate が無いため `UiError::Unsupported`)。
+`native_surface_slot` はコンテナ実装のある OS のみ Supported。
+`ime` は Unsupported。`focus(false)` は OS レベルの非アクティブ化を
+行わず `UiError::Unsupported` を返す。
 
 既知の近似: `PlatformDisplay` は logical bounds のみで per-display
 scale API が無いため、monitor の physical 寸法は live window の

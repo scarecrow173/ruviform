@@ -149,7 +149,8 @@ fn revoking_tab_selection_drops_focus_without_emitting(cx: &mut TestAppContext) 
     cx.run_until_parked();
     let key = ComponentKey::from("mixer_tabs");
     cx.update(|window, app| {
-        window.focus(&view.read(app).tab_focus[&key]);
+        let handle = view.read(app).tab_focus[&key].clone();
+        window.focus(&handle, app);
     });
     cx.run_until_parked();
     cx.update(|window, app| {
@@ -203,7 +204,7 @@ fn input_survives_label_changes_but_not_a_kind_swap(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|window, app| {
         view.update(app, |v, cx| {
-            window.focus(&v.inputs[&name].focus);
+            window.focus(&v.inputs[&name].focus, cx);
             v.replace_text_in_range(None, "漢", window, cx);
             v.replace_and_mark_text_in_range(None, "字", None, window, cx);
             v.update_spec(input("Renamed"), cx).unwrap();
