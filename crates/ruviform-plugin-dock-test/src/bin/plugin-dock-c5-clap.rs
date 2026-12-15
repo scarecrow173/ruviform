@@ -1,11 +1,24 @@
 //! RF#1242 manual CLAP controls. Success is not a Phase 5 verdict.
 #[cfg(windows)]
 fn main() -> Result<(), String> {
-    let mut args = std::env::args_os().skip(1);
-    let (Some(path), None) = (args.next(), args.next()) else {
-        return Err("usage: plugin-dock-c5-clap OUTPUT.jsonl (new file)".to_owned());
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(feature = "c4-device")]
+    if args
+        .first()
+        .is_some_and(|a| a == "--interactive" || a == "--observe" || a == "--observe-popup")
+    {
+        return ruviform_plugin_dock_test::c2_poc::clap::interactive(&args);
+    }
+    let [path] = args.as_slice() else {
+        return Err(
+            "usage: plugin-dock-c5-clap OUTPUT.jsonl, or --interactive NEW_DIRECTORY (c4-device)"
+                .to_owned(),
+        );
     };
-    ruviform_plugin_dock_test::c2_poc::clap::run(std::path::Path::new(&path))
+    if path == "--interactive" || path == "--observe" {
+        return Err("interactive CLAP tests require c4-device".into());
+    }
+    ruviform_plugin_dock_test::c2_poc::clap::run(std::path::Path::new(path))
 }
 
 #[cfg(not(windows))]

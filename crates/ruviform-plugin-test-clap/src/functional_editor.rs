@@ -1,0 +1,264 @@
+//! Opt-in C5 physical-operation receipts in the dedicated test runner only.
+#![expect(unsafe_code)]
+
+use super::display_token::State;
+use std::cell::RefCell;
+use std::io::Write;
+use std::sync::atomic::{AtomicU16, Ordering};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject,
+    EndPaint, FillRect, GetDC, InvalidateRect, PAINTSTRUCT, ReleaseDC, SetDIBitsToDevice,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, GWLP_WNDPROC, GetWindowLongPtrW, KillTimer, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_TIMER,
+};
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn QueryPerformanceCounter(value: *mut i64) -> i32;
+}
+
+const TIMER: usize = 0x1243;
+static BOX: RECT = RECT {
+    left: 8,
+    top: 8,
+    right: 136,
+    bottom: 24,
+};
+static GENERATION: AtomicU16 = AtomicU16::new(0);
+thread_local! {
+    static TRACK: RefCell<Option<Editor>> = const { RefCell::new(None) };
+}
+
+struct Editor {
+    marker: State,
+    log: std::fs::File,
+    popup: usize,
+}
+
+fn qpc() -> Option<i64> {
+    let mut value = 0;
+    // SAFETY: writable local value and no pointer retention.
+    (unsafe { QueryPerformanceCounter(&raw mut value) } != 0 && value > 0).then_some(value)
+}
+
+pub(super) fn install(hwnd: HWND) -> bool {
+    let Some(path) = std::env::var_os("RVF_CLAP_FUNCTIONAL_INPUT_LOG") else {
+        return true;
+    };
+    if !std::env::current_exe().is_ok_and(|p| {
+        p.file_stem() == Some(std::ffi::OsStr::new("ruviform-plugin-test-clap-l1-runner"))
+    }) {
+        return false;
+    }
+    let Ok(log) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(prior) =
+        GENERATION.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+    else {
+        return false;
+    };
+    TRACK.with_borrow_mut(|current| {
+        if current.is_some() {
+            return false;
+        }
+        // SAFETY: own fresh child, created on this thread; the original
+        // WndProc is DefWindowProcW. Only this window is subclassed.
+        if unsafe { GetWindowLongPtrW(hwnd, GWLP_WNDPROC) } != DefWindowProcW as *const () as isize
+            || unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, wnd as *const () as isize) } == 0
+        {
+            return false;
+        }
+        *current = Some(Editor {
+            marker: State {
+                window: hwnd as usize,
+                generation: prior + 1,
+                ..State::default()
+            },
+            log,
+            popup: 0,
+        });
+        // SAFETY: message timer for the currently owned HWND, no callback.
+        unsafe { SetTimer(hwnd, TIMER, 16, None) != 0 }
+    })
+}
+
+fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
+    TRACK.with_borrow_mut(|maybe| {
+        let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) else { return; };
+        let Some(stamp) = qpc() else { return; };
+        let Some(event) = ed.marker.event.checked_add(1) else { return; };
+        let pid = std::process::id();
+        // Commit an event only after its child-side observation is recorded.
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp}}}",
+            ed.marker.generation, lp.cast_unsigned() & 0xffff_ffff).is_ok()
+        {
+            ed.marker.event = event;
+            ed.marker.kind = kind;
+        }
+    });
+}
+
+pub(super) fn control(hwnd: usize, kind: u8) {
+    record(hwnd, kind, 0, 0, 0);
+}
+
+pub(super) fn focus(hwnd: usize) {
+    // SAFETY: GetFocus reads this UI thread's queue only.
+    if unsafe { GetFocus() } as usize == hwnd {
+        record(hwnd, 2, 7, 0, 0);
+    }
+}
+
+pub(super) fn prepare_popup(editor: usize, popup: usize) {
+    TRACK.with_borrow_mut(|tracked| {
+        let Some(ed) = tracked
+            .as_mut()
+            .filter(|e| e.marker.window == editor && e.popup == 0)
+        else {
+            return;
+        };
+        // SAFETY: dedicated non-top-level popup, created/owned on this
+        // thread. Confirm the system proc before subclassing.
+        unsafe {
+            let hwnd = popup as HWND;
+            if GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == DefWindowProcW as *const () as isize
+                && SetWindowLongPtrW(hwnd, GWLP_WNDPROC, popup_wnd as *const () as isize) != 0
+            {
+                ed.popup = popup;
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    220,
+                    120,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                );
+                InvalidateRect(hwnd, std::ptr::null(), 1);
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn popup_wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_PAINT {
+        // SAFETY: valid synchronous paint scope on the owned CLAP popup.
+        unsafe {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &raw mut ps);
+            let brush = CreateSolidBrush(0x0000_b8ff); // RGB (255,184,0)
+            if !dc.is_null() && !brush.is_null() {
+                FillRect(dc, &raw const ps.rcPaint, brush);
+            }
+            if !brush.is_null() {
+                DeleteObject(brush);
+            }
+            EndPaint(hwnd, &raw const ps);
+        }
+        return 0;
+    } else if msg == WM_NCDESTROY {
+        TRACK.with_borrow_mut(|s| {
+            if let Some(e) = s.as_mut()
+                && e.popup == hwnd as usize
+            {
+                e.popup = 0;
+            }
+        });
+        // SAFETY: the fixture owns this HWND on this thread.
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, DefWindowProcW as *const () as isize) };
+    }
+    // SAFETY: the system supplied the message and argument lifetimes.
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_LBUTTONDOWN | WM_LBUTTONUP => record(hwnd as usize, 3, msg, wp, lp),
+        WM_MOUSEMOVE if wp == 1 => record(hwnd as usize, 3, msg, wp, lp),
+        WM_TIMER if wp == TIMER => {
+            // SAFETY: valid HWND and static local-region rectangle.
+            unsafe { InvalidateRect(hwnd, &raw const BOX, 0) };
+            return 0;
+        }
+        WM_NCDESTROY => {
+            // SAFETY: return this window to the system proc before releasing
+            // fixture state. No persistent class callback in the DLL.
+            unsafe {
+                KillTimer(hwnd, TIMER);
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, DefWindowProcW as *const () as isize);
+            }
+            TRACK.with_borrow_mut(|s| *s = None);
+        }
+        WM_PAINT => {
+            let state = TRACK.with_borrow_mut(|maybe| {
+                let editor = maybe.as_mut()?;
+                editor.marker.seq = editor.marker.seq.checked_add(1)?;
+                Some(editor.marker)
+            });
+            // SAFETY: release the ordinary paint region (solid class brush)
+            // before drawing the optical patch. Neither DC is retained.
+            unsafe {
+                let mut ps = PAINTSTRUCT::default();
+                BeginPaint(hwnd, &raw mut ps);
+                EndPaint(hwnd, &raw const ps);
+            }
+            if let Some(state) = state {
+                paint(hwnd, state);
+            }
+            return 0;
+        }
+        _ => {}
+    }
+    // SAFETY: same window and untouched system message arguments.
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+fn paint(hwnd: HWND, state: State) {
+    let Some(stamp) = qpc() else {
+        return;
+    };
+    let pixels = state.pixels(std::process::id(), stamp);
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).unwrap_or_default(),
+            biWidth: 128,
+            biHeight: -16,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..BITMAPINFOHEADER::default()
+        },
+        ..BITMAPINFO::default()
+    };
+    // SAFETY: complete top-down pixels and BITMAPINFO stay valid for
+    // this synchronous call. Release the DC exactly once.
+    unsafe {
+        let dc = GetDC(hwnd);
+        if !dc.is_null() {
+            SetDIBitsToDevice(
+                dc,
+                BOX.left,
+                BOX.top,
+                128,
+                16,
+                0,
+                0,
+                0,
+                16,
+                pixels.as_ptr().cast(),
+                &raw const info,
+                DIB_RGB_COLORS,
+            );
+            ReleaseDC(hwnd, dc);
+        }
+    }
+}

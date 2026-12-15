@@ -479,6 +479,10 @@ mod c5_state {
             {
                 win32::set_title(hwnd, &gui.window_title());
             }
+            #[cfg(windows)]
+            if let Some(hwnd) = gui.hwnd {
+                super::functional::control(hwnd, 2);
+            }
             Ok(())
         }
     }
@@ -1144,6 +1148,12 @@ impl RuviformEditorOpsImpl for TestEditorMainThread<'_> {
             return false;
         }
         state.record(format!("{prefix}:{key:04x}:{key_code:04x}:{modifiers:04x}"));
+        #[cfg(all(windows, feature = "c5-fixture"))]
+        if direction == EDITOR_OPS_KEY_DOWN
+            && let Some(hwnd) = state.hwnd
+        {
+            functional::control(hwnd, 1);
+        }
         true
     }
 
@@ -1178,6 +1188,12 @@ impl RuviformEditorOpsImpl for TestEditorMainThread<'_> {
                     && let Some(hwnd) = state.hwnd
                 {
                     win32::set_focus(hwnd);
+                }
+                #[cfg(all(windows, feature = "c5-fixture"))]
+                if focused == 1
+                    && let Some(hwnd) = state.hwnd
+                {
+                    functional::focus(hwnd);
                 }
             }
             EDITOR_OPS_TARGET_ELEMENT => {
@@ -1237,6 +1253,12 @@ impl RuviformEditorOpsImpl for TestEditorMainThread<'_> {
             // at creation, so both kinds end up visible (the VST3
             // `WS_POPUP | WS_VISIBLE` precedent).
             if let Some(hwnd) = state.verb_popup {
+                #[cfg(all(windows, feature = "c5-fixture"))]
+                if let Some(editor) = state.hwnd
+                    && kind == EDITOR_OPS_POPUP_CHILD
+                {
+                    functional::prepare_popup(editor, hwnd);
+                }
                 win32::set_visible(hwnd, true);
             }
             state.verb_popup_open = true;
@@ -1248,6 +1270,10 @@ impl RuviformEditorOpsImpl for TestEditorMainThread<'_> {
             state.verb_popup_open = false;
             let seq = state.verb_popup_seq;
             state.record(format!("pc:{seq}"));
+        }
+        #[cfg(all(windows, feature = "c5-fixture"))]
+        if let Some(hwnd) = state.hwnd {
+            functional::control(hwnd, 2);
         }
         true
     }
@@ -1261,6 +1287,14 @@ impl RuviformEditorOpsImpl for TestEditorMainThread<'_> {
 // `FreeLibrary`), `GetClassInfoW` confirmation, own-module
 // `HINSTANCE` via `GetModuleHandleExW`, no message pump or thread.
 // ---------------------------------------------------------------------------
+
+// Optical codec is shared test source; no VST3 plugin/runner is loaded.
+#[cfg(any(test, all(windows, feature = "c5-fixture")))]
+#[path = "../../ruviform-plugin-test-vst3/src/display_token.rs"]
+mod display_token;
+#[cfg(all(windows, feature = "c5-fixture"))]
+#[path = "functional_editor.rs"]
+mod functional;
 
 /// Windows implementation — real child HWND create/destroy/show.
 #[cfg(target_os = "windows")]
@@ -1433,6 +1467,11 @@ mod win32 {
         if child.is_null() {
             None
         } else {
+            #[cfg(feature = "c5-fixture")]
+            if !super::functional::install(child) {
+                destroy(child as usize);
+                return None;
+            }
             Some(child as usize)
         }
     }

@@ -36,6 +36,10 @@ use windows_sys::Win32::UI::{
     },
 };
 
+#[cfg(feature = "c5-clap")]
+#[path = "functional_clap.rs"]
+pub(in crate::c2_poc) mod clap;
+
 const TIME: Duration = Duration::from_secs(8);
 const WINDOW_TITLE: &str = "RF1242 Functional:";
 const MARKER_ENV: &[(&str, &str)] = &[("RVF_C4_MARKER", "1"), ("RVF_FUNCTIONAL_MARKER", "1")];
@@ -45,6 +49,7 @@ struct Event {
     msg: u32,
     xy: (i32, i32),
     qpc: i64,
+    vk: u16,
 }
 
 #[derive(Default)]
@@ -52,6 +57,8 @@ pub(in crate::c2_poc) struct Input {
     queue: Vec<Event>,
     rejected: bool,
     held: bool,
+    #[cfg(feature = "c5-clap")]
+    clap: bool,
 }
 
 pub(super) fn qpc() -> Result<i64, String> {
@@ -72,6 +79,8 @@ impl Input {
             WM_LBUTTONUP if wp == 0 => IMDT_MOUSE,
             WM_MOUSEMOVE if wp == 1 && self.held => IMDT_MOUSE,
             WM_KEYDOWN | WM_KEYUP if wp == 0x44 => IMDT_KEYBOARD,
+            #[cfg(feature = "c5-clap")]
+            WM_KEYDOWN | WM_KEYUP if self.clap && wp == 0x50 => IMDT_KEYBOARD,
             _ => return,
         };
         let mut source = INPUT_MESSAGE_SOURCE::default();
@@ -101,6 +110,7 @@ impl Input {
         self.queue.push(Event {
             msg,
             qpc,
+            vk: u16::try_from(wp).unwrap_or_default(),
             xy: (
                 i32::from(i16::from_le_bytes([x0, x1])),
                 i32::from(i16::from_le_bytes([y0, y1])),
@@ -151,6 +161,11 @@ fn top_roi(hwnd: u64) -> Result<(), String> {
 }
 
 fn desktop(hwnd: u64, host: u32, child: u32) -> Result<(), String> {
+    println!("{}", desktop_report(hwnd, host, child)?);
+    Ok(())
+}
+
+fn desktop_report(hwnd: u64, host: u32, child: u32) -> Result<Value, String> {
     require(
         win32::window_pid(hwnd) == host && host != std::process::id() && child != host,
         "not a separate observer for this fixture",
@@ -171,23 +186,32 @@ fn desktop(hwnd: u64, host: u32, child: u32) -> Result<(), String> {
     // The marker is black/white; RGB(A) versus BGR(A) has no effect.
     let token =
         marker::read(&pixels.rgba, 192 * 4, child, &mut (8, 8)).ok_or("no desktop token")?;
-    println!(
-        "{}",
+    Ok(
         json!({"source":"independent-screen-pixels","pid":std::process::id(),
-        "dock":hwnd,"qpc":qpc()?,"token":token_json(token)})
-    );
-    Ok(())
+        "dock":hwnd,"qpc":qpc()?,"token":token_json(token)}),
+    )
 }
 
-fn independent(surface: &Surface, live: &Live, token: Token) -> Result<Value, String> {
+fn independent_for(surface: &Surface, pid: u32, token: Token) -> Result<Value, String> {
+    independent_with(surface, pid, token, "--observe", &[])
+}
+
+fn independent_with(
+    surface: &Surface,
+    pid: u32,
+    token: Token,
+    mode: &str,
+    extra: &[String],
+) -> Result<Value, String> {
     let hwnd = surface.dock.hwnd();
     let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
         .args([
-            "--observe",
+            mode,
             &hwnd.to_string(),
             &std::process::id().to_string(),
-            &live.pid.to_string(),
+            &pid.to_string(),
         ])
+        .args(extra)
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: never steal operator focus.
         .stdout(Stdio::piped())
         .spawn()
@@ -265,11 +289,27 @@ pub(super) fn receipt(
     expected: u32,
     kind: u8,
 ) -> Result<(Token, (usize, usize), Value), String> {
+    receipt_for(
+        surface,
+        (live.pid, live.container, live.editor, super::EDITOR_CLASS),
+        not_before,
+        expected,
+        kind,
+    )
+}
+
+fn receipt_for(
+    surface: &mut Surface,
+    (pid, container, editor, class): (u32, u64, u64, &str),
+    not_before: i64,
+    expected: u32,
+    kind: u8,
+) -> Result<(Token, (usize, usize), Value), String> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         require(win32::pump_messages(), "dock message loop stopped")?;
         require(
-            win32::editor(live.container, live.pid) == Some(live.editor),
+            win32::editor_named(container, pid, class) == Some(editor),
             "fixture editor replaced",
         )?;
         refresh(surface)?;
@@ -277,7 +317,7 @@ pub(super) fn receipt(
         if let Some(t) = marker::read(
             &surface.frame.bgra,
             surface.frame.width as usize * 4,
-            live.pid,
+            pid,
             &mut hint,
         ) && t.qpc >= not_before
         {
@@ -286,13 +326,13 @@ pub(super) fn receipt(
             if t.event == expected {
                 require(
                     t.kind == kind
-                        && u64::from(t.child) == live.editor
+                        && u64::from(t.child) == editor
                         && surface.dock.shared.accepts(surface.frame.route.as_ref()),
                     "wrong captured editor or route",
                 )?;
                 // Freeze this frame only while the separate process reads it.
                 settle(64);
-                let visible = independent(surface, live, t)?;
+                let visible = independent_for(surface, pid, t)?;
                 return Ok((t, hint, visible));
             }
         }
@@ -327,15 +367,25 @@ fn point(
     at: (i32, i32),
     hint: (usize, usize),
 ) -> Result<(i32, i32), String> {
+    point_for(surface, live.container, live.editor, at, hint)
+}
+
+fn point_for(
+    surface: &Surface,
+    container: u64,
+    editor: u64,
+    at: (i32, i32),
+    hint: (usize, usize),
+) -> Result<(i32, i32), String> {
     let r = win32::client_screen_rect(surface.dock.hwnd())?;
     require(
-        coverage_facts(live.container, &surface.dock)["fully_covered"] == true
+        coverage_facts(container, &surface.dock)["fully_covered"] == true
             && win32::window_at_point(r.left + at.0, r.top + at.1)
                 .is_some_and(|h| h.0 == surface.dock.hwnd()),
         "observed point is outside the owned, fully concealed dock",
     )?;
-    let e = win32::client_screen_rect(live.editor)?;
-    let origin = win32::screen_to_client(live.container, e.left, e.top).ok_or("editor origin")?;
+    let e = win32::client_screen_rect(editor)?;
+    let origin = win32::screen_to_client(container, e.left, e.top).ok_or("editor origin")?;
     let x = at.0 + 8 - i32::try_from(hint.0).map_err(|_| "marker x")?;
     let y = at.1 + 8 - i32::try_from(hint.1).map_err(|_| "marker y")?;
     require(
@@ -351,7 +401,15 @@ fn send(
     event: Event,
     xy: Option<(i32, i32)>,
 ) -> Result<(), String> {
-    let handle = live.handle;
+    send_for(host, live.handle, event, xy)
+}
+
+fn send_for(
+    host: &mut PluginHost,
+    handle: super::super::PluginHandle,
+    event: Event,
+    xy: Option<(i32, i32)>,
+) -> Result<(), String> {
     let cmd = if let Some((x, y)) = xy {
         let kind = match event.msg {
             WM_LBUTTONDOWN => GuiPointerKind::ButtonDown(GuiPointerButton::Left),
@@ -377,8 +435,8 @@ fn send(
                 } else {
                     GuiKeyDirection::Up
                 },
-                key: 'd',
-                key_code: 0x44,
+                key: if event.vk == 0x50 { 'p' } else { 'd' },
+                key_code: i16::try_from(event.vk).map_err(|_| "illegal virtual key")?,
                 modifiers: GuiModifiers::NONE,
             },
         }
@@ -389,8 +447,12 @@ fn send(
 }
 
 pub(super) fn align_source(surface: &Surface, live: &Live) -> Result<(), String> {
+    align_source_for(surface, live.container)
+}
+
+fn align_source_for(surface: &Surface, container: u64) -> Result<(), String> {
     let outer = win32::window_rect(surface.dock.hwnd())?;
-    let src = win32::window_rect(live.container)?;
+    let src = win32::window_rect(container)?;
     require(
         outer.width() >= src.width() && outer.height() >= src.height(),
         "the unscaled dock cannot fully conceal this source",
@@ -398,7 +460,7 @@ pub(super) fn align_source(surface: &Surface, live: &Live) -> Result<(), String>
     // Place the owned source within the outer dock (not +8 inside its
     // client, which can expose the right/bottom edge of an unscaled image).
     win32::set_window_pos(
-        live.container,
+        container,
         outer.left,
         outer.top,
         0,
@@ -407,7 +469,7 @@ pub(super) fn align_source(surface: &Surface, live: &Live) -> Result<(), String>
         1,
     )?;
     require(
-        coverage_facts(live.container, &surface.dock)["fully_covered"] == true,
+        coverage_facts(container, &surface.dock)["fully_covered"] == true,
         "source was not geometrically concealed",
     )
 }
