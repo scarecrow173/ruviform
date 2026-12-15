@@ -31,6 +31,7 @@ use crate::proto::{
     AppMeta, CleanupReport, ClockDomain, FaultKind, FixtureSpec, Notice, PROTOCOL_VERSION,
     ReadyState, ServeOutcome, ShutdownMode, Welcome, ops, test_codes,
 };
+use crate::scenario::catalog::control::{self, Selector};
 use crate::transport::{
     AgentTransport, FrameRead, disabled_from_env, expected_secret_from_env, gen_token, read_frame,
     transport_from_env, write_frame,
@@ -146,9 +147,34 @@ impl TestAgent {
             ops::CAPABILITIES => {
                 let mut caps =
                     serde_json::to_value(io.capabilities()).unwrap_or_else(|_| json!({}));
+                caps["scenario"] = json!(io.scenario_catalog().is_some());
                 caps["session_id"] = json!(self.session.as_ref().map(|s| s.id.as_str()));
                 caps["windows"] = serde_json::to_value(io.windows()).unwrap_or_else(|_| json!([]));
                 vec![Event::result_ok(id, caps)]
+            }
+            ops::SCENARIO_LIST | ops::SCENARIO_RUN => {
+                let Some(session) = &self.session else {
+                    return vec![Event::result_err(
+                        id,
+                        ErrorBody::new(test_codes::UNAUTHENTICATED, "hello required"),
+                    )];
+                };
+                let result = (|| {
+                    let catalog = io.scenario_catalog().ok_or_else(|| {
+                        ErrorBody::new(codes::UNAVAILABLE, "no scenario catalog enabled")
+                    })?;
+                    if op == ops::SCENARIO_LIST {
+                        if params != json!({}) {
+                            return Err(invalid("scenario.list takes no parameters"));
+                        }
+                        serde_json::to_value(catalog.cases()).map_err(invalid)
+                    } else {
+                        let selector = Selector::parse(params)?;
+                        let report = catalog.run(&session.run_id, &selector)?;
+                        serde_json::to_value(report).map_err(invalid)
+                    }
+                })();
+                vec![control::reply(id, result)]
             }
             ops::FIXTURE_PREPARE => Self::gated(io, id, "fixture", |io| {
                 let spec: FixtureSpec =

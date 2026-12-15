@@ -26,12 +26,14 @@ use crate::proto::{
     FaultKind, FixtureReceipt, FixtureSpec, Notice, ReadyState, ReceiptPage, Screenshot,
     ShutdownMode, WindowMeta,
 };
+use crate::scenario::catalog::{ScenarioEntry, control::Catalog};
 
 /// `TestIo` backed by [`FakeDriver`] — the headless path every CI
 /// lane can drive end to end.
 pub struct HeadlessIo<A: TestApp> {
     host: FakeDriver,
     app: A,
+    cases: Vec<ScenarioEntry<A>>,
     journal: Journal,
     fixtures: Vec<Box<dyn FixtureController>>,
     ready: ReadyState,
@@ -48,6 +50,7 @@ impl<A: TestApp> HeadlessIo<A> {
         Self {
             host: FakeDriver::new(),
             app,
+            cases: Vec::new(),
             journal: Journal::default(),
             fixtures: Vec::new(),
             ready: ReadyState::Ready,
@@ -55,6 +58,17 @@ impl<A: TestApp> HeadlessIo<A> {
             notices: Vec::new(),
             notice_seq: 0,
         }
+    }
+
+    /// Publish an explicit allowlist of ordinary Rust scenario cases for
+    /// this test application. No app state is copied. An empty slice disables it.
+    ///
+    /// # Errors
+    /// Invalid or ambiguous identities leave the current allowlist unchanged.
+    pub fn set_scenarios(&mut self, cases: &[ScenarioEntry<A>]) -> Result<(), ErrorBody> {
+        Catalog::new(&mut self.app, cases)?;
+        self.cases = cases.to_vec();
+        Ok(())
     }
 
     /// Registers a fixture reachable via `test.fixture.prepare`.
@@ -154,6 +168,13 @@ impl<A: TestApp> HeadlessIo<A> {
 }
 
 impl<A: TestApp> TestIo for HeadlessIo<A> {
+    fn scenario_catalog(&mut self) -> Option<Catalog<'_>> {
+        if self.cases.is_empty() {
+            return None;
+        }
+        Catalog::new(&mut self.app, &self.cases).ok()
+    }
+
     fn ready_state(&self) -> ReadyState {
         self.ready.clone()
     }

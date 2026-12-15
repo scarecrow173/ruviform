@@ -22,6 +22,10 @@ pub mod ops {
     pub const HELLO: &str = "test.hello";
     /// Re-query the declared capability set and live metadata.
     pub const CAPABILITIES: &str = "test.capabilities";
+    /// Enumerate the app's explicitly published scenario cases.
+    pub const SCENARIO_LIST: &str = "test.scenario.list";
+    /// Execute a named case; no client-provided operation body.
+    pub const SCENARIO_RUN: &str = "test.scenario.run";
     /// Prepare a named, app-registered fixture.
     pub const FIXTURE_PREPARE: &str = "test.fixture.prepare";
     /// Advance a declared [`ClockDomain`](crate::ClockDomain).
