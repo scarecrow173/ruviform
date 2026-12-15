@@ -269,3 +269,58 @@ mod tests {
         }));
     }
 }
+
+#[cfg(any(test, all(windows, feature = "c2-poc")))]
+pub(crate) struct Reuse {
+    pub(crate) old_hwnd: u64,
+    pub(crate) old_pid: u32,
+    pub(crate) new_hwnd: u64,
+    pub(crate) new_pid: u32,
+    pub(crate) spawned_pid: u32,
+    pub(crate) sibling_pid: u32,
+}
+
+#[cfg(any(test, all(windows, feature = "c2-poc")))]
+impl Reuse {
+    pub(crate) fn observed(&self) -> bool {
+        self.old_hwnd != 0
+            && self.old_hwnd == self.new_hwnd
+            && self.old_pid != 0
+            && self.new_pid != 0
+            && self.new_pid == self.spawned_pid
+            && self.old_pid != self.new_pid
+            && self.sibling_pid != 0
+            && self.new_pid != self.sibling_pid
+            && self.old_pid != self.sibling_pid
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn numeric_reuse_requires_exact_number_and_a_different_spawned_owner() {
+    fn observation(old: u64, new: u64, old_pid: u32, later: u32, child: u32, sib: u32) -> bool {
+        Reuse {
+            old_hwnd: old,
+            new_hwnd: new,
+            old_pid,
+            new_pid: later,
+            spawned_pid: child,
+            sibling_pid: sib,
+        }
+        .observed()
+    }
+    assert!(observation(100, 100, 10, 20, 20, 30));
+    for (old, new, a, b, c, sibling) in [
+        (0, 0, 10, 20, 20, 30),
+        (100, 101, 10, 20, 20, 30),
+        (100, 100, 10, 10, 10, 30),
+        (100, 100, 10, 20, 30, 40),
+        (100, 100, 10, 0, 0, 30),
+        (100, 100, 0, 20, 20, 30),
+        (100, 100, 10, 20, 20, 20),
+        (100, 100, 10, 20, 20, 10),
+        (100, 100, 10, 20, 20, 0),
+    ] {
+        assert!(!observation(old, new, a, b, c, sibling));
+    }
+}
