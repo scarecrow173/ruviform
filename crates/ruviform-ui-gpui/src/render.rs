@@ -15,6 +15,7 @@
 
 mod actions;
 mod appearance;
+mod splitter;
 mod text_area;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -609,7 +610,7 @@ fn painted_bounds_registry(
                     walk(host, child, out);
                 }
             }
-            ComponentSpec::Split(split) => {
+            ComponentSpec::Split(split) | ComponentSpec::DockSplit { split, .. } => {
                 for child in &split.children {
                     walk(host, child, out);
                 }
@@ -641,6 +642,7 @@ pub struct RvfView {
     /// Component bounds recorded during the last paint — maps pointer
     /// position to normalized values.
     bounds: ComponentBounds,
+    splitter: splitter::State,
     drags: BTreeMap<ComponentKey, DragState>,
     next_gesture: u64,
     /// `post_event` channel drained into the host each render —
@@ -713,6 +715,7 @@ impl RvfView {
             follow: None,
             intent_handler: Box::new(intent_handler),
             bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
+            splitter: splitter::State::default(),
             drags: BTreeMap::new(),
             next_gesture: 0,
             inbox: None,
@@ -755,6 +758,7 @@ impl RvfView {
             follow: None,
             intent_handler: Box::new(move |intent| sink.send(intent)),
             bounds: channels.bounds,
+            splitter: splitter::State::default(),
             drags: BTreeMap::new(),
             next_gesture: 0,
             inbox: Some(channels.inbox),
@@ -771,6 +775,7 @@ impl RvfView {
             actions: BTreeMap::new(),
             subscriptions: vec![cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    this.cancel_splitter(window, cx);
                     this.cancel_active_drags(cx);
                     for area in this.areas.values_mut() {
                         if area.cancel() {
@@ -1753,6 +1758,7 @@ impl RvfView {
     fn split_element(
         &mut self,
         s: &SplitSpec,
+        binding: Option<&ruviform_ui::view::DockSplitterSpec>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -1782,6 +1788,9 @@ impl RvfView {
             };
             el = el.child(pane.child(self.element_for(child, window, cx)));
         }
+        if let Some(binding) = binding {
+            el = self.add_splitter(el, s, binding, cx);
+        }
         el.into_any_element()
     }
 
@@ -1809,7 +1818,10 @@ impl RvfView {
                 }
                 el.into_any_element()
             }
-            ComponentSpec::Split(s) => self.split_element(s, window, cx),
+            ComponentSpec::Split(s) => self.split_element(s, None, window, cx),
+            ComponentSpec::DockSplit { split, splitter } => {
+                self.split_element(split, Some(splitter), window, cx)
+            }
             ComponentSpec::Tabs(t) => {
                 let active = displayed_tab(&self.host, &t.key, t.active);
                 let mut header = div()
@@ -2058,6 +2070,7 @@ impl Render for RvfView {
         };
         self.areas.retain(|_, area| area.visible);
         self.actions.retain(|_, state| state.visible);
+        self.finish_splitter_frame(window);
         self.suppress_unpainted_slots();
         tree
     }
@@ -2190,7 +2203,9 @@ pub(crate) fn find_control<'a>(
 ) -> Option<&'a ControlSpec> {
     match spec {
         ComponentSpec::Panel(p) => p.children.iter().find_map(|c| find_control(c, key)),
-        ComponentSpec::Split(p) => p.children.iter().find_map(|c| find_control(c, key)),
+        ComponentSpec::Split(p) | ComponentSpec::DockSplit { split: p, .. } => {
+            p.children.iter().find_map(|c| find_control(c, key))
+        }
         ComponentSpec::Tabs(t) => t.tabs.iter().find_map(|tab| find_control(&tab.child, key)),
         ComponentSpec::Fader(c)
         | ComponentSpec::Seek(c)
@@ -2632,7 +2647,7 @@ fn collect_drawn(
             .children
             .iter()
             .for_each(|c| collect_drawn(c, host, inputs, out)),
-        ComponentSpec::Split(p) => p
+        ComponentSpec::Split(p) | ComponentSpec::DockSplit { split: p, .. } => p
             .children
             .iter()
             .for_each(|c| collect_drawn(c, host, inputs, out)),
