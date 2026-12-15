@@ -41,6 +41,7 @@
 
 mod presentation;
 mod relocation;
+pub use presentation::tab_drag::{DockTabDragSpec, PaintedDockLeaf, TabDrag};
 pub use presentation::{DockProjection, DockProjectionError, DockView};
 pub use relocation::{
     DockDestination, DockMountReceipt, DockOperation, DockRelocationError, DockRelocator,

@@ -149,7 +149,7 @@ impl ViewHost {
                 }));
                 n.decorate(&s.a11y, &s.visual)
             }
-            C::Tabs(t) => {
+            C::Tabs(t) | C::DockTabs { tabs: t, .. } => {
                 let mut n = make(Role::TabList);
                 let current = self.observe(k)?.selected?;
                 for (i, tab) in t.tabs.iter().enumerate() {

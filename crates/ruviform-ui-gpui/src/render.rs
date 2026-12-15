@@ -16,6 +16,7 @@
 mod actions;
 mod appearance;
 mod splitter;
+mod tab_drag;
 mod text_area;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -615,7 +616,7 @@ fn painted_bounds_registry(
                     walk(host, child, out);
                 }
             }
-            ComponentSpec::Tabs(tabs) => {
+            ComponentSpec::Tabs(tabs) | ComponentSpec::DockTabs { tabs, .. } => {
                 for tab in &tabs.tabs {
                     out.insert(tab.key.clone(), profile(host, &tab.key, false));
                     walk(host, &tab.child, out);
@@ -644,6 +645,7 @@ pub struct RvfView {
     bounds: ComponentBounds,
     splitter: splitter::State,
     drags: BTreeMap<ComponentKey, DragState>,
+    tab_drag: tab_drag::TabState,
     next_gesture: u64,
     /// `post_event` channel drained into the host each render —
     /// `Some` only for driver-mounted views (Issue #387 seam).
@@ -687,6 +689,7 @@ impl RvfView {
         let generation = self.host.generation();
         let result = self.host.update(spec, generation);
         if let Ok(ops) = &result {
+            self.tab_drag.invalidate();
             // Host events are bounded; a large replacement can evict the
             // earliest removals. Only the returned delta is authoritative.
             for op in ops {
@@ -717,6 +720,7 @@ impl RvfView {
             bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
             splitter: splitter::State::default(),
             drags: BTreeMap::new(),
+            tab_drag: tab_drag::TabState::default(),
             next_gesture: 0,
             inbox: None,
             slots: None,
@@ -760,6 +764,7 @@ impl RvfView {
             bounds: channels.bounds,
             splitter: splitter::State::default(),
             drags: BTreeMap::new(),
+            tab_drag: tab_drag::TabState::default(),
             next_gesture: 0,
             inbox: Some(channels.inbox),
             slots: Some(Rc::new(RefCell::new(SlotProjection {
@@ -777,6 +782,7 @@ impl RvfView {
                 if !window.is_window_active() {
                     this.cancel_splitter(window, cx);
                     this.cancel_active_drags(cx);
+                    this.cancel_tab_drag(window, cx);
                     for area in this.areas.values_mut() {
                         if area.cancel() {
                             cx.notify();
@@ -1047,6 +1053,7 @@ impl RvfView {
             self.tab_focus.clear();
             self.control_focus.clear();
             self.drags.clear();
+            self.tab_drag.invalidate();
             self.inputs.clear();
             self.areas.clear();
             self.actions.clear();
@@ -1794,6 +1801,84 @@ impl RvfView {
         el.into_any_element()
     }
 
+    fn tabs_element(
+        &mut self,
+        t: &ruviform_ui::view::TabsSpec,
+        drag: Option<&ruviform_ui::dock::DockTabDragSpec>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let draggable = drag.is_some();
+        let active = displayed_tab(&self.host, &t.key, t.active);
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .bg(self.palette.surface_raised)
+            .border_b_1()
+            .border_color(self.palette.border);
+        let focus = t.selection.is_some().then(|| self.tab_focus(&t.key, cx));
+        if let Some(focus) = &focus {
+            let (key, spec_active, len) = (t.key.clone(), t.active, t.tabs.len());
+            let accent = self.palette.accent;
+            header = header
+                .track_focus(focus)
+                .tab_stop(true)
+                .focus(|s| s.border_1().border_color(accent))
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _w, cx| {
+                    if ev.keystroke.modifiers.number_of_modifiers() > 0 {
+                        return;
+                    }
+                    let current = displayed_tab(&this.host, &key, spec_active);
+                    if let Some(next) = tab_key_target(&ev.keystroke.key, current, len) {
+                        cx.stop_propagation();
+                        this.select_tab(&key, next, cx);
+                    }
+                }));
+        }
+        for (i, tab) in t.tabs.iter().enumerate() {
+            let mut tab_el = div()
+                .px(px(self.palette.space_md))
+                .py(px(self.palette.space_sm))
+                .text_color(if i == active {
+                    self.palette.text_primary
+                } else {
+                    self.palette.text_dim
+                })
+                .child(tab.title.clone());
+            if i == active {
+                tab_el = tab_el.border_b_2().border_color(self.palette.accent);
+            }
+            tab_el = tab_el.debug_selector(|| format!("{}-tab-{i}", t.key));
+            if let Some(focus) = &focus {
+                let (key, focus) = (t.key.clone(), focus.clone());
+                tab_el = tab_el.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        window.focus(&focus, cx);
+                        if draggable {
+                            this.press_dock_tab(&key, i, ev, window, cx);
+                        } else {
+                            this.select_tab(&key, i, cx);
+                        }
+                    }),
+                );
+            }
+            header = header.child(tab_el);
+        }
+        if let Some(drag) = drag {
+            let child = self.element_for(&t.tabs[active].child, window, cx);
+            return self
+                .tab_drag
+                .measure(t, drag, header, child)
+                .into_any_element();
+        }
+        let mut body = div().size_full().flex().flex_col().child(header);
+        if let Some(tab) = t.tabs.get(active) {
+            body = body.child(self.element_for(&tab.child, window, cx));
+        }
+        body.into_any_element()
+    }
+
     fn element_for(
         &mut self,
         spec: &ComponentSpec,
@@ -1822,64 +1907,9 @@ impl RvfView {
             ComponentSpec::DockSplit { split, splitter } => {
                 self.split_element(split, Some(splitter), window, cx)
             }
-            ComponentSpec::Tabs(t) => {
-                let active = displayed_tab(&self.host, &t.key, t.active);
-                let mut header = div()
-                    .flex()
-                    .flex_row()
-                    .bg(self.palette.surface_raised)
-                    .border_b_1()
-                    .border_color(self.palette.border);
-                let focus = t.selection.is_some().then(|| self.tab_focus(&t.key, cx));
-                if let Some(focus) = &focus {
-                    let (key, spec_active, len) = (t.key.clone(), t.active, t.tabs.len());
-                    let accent = self.palette.accent;
-                    header = header
-                        .track_focus(focus)
-                        .tab_stop(true)
-                        .focus(|s| s.border_1().border_color(accent))
-                        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _w, cx| {
-                            if ev.keystroke.modifiers.number_of_modifiers() > 0 {
-                                return;
-                            }
-                            let current = displayed_tab(&this.host, &key, spec_active);
-                            if let Some(next) = tab_key_target(&ev.keystroke.key, current, len) {
-                                cx.stop_propagation();
-                                this.select_tab(&key, next, cx);
-                            }
-                        }));
-                }
-                for (i, tab) in t.tabs.iter().enumerate() {
-                    let mut tab_el = div()
-                        .px(px(self.palette.space_md))
-                        .py(px(self.palette.space_sm))
-                        .text_color(if i == active {
-                            self.palette.text_primary
-                        } else {
-                            self.palette.text_dim
-                        })
-                        .child(tab.title.clone());
-                    if i == active {
-                        tab_el = tab_el.border_b_2().border_color(self.palette.accent);
-                    }
-                    tab_el = tab_el.debug_selector(|| format!("{}-tab-{i}", t.key));
-                    if let Some(focus) = &focus {
-                        let (key, focus) = (t.key.clone(), focus.clone());
-                        tab_el = tab_el.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _ev: &MouseDownEvent, window, cx| {
-                                window.focus(&focus, cx);
-                                this.select_tab(&key, i, cx);
-                            }),
-                        );
-                    }
-                    header = header.child(tab_el);
-                }
-                let mut body = div().size_full().flex().flex_col().child(header);
-                if let Some(tab) = t.tabs.get(active) {
-                    body = body.child(self.element_for(&tab.child, window, cx));
-                }
-                body.into_any_element()
+            ComponentSpec::Tabs(t) => self.tabs_element(t, None, window, cx),
+            ComponentSpec::DockTabs { tabs, drag } => {
+                self.tabs_element(tabs, Some(drag), window, cx)
             }
             ComponentSpec::Fader(c) | ComponentSpec::Knob(c) => {
                 grow_slot(self.control_element(c, false, cx)).into_any_element()
@@ -2030,6 +2060,7 @@ impl Render for RvfView {
         // because they remain mounted in the host spec.
         let registry = painted_bounds_registry(&self.host);
         self.bounds.borrow_mut().begin_frame(&registry);
+        self.tab_drag.begin_frame(window);
         // Slot projection frame boundary: `placeable` is repopulated
         // as `element_for` builds bound `NativeSlot` elements; slots
         // absent from the set after the tree is built are suppressed.
@@ -2072,7 +2103,7 @@ impl Render for RvfView {
         self.actions.retain(|_, state| state.visible);
         self.finish_splitter_frame(window);
         self.suppress_unpainted_slots();
-        tree
+        self.tab_overlay(tree, window, cx)
     }
 }
 
@@ -2206,7 +2237,9 @@ pub(crate) fn find_control<'a>(
         ComponentSpec::Split(p) | ComponentSpec::DockSplit { split: p, .. } => {
             p.children.iter().find_map(|c| find_control(c, key))
         }
-        ComponentSpec::Tabs(t) => t.tabs.iter().find_map(|tab| find_control(&tab.child, key)),
+        ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. } => {
+            t.tabs.iter().find_map(|tab| find_control(&tab.child, key))
+        }
         ComponentSpec::Fader(c)
         | ComponentSpec::Seek(c)
         | ComponentSpec::Knob(c)
@@ -2651,7 +2684,7 @@ fn collect_drawn(
             .children
             .iter()
             .for_each(|c| collect_drawn(c, host, inputs, out)),
-        ComponentSpec::Tabs(t) => {
+        ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. } => {
             if let Some(tab) = t.tabs.get(displayed_tab(host, &t.key, t.active)) {
                 collect_drawn(&tab.child, host, inputs, out);
             }

@@ -769,6 +769,14 @@ pub enum ComponentSpec {
     },
     /// Tab strip + active child.
     Tabs(TabsSpec),
+    /// Selectable tabs with an opt-in same-window dock gesture.
+    #[serde(rename = "dock_tabs")]
+    DockTabs {
+        /// The regular selection and content contract.
+        tabs: TabsSpec,
+        /// The projection's immutable binding for this leaf.
+        drag: crate::dock::DockTabDragSpec,
+    },
     /// Vertical/horizontal continuous fader.
     Fader(ControlSpec),
     /// Timeline seek control (horizontal fader semantics).
@@ -816,7 +824,7 @@ impl ComponentSpec {
         match self {
             Self::Panel(s) => &s.key,
             Self::Split(s) | Self::DockSplit { split: s, .. } => &s.key,
-            Self::Tabs(s) => &s.key,
+            Self::Tabs(s) | Self::DockTabs { tabs: s, .. } => &s.key,
             Self::Fader(s) | Self::Seek(s) | Self::Knob(s) | Self::Toggle(s) => &s.key,
             Self::Waveform(s) => &s.key,
             Self::Meter(s) => &s.key,
@@ -874,6 +882,7 @@ impl ComponentSpec {
             Self::Split(_) => "split",
             Self::DockSplit { .. } => "dock_split",
             Self::Tabs(_) => "tabs",
+            Self::DockTabs { .. } => "dock_tabs",
             Self::Fader(_) => "fader",
             Self::Seek(_) => "seek",
             Self::Knob(_) => "knob",
@@ -1099,7 +1108,11 @@ fn action_binding_id(node: &ComponentSpec) -> Option<ControlId> {
         ComponentSpec::Input(i) => Some(i.key.0.clone()),
         ComponentSpec::TextArea(i) => Some(i.key.0.clone()),
         ComponentSpec::Table(t) if t.selection.is_some() => Some(t.key.0.clone()),
-        ComponentSpec::Tabs(t) if t.selection.is_some() => Some(t.key.0.clone()),
+        ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. }
+            if t.selection.is_some() =>
+        {
+            Some(t.key.0.clone())
+        }
         _ => None,
     }
 }
@@ -1118,7 +1131,7 @@ fn spec_binding_id(node: &ComponentSpec) -> Option<ControlId> {
 /// spec's active tab.
 fn initial_selection(node: &ComponentSpec) -> Option<usize> {
     match node {
-        ComponentSpec::Tabs(t) => Some(t.active),
+        ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. } => Some(t.active),
         _ => None,
     }
 }
@@ -1141,7 +1154,9 @@ fn mounted_node(node: &ComponentSpec) -> Mounted {
 fn clamp_selection(row: Option<usize>, node: &ComponentSpec) -> Option<usize> {
     match node {
         ComponentSpec::Table(t) if t.selection.is_some() => row.filter(|&r| r < t.rows.len()),
-        ComponentSpec::Tabs(t) => Some(row.filter(|&i| i < t.tabs.len()).unwrap_or(t.active)),
+        ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. } => {
+            Some(row.filter(|&i| i < t.tabs.len()).unwrap_or(t.active))
+        }
         _ => None,
     }
 }
@@ -1423,7 +1438,7 @@ impl ViewHost {
                         walk(c, flat);
                     }
                 }
-                ComponentSpec::Tabs(t) => {
+                ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. } => {
                     for tab in &t.tabs {
                         flat.push((&tab.key, tab.child.as_ref()));
                         walk(tab.child.as_ref(), flat);
@@ -1719,7 +1734,9 @@ impl ViewHost {
             ComponentSpec::TextArea(i) => i.target.is_empty() || i.action.is_empty(),
             ComponentSpec::Input(i) => i.target.is_empty() || i.action.is_empty(),
             ComponentSpec::Table(t) => t.selection.as_ref().is_some_and(|s| s.target.is_empty()),
-            ComponentSpec::Tabs(t) => t.selection.as_ref().is_some_and(|s| s.target.is_empty()),
+            ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. } => {
+                t.selection.as_ref().is_some_and(|s| s.target.is_empty())
+            }
             _ => false,
         };
         if invalid {
@@ -1784,6 +1801,10 @@ impl ViewHost {
         Self::check_split(node)?;
         match node {
             ComponentSpec::Tabs(t) => Self::check_tabs(t)?,
+            ComponentSpec::DockTabs { tabs, drag } => {
+                Self::check_tabs(tabs)?;
+                drag.validate(tabs)?;
+            }
             ComponentSpec::Toggle(c) => {
                 let d = &c.descriptor;
                 let binary = d.min.total_cmp(&0.0).is_eq()
@@ -2210,11 +2231,17 @@ impl ViewHost {
                     ops.push(ProjectionOp::Updated { key: key.clone() });
                     if let Some(m) = self.mounted.get_mut(key) {
                         let mut next = mounted_node(node);
-                        if let (ComponentSpec::Tabs(old), ComponentSpec::Tabs(new)) =
-                            (&m.spec, node)
+                        if let (
+                            ComponentSpec::Tabs(old) | ComponentSpec::DockTabs { tabs: old, .. },
+                            ComponentSpec::Tabs(new) | ComponentSpec::DockTabs { tabs: new, .. },
+                        ) = (&m.spec, node)
                         {
                             if new.selection.is_some()
                                 && old.active == new.active
+                                // A reorder must never reuse the old numeric index
+                                // or let a delayed receipt select a different view.
+                                && (!matches!(node, ComponentSpec::DockTabs { .. })
+                                    || old.selection == new.selection)
                                 && m.selected.is_some_and(|i| i < new.tabs.len())
                             {
                                 next.selected = m.selected;
@@ -2419,10 +2446,12 @@ impl ViewHost {
             .get(key)
             .ok_or_else(|| ViewError::UnknownComponent { key: key.clone() })?;
         let (target, tabs) = match &m.spec {
-            ComponentSpec::Tabs(t) => match &t.selection {
-                Some(selection) => (selection.target.clone(), t.tabs.len()),
-                None => return Err(invalid_input(key, "tabs are not selectable")),
-            },
+            ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. } => {
+                match &t.selection {
+                    Some(selection) => (selection.target.clone(), t.tabs.len()),
+                    None => return Err(invalid_input(key, "tabs are not selectable")),
+                }
+            }
             _ => return Err(invalid_input(key, "component is not tabs")),
         };
         if index >= tabs {
@@ -2598,7 +2627,9 @@ impl ViewHost {
                 !self.text_detached && self.drafts.get(&t.key).is_some_and(TextDraft::editable)
             }
             ComponentSpec::Table(t) => t.selection.is_some(),
-            ComponentSpec::Tabs(t) => t.selection.is_some(),
+            ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. } => {
+                t.selection.is_some()
+            }
             ComponentSpec::Fader(_)
             | ComponentSpec::Seek(_)
             | ComponentSpec::Knob(_)
