@@ -87,3 +87,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/gpui/wm-close.ps1 \
 - 共通契約: [`ruviform-ui`](../ruviform-ui/README.md) `driver` module
 - test fake: [`ruviform-ui-test`](../ruviform-ui-test/README.md) `FakeDriver`
 - [#465 移行先](../ruviform-ui/README.md)
+
+## 実ウィンドウなしの画素テスト
+
+`gpui-offscreen-test` の `render_offscreen(ViewMount, width, height)` は、本番の View 描画を
+GPUI のオフスクリーンターゲットから読み出す。Xvfb の X11 窓でも、通常の
+`gpui-test` の描画計画でもない。Linux の検証経路は Vulkan（lavapipe 可）、macOS の実装は Metal。
+Windows ではこの方式を Unsupported とし、OS capture や合成画像には切り替えない。
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY cargo test --locked -p ruviform-ui-gpui --features gpui-offscreen-test --test offscreen actual_offscreen_frame_is_nonblank_repeatable_and_changes_with_the_view -- --ignored
+```
+
+返された RGBA を既存の `BaselineStore` に渡す場合は、theme・font・GPU・revision を固定し、
+`OffscreenFrame::DRIVER_CLASS` と `CAPTURE_PATH` で実窓の baseline と分ける。

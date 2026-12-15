@@ -25,6 +25,8 @@ gpui = [
 # `#[gpui::test]` / simulate_* APIs) for the headless render tests.
 # Not for production use — production code needs only `gpui`.
 gpui-test = ["gpui", "gpui/test-support", "dep:ruviform-ui-test"]
+# In-memory real-renderer readback only; not OS-window capture.
+gpui-offscreen-test = ["gpui-test", "gpui_platform/test-support"]
 # `real-scenario` enables the Issue #314 slice 4 real-window
 # `SemanticGuiTest`/`VisualGuiTest` adapter (`RealOsGuiTest`): real OS
 # windows driven through `GpuiDriver::capture_window` OS pixel
@@ -177,6 +179,10 @@ name = "consumer_observation"
 # Issue #429 consumer seam test — external crate, binds only the public
 # `GpuiObserver` seam. Requires gpui test-support (`gpui-test`).
 required-features = ["gpui-test"]
+
+[[test]]
+name = "offscreen"
+required-features = ["gpui-offscreen-test"]
 
 [[test]]
 name = "scenario_contract"
