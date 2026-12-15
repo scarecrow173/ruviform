@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn roi(editor: u64, pid: u32) -> Result<ScreenRect, String> {
+fn roi(editor: u64, pid: u32, class: &str) -> Result<ScreenRect, String> {
     let r = win32::client_screen_rect(editor)?;
     let root = win32::root_ancestor(editor);
     require(
@@ -32,9 +32,7 @@ fn roi(editor: u64, pid: u32) -> Result<ScreenRect, String> {
     for (x, y) in [(8, 8), (184, 8), (8, 88), (184, 88), (96, 48)] {
         require(
             win32::window_at_point(r.left + x, r.top + y).is_some_and(|(w, c, title)| {
-                w == editor
-                    && c == "RuviformTestEditor"
-                    && title.starts_with("rvf-test-editor-attach-")
+                w == editor && c == class && title.starts_with("rvf-test-editor-attach-")
             }),
             "direct fixture pixels are occluded or foreign",
         )?;
@@ -48,6 +46,10 @@ fn roi(editor: u64, pid: u32) -> Result<ScreenRect, String> {
 }
 
 pub(super) fn observe(editor: &OsStr, pid: &OsStr) -> Result<(), String> {
+    observe_for(editor, pid, crate::c2_poc::EDITOR_CLASS)
+}
+
+pub(super) fn observe_for(editor: &OsStr, pid: &OsStr, class: &str) -> Result<(), String> {
     let editor = editor
         .to_string_lossy()
         .parse::<u64>()
@@ -57,9 +59,9 @@ pub(super) fn observe(editor: &OsStr, pid: &OsStr) -> Result<(), String> {
         .parse::<u32>()
         .map_err(|_| "fixture pid argument")?;
     require(pid != std::process::id(), "observer must be independent")?;
-    let r = roi(editor, pid)?;
+    let r = roi(editor, pid, class)?;
     let shot = capture_screen_rect(r)?;
-    let after = roi(editor, pid)?;
+    let after = roi(editor, pid, class)?;
     require(
         (r.left, r.top) == (after.left, after.top),
         "direct ROI moved during observation",
@@ -75,13 +77,9 @@ pub(super) fn observe(editor: &OsStr, pid: &OsStr) -> Result<(), String> {
     Ok(())
 }
 
-fn display(live: &Live, t: Token) -> Result<Value, String> {
+fn display_for(editor: u64, pid: u32, t: Token) -> Result<Value, String> {
     let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-        .args([
-            "--observe-floating",
-            &live.editor.to_string(),
-            &live.pid.to_string(),
-        ])
+        .args(["--observe-floating", &editor.to_string(), &pid.to_string()])
         .creation_flags(0x0800_0000)
         .stdout(Stdio::piped())
         .spawn()
@@ -130,23 +128,42 @@ fn display(live: &Live, t: Token) -> Result<Value, String> {
 }
 
 fn frame(cap: &WgcCapture, live: &Live, after: i64, event: u32) -> Result<(Token, Value), String> {
+    frame_for(
+        cap,
+        (
+            live.pid,
+            live.container,
+            live.editor,
+            crate::c2_poc::EDITOR_CLASS,
+        ),
+        after,
+        event,
+    )
+}
+
+pub(super) fn frame_for(
+    cap: &WgcCapture,
+    (pid, container, editor, class): (u32, u64, u64, &str),
+    after: i64,
+    event: u32,
+) -> Result<(Token, Value), String> {
     let deadline = Instant::now() + TIME;
     while Instant::now() < deadline {
         require(
-            win32::editor(live.container, live.pid) == Some(live.editor),
+            win32::editor_named(container, pid, class) == Some(editor),
             "direct fixture disappeared",
         )?;
         if let Some(f) = cap.sink().latest()
-            && let Some(t) = marker::read(&f.bgra, f.width as usize * 4, live.pid, &mut (8, 8))
+            && let Some(t) = marker::read(&f.bgra, f.width as usize * 4, pid, &mut (8, 8))
             && t.qpc >= after
         {
             require(t.event <= event, "premature or duplicate direct input")?;
             if t.event == event {
                 require(
-                    u64::from(t.child) == live.editor && t.kind == if event == 0 { 0 } else { 3 },
+                    u64::from(t.child) == editor && t.kind == if event == 0 { 0 } else { 3 },
                     "direct optical token differs",
                 )?;
-                return display(live, t).map(|v| (t, v));
+                return display_for(editor, pid, t).map(|v| (t, v));
             }
         }
         thread::sleep(Duration::from_millis(12));
