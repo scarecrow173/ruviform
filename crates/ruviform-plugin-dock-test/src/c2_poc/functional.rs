@@ -22,6 +22,10 @@ use std::{
 };
 
 use crate::c2_poc::marker::{self, Token};
+#[path = "functional_floating.rs"]
+mod floating;
+#[path = "functional_focus.rs"]
+mod focus;
 #[path = "functional_followup.rs"]
 mod followup;
 use std::os::windows::process::CommandExt;
@@ -833,12 +837,19 @@ pub fn run() -> Result<(), String> {
                 .map_err(|_| "observer child")?,
         );
     }
+    if let [mode, editor, pid] = args.as_slice()
+        && mode == "--observe-floating"
+    {
+        return floating::observe(editor, pid);
+    }
     let [confirm, path] = args.as_slice() else {
-        return Err("usage: plugin-dock-functional (--manual-vst3 | --manual-vst3-reopen) NEW_OUTPUT_DIRECTORY".into());
+        return Err("usage: plugin-dock-functional (--manual-vst3 | --manual-vst3-reopen | --manual-vst3-focus | --manual-vst3-floating) NEW_OUTPUT_DIRECTORY".into());
     };
     let is_followup = confirm == "--manual-vst3-reopen";
+    let is_focus = confirm == "--manual-vst3-focus";
+    let is_floating = confirm == "--manual-vst3-floating";
     require(
-        (confirm == "--manual-vst3" || is_followup)
+        (confirm == "--manual-vst3" || is_followup || is_focus || is_floating)
             && !cfg!(debug_assertions)
             && cfg!(target_arch = "x86_64"),
         "interactive release x64 fixture only",
@@ -879,8 +890,12 @@ pub fn run() -> Result<(), String> {
         None,
         json!({"abi":"vst3","host_pid":std::process::id(),
         "fixture_sha256":hash(&fixture)?,"runner_sha256":hash(&runner)?,"exe_sha256":hash(&exe)?,
-        "native_dock_pass":false,"mode":if is_followup {"reopen"} else {"baseline"}}),
-        "Floating source composited onto a test surface",
+        "native_dock_pass":false,"mode":if is_followup {"reopen"} else if is_focus {"focus"} else if is_floating {"floating-control"} else {"baseline"}}),
+        if is_floating {
+            "Directly visible Floating control; no composited host surface"
+        } else {
+            "Floating source composited onto a test surface"
+        },
     );
     let library = Vst3Library::load(&fixture).map_err(|e| e.to_string())?;
     let descriptor = *library
@@ -898,9 +913,16 @@ pub fn run() -> Result<(), String> {
     let log = log.to_str().ok_or("fixture output is not UTF-8")?;
     let mut vars = MARKER_ENV.to_vec();
     vars.push(("RVF_TEST_EDITOR_INPUT_LOG", log));
+    if is_floating {
+        vars.push(("RVF_TEST_EDITOR_DIRECT", "1"));
+    }
     let mut live = Live::begin(&mut host, descriptor.id, &vars)?;
     let did = if is_followup {
         followup::exercise(&mut host, &mut live, &out, &mut rec)
+    } else if is_focus {
+        focus::exercise(&mut host, &mut live, &out, &mut rec)
+    } else if is_floating {
+        floating::exercise(&mut host, &mut live, &out, &mut rec)
     } else {
         exercise(&mut host, &mut live, &out, &mut rec)
     };

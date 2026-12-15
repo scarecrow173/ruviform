@@ -922,13 +922,59 @@ mod win32 {
         // `lparam` is emitted as its low 32 bits — the same width the
         // dock-side journal records (`lp=0x%08x`).
         let lp32 = u32::try_from(lparam.cast_unsigned() & 0xFFFF_FFFF).unwrap_or_default();
+        #[cfg(feature = "c3-fixture")]
+        let direct = direct_mouse_receipt(hwnd, msg);
+        #[cfg(not(feature = "c3-fixture"))]
+        let direct = String::new();
         let line = format!(
-            "{{\"seq\":{seq},\"hwnd\":{},\"msg\":\"{name}\",\"msg_id\":\"0x{msg:04x}\",\"wp\":\"0x{wparam:08x}\",\"lp\":\"0x{lp32:08x}\",\"t_ms\":{t_ms}}}\n",
+            "{{\"seq\":{seq},\"hwnd\":{},\"msg\":\"{name}\",\"msg_id\":\"0x{msg:04x}\",\"wp\":\"0x{wparam:08x}\",\"lp\":\"0x{lp32:08x}\",\"t_ms\":{t_ms}{direct}}}\n",
             hwnd as usize,
         );
         if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(path) {
             let _ = file.write_all(line.as_bytes());
         }
+    }
+
+    #[cfg(feature = "c3-fixture")]
+    fn direct_mouse_receipt(hwnd: HWND, msg: u32) -> String {
+        use windows_sys::Win32::UI::{
+            Input::{GetCurrentInputMessageSource, IMDT_MOUSE, IMO_HARDWARE, INPUT_MESSAGE_SOURCE},
+            WindowsAndMessaging::GetForegroundWindow,
+        };
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn QueryPerformanceCounter(ticks: *mut i64) -> i32;
+        }
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        if !matches!(msg, 0x0201 | 0x0202)
+            || !*ENABLED.get_or_init(|| {
+                std::env::var("RVF_TEST_EDITOR_DIRECT").as_deref() == Ok("1")
+                    && std::env::current_exe().is_ok_and(|file| {
+                        file.file_stem()
+                            == Some(std::ffi::OsStr::new("ruviform-plugin-test-vst3-l1-runner"))
+                    })
+            })
+        {
+            return String::new();
+        }
+        let mut source = INPUT_MESSAGE_SOURCE::default();
+        let mut ticks = 0i64;
+        // SAFETY: local outputs; this dedicated fixture owns the HWND and
+        // observes the input source only during its own window notification.
+        let (hardware, foreground, root) = unsafe {
+            let hardware = GetCurrentInputMessageSource(&raw mut source) != 0
+                && source.originId == IMO_HARDWARE
+                && source.deviceType == IMDT_MOUSE
+                && QueryPerformanceCounter(&raw mut ticks) != 0;
+            (
+                hardware,
+                GetForegroundWindow() as usize,
+                GetAncestor(hwnd, GA_ROOT) as usize,
+            )
+        };
+        format!(
+            ",\"hardware\":{hardware},\"qpc\":{ticks},\"foreground\":{foreground},\"root\":{root}"
+        )
     }
 
     /// Installs [`recorder_wndproc`] on `hwnd` when
