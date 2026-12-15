@@ -59,10 +59,10 @@ function artifacts() {
       status:'Observed',output:'primary',stimulus:'primary',stimulus_block:i+8,output_block:i+6
     }]}));
   manifest.push(...control,
-    row('native-popup-source',{fixture_rows_sha256:d,child_rows_sha256:d}),
     row('wasapi',{reason:'cancelled',samples_file:'audio.jsonl',samples_sha256:d,sample_count:audio.length,
       period_frames:480},'NotRun'),
-    row('cleanup',{cleanup:{closed_once:true,destroyed:true,pid_gone:true,lease_retired:true}}));
+    row('cleanup',{cleanup:{closed_once:true,destroyed:true,pid_gone:true,lease_retired:true}}),
+    row('native-popup-source',{fixture_rows_sha256:d,child_rows_sha256:d}));
   return [manifest,fixture,raw,audio];
 }
 
@@ -93,8 +93,8 @@ for(const [name,damage] of [
   ['replayed old WGC generation',([m])=>m[4].metrics.wgc.generation=2],
   ['unobserved audio cannot claim continuity',([,,,audio])=>audio[3].legs[0].status='Missing'],
   ['dropped submit is not observed',([,,,audio])=>audio[3].legs[0].status='SubmitDropped'],
-  ['late callback does not imply a device xrun',([m])=>m[8].verdict='Pass'],
-  ['child process alive',([m])=>m.at(-1).metrics.cleanup.pid_gone=false],
+  ['late callback does not imply a device xrun',([m])=>m.find(r=>r.sub==='wasapi').verdict='Pass'],
+  ['child process alive',([m])=>m.find(r=>r.sub==='cleanup').metrics.cleanup.pid_gone=false],
 ]) test('rejects '+name,()=>{
   const input=artifacts(); damage(input);
   assert.throws(()=>auditNativePopups(...input));
@@ -109,17 +109,30 @@ test('CLI independently hashes raw child/popup/audio artifacts and refuses subst
       writeFileSync(join(dir,name),bytes);
       return createHash('sha256').update(bytes).digest('hex');
     }
-    m[7].metrics.fixture_rows_sha256=write('native-popup.jsonl',p);
-    m[7].metrics.child_rows_sha256=write('child-input.jsonl',c);
-    m[8].metrics.samples_sha256=write('audio.jsonl',a);
+    const source=m.find(r=>r.sub==='native-popup-source').metrics;
+    const device=m.find(r=>r.sub==='wasapi').metrics;
+    source.fixture_rows_sha256=write('native-popup.jsonl',p);
+    // A pre-cleanup hash deliberately misses the trailing native focus receipt.
+    const stale=write('child-input.jsonl',c);
+    const teardown={...c.at(-1),seq:100,msg:'WM_KILLFOCUS',msg_id:'0x0008'};
+    source.child_rows_sha256=write('child-input.jsonl',[...c,teardown]);
+    device.samples_sha256=write('audio.jsonl',a);
     write('functional.jsonl',m);
     const invoke=()=>spawnSync(process.execPath,['tools/dock/audit-functional-native-popups.mjs',dir],{encoding:'utf8'});
     const ran=invoke();
     assert.equal(ran.status,0,ran.stdout+ran.stderr);
     assert.equal(JSON.parse(ran.stdout).verdict,'Vst3NativePopupControlsObserved');
-    write('child-input.jsonl',c.slice(1));
+    source.child_rows_sha256=stale;
+    write('functional.jsonl',m);
     const bad=invoke();
     assert.equal(bad.status,1);
     assert.match(bad.stdout,/foreign child-input/);
   } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test('the digest cannot precede observed child teardown',()=>{
+  const f=artifacts();
+  const m=f[0], a=m.pop(), b=m.pop();
+  m.push(a,b);
+  assert.throws(()=>auditNativePopups(...f),/invalid native-popup manifest/);
 });

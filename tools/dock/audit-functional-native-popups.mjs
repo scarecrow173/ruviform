@@ -14,7 +14,7 @@ const cases = [
 ];
 const keys = [
   'identity','native-popup-start',...cases.map((_,i)=>'native-popup-'+(i+1)),
-  'native-popup-source','wasapi','cleanup',
+  'wasapi','cleanup','native-popup-source',
 ];
 const real = v => v && typeof v==='object' && !v.synthetic && !v.mock && !v.simulated &&
   !v.fallback && !v.native_dock_pass && !v.docked;
@@ -115,7 +115,7 @@ export function auditNativePopups(manifest, popup, childInput, audio) {
     lastDisplay=row.display.qpc; prev=next;
   }
   check(popupAt===popup.length,'surplus fixture evidence');
-  const [digests,stream,final]=tail.slice(cases.length);
+  const [stream,final,digests]=tail.slice(cases.length);
   check(digest(digests.fixture_rows_sha256) && digest(digests.child_rows_sha256) &&
     final.cleanup?.closed_once===true && final.cleanup?.destroyed===true &&
     final.cleanup?.pid_gone===true && final.cleanup?.lease_retired===true,

@@ -1032,6 +1032,20 @@ pub fn run() -> Result<(), String> {
         cleanup,
         "owned capture, windows, child and session released",
     );
+    if is_popup && did.is_ok() && clean.is_ok() {
+        // Destroying the L1 child can append final focus/activation rows.
+        // Hash only once that producer is gone and cleanup is checked.
+        rec.row_json(
+            "VST3",
+            "native-popup-source",
+            "Required",
+            "Pass",
+            None,
+            json!({"fixture_rows_sha256":hash(&popup_log)?,
+                "child_rows_sha256":hash(&out.join("child-input.jsonl"))?}),
+            "final trace digests after verified child exit; no desktop images",
+        );
+    }
     if let Some(e) = did.as_ref().err().or(clean.as_ref().err()) {
         rec.row_json(
             "VST3",
