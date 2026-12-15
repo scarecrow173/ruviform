@@ -99,3 +99,10 @@ cargo run -p ruviform-ui --example demo_cli
 # headless Dock デモ(dock/move/rollback/detach/restore のナレーション)
 cargo run -p ruviform-ui --example demo_dock
 ```
+
+## Dock モデルを View として使う
+
+`DockProjection::build` に対象 window と、論理 view ごとの名前・`ComponentSpec` を渡すと、
+`DockTree` の分割比・タブを持つ `ViewSpec` が得られる。既存の `ViewHost` で mount し、
+プランの `select` にタブ選択 intent を渡す。Dock の構成を変えたら再投影する。
+これは意味・構造の入口で、特定の描画 Driver に Split の表示を追加したり、window や plugin editor を所有したりしない。
