@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { check, digest, natural, positive, records } from './native-common.mjs';
+import { check, digest, inputDeviceType, natural, positive, records } from './native-common.mjs';
 
 const keys=['identity','input-edges-start','reserved-d','forwarded-d','outside-reject',
   'capture-loss','inside-replay','wasapi','cleanup','input-edge-source'];
@@ -12,8 +12,8 @@ const fields=['child','generation','seq','event','kind','qpc'];
 const rawFields=['hwnd','seq','msg','msg_id','lp','wp','t_ms'];
 const match=(a,b,f)=>f.every(k=>a?.[k]===b?.[k]);
 const pair=(x,test)=>Array.isArray(x)&&x.length===2&&x.every(test);
-const injectedPair=r=>pair(r.hardware,x=>x===false)&&pair(r.input_origin,x=>x==='injected-sendinput')&&
-  pair(r.origin_id,x=>x===2)&&pair(r.device_type,positive);
+const injectedPair=(r,wm)=>pair(r.hardware,x=>x===false)&&pair(r.input_origin,x=>x==='injected-sendinput')&&
+  pair(r.origin_id,x=>x===2)&&pair(r.device_type,x=>x===inputDeviceType(wm));
 
 export function auditInputEdges(rows,raw,audio) {
   check(rows.length===keys.length&&rows.every((x,i)=>clear(x)&&clear(x.metrics)&&x.case==='VST3'&&
@@ -36,7 +36,7 @@ export function auditInputEdges(rows,raw,audio) {
   };
   let prev=state(base,0,0), after=base.display.qpc;
   const first=prev.qpc, focus=base.focus_pair_qpc;
-  check(pair(focus,positive)&&focus[0]>after&&focus[1]>focus[0]&&injectedPair(base),'no injected focus pair');
+  check(pair(focus,positive)&&focus[0]>after&&focus[1]>focus[0]&&injectedPair(base,0x201),'no injected focus pair');
   after=focus[1];
   const advance=(r,event,kind,latest)=>{
     const t=state(r,event,kind);
@@ -46,7 +46,7 @@ export function auditInputEdges(rows,raw,audio) {
   for (const [i,r] of [reserved,forwarded].entries()) {
     const isReserved=i===0, e=r.edges;
     check(r.reserved===isReserved&&r.relay===!isReserved&&r.foreground===dock&&r.vk===0x44&&
-      r.injected_pairs===1&&r.child_abi===(isReserved?'none':'IPlugView')&&injectedPair(r)&&
+      r.injected_pairs===1&&r.child_abi===(isReserved?'none':'IPlugView')&&injectedPair(r,0x100)&&
       pair(e,positive)&&e[0]>after&&e[1]>e[0],'same Dock did not reserve/route the injected D');
     advance(r.visible,i,i,e[1]);
   }
@@ -58,7 +58,7 @@ export function auditInputEdges(rows,raw,audio) {
     const move=r.move, p=r.down;
     const within=([x,y])=>x>=0&&y>=0&&x<dim[0]&&y<dim[1];
     check(r.dock===dock&&r.aux===aux&&r.editor===editor&&r.hardware===false&&
-      r.input_origin==='injected-sendinput'&&r.origin_id===2&&positive(r.device_type)&&
+      r.input_origin==='injected-sendinput'&&r.origin_id===2&&r.device_type===inputDeviceType(0x201)&&
       pair(dim,positive)&&pair(r.container_size,positive)&&pair(r.editor_size,positive)&&
       pair(r.editor_origin,Number.isSafeInteger)&&pair(p,Number.isSafeInteger)&&pair(move,Number.isSafeInteger)&&within(p)&&
       (i===1?r.release===null:pair(r.release,Number.isSafeInteger)&&(i===2?within(r.release):r.release[0]>=dim[0]))&&

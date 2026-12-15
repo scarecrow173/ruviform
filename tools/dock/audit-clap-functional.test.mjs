@@ -35,7 +35,7 @@ function fixture() {
     }
     const stimulus={};
     if (wm!==null) {
-      Object.assign(stimulus,{hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:1,relay:!name.startsWith('control-'),wm,vk,qpc:tick});
+      Object.assign(stimulus,{hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:wm>=512?2:1,relay:!name.startsWith('control-'),wm,vk,qpc:tick});
       if (wm>=512) {
         const x=name.startsWith('resized-')?671:(wm===512?95:22);
         Object.assign(stimulus,{client:[x,40],container_client:[x,40],editor_client:[x,40]});
@@ -86,6 +86,8 @@ test('wrong ABI, untouched native state, stale frame and observer are rejected',
   for (const change of [
     f=>f.rows[1].case='VST3', f=>f.at('identity').fixture_id='test_editor',
     f=>f.at('key-up').stimulus.child_title='unrelated',
+    f=>f.at('drag-down').stimulus.device_type=1,
+    f=>f.at('key-down').stimulus.device_type=2,
     f=>f.at('drag-up').display.pid=12, f=>f.at('drag-up').display.token.qpc--,
     f=>f.at('reopen').stale_wgc=0,
     f=>f.at('resized-down').wgc_route=201,

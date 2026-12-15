@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { check, digest, natural, positive, records } from './native-common.mjs';
+import { check, digest, inputDeviceMatches, natural, positive, records } from './native-common.mjs';
 
 const INIT = '5243453100000000ffffffff';
 const MARK = '5243453110325476efcdab89';
@@ -70,7 +70,7 @@ export function functional(rows, audio, child) {
         && n.event===t.event+Number(kind!==0) && n.kind===(kind || t.kind), 'old or wrong CLAP route '+name);
       if (wm!==null) {
         check(s.hardware===false && s.input_origin==='injected-sendinput' && s.origin_id===2 &&
-          positive(s.device_type) && s.relay===relay && s.wm===wm && s.vk===(vk ?? 0)
+          inputDeviceMatches(wm,s.device_type) && s.relay===relay && s.wm===wm && s.vk===(vk ?? 0)
           && positive(s.qpc) && s.qpc>inputStamp && s.qpc<=n.qpc, 'not an injected operation '+name);
         inputStamp=s.qpc;
         if (vk) {

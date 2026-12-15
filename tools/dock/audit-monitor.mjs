@@ -5,7 +5,7 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual as same } from 'node:util';
-import { check, digest, natural, positive, records } from './native-common.mjs';
+import { check, digest, inputDeviceMatches, natural, positive, records } from './native-common.mjs';
 
 const number = n => Number.isSafeInteger(n) && n >= -32768 && n <= 32767;
 const pair = p => Array.isArray(p) && p.length === 2 && p.every(number);
@@ -99,7 +99,8 @@ function transition(m, previous, mode, qpc) {
 function gesture(edge,row,layout,marker,down,last) {
   const {client,screen,wire,child,input_qpc} = edge;
   check(edge.hardware === false && edge.input_origin === 'injected-sendinput' && edge.origin_id === 2 &&
-    positive(edge.device_type) && edge.held === down && positive(input_qpc) && input_qpc > last &&
+    inputDeviceMatches(down ? 0x201 : 0x202,edge.device_type) && edge.held === down &&
+    positive(input_qpc) && input_qpc > last &&
     [client,screen,wire,child].every(pair) && client.every((v,i) =>
       v >= 0 && v < size(layout.client)[i] && screen[i] === v + layout.client[i] &&
       child[i] === v+8-marker[i] && wire[i] === child[i]+layout.origin[i] &&

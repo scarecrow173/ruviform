@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { check, digest, natural, positive, records } from './native-common.mjs';
+import { check, digest, inputDeviceMatches, inputDeviceType, natural, positive, records } from './native-common.mjs';
 
 const cases = [
   {op:1, cls:'#32768', before:0, outcome:'commit', value:41, edges:[0x204,0x205]},
@@ -97,7 +97,7 @@ export function auditNativePopups(manifest, popup, childInput, audio) {
     for (const [n,e] of inputs.entries()) {
       const r=receipts[n], wp=n===1||op===3?0:op===1?2:1;
       check(real(e) && real(r) && e.hardware===false && e.input_origin==='injected-sendinput' &&
-        e.origin_id===2 && positive(e.device_type) && e.wm===edges[n] &&
+        e.origin_id===2 && inputDeviceMatches(edges[n],e.device_type) && e.wm===edges[n] &&
         positive(e.qpc) && e.qpc>when && natural(e.child_x) && natural(e.child_y) &&
         e.child_x<640 && e.child_y<480 && e.lp===hex(e.child_x+65536*e.child_y,8) &&
         e.wp===hex(wp,8) && natural(r.seq) && r.seq>childSeq && r.hwnd===editor &&
@@ -112,10 +112,14 @@ export function auditNativePopups(manifest, popup, childInput, audio) {
     'native visibility not between the required injected edges');
     const q=row.focus_return_input_qpc;
     check(Array.isArray(q) && q.length===2 && q.every(positive) && q[0]>Math.max(when,seen.observed_qpc) &&
-      q[1]>q[0] && Array.isArray(row.focus_return_hardware) && row.focus_return_hardware.every(x=>x===false) &&
-      Array.isArray(row.focus_return_input_origin) && row.focus_return_input_origin.every(x=>x==='injected-sendinput') &&
-      Array.isArray(row.focus_return_origin_id) && row.focus_return_origin_id.every(x=>x===2) &&
-      Array.isArray(row.focus_return_device_type) && row.focus_return_device_type.every(positive) &&
+      q[1]>q[0] && Array.isArray(row.focus_return_hardware) && row.focus_return_hardware.length===2 &&
+      row.focus_return_hardware.every(x=>x===false) &&
+      Array.isArray(row.focus_return_input_origin) && row.focus_return_input_origin.length===2 &&
+      row.focus_return_input_origin.every(x=>x==='injected-sendinput') &&
+      Array.isArray(row.focus_return_origin_id) && row.focus_return_origin_id.length===2 &&
+      row.focus_return_origin_id.every(x=>x===2) &&
+      Array.isArray(row.focus_return_device_type) && row.focus_return_device_type.length===2 &&
+      row.focus_return_device_type.every(x=>x===inputDeviceType(0x201)) &&
       next.qpc>q[1] && next.qpc>prev.qpc,'stale or missing injected focus return');
     lastDisplay=row.display.qpc; prev=next;
   }

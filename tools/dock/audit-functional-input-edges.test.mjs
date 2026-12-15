@@ -11,13 +11,13 @@ function evidence() {
   };
   const raw=['0x0201','0x0200','0x0202'].map((id,i)=>({msg_id:id,msg:'WM',seq:i,hwnd:editor,
     wp:i===2?'0x00000000':'0x00000001',lp:'0x'+(150*65536+[500,550,550][i]).toString(16).padStart(8,'0'),t_ms:10+i}));
-  const negative=(i,decision,capture_loss)=>({dock,aux,editor,hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:1,display_size:[640,480],container_size:[640,480],
+  const negative=(i,decision,capture_loss)=>({dock,aux,editor,hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:2,display_size:[640,480],container_size:[640,480],
     editor_size:[640,480],editor_origin:[0,0],release:capture_loss?null:[666,150],
     down:[500,150],move:[666,150],qpc:[i*100+25,i*100+32,i*100+45],
     capture_loss,capture_gone:true,decision,forwarded:0,child_receipts:[],visible:optics(i,1,1)});
   const rows=[
     row('identity',{abi:'vst3',mode:'input-edges',host_pid:host,exe_sha256:d,fixture_sha256:d,runner_sha256:d,native_dock_pass:false}),
-    row('input-edges-start',{pid:child,dock,aux,editor,...optics(0,0,0),focus_pair_qpc:[105,107],hardware:[false,false],input_origin:Array(2).fill('injected-sendinput'),origin_id:[2,2],device_type:[1,1]}),
+    row('input-edges-start',{pid:child,dock,aux,editor,...optics(0,0,0),focus_pair_qpc:[105,107],hardware:[false,false],input_origin:Array(2).fill('injected-sendinput'),origin_id:[2,2],device_type:[2,2]}),
     row('reserved-d',{reserved:true,relay:false,foreground:dock,vk:0x44,injected_pairs:1,edges:[120,150],hardware:[false,false],input_origin:Array(2).fill('injected-sendinput'),origin_id:[2,2],device_type:[1,1],child_abi:'none',visible:optics(1,0,0)}),
     row('forwarded-d',{reserved:false,relay:true,foreground:dock,vk:0x44,injected_pairs:1,edges:[220,250],hardware:[false,false],input_origin:Array(2).fill('injected-sendinput'),origin_id:[2,2],device_type:[1,1],child_abi:'IPlugView',visible:optics(2,1,1)}),
     row('outside-reject',negative(3,'outside x',null)),
@@ -43,6 +43,9 @@ for(const [name,alter] of [
   ['global shortcut substituted for local reserved D',([m])=>m[2].metrics.vk=0x78],
   ['reserved D leaked to IPlugView',([m])=>m[2].metrics.child_abi='IPlugView'],
   ['shortcut was forwarded twice',([m])=>m[3].metrics.injected_pairs=2],
+  ['mouse focus pair reported as keyboard',([m])=>m[1].metrics.device_type=[1,1]],
+  ['keyboard shortcut pair reported as mouse',([m])=>m[2].metrics.device_type=[2,2]],
+  ['mouse gesture reported as keyboard',([m])=>m[4].metrics.device_type=1],
   ['drag never left Dock',([m])=>m[4].metrics.move=[510,150]],
   ['capture target was not owned',([m])=>m[5].metrics.capture_loss[0]=221],
   ['capture loss was synthetic',([m])=>m[5].metrics.synthetic=true],

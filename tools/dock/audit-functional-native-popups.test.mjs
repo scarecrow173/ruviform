@@ -43,14 +43,14 @@ function artifacts() {
       const lp=hex(x+y*65536,8);
       const r={seq:i*2+k,hwnd:editor,msg:'native-input',msg_id:hex(wm,4),lp,wp,t_ms:10+i*2+k};
       raw.push({...r}); receipts.push(r);
-      return {wm,lp,wp,qpc:q+k*(op===3?65:10),child_x:x,child_y:y,hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:1};
+      return {wm,lp,wp,qpc:q+k*(op===3?65:10),child_x:x,child_y:y,hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:2};
     });
     const wgc=t(seq,event,kind);
     control.push(row('native-popup-'+seq,{ready,open,terminal,op,seq,editor,
       destroyed:true,foreground:dock,route_generation:5,popup_composition:'NotRun',native_terminal_input:'injected-os-surface',
       wgc,display:display(wgc),opening_and_hover_edges:input,raw_child:receipts,focus_return_input_qpc:[q+100,q+105],
       focus_return_hardware:[false,false],focus_return_input_origin:Array(2).fill('injected-sendinput'),
-      focus_return_origin_id:[2,2],focus_return_device_type:[1,1],
+      focus_return_origin_id:[2,2],focus_return_device_type:[2,2],
       surface:{source:'independent-native-popup-pixels',host_pid:host,child_pid:child,observer_pid:128,
         root,panel,aux,widget,rect:[900,158,1020,210],pixel_count:100,contrast:140,outliers:25,
         observed_qpc:observed,op,class:cls,thread_id:170,
@@ -79,6 +79,12 @@ for(const [name,damage] of [
   ['Windows test not completed',([m])=>m.pop()],
   ['synthetic right down',([m])=>m[2].metrics.opening_and_hover_edges[0].synthetic=true],
   ['physical right down claimed',([m])=>m[2].metrics.opening_and_hover_edges[0].hardware=true],
+  ['mouse edge reported as keyboard',([m])=>m[2].metrics.opening_and_hover_edges[0].device_type=1],
+  ['focus return reported as keyboard',([m])=>m[3].metrics.focus_return_device_type=[1,1]],
+  ['focus return hardware rows missing',([m])=>m[3].metrics.focus_return_hardware=[]],
+  ['focus return origin rows missing',([m])=>m[3].metrics.focus_return_input_origin=[]],
+  ['focus return origin id rows missing',([m])=>m[3].metrics.focus_return_origin_id=[]],
+  ['focus return device rows missing',([m])=>m[3].metrics.focus_return_device_type=[]],
   ['same-process pixels',([m])=>m[2].metrics.surface.observer_pid=32],
   ['other instance',([m])=>m[2].metrics.surface.child_pid=50],
   ['dialog substituted for the menu',([m])=>m[2].metrics.surface.class='#32770'],

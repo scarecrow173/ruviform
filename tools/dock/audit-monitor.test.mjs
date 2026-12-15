@@ -51,7 +51,7 @@ function fixture(mode = 'mixed') {
       raw.push({hwnd:4,msg:held?'WM_LBUTTONDOWN':'WM_LBUTTONUP',msg_id:held?'0x0201':'0x0202',
         seq:child_seq,t_ms:120000+child_seq,wp:held?'0x00000001':'0x00000000',
         lp:'0x'+(child[0]+65536*child[1]).toString(16).padStart(8,'0')});
-      return {hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:1,held,input_qpc:++qpc,screen,client,wire,child,child_seq,view:view()};
+      return {hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:2,held,input_qpc:++qpc,screen,client,wire,child,child_seq,view:view()};
     }
     add(step,{layout,transition,session:{slot:0,generation:1},handle:[1,0],
       pid:12,container:3,editor:4,qpc_hz:10000000,
@@ -92,6 +92,7 @@ for (const [name,mutate] of Object.entries({
   'wrong wire origin': m => m.edges[0].wire[1]++,
   'wrong screen position': m => m.edges[1].screen[0]++,
   'physical input claimed': m => m.edges[0].hardware = true,
+  'mouse input reported as keyboard': m => m.edges[0].device_type = 1,
   'early release': m => m.edges[1].input_qpc = m.edges[0].input_qpc,
   'token predates switch': m => m.first.wgc.qpc = m.first.display.token.qpc = m.transition.first_event_qpc,
   'foreign optical token': m => m.first.display.token.child++,
