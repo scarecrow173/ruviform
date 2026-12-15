@@ -28,6 +28,8 @@
 mod capture;
 #[cfg(feature = "c5-clap")]
 pub mod clap;
+#[cfg(feature = "c3-loss-probe")]
+mod device_loss;
 mod hwnd_probe;
 pub use hwnd_probe::run as run_hwnd_reuse_probe;
 mod input;

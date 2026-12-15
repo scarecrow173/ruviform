@@ -74,6 +74,8 @@ pub(crate) struct Arrival {
 /// the orchestrator reads.
 pub(crate) struct FrameSink {
     route: Option<Route>,
+    #[cfg(feature = "c3-loss-probe")]
+    loss: Option<Arc<super::device_loss::Observer>>,
     latest: Mutex<Option<CapturedFrame>>,
     /// Total frames delivered since start.
     pub frames: AtomicU64,
@@ -105,6 +107,8 @@ impl FrameSink {
     fn new(route: Option<Route>) -> Self {
         Self {
             route,
+            #[cfg(feature = "c3-loss-probe")]
+            loss: None,
             latest: Mutex::new(None),
             frames: AtomicU64::new(0),
             first_frame_at: Mutex::new(None),
@@ -181,6 +185,10 @@ impl GraphicsCaptureApiHandler for WgcHandler {
     type Error = Box<dyn std::error::Error + Send + Sync>;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        #[cfg(feature = "c3-loss-probe")]
+        if let Some(loss) = &ctx.flags.loss {
+            loss.attach(ctx.device.clone())?;
+        }
         // `Context.flags` is the `Arc<FrameSink>` `Settings` carried;
         // the D3D device/context fields stay crate-managed.
         Ok(Self {
@@ -277,7 +285,22 @@ impl WgcCapture {
         Self::start_routed(target, None)
     }
     pub(crate) fn start_routed(target: u64, route: Option<Route>) -> Result<Self, String> {
-        let sink = Arc::new(FrameSink::new(route));
+        Self::start_sink(target, FrameSink::new(route))
+    }
+
+    #[cfg(feature = "c3-loss-probe")]
+    pub(super) fn start_loss_probe(
+        target: u64,
+        route: Route,
+        loss: Arc<super::device_loss::Observer>,
+    ) -> Result<Self, String> {
+        let mut sink = FrameSink::new(Some(route));
+        sink.loss = Some(loss);
+        Self::start_sink(target, sink)
+    }
+
+    fn start_sink(target: u64, sink: FrameSink) -> Result<Self, String> {
+        let sink = Arc::new(sink);
         let sink_for_thread = Arc::clone(&sink);
         let sink_for_error = Arc::clone(&sink);
         let window = Window::from_raw_hwnd(target as *mut std::ffi::c_void);
