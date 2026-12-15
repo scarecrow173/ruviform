@@ -461,3 +461,9 @@ pub fn interactive(args: &[std::ffi::OsString]) -> Result<(), String> {
 pub fn pair(args: &[std::ffi::OsString]) -> Result<(), String> {
     super::lifecycle::pair_clap(args)
 }
+
+#[cfg(feature = "c4-device")]
+#[path = "exposure_clap.rs"]
+mod exposure;
+#[cfg(feature = "c4-device")]
+pub use exposure::run as exposure_probe;
