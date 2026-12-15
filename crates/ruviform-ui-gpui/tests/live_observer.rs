@@ -295,3 +295,127 @@ fn disabled_input_and_nonfinite_scroll_are_rejected() {
     );
     assert_eq!(gui.drain_intents().len(), 0);
 }
+
+mod fixed_theme {
+    use super::*;
+    use ruviform_ui_gpui::{AppearanceThemes, FixedThemeTarget};
+    use ruviform_ui_theme::{ResolvedTheme, ThemeResolver, TokenDocument};
+    use std::{cell::Cell, rc::Rc};
+
+    fn theme() -> ResolvedTheme {
+        let doc = TokenDocument::from_json(include_str!(
+            "../../ruviform-ui-test/fixtures/themes/audiolens-dark.dtcg.json"
+        ))
+        .unwrap();
+        ThemeResolver::resolve(&[doc], "dark").unwrap()
+    }
+
+    fn pin(target: &ScenarioTarget) -> FixedThemeTarget {
+        FixedThemeTarget::new(
+            target.window,
+            target.view,
+            target.attach_epoch,
+            target.generation,
+        )
+    }
+
+    fn enqueue(gui: &GpuiGuiTest, pins: Vec<FixedThemeTarget>) -> Rc<Cell<Option<bool>>> {
+        let reply = Rc::new(Cell::new(None));
+        let out = reply.clone();
+        let driver = gui.observer().driver().clone();
+        gui.observer()
+            .driver()
+            .queue_fixed_theme(pins, theme(), move |result| {
+                // The callback must not run under the driver's mutable borrow.
+                let _ = driver.destroyed();
+                assert!(out.replace(Some(result.is_ok())).is_none());
+            });
+        assert_eq!(reply.get(), None);
+        reply
+    }
+
+    #[test]
+    fn fixed_theme_preserves_live_input_focus_and_acknowledges_after_application() {
+        let mut gui = GpuiGuiTest::new();
+        let a = mount(&mut gui, button(), 1);
+        let b = mount(&mut gui, button(), 2);
+        send(&mut gui, &a, click());
+        assert_eq!(gui.drain_intents().len(), 1);
+        let before = inspect(&mut gui, &a);
+        assert_eq!(before.focused, Some("transport_play".into()));
+        let reply = enqueue(&gui, vec![pin(&a), pin(&b)]);
+        assert!(gui.observer_mut().simulate(&before, click()).is_err());
+        gui.settle().unwrap();
+        assert_eq!(reply.get(), Some(true));
+        let after = inspect(&mut gui, &a);
+        assert_eq!(after.focused, before.focused);
+        assert_eq!(after.semantic, before.semantic);
+        assert_eq!(inspect(&mut gui, &b).target(), &b);
+        assert!(gui.drain_intents().is_empty());
+        send(&mut gui, &a, click());
+        assert_eq!(gui.drain_intents().len(), 1);
+    }
+
+    #[test]
+    fn fixed_theme_rechecks_pins_and_rejects_non_fixed_or_dead_targets() {
+        let mut gui = GpuiGuiTest::new();
+        let a = mount(&mut gui, button(), 1);
+        let p = pin(&a);
+        let bare = gui
+            .observer_mut()
+            .driver_mut()
+            .create_window(&WindowSpec::default())
+            .unwrap();
+        let mut host = ViewHost::new(id(2), AttachEpoch::new(2));
+        host.mount(button()).unwrap();
+        let generation = host.generation();
+        let follows = gui
+            .observer_mut()
+            .driver_mut()
+            .create_appearance_view_window(
+                &WindowSpec::default(),
+                host,
+                AppearanceThemes {
+                    light: theme(),
+                    dark: theme(),
+                },
+            )
+            .unwrap();
+        gui.settle().unwrap();
+        let follow = FixedThemeTarget::new(follows, id(2), AttachEpoch::new(2), generation);
+        for pins in [
+            vec![],
+            vec![p, p],
+            vec![p, follow],
+            vec![FixedThemeTarget { window: bare, ..p }],
+            vec![FixedThemeTarget { view: id(7), ..p }],
+            vec![FixedThemeTarget {
+                window: WindowId::new(9900).unwrap(),
+                ..p
+            }],
+            vec![FixedThemeTarget {
+                attach_epoch: AttachEpoch::new(3),
+                ..p
+            }],
+        ] {
+            let reply = enqueue(&gui, pins);
+            gui.settle().unwrap();
+            assert_eq!(reply.get(), Some(false));
+        }
+        let stale = enqueue(&gui, vec![p]);
+        gui.detach_view(p.window, "after enqueue").unwrap();
+        gui.settle().unwrap();
+        assert_eq!(stale.get(), Some(false));
+        let b = mount(&mut gui, button(), 4);
+        let closing = enqueue(&gui, vec![pin(&b)]);
+        gui.observer_mut()
+            .driver_mut()
+            .destroy_window(b.window)
+            .unwrap();
+        gui.settle().unwrap();
+        assert_eq!(closing.get(), Some(false));
+        let retired = enqueue(&gui, vec![pin(&b)]);
+        gui.settle().unwrap();
+        assert_eq!(retired.get(), Some(false));
+    }
+}

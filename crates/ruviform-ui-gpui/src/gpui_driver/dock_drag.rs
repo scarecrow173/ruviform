@@ -275,7 +275,7 @@ fn matches(inner: &Inner, desktop: &DockDesktop) -> bool {
                 Op::Resize { .. }
                     | Op::UpdateView { .. }
                     | Op::RequestClose { .. }
-                    | Op::DockCommit(_)
+                    | Op::CommitViews(_)
             )
         })
 }

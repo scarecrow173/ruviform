@@ -178,9 +178,10 @@ impl GpuiObserver {
         let view = self.view(id).map_err(|_| OffscreenError::Unmounted)?;
         self.cx.update(|app| {
             view.update(app, |v, cx| {
-                if !v.set_fixed_theme(theme) {
+                if v.follows_appearance() {
                     return Err(error("view follows window appearance"));
                 }
+                v.apply_fixed_theme(theme);
                 cx.notify();
                 Ok(())
             })

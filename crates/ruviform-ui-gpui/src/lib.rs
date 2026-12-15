@@ -45,6 +45,8 @@ mod gpui_driver {
     /// (Issue #313).
     pub mod capture;
     mod dock_commit;
+    mod fixed_theme;
+    pub use fixed_theme::FixedThemeTarget;
     pub(crate) mod dock_drag;
     /// Consumer observation seam (Issue #429) — `gpui-test` only.
     #[cfg(feature = "gpui-test")]
@@ -158,10 +160,12 @@ mod gpui_driver {
         v as i32
     }
 
+    type ViewCommit = Box<dyn FnOnce(&GpuiDriver, &mut App)>;
+
     /// Operations queued by [`WindowDriver`] calls, applied inside
     /// `App` context by [`drain`].
     enum Op {
-        DockCommit(dock_commit::Commit),
+        CommitViews(ViewCommit),
         Create {
             id: WindowId,
             spec: WindowSpec,
@@ -1165,7 +1169,7 @@ mod gpui_driver {
         let mut pending = VecDeque::new();
         while let Some(op) = next_applicable_op(inner, &mut pending) {
             match op {
-                Op::DockCommit(commit) => commit(driver, cx),
+                Op::CommitViews(commit) => commit(driver, cx),
                 Op::Create { id, spec, mount } => {
                     open_window(inner, driver, cx, id, &spec, mount);
                 }
@@ -1922,7 +1926,7 @@ pub use gpui_driver::surface::{GpuiSurfaceAdapter, SharedSurface};
 #[cfg(feature = "uitest")]
 pub use gpui_driver::windowed_io::{UiSide, WindowedIo};
 #[cfg(feature = "gpui")]
-pub use gpui_driver::{AppearanceThemes, GpuiDriver, IntentSink, ViewMount};
+pub use gpui_driver::{AppearanceThemes, FixedThemeTarget, GpuiDriver, IntentSink, ViewMount};
 
 /// Issue #1245 painted-component oracle shared by the renderer and the
 /// public driver surface. The module is private so GPUI types never leak;
