@@ -1,4 +1,4 @@
-//! Test child only: exercise the real OpenFX ABI behind the video L1 adapter.
+//! Test child only: exercise the real `OpenFX` ABI behind the video L1 adapter.
 #![expect(unsafe_code)]
 
 use std::{path::Path, process::ExitCode};
