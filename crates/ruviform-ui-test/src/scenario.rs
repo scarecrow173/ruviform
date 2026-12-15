@@ -198,7 +198,7 @@ impl ScenarioTarget {
     /// operating on the key. This does not check that the key is still mounted.
     ///
     /// # Errors
-    /// WrongComponent if the target is narrowed to another key.
+    /// [`ScenarioError::WrongComponent`] if the target is narrowed to another key.
     pub fn check_component(&self, key: &ComponentKey) -> Result<(), ScenarioError> {
         if let Some(expected) = &self.component
             && key != expected
@@ -634,9 +634,9 @@ pub fn cancel(gesture_id: &str) -> ControlInput {
 /// here. Implementations stay on the caller's thread: GPUI `!Send`
 /// contexts are never moved across threads.
 ///
-/// An adapter must use [ScenarioTarget::check_component] after stale-pin
+/// An adapter must use [`ScenarioTarget::check_component`] after stale-pin
 /// validation before a component-specific operation. View-level operations
-/// such as post_event continue to address the view's event inbox.
+/// such as [`post_event`](Self::post_event) continue to address the view's event inbox.
 ///
 /// Observation is read-only: [`observe`](Self::observe) and
 /// [`drain_intents`](Self::drain_intents) never mutate product state
