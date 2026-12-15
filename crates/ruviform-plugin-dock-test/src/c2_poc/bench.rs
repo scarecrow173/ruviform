@@ -163,8 +163,8 @@ mod tests {
         assert_eq!(count(1800), Ok(168_750));
         assert!(count(0).is_err() && count(1799).is_err() && count(u32::MAX).is_err());
         let total = count(1800).unwrap();
-        assert_eq!(offset(total), Duration::from_secs(1800));
-        assert_eq!(offset(total + WARMUP), warmup() + Duration::from_secs(1800));
+        assert_eq!(offset(total), Duration::from_mins(30));
+        assert_eq!(offset(total + WARMUP), warmup() + Duration::from_mins(30));
         let mut ns: Vec<_> = (0..total)
             .map(|i| {
                 u64::try_from(offset(i + 1).checked_sub(offset(i)).unwrap().as_nanos()).unwrap()

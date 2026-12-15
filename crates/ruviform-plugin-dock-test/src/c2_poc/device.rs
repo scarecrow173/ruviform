@@ -199,14 +199,15 @@ impl Leg<'_> {
 #[derive(Default)]
 struct Activity {
     steps: u64,
-    resizes: u64,
+    resize_qpc: Vec<[i64; 2]>,
     keys: Vec<Value>,
     clicks: Vec<Value>,
 }
 
 impl Activity {
     fn report(self) -> Value {
-        json!({"steps":self.steps,"resizes":self.resizes,"key_pairs":self.keys.len(),
+        json!({"steps":self.steps,"resizes":self.resize_qpc.len(),
+          "resize_qpc":self.resize_qpc,"key_pairs":self.keys.len(),
           "schedule":"fixed:no-rng","tick_ns":16_666_667,"click_every":60,"click_phase":31,
           "resize_every":6,"key_warmup_ticks":3,
           "keys":self.keys,"clicks":self.clicks})
@@ -248,8 +249,11 @@ impl Activity {
                 .push(json!({"id":self.keys.len()+self.clicks.len()+1,"qpc":qpc}));
         }
         if mode == Mode::Resize && self.steps.is_multiple_of(6) {
-            size(host, live, false, self.resizes.is_multiple_of(2))?;
-            self.resizes += 1;
+            // Bracket SetGuiSize on the UI thread. This is NOT the time a
+            // resize became visible, nor proof that it caused a callback loss.
+            let begin = now()?;
+            size(host, live, false, self.resize_qpc.len().is_multiple_of(2))?;
+            self.resize_qpc.push([begin, now()?]);
         }
         self.steps += 1;
         Ok(())
@@ -332,6 +336,9 @@ impl Trial<'_> {
         let mut resources = Resources::begin(&pids)?;
         let mut ownership = Vec::with_capacity(seconds as usize + 1);
         let mut activity = Activity::default();
+        if self.mode == Mode::Resize {
+            activity.resize_qpc.reserve((seconds as usize + 4) * 10);
+        }
         let mut second = Activity::default();
         let mut tick = Instant::now();
         let deadline = tick + Duration::from_secs(u64::from(seconds) + 3);

@@ -3,10 +3,41 @@
 pub(crate) const RATE: u32 = 48_000;
 pub(crate) const WARMUP: u32 = 8;
 
+/// Do not mistake N submitted frames for N / RATE elapsed seconds.
+/// Measure until BOTH floors hold, using every actual callback, including
+/// the tail. One extra second of preallocated periods bounds clock drift.
+pub(crate) struct Window {
+    pub(crate) capacity: usize,
+    frames: u64,
+    ticks: u64,
+}
+
+impl Window {
+    pub(crate) fn new(seconds: u32, period: u32, hz: u64) -> Result<Self, &'static str> {
+        if !matches!(seconds, 60 | 1800) || !(256..=512).contains(&period) || hz == 0 {
+            return Err("invalid WASAPI window");
+        }
+        Ok(Self {
+            capacity: ((seconds + 1) * RATE).div_ceil(period) as usize,
+            frames: u64::from(seconds * RATE),
+            ticks: u64::from(seconds)
+                .checked_mul(hz)
+                .ok_or("QPC duration overflow")?,
+        })
+    }
+
+    pub(crate) fn covered(&self, submitted: u64, first: u64, end: u64) -> bool {
+        submitted >= self.frames
+            && end
+                .checked_sub(first)
+                .is_some_and(|span| span >= self.ticks)
+    }
+}
+
 // Each polarity identifies one leg. Encode the block ordinal in the
 // magnitude, without ever playing the old paced test's DC waveform.
 // Every block balances itself, including odd sizes. A 30-min run has
-// <=337,500 measured periods, and therefore two mixed legs peak < -48 dBFS.
+// <=337,688 measured periods, and therefore two mixed legs peak < -48 dBFS.
 const SCALE: f32 = 1.0 / 536_870_912.0;
 const BASE: u32 = 524_288;
 
@@ -178,10 +209,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frame_quota_is_not_elapsed_time_and_the_tail_is_bounded() {
+        let w = Window::new(60, 480, 10_000_000).unwrap();
+        let t = 1_200_000;
+        assert_eq!(w.capacity, 6100);
+        assert!(!w.covered(6000 * 480, t, t + 599_900_757));
+        assert!(!w.covered(6001 * 480, t, t + 599_999_999));
+        assert!(w.covered(6002 * 480, t, t + 600_099_999));
+        assert!(!w.covered(5999 * 480, t, t + 600_000_000));
+        assert!(w.covered(6000 * 480, t, t + 600_000_000));
+        assert!(!w.covered(6000 * 480, t, t - 1));
+        assert!(Window::new(1800, 480, u64::MAX).is_err());
+        assert!(Window::new(60, 0, 10_000_000).is_err());
+        let soak = Window::new(1800, 256, 10_000_000).unwrap();
+        assert_eq!(soak.capacity, 337_688);
+        assert!(!soak.covered(86_400_000, 0, 17_999_100_000));
+        assert!(soak.covered(86_400_000 + 18 * 256, 0, 18_000_060_000));
+    }
+
+    #[test]
     fn two_distinct_balanced_outputs_detect_wrong_leg_silence_and_stale_sequences() {
         for frames in [256, 257, 441, 480, 512] {
             for sibling in [false, true] {
-                for block in [WARMUP, WARMUP + 337_499] {
+                for block in [WARMUP, WARMUP + 337_687] {
                     let level = token(sibling, block - 2);
                     assert!(level.abs() < 0.002);
                     let left = (0..frames)
@@ -204,7 +254,7 @@ mod tests {
     #[test]
     fn mixed_monitor_is_neither_silent_nor_full_scale() {
         for n in 256..=512 {
-            for block in [WARMUP, WARMUP + 337_499] {
+            for block in [WARMUP, WARMUP + 337_687] {
                 let mix = (0..n)
                     .map(|i| sample(token(false, block), n, i) + sample(token(true, block), n, i));
                 let peak = mix.map(f32::abs).fold(0.0, f32::max);

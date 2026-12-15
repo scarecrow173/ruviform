@@ -3,7 +3,7 @@
 //! A separate ETW trace and a positive detector control are mandatory.
 //! The bounded samples below never claim that silence from the driver
 //! means zero underruns. The device receives *only* validated tiny signals.
-use crate::dock_device_signal::{RATE, WARMUP, deadline, matches, sample, stamp, token};
+use crate::dock_device_signal::{RATE, WARMUP, Window, deadline, matches, sample, stamp, token};
 use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut};
 use ruviform_plugin_core::{EventList, HostInput, HostOutput, ProcessStatus};
 use ruviform_plugin_host::{
@@ -572,6 +572,7 @@ impl Session {
         &self,
         legs: &mut Endpoints,
         rows: &mut [Row],
+        window: &Window,
         ready: &AtomicU64,
         cancel: &AtomicBool,
         used: &mut usize,
@@ -584,6 +585,7 @@ impl Session {
         }
         ready.store(qpc()?, Ordering::Release);
         let mut epoch = None;
+        let mut first = None;
         let mut submitted = 0;
         for (seq, row) in rows.iter_mut().enumerate() {
             if cancel.load(Ordering::Acquire) {
@@ -597,8 +599,11 @@ impl Session {
             if row.legs.iter().any(|s| matches!(s, Status::Mismatch)) {
                 return Err("stale, silent or cross-routed L1 signal");
             }
+            if window.covered(submitted, *first.get_or_insert(row.start), row.end) {
+                return Ok(());
+            }
         }
-        Ok(())
+        Err("WASAPI QPC coverage exhausted bounded callback tail")
     }
 }
 
@@ -620,9 +625,10 @@ fn collect(
         .ok()
         .map_err(|e| e.to_string())?;
     let _apartment = Apartment;
-    let (stream, info) = Session::open()?;
-    let count = (seconds * RATE).div_ceil(stream.frames);
-    let mut rows = vec![Row::default(); count as usize];
+    let (stream, mut info) = Session::open()?;
+    let window = Window::new(seconds, stream.frames, stream.qpc_hz)?;
+    info["coverage"] = json!("frames+qpc-v1");
+    let mut rows = vec![Row::default(); window.capacity];
     let mut used = 0;
     // SAFETY: prime the endpoint with silence then start exactly once.
     unsafe {
@@ -643,7 +649,7 @@ fn collect(
     );
     // SAFETY: session is primed, event assigned, COM thread owns all handles.
     unsafe { stream.client.Start() }.map_err(|e| e.to_string())?;
-    let outcome = stream.run(legs, &mut rows, ready, cancel, &mut used);
+    let outcome = stream.run(legs, &mut rows, &window, ready, cancel, &mut used);
     // SAFETY: stop on the owning worker on both normal and interrupted runs.
     let stopped = unsafe { stream.client.Stop() };
     drop(task);
