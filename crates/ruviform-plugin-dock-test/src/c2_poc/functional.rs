@@ -54,7 +54,7 @@ pub(in crate::c2_poc) struct Input {
     held: bool,
 }
 
-fn qpc() -> Result<i64, String> {
+pub(super) fn qpc() -> Result<i64, String> {
     let mut ticks = 0;
     // SAFETY: valid local output; no retained pointer.
     unsafe { windows::Win32::System::Performance::QueryPerformanceCounter(&raw mut ticks) }
@@ -109,7 +109,7 @@ impl Input {
     }
 }
 
-fn title(surface: &Surface, text: &str) -> Result<(), String> {
+pub(super) fn title(surface: &Surface, text: &str) -> Result<(), String> {
     eprintln!("{text}");
     let value = format!("{WINDOW_TITLE} {text}")
         .encode_utf16()
@@ -258,7 +258,7 @@ fn refresh(surface: &mut Surface) -> Result<(), String> {
     Ok(())
 }
 
-fn receipt(
+pub(super) fn receipt(
     surface: &mut Surface,
     live: &Live,
     not_before: i64,
@@ -388,7 +388,7 @@ fn send(
     Ok(())
 }
 
-fn align_source(surface: &Surface, live: &Live) -> Result<(), String> {
+pub(super) fn align_source(surface: &Surface, live: &Live) -> Result<(), String> {
     let outer = win32::window_rect(surface.dock.hwnd())?;
     let src = win32::window_rect(live.container)?;
     require(

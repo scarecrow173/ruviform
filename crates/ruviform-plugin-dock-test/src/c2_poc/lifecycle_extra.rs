@@ -8,6 +8,9 @@ mod device_audio;
 pub(in crate::c2_poc) mod functional;
 #[path = "performance.rs"]
 pub(super) mod performance;
+#[cfg(feature = "c4-device")]
+#[path = "replacement.rs"]
+pub(in crate::c2_poc) mod replacement;
 
 use super::{
     Arc, AtomicBool, AtomicU64, AttachMode, BLOCK_FRAMES_U32, C3_PUMP_JOIN_BOUND, C3_PUMP_PERIOD,
