@@ -190,7 +190,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_void};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -251,8 +251,8 @@ use ruviform_plugin_core::{
     PluginArtifactIdentity, PluginDescriptor, PluginFactory, PluginInstanceFaces, PrepareError,
     PresetLocation, ProcessConfig, ProcessContext, ProcessResult, ProcessStatus, ProcessorLatency,
     RescanAspects, ServiceToken, StateCaptureCapability, StateCaptureContext, StateCaptureResponse,
-    StateCaptureScope, TailFact, TransportInfo, erase_faces, sha256_hex,
-    sort_events_by_frame_offset,
+    StateCaptureScope, TailFact, TransportInfo, erase_faces, resolve_workspace_fixture_artifact,
+    sha256_hex, sort_events_by_frame_offset,
 };
 
 use crate::adapt::{
@@ -3614,9 +3614,8 @@ fn capture_boundary_abi(boundary: LifecycleState) -> Option<u32> {
 // ---------------------------------------------------------------------------
 
 /// The workspace-built CLAP fixture's dynamic-library file name:
-/// `{DLL_PREFIX}ruviform_plugin_clap{DLL_SUFFIX}` — the same
-/// `current_exe`-relative convention the L1 runner and the contract
-/// tests resolve by.
+/// `{DLL_PREFIX}ruviform_plugin_clap{DLL_SUFFIX}` — the shared
+/// convention the L1 runner and the contract tests resolve by.
 #[must_use]
 pub fn fixture_lib_name() -> String {
     format!(
@@ -3624,6 +3623,23 @@ pub fn fixture_lib_name() -> String {
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     )
+}
+
+/// Resolves the workspace-built fixture cdylib path.
+///
+/// `dir_override` wins verbatim. Otherwise the current executable's directory
+/// and its ancestors are searched for [`fixture_lib_name`]. Cargo uplifts the
+/// fixture cdylib into `target/<profile>/` as a final artifact, while test
+/// executables live in Cargo's internal build directory whose layout is not a
+/// stable interface. Searching ancestors keeps resolution dependent on the
+/// final-artifact contract rather than on any one build-dir layout.
+///
+/// # Errors
+///
+/// Returns an error when the current executable cannot be resolved or no
+/// candidate names an existing file. The error lists every searched path.
+pub fn resolve_fixture_path(dir_override: Option<&Path>) -> Result<PathBuf, String> {
+    resolve_workspace_fixture_artifact(dir_override, &fixture_lib_name())
 }
 
 // ---------------------------------------------------------------------------
@@ -3654,18 +3670,14 @@ mod tests {
     const FRAMES: usize = 64;
     const FRAMES_U32: u32 = 64;
 
-    /// `current_exe` sibling `deps/{DLL_PREFIX}ruviform_plugin_clap{DLL_SUFFIX}`
-    /// — the test spec's fixture resolution; a missing binary is an
-    /// `assert!` failure, never a silent skip.
+    /// The test spec's fixture resolution; a missing binary is a
+    /// failure, never a silent skip.
     fn fixture_path() -> PathBuf {
-        let exe = std::env::current_exe().expect("current_exe is available");
-        let deps = exe.parent().expect("test binary lives in deps/");
-        deps.join(fixture_lib_name())
+        resolve_fixture_path(None).expect("fixture cdylib resolution succeeds")
     }
 
     fn load_fixture() -> ClapLibrary {
         let path = fixture_path();
-        assert!(path.is_file(), "fixture cdylib missing: {}", path.display());
         ClapLibrary::load(&path).expect("fixture dlopen succeeds")
     }
 
