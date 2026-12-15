@@ -3713,8 +3713,8 @@ mod tests {
         stage
             .result
             .store(pack_result(ProcessResult::CONTINUE), Ordering::Relaxed);
-        for frame in 0..8 {
-            stage.samples[frame].store(value.to_bits(), Ordering::Relaxed);
+        for sample in &stage.samples[..8] {
+            sample.store(value.to_bits(), Ordering::Relaxed);
         }
         stage.seq.store(seq, Ordering::Release);
     }
@@ -3853,8 +3853,11 @@ mod tests {
         stage
             .result
             .store(pack_result(ProcessResult::CONTINUE), Ordering::Relaxed);
-        for frame in 0..entry.frame_length as usize {
-            stage.samples[frame].store(
+        for (frame, sample) in stage.samples[..entry.frame_length as usize]
+            .iter()
+            .enumerate()
+        {
+            sample.store(
                 frame_value(entry.stream_start_frame + frame as u64).to_bits(),
                 Ordering::Relaxed,
             );

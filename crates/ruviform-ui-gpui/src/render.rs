@@ -15,6 +15,7 @@
 
 mod actions;
 mod appearance;
+mod splitter;
 mod tab_drag;
 mod text_area;
 use std::cell::RefCell;
@@ -610,7 +611,7 @@ fn painted_bounds_registry(
                     walk(host, child, out);
                 }
             }
-            ComponentSpec::Split(split) => {
+            ComponentSpec::Split(split) | ComponentSpec::DockSplit { split, .. } => {
                 for child in &split.children {
                     walk(host, child, out);
                 }
@@ -642,6 +643,7 @@ pub struct RvfView {
     /// Component bounds recorded during the last paint — maps pointer
     /// position to normalized values.
     bounds: ComponentBounds,
+    splitter: splitter::State,
     drags: BTreeMap<ComponentKey, DragState>,
     tab_drag: tab_drag::TabState,
     next_gesture: u64,
@@ -716,6 +718,7 @@ impl RvfView {
             follow: None,
             intent_handler: Box::new(intent_handler),
             bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
+            splitter: splitter::State::default(),
             drags: BTreeMap::new(),
             tab_drag: tab_drag::TabState::default(),
             next_gesture: 0,
@@ -759,6 +762,7 @@ impl RvfView {
             follow: None,
             intent_handler: Box::new(move |intent| sink.send(intent)),
             bounds: channels.bounds,
+            splitter: splitter::State::default(),
             drags: BTreeMap::new(),
             tab_drag: tab_drag::TabState::default(),
             next_gesture: 0,
@@ -776,6 +780,7 @@ impl RvfView {
             actions: BTreeMap::new(),
             subscriptions: vec![cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    this.cancel_splitter(window, cx);
                     this.cancel_active_drags(cx);
                     this.cancel_tab_drag(window, cx);
                     for area in this.areas.values_mut() {
@@ -800,7 +805,6 @@ impl RvfView {
         format!("gpui-{}", self.next_gesture)
     }
 
-    #[cfg(any(feature = "gpui-test", feature = "real-scenario"))]
     pub(crate) fn host(&self) -> &ViewHost {
         &self.host
     }
@@ -1761,6 +1765,7 @@ impl RvfView {
     fn split_element(
         &mut self,
         s: &SplitSpec,
+        binding: Option<&ruviform_ui::view::DockSplitterSpec>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -1789,6 +1794,9 @@ impl RvfView {
                 pane.w_full().h(extent)
             };
             el = el.child(pane.child(self.element_for(child, window, cx)));
+        }
+        if let Some(binding) = binding {
+            el = self.add_splitter(el, s, binding, cx);
         }
         el.into_any_element()
     }
@@ -1895,7 +1903,10 @@ impl RvfView {
                 }
                 el.into_any_element()
             }
-            ComponentSpec::Split(s) => self.split_element(s, window, cx),
+            ComponentSpec::Split(s) => self.split_element(s, None, window, cx),
+            ComponentSpec::DockSplit { split, splitter } => {
+                self.split_element(split, Some(splitter), window, cx)
+            }
             ComponentSpec::Tabs(t) => self.tabs_element(t, None, window, cx),
             ComponentSpec::DockTabs { tabs, drag } => {
                 self.tabs_element(tabs, Some(drag), window, cx)
@@ -2090,6 +2101,7 @@ impl Render for RvfView {
         };
         self.areas.retain(|_, area| area.visible);
         self.actions.retain(|_, state| state.visible);
+        self.finish_splitter_frame(window);
         self.suppress_unpainted_slots();
         self.tab_overlay(tree, window, cx)
     }
@@ -2222,7 +2234,9 @@ pub(crate) fn find_control<'a>(
 ) -> Option<&'a ControlSpec> {
     match spec {
         ComponentSpec::Panel(p) => p.children.iter().find_map(|c| find_control(c, key)),
-        ComponentSpec::Split(p) => p.children.iter().find_map(|c| find_control(c, key)),
+        ComponentSpec::Split(p) | ComponentSpec::DockSplit { split: p, .. } => {
+            p.children.iter().find_map(|c| find_control(c, key))
+        }
         ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. } => {
             t.tabs.iter().find_map(|tab| find_control(&tab.child, key))
         }
@@ -2666,7 +2680,7 @@ fn collect_drawn(
             .children
             .iter()
             .for_each(|c| collect_drawn(c, host, inputs, out)),
-        ComponentSpec::Split(p) => p
+        ComponentSpec::Split(p) | ComponentSpec::DockSplit { split: p, .. } => p
             .children
             .iter()
             .for_each(|c| collect_drawn(c, host, inputs, out)),

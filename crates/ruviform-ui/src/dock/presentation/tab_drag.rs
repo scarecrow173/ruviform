@@ -46,7 +46,9 @@ fn has_native(tabs: &TabsSpec) -> bool {
         match node {
             ComponentSpec::NativeSlot(_) => true,
             ComponentSpec::Panel(p) => p.children.iter().any(contains),
-            ComponentSpec::Split(s) => s.children.iter().any(contains),
+            ComponentSpec::Split(s) | ComponentSpec::DockSplit { split: s, .. } => {
+                s.children.iter().any(contains)
+            }
             ComponentSpec::Tabs(t) | ComponentSpec::DockTabs { tabs: t, .. } => has_native(t),
             _ => false,
         }
@@ -68,7 +70,7 @@ fn same_layout(node: &DockNode, spec: &ComponentSpec) -> bool {
                 ratio,
                 children,
             },
-            ComponentSpec::Split(split),
+            ComponentSpec::Split(split) | ComponentSpec::DockSplit { split, .. },
         ) => {
             *axis == split.axis
                 && ratio.to_bits() == split.ratio.to_bits()
@@ -97,7 +99,7 @@ impl DockProjection {
             bindings: &mut std::collections::BTreeMap<String, Selection>,
         ) {
             match node {
-                ComponentSpec::Split(split) => {
+                ComponentSpec::Split(split) | ComponentSpec::DockSplit { split, .. } => {
                     for child in &mut split.children {
                         decorate(child, generation, window, prefix, bindings);
                     }

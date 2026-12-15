@@ -189,7 +189,7 @@ fn fast_len_above(v: usize) -> Option<usize> {
         let mut t = t5;
         loop {
             let q = v.div_ceil(t);
-            let a = (usize::BITS - q.saturating_sub(1).leading_zeros()).max(1);
+            let a = q.saturating_sub(1).bit_width().max(1);
             if let Some(cand) = 1usize
                 .checked_shl(a)
                 .and_then(|p2| t.checked_mul(p2))

@@ -12,30 +12,37 @@ fn id(n: u64) -> ViewInstanceId {
 }
 
 fn project(ws: &DockWorkspace, gen_id: u64, native: Option<u64>) -> DockProjection {
-    DockProjection::build(ws, WindowId::new(1).unwrap(), "mix", |view| {
-        let key = ComponentKey(format!("body-{view}"));
-        let visual = ComponentVisualState::default();
-        let a11y = A11ySpec::default();
-        let body = if Some(view.get()) == native {
-            ComponentSpec::NativeSlot(NativeSlotSpec {
-                key,
-                min_size: None,
-                visual,
-                a11y,
+    DockProjection::build_with_splitters(
+        ws,
+        WindowId::new(1).unwrap(),
+        "mix",
+        gen_id,
+        |_| Some([40., 40.]),
+        |view| {
+            let key = ComponentKey(format!("body-{view}"));
+            let visual = ComponentVisualState::default();
+            let a11y = A11ySpec::default();
+            let body = if Some(view.get()) == native {
+                ComponentSpec::NativeSlot(NativeSlotSpec {
+                    key,
+                    min_size: None,
+                    visual,
+                    a11y,
+                })
+            } else {
+                ComponentSpec::Label(LabelSpec {
+                    key,
+                    text: format!("Body {view}"),
+                    visual,
+                    a11y,
+                })
+            };
+            Some(DockView {
+                title: format!("Track {view}"),
+                body,
             })
-        } else {
-            ComponentSpec::Label(LabelSpec {
-                key,
-                text: format!("Body {view}"),
-                visual,
-                a11y,
-            })
-        };
-        Some(DockView {
-            title: format!("Track {view}"),
-            body,
-        })
-    })
+        },
+    )
     .unwrap()
     .unwrap()
     .with_tab_drag(gen_id)
@@ -161,7 +168,7 @@ fn reorder_once_preserves_selected_view_and_moves_the_actual_header(cx: &mut Tes
     f.view.update(cx, |v, _| {
         let key = ComponentKey::from("dock:3:mix:w1:tabs:0");
         assert_eq!(v.host.observe(&key).unwrap().selected, Some(1));
-        let ComponentSpec::Split(s) = &v.host.spec().unwrap().root else {
+        let ComponentSpec::DockSplit { split: s, .. } = &v.host.spec().unwrap().root else {
             panic!()
         };
         let ComponentSpec::DockTabs { tabs, .. } = &s.children[0] else {
@@ -259,4 +266,36 @@ fn native_leaf_has_neither_preview_nor_drop_action(cx: &mut TestAppContext) {
     assert!(f.preview(cx).is_none());
     up(cx, p);
     assert!(f.emitted.borrow().is_empty());
+}
+
+#[gpui::test]
+fn combined_projection_splitter_drag_over_header_is_not_a_tab_drop(cx: &mut TestAppContext) {
+    let (mut f, cx) = fixture(cx, None);
+    let pane = cx.debug_bounds("dock:3:mix:w1:split-pane-1").unwrap();
+    let start = point(pane.origin.x, pane.center().y);
+    let dest = cx.debug_bounds(SECOND).unwrap().center();
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(dest, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(f.preview(cx).is_none());
+    up(cx, dest);
+    let emitted = f.emitted.borrow();
+    assert_eq!(emitted.len(), 1);
+    let action = serde_json::from_value(emitted[0].params["intent"].clone()).unwrap();
+    let window = WindowId::new(1).unwrap();
+    assert_eq!(
+        f.projection
+            .apply_tab_drop(&mut f.dock, window, &action)
+            .unwrap(),
+        None
+    );
+    assert!(
+        f.projection
+            .resize(&mut f.dock, window, &action)
+            .unwrap()
+            .unwrap()
+            < 0.5
+    );
+    assert_eq!(f.dock.tree(window).unwrap().locate(id(2)).unwrap().tab, 1);
 }

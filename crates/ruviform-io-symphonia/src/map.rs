@@ -241,7 +241,7 @@ fn positioned_layout(positions: Position) -> Option<(ChannelLayout, Vec<usize>)>
     let mut reserved = 0x100_u32; // first bit above the named range
     let mut remaining = bits;
     while remaining != 0 {
-        let bit = remaining & remaining.wrapping_neg();
+        let bit = remaining.isolate_lowest_one();
         if let Some((_, named)) = NAMED.iter().find(|(position, _)| *position == bit) {
             mask = mask.union(*named);
             mapped.push(named.bits());

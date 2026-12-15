@@ -136,7 +136,7 @@ impl ViewHost {
                     .collect::<Option<_>>()?;
                 n.decorate(&p.a11y, &p.visual)
             }
-            C::Split(s) => {
+            C::Split(s) | C::DockSplit { split: s, .. } => {
                 let mut n = make(Role::Group);
                 n.children = s
                     .children
