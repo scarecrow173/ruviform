@@ -138,6 +138,34 @@ impl DockProjection {
         }))
     }
 
+    // Keep mounted keys stable but fence even a late selection from a
+    // previous host with exactly the same ordered tabs (ABA).
+    pub(super) fn bind_generation(&mut self, generation: u64) {
+        fn bind(
+            node: &mut ComponentSpec,
+            generation: u64,
+            selections: &mut BTreeMap<String, Selection>,
+        ) {
+            match node {
+                ComponentSpec::Split(split) | ComponentSpec::DockSplit { split, .. } => {
+                    for child in &mut split.children {
+                        bind(child, generation, selections);
+                    }
+                }
+                ComponentSpec::Tabs(tabs) => {
+                    if let Some(selection) = &mut tabs.selection
+                        && let Some(binding) = selections.remove(&selection.target)
+                    {
+                        let _ = write!(selection.target, ":g{generation}");
+                        selections.insert(selection.target.clone(), binding);
+                    }
+                }
+                _ => {}
+            }
+        }
+        bind(&mut self.spec.root, generation, &mut self.selections);
+    }
+
     /// The validated spec to use in the existing mount/update API.
     #[must_use]
     pub const fn spec(&self) -> &ViewSpec {

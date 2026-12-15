@@ -38,6 +38,14 @@ struct Session {
 
 impl Session {
     fn open() -> Self {
+        Self::open_with(false)
+    }
+
+    fn open_interactive() -> Self {
+        Self::open_with(true)
+    }
+
+    fn open_with(interactive: bool) -> Self {
         let mut epochs = AttachEpochAllocator::new();
         let mut host = ViewHost::new(id(101), epochs.mint());
         host.mount(ViewSpec {
@@ -57,14 +65,23 @@ impl Session {
                 DockTree::new(DockNode::tabs(vec![id(1), id(2)], 1).unwrap()).unwrap(),
             )
             .unwrap();
-        let projection = DockProjection::build(&workspace, main, "demo", |v| Some(definition(v)))
-            .unwrap()
-            .unwrap();
-        observer
-            .driver()
-            .update_view(main, projection.spec().clone())
-            .unwrap();
-        let dock = Rc::new(RefCell::new(DockRelocator::new(workspace, "demo")));
+        let mut dock = DockRelocator::new(workspace, "demo");
+        let spec = if interactive {
+            dock = dock.with_interaction(|_, _| Some([40., 40.]));
+            dock.project(main, |v| Some(definition(v)))
+                .unwrap()
+                .unwrap()
+                .spec()
+                .clone()
+        } else {
+            DockProjection::build(dock.workspace(), main, "demo", |v| Some(definition(v)))
+                .unwrap()
+                .unwrap()
+                .spec()
+                .clone()
+        };
+        observer.driver().update_view(main, spec).unwrap();
+        let dock = Rc::new(RefCell::new(dock));
         let mut session = Self {
             epochs,
             observer,
@@ -259,4 +276,45 @@ fn live_native_target_is_not_replaced_even_if_the_caller_omits_its_slot() {
         app.dock.borrow().workspace().owner_of(id(2)),
         Some(app.main)
     );
+}
+
+#[test]
+fn keyboard_selection_after_interactive_redock_reaches_the_same_model() {
+    use ruviform_ui::DockChange;
+    let mut app = Session::open_interactive();
+    let receipt = app.prepare(DockDestination::Detach(WindowSpec::default()));
+    app.settle();
+    app.publish(receipt, Duration::ZERO).unwrap();
+    let back = app.prepare(DockDestination::Redock(DockTarget::Window(app.main)));
+    app.publish(back, Duration::ZERO).unwrap();
+    let key = {
+        let dock = app.dock.borrow();
+        let ComponentSpec::DockTabs { tabs, .. } = &dock.projection(app.main).unwrap().spec().root
+        else {
+            panic!("interactive projection lost");
+        };
+        tabs.key.clone()
+    };
+    app.check(app.main, 2);
+    app.observer.press_tab_key(app.main, &key, "left").unwrap();
+    app.settle();
+    let events = app.observer.intents();
+    assert_eq!(events.len(), 1);
+    let action = serde_json::from_value(events[0].params["intent"].clone()).unwrap();
+    let mut dock = app.dock.borrow_mut();
+    assert_eq!(
+        dock.apply_action(app.main, &action).unwrap(),
+        Some(DockChange::Selected(id(1)))
+    );
+    let p = dock
+        .project(app.main, |v| Some(definition(v)))
+        .unwrap()
+        .unwrap();
+    app.observer
+        .driver()
+        .update_view(app.main, p.spec().clone())
+        .unwrap();
+    drop(dock);
+    app.settle();
+    app.check(app.main, 1);
 }

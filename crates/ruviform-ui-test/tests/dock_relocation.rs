@@ -488,3 +488,155 @@ fn expiry_during_adapter_staging_discards_both_mounts() {
     f.source_unchanged();
     assert_eq!(f.driver.windows(), [f.main]);
 }
+
+fn select(host: &mut ViewHost, index: usize) -> ruviform_ui::behavior::CommandIntent {
+    let key = host.spec().unwrap().root.key().clone();
+    host.select_tab(host.generation(), &key, index).unwrap();
+    next_action(host)
+}
+
+fn next_action(host: &mut ViewHost) -> ruviform_ui::behavior::CommandIntent {
+    host.drain_events()
+        .into_iter()
+        .find_map(|event| match event {
+            ruviform_ui::view::ViewEvent::Intent { intent, .. } => Some(intent),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn interactive() -> (Fixture, ViewHost) {
+    let mut f = Fixture::open();
+    f.dock = f.dock.with_interaction(|_, _| Some([40., 60.]));
+    let p = f
+        .dock
+        .project(f.main, |id| Some(definition(id)))
+        .unwrap()
+        .unwrap();
+    let mut host = ViewHost::new(view(101), f.epochs.mint());
+    host.mount(p.spec().clone()).unwrap();
+    assert!(matches!(p.spec().root, ComponentSpec::DockTabs { .. }));
+    (f, host)
+}
+
+#[test]
+fn local_actions_survive_two_window_moves_and_reject_old_projection() {
+    use ruviform_ui::{Axis, DockChange};
+    let (mut f, mut original) = interactive();
+    let stale = select(&mut original, 0);
+    let op = f.begin(new_window());
+    let target = op.target();
+    let receipt = f.mount(op, 42);
+    f.signal(target);
+    assert!(f.dock.projection(target).is_none());
+    assert!(matches!(
+        f.dock.apply_action(f.main, &stale),
+        Err(Error::Busy)
+    ));
+    let (_, [mut source, mut moved]) = f.dock.commit(&mut f.driver, receipt, || NOW, Ok).unwrap();
+    for (window, host) in [(f.main, &mut source), (target, &mut moved)] {
+        let p = f.dock.projection(window).unwrap();
+        assert_eq!(host.spec(), Some(p.spec()));
+        let action = select(host, 0);
+        assert_eq!(
+            f.dock.apply_action(window, &action).unwrap(),
+            Some(DockChange::Selected(if window == f.main {
+                view(1)
+            } else {
+                view(2)
+            }))
+        );
+        assert_eq!(f.dock.apply_action(window, &action).unwrap(), None);
+        f.dock.project(window, |id| Some(definition(id))).unwrap();
+    }
+    let back = f.begin(DockDestination::Redock(DockTarget::Zone {
+        window: f.main,
+        anchor: view(1),
+        zone: DropZone::Right,
+    }));
+    let receipt = f.mount(back, 43);
+    let (_, [empty, mut live]) = f.dock.commit(&mut f.driver, receipt, || NOW, Ok).unwrap();
+    assert!(f.dock.projection(target).is_none() && empty.spec().is_none());
+    assert_eq!(f.dock.apply_action(target, &stale).unwrap(), None);
+    assert!(matches!(
+        f.dock.apply_action(f.main, &stale),
+        Err(Error::Projection(_))
+    ));
+    let ComponentSpec::DockSplit { split, splitter } =
+        &f.dock.projection(f.main).unwrap().spec().root
+    else {
+        panic!()
+    };
+    assert_eq!(split.axis, Axis::Horizontal);
+    assert!(
+        split
+            .children
+            .iter()
+            .all(|child| matches!(child, ComponentSpec::DockTabs { .. }))
+    );
+    let ticket = live
+        .begin_splitter(live.generation(), &split.key, splitter, 0., 200.)
+        .unwrap();
+    ticket.release(&mut live, 10.).unwrap();
+    let resize = next_action(&mut live);
+    assert_eq!(
+        f.dock.apply_action(f.main, &resize).unwrap(),
+        Some(DockChange::Resized(0.2))
+    );
+    assert_snapshot(&f.dock, &[&[1, 2], &[]]);
+}
+
+#[test]
+fn aborted_projection_never_publishes_and_identical_rebuild_rejects_aba() {
+    use ruviform_ui::DockChange;
+    let (mut f, mut original) = interactive();
+    let before = select(&mut original, 0);
+    let late = select(&mut original, 1);
+    let op = f.begin(new_window());
+    f.mount(op, 42);
+    f.dock.cancel(&mut f.driver, op).unwrap();
+    assert!(f.dock.projection(op.target()).is_none());
+    assert_eq!(
+        f.dock.apply_action(f.main, &before).unwrap(),
+        Some(DockChange::Selected(view(1)))
+    );
+    f.dock.project(f.main, |id| Some(definition(id))).unwrap();
+    assert!(matches!(
+        f.dock.apply_action(f.main, &late),
+        Err(Error::Projection(DockProjectionError::StaleSelection))
+    ));
+    assert!(matches!(
+        f.dock.workspace().tree(f.main).unwrap().root(),
+        DockNode::Tabs { active: 0, .. }
+    ));
+}
+
+#[test]
+fn invalid_minima_on_the_new_split_roll_back_without_losing_active_bindings() {
+    let mut f = Fixture::open();
+    f.dock = f.dock.with_interaction(|_, _| Some([f64::NAN, 42.]));
+    let op = f.begin(new_window());
+    let target = op.target();
+    let receipt = f.mount(op, 42);
+    f.signal(target);
+    f.dock.commit(&mut f.driver, receipt, || NOW, Ok).unwrap();
+    let back = f.begin(DockDestination::Redock(DockTarget::Zone {
+        window: f.main,
+        anchor: view(1),
+        zone: DropZone::Left,
+    }));
+    let result = f.dock.mount(
+        &mut f.driver,
+        back,
+        NOW,
+        |w| ViewHost::new(view(100 + w.get()), f.epochs.mint()),
+        |id| Some(definition(id)),
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Projection(DockProjectionError::InvalidView(_)))
+    ));
+    assert_eq!(f.dock.workspace().owner_of(view(2)), Some(target));
+    assert!(!f.dock.workspace().is_transferring(view(2)));
+    assert!(f.dock.projection(target).is_some() && f.dock.projection(f.main).is_some());
+}

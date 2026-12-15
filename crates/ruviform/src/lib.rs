@@ -150,9 +150,10 @@ pub mod ui {
     #[cfg(feature = "ui")]
     pub mod docking {
         pub use ruviform_ui::{
-            DockDestination, DockMountReceipt, DockNode, DockOperation, DockProjection,
-            DockProjectionError, DockRelocationError, DockRelocator, DockTarget, DockTree,
-            DockView, DockWorkspace, DropZone, MoveReport, ViewInstanceId,
+            Axis, DockChange, DockDestination, DockMountReceipt, DockNode, DockOperation, DockPath,
+            DockProjection, DockProjectionError, DockRelocationError, DockRelocator, DockTarget,
+            DockTree, DockView, DockWorkspace, DropZone, LayoutSnapshot, MoveReport,
+            ViewInstanceId,
         };
     }
     #[cfg(feature = "visualization")]

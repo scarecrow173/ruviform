@@ -5,10 +5,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use super::relocation_interaction::{DockChange, Interaction};
 use super::{
     DockError, DockProjection, DockProjectionError, DockTarget, DockTree, DockView, DockWorkspace,
     MoveReport, MoveToken, ViewInstanceId, WindowCloseDisposition,
 };
+use crate::behavior::CommandIntent;
 use crate::view::{AttachEpoch, ComponentSpec, ViewError, ViewHost};
 use crate::{DriverEvent, UiError, WindowDriver, WindowId, WindowLifecycle, WindowSpec};
 
@@ -120,6 +122,12 @@ impl std::error::Error for DockRelocationError {}
 
 use DockRelocationError as Error;
 
+struct Prepared {
+    receipt: DockMountReceipt,
+    hosts: [ViewHost; 2],
+    projections: [Option<DockProjection>; 2],
+}
+
 struct Pending {
     op: DockOperation,
     view: ViewInstanceId,
@@ -127,7 +135,7 @@ struct Pending {
     provisional: bool,
     deadline: Duration,
     trees: [Option<DockTree>; 2],
-    mounted: Option<(DockMountReceipt, [ViewHost; 2])>,
+    mounted: Option<Prepared>,
 }
 
 /// Serializes explicit cross-window moves for a single driver session.
@@ -143,6 +151,7 @@ struct Pending {
 pub struct DockRelocator {
     workspace: DockWorkspace,
     namespace: String,
+    interaction: Interaction,
     // WindowId is never reused in this driver session. Existing windows
     // report Ready only once, not again for every re-dock.
     live: BTreeMap<WindowId, bool>,
@@ -157,10 +166,76 @@ impl DockRelocator {
         Self {
             workspace,
             namespace: namespace.into(),
+            interaction: Interaction::default(),
             live: BTreeMap::new(),
             pending: None,
             cleanup: None,
         }
+    }
+
+    /// Enable tab dragging and optional binary split handles. Supply two
+    /// logical minimum extents per enabled split; return `None` for a passive
+    /// split. Configure once, before the first [`Self::project`] or move.
+    /// The same policy is applied to both hosts prepared by [`Self::mount`].
+    #[must_use]
+    pub fn with_interaction(
+        mut self,
+        minima: impl Fn(WindowId, &super::DockPath) -> Option<[f64; 2]> + Send + Sync + 'static,
+    ) -> Self {
+        self.interaction.enable(Box::new(minima));
+        self
+    }
+
+    /// Build and bind the initial projection, or refresh it after a local
+    /// change. Mount its spec in the corresponding window. A registered
+    /// empty window has no projection. Never publish a failed mount; rebuild
+    /// before accepting further input. Does not mutate the workspace.
+    pub fn project(
+        &mut self,
+        window: WindowId,
+        mut lookup: impl FnMut(ViewInstanceId) -> Option<DockView>,
+    ) -> Result<Option<&DockProjection>, Error> {
+        self.require_idle(window)?;
+        let projection = self
+            .interaction
+            .build(&self.workspace, window, &self.namespace, &mut lookup)
+            .map_err(Error::Projection)?;
+        self.interaction.publish(window, projection);
+        Ok(self.projection(window))
+    }
+
+    /// The current published projection. A pending move does not expose its
+    /// prepared roots here. Re-project after direct workspace edits.
+    #[must_use]
+    pub fn projection(&self, window: WindowId) -> Option<&DockProjection> {
+        self.interaction.get(window)
+    }
+
+    /// Reduce an action routed by its actual driver window through the
+    /// existing selection, tab-drop and splitter reducers. `None` never
+    /// indicates acceptance. A successful change retires the projection;
+    /// use [`Self::project`] to publish the next generation.
+    pub fn apply_action(
+        &mut self,
+        window: WindowId,
+        intent: &CommandIntent,
+    ) -> Result<Option<DockChange>, Error> {
+        self.require_idle(window)?;
+        self.interaction
+            .reduce(&mut self.workspace, window, intent)
+            .map_err(Error::Projection)
+    }
+
+    fn require_idle(&self, window: WindowId) -> Result<(), Error> {
+        if self.cleanup == Some(window)
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.op.source == window || p.op.target == window)
+        {
+            return Err(Error::Busy);
+        }
+        Ok(())
     }
 
     /// The authoritative layout, never the private preview.
@@ -199,6 +274,7 @@ impl DockRelocator {
             }
             WindowLifecycle::Destroyed => {
                 self.live.remove(window);
+                self.interaction.publish(*window, None);
                 if self.cleanup == Some(*window) {
                     self.forget_empty(*window);
                 }
@@ -312,15 +388,24 @@ impl DockRelocator {
         if pending.mounted.is_some() {
             return Err(Error::Busy);
         }
-        let result = pending.prepare(&self.namespace, &mut host, &mut lookup);
+        let result = pending.prepare(
+            &self.namespace,
+            &mut self.interaction,
+            &mut host,
+            &mut lookup,
+        );
         match result {
-            Ok(hosts) => {
+            Ok((hosts, projections)) => {
                 let receipt = DockMountReceipt {
                     operation: op,
                     epoch: hosts[1].attach_epoch(),
                     generation: hosts[1].generation(),
                 };
-                pending.mounted = Some((receipt, hosts));
+                pending.mounted = Some(Prepared {
+                    receipt,
+                    hosts,
+                    projections,
+                });
                 Ok(receipt)
             }
             Err(error) => {
@@ -337,7 +422,7 @@ impl DockRelocator {
         self.pending
             .as_ref()
             .and_then(|p| p.mounted.as_ref())
-            .is_some_and(|(current, _)| *current == receipt)
+            .is_some_and(|prepared| prepared.receipt == receipt)
             && self.live.get(&receipt.operation.target) == Some(&true)
     }
 
@@ -359,14 +444,16 @@ impl DockRelocator {
         if !pending
             .mounted
             .as_ref()
-            .is_some_and(|(current, _)| *current == receipt)
+            .is_some_and(|prepared| prepared.receipt == receipt)
         {
             return Err(Error::Stale);
         }
         if self.live.get(&op.target) != Some(&true) {
             return Err(Error::NotReady);
         }
-        let (_, hosts) = pending.mounted.take().ok_or(Error::Stale)?;
+        let Prepared {
+            hosts, projections, ..
+        } = pending.mounted.take().ok_or(Error::Stale)?;
         let staged = match stage(hosts) {
             Ok(staged) => staged,
             Err(error) => {
@@ -377,6 +464,9 @@ impl DockRelocator {
         self.validate(driver, op, now())?;
         match self.workspace.commit_move(op.token) {
             Ok(report) => {
+                for (window, projection) in [op.source, op.target].into_iter().zip(projections) {
+                    self.interaction.publish(window, projection);
+                }
                 self.pending = None;
                 Ok((report, staged))
             }
@@ -488,9 +578,10 @@ impl Pending {
     fn prepare(
         &self,
         namespace: &str,
+        interaction: &mut Interaction,
         host: &mut impl FnMut(WindowId) -> ViewHost,
         lookup: &mut impl FnMut(ViewInstanceId) -> Option<DockView>,
-    ) -> Result<[ViewHost; 2], Error> {
+    ) -> Result<([ViewHost; 2], [Option<DockProjection>; 2]), Error> {
         // Run the real move reducer on just the two unaffected copies. No
         // speculative TreeChanged/MoveCommitted reaches the live workspace.
         let windows = [self.op.source, self.op.target];
@@ -510,16 +601,21 @@ impl Pending {
         if hosts[0].attach_epoch() == hosts[1].attach_epoch() {
             return Err(Error::InvalidHost);
         }
-        for (window, host) in windows.into_iter().zip(&mut hosts) {
+        let mut projections = [None, None];
+        for ((window, host), slot) in windows.into_iter().zip(&mut hosts).zip(&mut projections) {
             if host.generation() != 0 {
                 return Err(Error::InvalidHost);
             }
-            if let Some(projection) = project(&preview, window, namespace, lookup)? {
+            *slot = interaction
+                .build(&preview, window, namespace, lookup)
+                .map_err(Error::Projection)?;
+            reject_native(slot.as_ref())?;
+            if let Some(projection) = slot {
                 host.mount(projection.spec().clone())
                     .map_err(Error::Mount)?;
             }
         }
-        Ok(hosts)
+        Ok((hosts, projections))
     }
 }
 
@@ -531,7 +627,12 @@ fn project(
 ) -> Result<Option<DockProjection>, Error> {
     let projection =
         DockProjection::build(workspace, window, namespace, lookup).map_err(Error::Projection)?;
-    if let Some(p) = &projection
+    reject_native(projection.as_ref())?;
+    Ok(projection)
+}
+
+fn reject_native(projection: Option<&DockProjection>) -> Result<(), Error> {
+    if let Some(p) = projection
         && ViewHost::validate_spec(p.spec())
             .map_err(Error::Mount)?
             .iter()
@@ -539,5 +640,5 @@ fn project(
     {
         return Err(Error::Unsupported);
     }
-    Ok(projection)
+    Ok(())
 }

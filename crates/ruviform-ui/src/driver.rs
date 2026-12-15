@@ -195,7 +195,7 @@ pub enum DriverEvent {
 
 /// Whether the driver supports a capability.
 ///
-/// A driver that cannot honour a request reports [`Unsupported`]
+/// A driver that cannot honour a request reports [`Capability::Unsupported`]
 /// from `capabilities()` and returns [`UiError::Unsupported`] from
 /// the operation — it never silently degrades or fakes the result.
 /// Capabilities not listed on [`WindowCapabilities`] are treated as
