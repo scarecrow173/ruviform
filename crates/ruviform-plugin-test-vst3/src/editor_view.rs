@@ -864,6 +864,10 @@ mod win32 {
         })
     }
 
+    #[cfg(feature = "c3-fixture")]
+    #[path = "editor_native_popups.rs"]
+    mod native_popups;
+
     /// Subclass wndproc installed by [`maybe_install_recorder`]:
     /// appends one JSONL record per observed message, then forwards
     /// to the proc it replaced (stored in `GWLP_USERDATA` at install
@@ -879,6 +883,10 @@ mod win32 {
         lparam: isize,
     ) -> isize {
         record_input_message(hwnd, msg, wparam, lparam);
+        #[cfg(feature = "c3-fixture")]
+        if let Some(value) = native_popups::on_editor_message(hwnd, msg, lparam) {
+            return value;
+        }
         // SAFETY: `GWLP_USERDATA` holds the WNDPROC
         // `maybe_install_recorder` stashed — a valid procedure for
         // this window's lifetime because the subclass dies with the

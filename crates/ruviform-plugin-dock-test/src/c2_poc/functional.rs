@@ -32,6 +32,8 @@ mod followup;
 mod grid;
 #[path = "functional_monitor.rs"]
 mod monitor;
+#[path = "functional_popup.rs"]
+mod popup;
 use std::os::windows::process::CommandExt;
 use windows_sys::Win32::UI::{
     HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
@@ -40,7 +42,7 @@ use windows_sys::Win32::UI::{
     },
     WindowsAndMessaging::{
         SetWindowTextW, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MOUSEMOVE,
+        WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
     },
 };
 
@@ -61,11 +63,20 @@ struct Event {
     screen: Option<(i32, i32)>,
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum PopupInput {
+    #[default]
+    Disabled,
+    Buttons,
+    Hover,
+}
+
 #[derive(Default)]
 pub(in crate::c2_poc) struct Input {
     queue: Vec<Event>,
     rejected: bool,
     held: bool,
+    popup_kind: PopupInput,
     // Opt-in topology observer; all other lanes keep this disabled.
     topology: Option<monitor::Watch>,
     #[cfg(feature = "c5-clap")]
@@ -92,6 +103,9 @@ impl Input {
             WM_LBUTTONDOWN if wp == 1 => IMDT_MOUSE,
             WM_LBUTTONUP if wp == 0 => IMDT_MOUSE,
             WM_MOUSEMOVE if wp == 1 && self.held => IMDT_MOUSE,
+            WM_MOUSEMOVE if wp == 0 && self.popup_kind == PopupInput::Hover => IMDT_MOUSE,
+            WM_RBUTTONDOWN if wp == 2 && self.popup_kind == PopupInput::Buttons => IMDT_MOUSE,
+            WM_RBUTTONUP if wp == 0 && self.popup_kind == PopupInput::Buttons => IMDT_MOUSE,
             WM_KEYDOWN | WM_KEYUP if wp == 0x44 => IMDT_KEYBOARD,
             #[cfg(feature = "c5-clap")]
             WM_KEYDOWN | WM_KEYUP if self.clap && wp == 0x50 => IMDT_KEYBOARD,
@@ -894,15 +908,26 @@ pub fn run() -> Result<(), String> {
     {
         return floating::observe(editor, pid);
     }
+    if let [mode, host, root, sidecar, aux, op] = args.as_slice()
+        && mode == "--observe-native-popup"
+    {
+        return popup::observe(host, root, sidecar, aux, op);
+    }
     let [confirm, path] = args.as_slice() else {
-        return Err("usage: plugin-dock-functional (--manual-vst3 | --manual-vst3-reopen | --manual-vst3-focus | --manual-vst3-floating | --monitor-{dpi,move,plug,mixed}) NEW_OUTPUT_DIRECTORY".into());
+        return Err("usage: plugin-dock-functional (--manual-vst3 | --manual-vst3-reopen | --manual-vst3-focus | --manual-vst3-floating | --manual-vst3-native-popups | --monitor-{dpi,move,plug,mixed}) NEW_OUTPUT_DIRECTORY".into());
     };
     let monitor = monitor::Case::parse(confirm);
     let is_followup = confirm == "--manual-vst3-reopen";
     let is_focus = confirm == "--manual-vst3-focus";
     let is_floating = confirm == "--manual-vst3-floating";
+    let is_popup = confirm == "--manual-vst3-native-popups";
     require(
-        (confirm == "--manual-vst3" || is_followup || is_focus || is_floating || monitor.is_some())
+        (confirm == "--manual-vst3"
+            || is_followup
+            || is_focus
+            || is_floating
+            || is_popup
+            || monitor.is_some())
             && !cfg!(debug_assertions)
             && cfg!(target_arch = "x86_64"),
         "interactive release x64 fixture only",
@@ -945,7 +970,7 @@ pub fn run() -> Result<(), String> {
         None,
         json!({"abi":"vst3","host_pid":std::process::id(),
         "fixture_sha256":hash(&fixture)?,"runner_sha256":hash(&runner)?,"exe_sha256":hash(&exe)?,
-        "native_dock_pass":false,"mode":if let Some(case) = monitor {case.name()} else if is_followup {"reopen"} else if is_focus {"focus"} else if is_floating {"floating-control"} else {"baseline"}}),
+        "native_dock_pass":false,"mode":if let Some(case) = monitor {case.name()} else if is_followup {"reopen"} else if is_focus {"focus"} else if is_floating {"floating-control"} else if is_popup {"native-popups"} else {"baseline"}}),
         if is_floating {
             "Directly visible Floating control; no composited host surface"
         } else {
@@ -974,6 +999,14 @@ pub fn run() -> Result<(), String> {
     if monitor.is_some() {
         vars.push(("RVF_TEST_EDITOR_MONITOR_DPI", "1"));
     }
+    let popup_log =
+        std::path::absolute(out.join("native-popup.jsonl")).map_err(|e| e.to_string())?;
+    if is_popup {
+        vars.push((
+            "RVF_TEST_EDITOR_NATIVE_POPUPS",
+            popup_log.to_str().ok_or("non-UTF-8 popup output")?,
+        ));
+    }
     let mut live = Live::begin(&mut host, descriptor.id, &vars)?;
     let did = if let Some(case) = monitor {
         case.exercise(&mut host, &mut live, &out, &mut rec)
@@ -983,6 +1016,8 @@ pub fn run() -> Result<(), String> {
         focus::exercise(&mut host, &mut live, &out, &mut rec)
     } else if is_floating {
         floating::exercise(&mut host, &mut live, &out, &mut rec)
+    } else if is_popup {
+        popup::exercise(&mut host, &mut live, &out, &mut rec)
     } else {
         exercise(&mut host, &mut live, &out, &mut rec)
     };

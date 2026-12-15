@@ -41,6 +41,12 @@ use windows::core::{GUID, Interface, w};
 type Endpoints = (PluginEndpoint, Option<PluginEndpoint>);
 type Completed = Result<(PluginEndpoint, Option<PluginEndpoint>, Value), String>;
 
+#[derive(Clone, Copy)]
+enum Span {
+    Comparison(u32),
+    PopupOperator,
+}
+
 pub(super) struct DeviceArm {
     cancel: Arc<AtomicBool>,
     start: Arc<AtomicU64>,
@@ -55,7 +61,13 @@ impl DeviceArm {
         replacement: bool,
         path: PathBuf,
     ) -> Result<Self, String> {
-        Self::start_with_pattern(endpoint, None, 60, path, Pattern::isolation(replacement))
+        Self::start_with_pattern(
+            endpoint,
+            None,
+            Span::Comparison(60),
+            path,
+            Pattern::isolation(replacement),
+        )
     }
 
     pub(super) fn start(
@@ -64,18 +76,40 @@ impl DeviceArm {
         seconds: u32,
         path: PathBuf,
     ) -> Result<Self, String> {
-        Self::start_with_pattern(endpoint, sibling, seconds, path, Pattern::default())
+        if !matches!(seconds, 60 | 1800) {
+            return Err("WASAPI comparison needs 60 or 1800 seconds".into());
+        }
+        Self::start_with_pattern(
+            endpoint,
+            sibling,
+            Span::Comparison(seconds),
+            path,
+            Pattern::default(),
+        )
+    }
+
+    pub(super) fn start_for_popups(
+        endpoint: PluginEndpoint,
+        path: PathBuf,
+    ) -> Result<Self, String> {
+        Self::start_with_pattern(
+            endpoint,
+            None,
+            Span::PopupOperator,
+            path,
+            Pattern::default(),
+        )
     }
 
     fn start_with_pattern(
         endpoint: PluginEndpoint,
         sibling: Option<PluginEndpoint>,
-        seconds: u32,
+        span: Span,
         path: PathBuf,
         pattern: Pattern,
     ) -> Result<Self, String> {
-        if !matches!(seconds, 60 | 1800) || path.exists() {
-            return Err("WASAPI needs 60 or 1800 seconds and a fresh sample file".into());
+        if path.exists() {
+            return Err("WASAPI needs a fresh sample file".into());
         }
         let ready = Arc::new(AtomicU64::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -85,7 +119,7 @@ impl DeviceArm {
             .name("c4-wasapi".to_owned())
             .spawn(move || {
                 let mut legs = (endpoint, sibling);
-                let trace = collect(&mut legs, seconds, &started, &stop, pattern)?;
+                let trace = collect(&mut legs, span, &started, &stop, pattern)?;
                 Ok((legs, trace))
             })
             .map_err(|e| e.to_string())?;
@@ -672,7 +706,7 @@ fn qpc() -> Result<u64, &'static str> {
 
 fn collect(
     legs: &mut Endpoints,
-    seconds: u32,
+    span: Span,
     ready: &AtomicU64,
     cancel: &AtomicBool,
     pattern: Pattern,
@@ -683,7 +717,10 @@ fn collect(
         .map_err(|e| e.to_string())?;
     let _apartment = Apartment;
     let (stream, mut info) = Session::open(pattern)?;
-    let window = Window::new(seconds, stream.frames, stream.qpc_hz)?;
+    let window = match span {
+        Span::Comparison(seconds) => Window::new(seconds, stream.frames, stream.qpc_hz)?,
+        Span::PopupOperator => Window::for_popup_operator(stream.frames, stream.qpc_hz)?,
+    };
     info["coverage"] = json!("frames+qpc-v1");
     let mut rows = vec![Row::default(); window.capacity];
     let mut used = 0;
