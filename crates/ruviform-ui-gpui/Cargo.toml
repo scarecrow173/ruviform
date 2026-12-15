@@ -48,6 +48,14 @@ name = "windowed_test_app"
 path = "src/bin/windowed_test_app.rs"
 required-features = ["uitest"]
 
+[[bin]]
+name = "dock_workbench_aut"
+required-features = ["gpui-test"]
+
+[[test]]
+name = "workbench_control"
+required-features = ["gpui-test"]
+
 [dependencies]
 # - ruviform-ui: the port-defining crate this adapter implements.
 ruviform-ui = { path = "../ruviform-ui" }

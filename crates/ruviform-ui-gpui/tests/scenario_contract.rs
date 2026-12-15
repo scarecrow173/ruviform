@@ -150,7 +150,7 @@ fn gpui_stale_generation_and_unknown_component_are_explicit() {
 }
 
 #[test]
-fn gpui_capability_preflight_matches_fake() {
+fn gpui_capability_preflight_distinguishes_simulation_from_os_and_pixels() {
     let (gui, _target) = mounted();
     assert_eq!(gui.driver(), ScenarioDriver::GpuiSimulated);
     assert_eq!(
@@ -159,12 +159,22 @@ fn gpui_capability_preflight_matches_fake() {
             ScenarioCapability::SemanticAction,
             ScenarioCapability::SemanticTextEntry,
             ScenarioCapability::MultiWindow,
+            ScenarioCapability::SimulatedPointerOrKeyboard,
         ])
     );
-    let err = gui
-        .require_capabilities(&BTreeSet::from([ScenarioCapability::VisualCapture]))
-        .expect_err("visual capture is not a simulated capability");
-    assert!(matches!(err, ScenarioError::Unsupported { .. }));
+    gui.require_capabilities(&BTreeSet::from([
+        ScenarioCapability::SimulatedPointerOrKeyboard,
+    ]))
+    .expect("GPUI provides measured toolkit events");
+    for unsupported in [
+        ScenarioCapability::VisualCapture,
+        ScenarioCapability::RealOsPointerOrKeyboard,
+    ] {
+        let err = gui
+            .require_capabilities(&BTreeSet::from([unsupported]))
+            .expect_err("mock GPUI backend provides neither pixels nor OS events");
+        assert!(matches!(err, ScenarioError::Unsupported { .. }));
+    }
 }
 
 // ---------------------------------------------------------------------

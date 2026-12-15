@@ -130,3 +130,23 @@ env -u DISPLAY -u WAYLAND_DISPLAY cargo test --locked -p ruviform-ui-gpui --feat
 `BaselineStore` には `OffscreenFrame::DRIVER_CLASS` と `CAPTURE_PATH` を使い、実窓と分離する。
 論理 viewport、実 scale、テーマ ID とトークン revision（mode だけでは不足）、
 フォント環境、OS、GPU/renderer を固定して比較する。模擬入力は OS 入力の証明ではない。
+
+The same Workbench has a separate, test-only AUT for the named-scenario
+control path. It uses GPUI's simulated toolkit events on the measured
+button, not semantic command injection, desktop input, or framebuffer capture.
+
+```sh
+cargo build --locked -p ruviform-ui-test --bin rvf-ctl
+cargo build --locked -p ruviform-ui-gpui --features gpui-test --bin dock_workbench_aut
+target/debug/rvf-ctl drive --app target/debug/dock_workbench_aut scenario.list \
+  'scenario.run={"scenario":"workbench","case":"raise"}' \
+  'scenario.run={"scenario":"workbench","case":"redock"}'
+```
+
+The initial gain is 0 dB. `raise` must apply one real widget action and
+display +1 dB. `redock` requires that state in the same session: it undocks
+the Mixer with the ordinary button, observes +1 dB in the floating window
+and again after docking it back, and verifies the old target and temporary
+window are gone. The JSON evidence is `gpui-simulated` and label draw
+plans, not pixels. A fresh process cannot run `redock` first. A `visual`
+request is explicitly unsupported and exits nonzero.
