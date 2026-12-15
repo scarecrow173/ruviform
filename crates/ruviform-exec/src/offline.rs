@@ -253,6 +253,24 @@ impl std::error::Error for OfflineError {}
 
 type IoOf<P> = <<P as Processor>::Rt as RtProcessor>::Io;
 
+fn prepare_worker<P: Processor>(
+    processor: &mut P,
+    setup: P::Setup,
+    worker: usize,
+) -> Result<P::Rt, OfflineError>
+where
+    P::Error: std::fmt::Display,
+{
+    match catch_unwind(AssertUnwindSafe(|| processor.prepare(setup))) {
+        Ok(Ok(rt)) => Ok(rt),
+        Ok(Err(error)) => Err(OfflineError::Prepare {
+            worker,
+            message: error.to_string(),
+        }),
+        Err(_) => Err(OfflineError::WorkerPanicked),
+    }
+}
+
 /// Stateless offline driver. All methods take every input explicitly.
 ///
 /// **RT contract:** non-RT only.
@@ -305,7 +323,9 @@ impl OfflineDriver {
     /// `Send`/`Clone` bounds that `run` does not.
     ///
     /// A panic inside `process` or `prepare` surfaces as
-    /// [`OfflineError::WorkerPanicked`] / [`OfflineError::Prepare`].
+    /// [`OfflineError::WorkerPanicked`], including the single-worker
+    /// sequential equivalent. A returned prepare error surfaces as
+    /// [`OfflineError::Prepare`].
     pub fn run_parallel<P>(
         config: OfflineConfig,
         processor: &P,
@@ -326,7 +346,10 @@ impl OfflineDriver {
     {
         let workers = config.workers.max(1);
         if workers == 1 {
-            return Self::run(&mut processor.clone(), setup, chunks, cancel, progress);
+            return catch_unwind(AssertUnwindSafe(|| {
+                Self::run(&mut processor.clone(), setup, chunks, cancel, progress)
+            }))
+            .unwrap_or(Err(OfflineError::WorkerPanicked));
         }
         let cap = if config.queue_capacity == 0 {
             (workers * 2).max(2)
@@ -343,7 +366,7 @@ impl OfflineDriver {
         let (in_tx, in_rx) = sync_channel::<(usize, IoOf<P>)>(cap);
         let (out_tx, out_rx) = sync_channel::<(usize, IoOf<P>)>(cap);
         let (err_tx, err_rx) = sync_channel::<OfflineError>(workers);
-        let in_rx = std::sync::Mutex::new(in_rx);
+        let in_rx = Arc::new(std::sync::Mutex::new(in_rx));
         // Shared flag so the producer stops feeding once a worker reports
         // prepare failure (it cannot observe `err_rx` — owned by the
         // collecting thread).
@@ -352,26 +375,20 @@ impl OfflineDriver {
         let body = AssertUnwindSafe(|| {
             thread::scope(|scope| {
                 for (worker, (mut wproc, wsetup)) in workers_parts.into_iter().enumerate() {
-                    let in_rx = &in_rx;
+                    let in_rx = Arc::clone(&in_rx);
                     let out_tx = out_tx.clone();
                     let err_tx = err_tx.clone();
                     let cancel = cancel.clone();
                     let progress = progress.clone();
                     let failed = failed.clone();
                     scope.spawn(move || {
-                        // Invariant: every worker drains the input channel
-                        // until the producer drops `in_tx`. Failed or
-                        // cancelled workers keep draining (discarding chunks
-                        // unprocessed) — otherwise a producer blocked in
-                        // `in_tx.send` would deadlock.
-                        let mut rt = match wproc.prepare(wsetup) {
+                        // A typed failure or cooperative cancellation
+                        // lets the worker keep draining the input queue.
+                        let mut rt = match prepare_worker(&mut wproc, wsetup, worker) {
                             Ok(rt) => Some(rt),
-                            Err(e) => {
+                            Err(error) => {
                                 failed.store(true, Ordering::Relaxed);
-                                let _ = err_tx.send(OfflineError::Prepare {
-                                    worker,
-                                    message: e.to_string(),
-                                });
+                                let _ = err_tx.send(error);
                                 None
                             }
                         };
@@ -409,6 +426,11 @@ impl OfflineDriver {
                     });
                 }
                 drop(out_tx);
+                // Leave the Receiver only with workers. If all workers
+                // unwind outside the kernel (for example, a caller-supplied
+                // progress listener panics), a blocked producer must be
+                // released by disconnection before we join it.
+                drop(in_rx);
 
                 // Producer runs on its own thread: while it blocks on the
                 // bounded input channel, this thread concurrently drains the

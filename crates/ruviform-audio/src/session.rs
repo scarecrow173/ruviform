@@ -128,7 +128,8 @@ pub struct Session {
 impl Session {
     /// Opens an output stream with the default non-finite configuration:
     /// propagate, positive-zero replacement, and the default bounded event
-    /// capacity.
+    /// capacity. Asynchronous device notifications are ignored; use
+    /// [`Self::open_with_non_finite_policy_and_error_callback`] to receive them.
     ///
     /// # Errors
     ///
@@ -149,7 +150,8 @@ impl Session {
     /// the entire affected output block with predetermined positive-zero
     /// silence. All three preserve the callback frame count and advance the
     /// session's output position. Affected blocks update atomic counters and
-    /// enqueue one fixed-size report while capacity remains.
+    /// enqueue one fixed-size report while capacity remains. Asynchronous
+    /// device notifications are ignored by this compatibility constructor.
     ///
     /// # Errors
     ///
@@ -162,6 +164,37 @@ impl Session {
         config: OutputStreamConfig,
         plan: crate::plan::GraphPlan,
         non_finite: SessionNonFiniteConfig,
+    ) -> Result<Self, SessionError> {
+        Self::open_with_non_finite_policy_and_error_callback(
+            device,
+            config,
+            plan,
+            non_finite,
+            Box::new(|_| {}),
+        )
+    }
+
+    /// Opens a session with its terminal non-finite policy and stream error callback.
+    ///
+    /// The callback is passed to the device unchanged. The backend may
+    /// call it on its RT-adjacent thread: it must not block, allocate, or panic. It may
+    /// publish a bounded notification for non-RT recovery. Notifications
+    /// such as `Backend("device_changed")` are not necessarily fatal;
+    /// the session neither stops nor rebuilds the stream on receipt.
+    ///
+    /// **RT contract:** construction is non-RT only; the callback inherits
+    /// [`OutputErrorCallback`]'s RT-adjacent contract.
+    ///
+    /// # Errors
+    ///
+    /// The same synchronous validation and open failures as
+    /// [`Self::open_with_non_finite_policy`].
+    pub fn open_with_non_finite_policy_and_error_callback(
+        device: &dyn Device,
+        config: OutputStreamConfig,
+        plan: crate::plan::GraphPlan,
+        non_finite: SessionNonFiniteConfig,
+        error_callback: OutputErrorCallback,
     ) -> Result<Self, SessionError> {
         let terminal_config = TerminalNonFiniteConfig {
             policy: non_finite.policy,
@@ -189,9 +222,8 @@ impl Session {
                 }
             },
         );
-        let error_cb: OutputErrorCallback = Box::new(|_e: DeviceError| {});
         let stream = device
-            .open_output_stream(&config, callback, error_cb)
+            .open_output_stream(&config, callback, error_callback)
             .map_err(SessionError::Open)?;
         Ok(Self {
             stream,

@@ -39,6 +39,9 @@
 //! **RT contract:** non-RT only — produced and consumed on the UI
 //! thread.
 
+mod presentation;
+pub use presentation::{DockProjection, DockProjectionError, DockView};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU64;
 

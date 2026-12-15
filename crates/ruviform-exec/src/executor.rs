@@ -62,7 +62,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use crate::job::{
-    EVENT_CAPACITY, JobError, JobEvent, JobOutcome, JobScope, JobState, STATE_FINISHED,
+    EVENT_CAPACITY, JobError, JobEvent, JobEvents, JobOutcome, JobScope, JobState, STATE_FINISHED,
     STATE_QUEUED, STATE_RUNNING, observed_state, request_cancel,
 };
 use crate::{CancellationToken, Progress};
@@ -232,7 +232,7 @@ fn run_job<F, T, E>(
     operation: F,
     scope: &JobScope,
     state: &AtomicU8,
-    events_tx: &SyncSender<JobEvent>,
+    event_writer: &JobEvents,
     result_tx: &SyncSender<Result<T, JobError<E>>>,
 ) where
     F: FnOnce(&JobScope) -> Result<T, E>,
@@ -262,7 +262,7 @@ fn run_job<F, T, E>(
         // Start marker: this worker is the only sender on the fresh
         // per-job channel, so `send` cannot block; it fails only when
         // the handle was already dropped.
-        let _ = events_tx.send(JobEvent::Started);
+        event_writer.started();
         let body = catch_unwind(AssertUnwindSafe(|| operation(scope)));
         let cancelled = scope.cancel_token().is_cancelled();
         match body {
@@ -288,7 +288,7 @@ fn run_job<F, T, E>(
     let _ = result_tx.send(result);
     state.store(STATE_FINISHED, Ordering::Release);
     // Best-effort like OfflineJob: channel-close is the terminal marker.
-    let _ = events_tx.try_send(JobEvent::Finished { outcome });
+    event_writer.finish(outcome);
     inner
         .live
         .lock()
@@ -477,12 +477,8 @@ impl JobExecutor {
         let state = Arc::new(AtomicU8::new(STATE_QUEUED));
         let progress = Progress::new();
         let mut scope_progress = progress.clone();
-        let progress_tx = events_tx.clone();
-        scope_progress.set_listener(move |completed, total| {
-            // Coalesce like OfflineJob: an absolute snapshot supersedes
-            // queued updates; the counters in `progress()` stay exact.
-            let _ = progress_tx.try_send(JobEvent::Progress { completed, total });
-        });
+        let event_writer = JobEvents::new(events_tx);
+        scope_progress.set_listener(event_writer.progress_listener());
         let scope = JobScope::new(cancel.clone(), scope_progress);
 
         // Register for shutdown cancellation BEFORE the task becomes
@@ -507,7 +503,7 @@ impl JobExecutor {
                 operation,
                 &scope,
                 &task_state,
-                &events_tx,
+                &event_writer,
                 &result_tx,
             );
         }) as JobTask;
