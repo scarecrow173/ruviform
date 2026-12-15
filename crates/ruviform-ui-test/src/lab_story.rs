@@ -437,6 +437,7 @@ fn error_kind(e: &ScenarioError) -> &'static str {
         ScenarioError::StaleEpoch { .. } => "stale_epoch",
         ScenarioError::StaleGeneration { .. } => "stale_generation",
         ScenarioError::UnknownComponent { .. } => "unknown_component",
+        ScenarioError::WrongComponent { .. } => "wrong_component",
         ScenarioError::View(_) => "view",
         ScenarioError::Driver(_) => "driver",
         ScenarioError::Unsupported { .. } => "unsupported",

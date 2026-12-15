@@ -854,3 +854,42 @@ fn transport_structure_and_semantic_command_are_reproducible() {
         assert_eq!(run(reject), run(reject));
     }
 }
+
+#[test]
+fn component_pin_refuses_another_mounted_fader() {
+    let (mut gui, _, _, target) = mounted();
+    let ch1 = key("fader-ch1");
+    let ch2 = key("fader-ch2");
+    let pinned = gui
+        .resolve_target(&TargetQuery::new(target.window, target.view).component(ch1.clone()))
+        .expect("resolve first fader");
+    let observed = gui.observe(&pinned, &ch2);
+    let dispatch = gui.dispatch_input(&pinned, &ch2, begin("wrong-target"));
+    gui.settle().expect("settle");
+    let expected = ScenarioError::WrongComponent {
+        expected: ch1.clone(),
+        got: ch2.clone(),
+    };
+    assert_eq!(observed.unwrap_err(), expected);
+    assert_eq!(dispatch.unwrap_err(), expected);
+    assert_eq!(
+        gui.perform(
+            &pinned,
+            ruviform_ui_test::GuiAction::Invoke { key: ch2.clone() }
+        ),
+        Err(expected)
+    );
+    assert!(gui.drain_intents().is_empty());
+    let mut old = pinned.clone();
+    old.generation += 1;
+    assert!(matches!(
+        gui.observe(&old, &ch2),
+        Err(ScenarioError::StaleGeneration { .. })
+    ));
+    gui.dispatch_input(&pinned, &ch1, begin("right-target"))
+        .expect("pinned key still accepted");
+    gui.settle().expect("settle accepted action");
+    // View-scoped queries intentionally retain access to both components.
+    assert!(gui.observe(&target, &ch1).expect("first").mounted);
+    assert!(gui.observe(&target, &ch2).expect("second").mounted);
+}

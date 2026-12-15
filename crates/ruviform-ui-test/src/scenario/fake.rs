@@ -67,6 +67,7 @@ impl FakeGuiTest {
         op: ruviform_ui::text_edit::EditOp,
     ) -> Result<(), ScenarioError> {
         self.check_target(target)?;
+        target.check_component(key)?;
         let host = self.host_mut(target.window, target.view)?;
         if host
             .text_draft(key)
@@ -91,6 +92,7 @@ impl FakeGuiTest {
         key: &ComponentKey,
     ) -> Result<&ruviform_ui::text_edit::TextDraft, ScenarioError> {
         self.check_target(target)?;
+        target.check_component(key)?;
         self.host(target.window, target.view)?
             .text_draft(key)
             .ok_or_else(|| ScenarioError::UnknownComponent { key: key.clone() })
@@ -311,8 +313,8 @@ impl SemanticGuiTest for FakeGuiTest {
         key: &ComponentKey,
         input: ControlInput,
     ) -> Result<(), ScenarioError> {
-        self.check_target(target)?;
-        let generation = self.host(target.window, target.view)?.generation();
+        self.observe(target, key)?;
+        let generation = target.generation;
         self.host_mut(target.window, target.view)?
             .dispatch_input(generation, key, input)?;
         self.absorb(target.window, target.view);
@@ -338,8 +340,8 @@ impl SemanticGuiTest for FakeGuiTest {
         key: &ComponentKey,
         row: usize,
     ) -> Result<(), ScenarioError> {
-        self.check_target(target)?;
-        let generation = self.host(target.window, target.view)?.generation();
+        self.observe(target, key)?;
+        let generation = target.generation;
         self.host_mut(target.window, target.view)?
             .select_row(generation, key, row)?;
         self.absorb(target.window, target.view);
@@ -352,8 +354,8 @@ impl SemanticGuiTest for FakeGuiTest {
         key: &ComponentKey,
         index: usize,
     ) -> Result<(), ScenarioError> {
-        self.check_target(target)?;
-        let generation = self.host(target.window, target.view)?.generation();
+        self.observe(target, key)?;
+        let generation = target.generation;
         self.host_mut(target.window, target.view)?
             .select_tab(generation, key, index)?;
         self.absorb(target.window, target.view);
@@ -374,9 +376,12 @@ impl SemanticGuiTest for FakeGuiTest {
         key: &ComponentKey,
     ) -> Result<ComponentSnapshot, ScenarioError> {
         self.check_target(target)?;
-        self.host(target.window, target.view)?
+        let snapshot = self
+            .host(target.window, target.view)?
             .observe(key)
-            .ok_or_else(|| ScenarioError::UnknownComponent { key: key.clone() })
+            .ok_or_else(|| ScenarioError::UnknownComponent { key: key.clone() })?;
+        target.check_component(key)?;
+        Ok(snapshot)
     }
 
     fn settle(&mut self) -> Result<(), ScenarioError> {

@@ -187,8 +187,29 @@ pub struct ScenarioTarget {
     pub attach_epoch: AttachEpoch,
     /// Pinned host generation.
     pub generation: u64,
-    /// Optional component narrowing carried from the query.
+    /// Key restriction for component-specific operations, or the whole view.
     pub component: Option<ComponentKey>,
+}
+
+impl ScenarioTarget {
+    /// Checks whether a component-specific operation stays within this target.
+    ///
+    /// Adapters call this after validating the live view and its pins, before
+    /// operating on the key. This does not check that the key is still mounted.
+    ///
+    /// # Errors
+    /// WrongComponent if the target is narrowed to another key.
+    pub fn check_component(&self, key: &ComponentKey) -> Result<(), ScenarioError> {
+        if let Some(expected) = &self.component
+            && key != expected
+        {
+            return Err(ScenarioError::WrongComponent {
+                expected: expected.clone(),
+                got: key.clone(),
+            });
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -347,6 +368,13 @@ pub enum ScenarioError {
         /// The unmounted key.
         key: ComponentKey,
     },
+    /// A component-specific operation does not match the resolved key.
+    WrongComponent {
+        /// The key pinned by the target.
+        expected: ComponentKey,
+        /// The key the operation requested.
+        got: ComponentKey,
+    },
     /// A `ruviform-ui` view-layer error (stale generation inside the
     /// host, invalid input, bad spec, ...).
     View(ViewError),
@@ -373,6 +401,9 @@ impl Display for ScenarioError {
                 write!(f, "stale generation: pinned {expected}, live {got}")
             }
             Self::UnknownComponent { key } => write!(f, "unknown component {key}"),
+            Self::WrongComponent { expected, got } => {
+                write!(f, "wrong component: pinned {expected}, requested {got}")
+            }
             Self::View(e) => write!(f, "view error: {e}"),
             Self::Driver(m) => write!(f, "driver error: {m}"),
             Self::Unsupported { capability } => {
@@ -602,6 +633,10 @@ pub fn cancel(gesture_id: &str) -> ControlInput {
 /// adapter type (GPUI `Window`, `TestAppContext`, ...) ever appears
 /// here. Implementations stay on the caller's thread: GPUI `!Send`
 /// contexts are never moved across threads.
+///
+/// An adapter must use [ScenarioTarget::check_component] after stale-pin
+/// validation before a component-specific operation. View-level operations
+/// such as post_event continue to address the view's event inbox.
 ///
 /// Observation is read-only: [`observe`](Self::observe) and
 /// [`drain_intents`](Self::drain_intents) never mutate product state
