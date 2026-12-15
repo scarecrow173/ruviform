@@ -89,6 +89,7 @@ use ruviform_ui::{
     SurfaceSlotId, UiError, WindowDriver, WindowId, WindowLifecycle, WindowSpec,
 };
 use ruviform_ui_test::golden::RgbaImage;
+use ruviform_ui_test::scenario::inspect::{InspectGuiTest, SemanticTree};
 use ruviform_ui_test::scenario::visual::{CaptureOutcome, VisualGuiTest};
 use ruviform_ui_test::scenario::{
     MintedIntent, ScenarioCapability, ScenarioDriver, ScenarioError, ScenarioTarget,
@@ -1404,6 +1405,23 @@ struct MountedView {
     components: Vec<(ComponentKey, ComponentSnapshot)>,
 }
 
+/// Resolve the live window's root view in this UI job. The caller
+/// checks the logical view and lifetime pins on that entity.
+fn view_entity(
+    inner: &Rc<RefCell<Inner>>,
+    driver: &GpuiDriver,
+    cx: &mut App,
+    window: WindowId,
+    view: ViewInstanceId,
+) -> Result<Entity<RvfView>, ScenarioError> {
+    if !inner.borrow().windows.contains_key(&window) {
+        return Err(ScenarioError::NoSuchWindow { window });
+    }
+    driver
+        .view_of(cx, window)
+        .ok_or(ScenarioError::NoSuchView { window, view })
+}
+
 /// Resolves `window`/`view` to its mounted view inside `App`
 /// context — the real-window counterpart of
 /// `GpuiGuiTest::observation`. Unknown windows report
@@ -1416,12 +1434,7 @@ fn mounted_view(
     window: WindowId,
     view: ViewInstanceId,
 ) -> Result<MountedView, ScenarioError> {
-    if !inner.borrow().windows.contains_key(&window) {
-        return Err(ScenarioError::NoSuchWindow { window });
-    }
-    let entity = driver
-        .view_of(cx, window)
-        .ok_or(ScenarioError::NoSuchView { window, view })?;
+    let entity = view_entity(inner, driver, cx, window, view)?;
     let (view_id, attach_epoch, generation, components) = entity.update(cx, |v, _cx| {
         let host = v.host();
         let components = host
@@ -1768,6 +1781,30 @@ fn exec_resolve_os_aim(
     let x = f64::from(origin_x) + (rect.x + rect.width * frac.0) * scale_factor;
     let y = f64::from(origin_y) + (rect.y + rect.height * frac.1) * scale_factor;
     Ok(Aim::Point((x.round() as i32, y.round() as i32)))
+}
+
+fn exec_inspect_view(
+    inner: &Rc<RefCell<Inner>>,
+    driver: &GpuiDriver,
+    cx: &mut App,
+    target: &ScenarioTarget,
+) -> Result<SemanticTree, ScenarioError> {
+    let entity = view_entity(inner, driver, cx, target.window, target.view)?;
+    SemanticTree::read(entity.read(cx).host(), target)
+}
+
+impl InspectGuiTest for RealOsGuiTest {
+    /// The same normalized application tree as Fake and simulated GPUI.
+    /// The live host and pins are read in one UI job. No OS accessibility,
+    /// rendered bounds, or pixel evidence.
+    fn inspect_view(&self, target: &ScenarioTarget) -> Result<SemanticTree, ScenarioError> {
+        let target = target.clone();
+        self.call(move |reply| {
+            Box::new(move |inner, driver, cx| {
+                let _ = reply.send(exec_inspect_view(inner, driver, cx, &target));
+            })
+        })
+    }
 }
 
 impl VisualGuiTest for RealOsGuiTest {
@@ -2170,6 +2207,59 @@ mod tests {
             caps.contains(&ScenarioCapability::VisualCapture),
             cfg!(any(windows, target_os = "linux"))
         );
+    }
+
+    #[cfg(feature = "gpui-test")]
+    #[test]
+    fn inspect_job_reads_only_the_live_generation_and_window() {
+        let mut cx = gpui::TestAppContext::single();
+        let mut driver = GpuiDriver::new();
+        let view = ViewInstanceId::new(1).unwrap();
+        let mut host = ruviform_ui::view::ViewHost::new(view, AttachEpoch::new(2));
+        host.mount(
+            serde_json::from_str(include_str!(
+                "../../../ruviform-ui-test/tests/support/transport.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let window = driver
+            .create_view_window(&WindowSpec::default(), ViewMount { host, theme: None })
+            .unwrap();
+        driver.settle_turn(&mut cx, |_, _| {});
+        let target = cx
+            .update(|app| {
+                exec_resolve_target(&driver.inner, &driver, app, &TargetQuery::new(window, view))
+            })
+            .unwrap();
+        let read = |target: &ScenarioTarget| {
+            cx.update(|app| exec_inspect_view(&driver.inner, &driver, app, target))
+        };
+        let tree = read(&target).unwrap();
+        assert_eq!(tree.schema, "rvf.semantic-tree.v1");
+        assert_eq!(tree.mounted, [ComponentKey::from("transport_play")]);
+        let mut stale = target.clone();
+        stale.generation += 1;
+        assert!(matches!(
+            read(&stale),
+            Err(ScenarioError::StaleGeneration { .. })
+        ));
+        stale = target.clone();
+        stale.attach_epoch = AttachEpoch::new(3);
+        assert!(matches!(
+            read(&stale),
+            Err(ScenarioError::StaleEpoch { .. })
+        ));
+        stale = target.clone();
+        stale.component = Some(ComponentKey::from("transport_play"));
+        assert!(matches!(read(&stale), Err(ScenarioError::Driver(_))));
+
+        driver.destroy_window(window).unwrap();
+        driver.settle_turn(&mut cx, |_, _| {});
+        assert!(matches!(
+            cx.update(|app| exec_inspect_view(&driver.inner, &driver, app, &target)),
+            Err(ScenarioError::NoSuchWindow { window: got }) if got == window
+        ));
     }
 
     #[test]
