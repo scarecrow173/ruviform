@@ -178,7 +178,7 @@ impl SpawnFault {
             Self::Exit(code) => ExitCode::from(code),
             Self::Abort => std::process::abort(),
             Self::Hang => loop {
-                std::thread::sleep(Duration::from_secs(86_400));
+                std::thread::sleep(Duration::from_hours(24));
             },
             Self::Stderr(bytes) => {
                 let mut stderr = std::io::stderr().lock();
