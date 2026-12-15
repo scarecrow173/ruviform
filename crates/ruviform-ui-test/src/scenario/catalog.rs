@@ -30,6 +30,8 @@
 
 use std::collections::BTreeSet;
 
+pub mod control;
+
 use serde_json::Value;
 
 use super::runner::ScenarioSpec;

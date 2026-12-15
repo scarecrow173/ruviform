@@ -9,6 +9,7 @@
 //!
 //! Args:
 //!
+//! - `--scenarios`: expose the transport button scenario catalog.
 //! - `--fail-init`: report `ReadyState::Failed` — the handshake then
 //!   answers the failed half of the ready/failed contract.
 //! - `--windows N`: create `N` initial windows before serving
@@ -21,6 +22,9 @@
 //!   where a stalled child would otherwise be orphaned.
 //!
 //! All diagnostics go to stderr — stdout is the control channel.
+
+#[path = "dummy_app/scenarios.rs"]
+mod scenarios;
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -71,6 +75,7 @@ struct DummyState {
 /// The dummy consumer's normal driver wiring: normalize → dispatch →
 /// deliver, exactly what a production `DriverEvent` handler does.
 struct DummyApp {
+    demo: Option<scenarios::Demo>,
     runtime: UiRuntime,
     state: Arc<Mutex<DummyState>>,
 }
@@ -81,12 +86,19 @@ impl DummyApp {
         runtime
             .register_service(ruviform_ui::DemoService::new())
             .unwrap_or_else(|e| eprintln!("dummy_app: service register failed: {e}"));
-        Self { runtime, state }
+        Self {
+            runtime,
+            state,
+            demo: None,
+        }
     }
 }
 
 impl TestApp for DummyApp {
     fn on_event(&mut self, dev: DriverEvent, drv: &mut dyn WindowDriver) {
+        if let Some(demo) = &mut self.demo {
+            demo.on_event(&dev);
+        }
         match dev {
             DriverEvent::Windowed { window, event } => match event {
                 WindowLifecycle::Action(intent) => {
@@ -270,20 +282,19 @@ fn main() -> ExitCode {
     let state = Arc::new(Mutex::new(DummyState {
         policy: ClosePolicy::Approve,
     }));
-    let mut io = HeadlessIo::new(DummyApp::new(Arc::clone(&state)));
-    io.add_fixture(Box::new(WindowsFixture {
-        state: Arc::clone(&state),
-    }));
-    io.add_fixture(Box::new(IpcEmitFixture));
-
+    let mut app = DummyApp::new(Arc::clone(&state));
+    let mut readiness = ReadyState::Ready;
     let mut windows = 1u32;
     let mut stall = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--fail-init" => io.set_ready_state(ReadyState::Failed {
-                reason: "init requested to fail (--fail-init)".to_string(),
-            }),
+            "--scenarios" => app.demo = Some(scenarios::Demo::default()),
+            "--fail-init" => {
+                readiness = ReadyState::Failed {
+                    reason: "init requested to fail (--fail-init)".to_string(),
+                }
+            }
             "--windows" => {
                 let Some(n) = args.next().and_then(|s| s.parse::<u32>().ok()) else {
                     eprintln!("dummy_app: --windows requires an integer");
@@ -311,6 +322,18 @@ fn main() -> ExitCode {
             }
         }
     }
+    let enabled = app.demo.is_some();
+    let mut io = HeadlessIo::new(app);
+    io.set_ready_state(readiness);
+    if enabled && let Err(error) = io.set_scenarios(&scenarios::CASES) {
+        eprintln!("dummy_app: {error}");
+        return ExitCode::FAILURE;
+    }
+    io.add_fixture(Box::new(WindowsFixture {
+        state: Arc::clone(&state),
+    }));
+    io.add_fixture(Box::new(IpcEmitFixture));
+
     for _ in 0..windows {
         if let Ok(id) = io.create_window(&WindowSpec::default()) {
             io.emit(DriverEvent::Windowed {

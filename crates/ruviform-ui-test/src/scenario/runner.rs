@@ -174,7 +174,7 @@ impl ScenarioOutcome {
 /// while `elapsed_ms`/`budget_ms` are the millisecond-spelling
 /// recorded on the report — sub-millisecond precision is not
 /// preserved in the record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScenarioTimeout {
     /// Budget declared via [`ScenarioSpec::timeout_ms`].
     pub budget_ms: u64,

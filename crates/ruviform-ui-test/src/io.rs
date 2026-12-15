@@ -77,6 +77,12 @@ pub trait TestIo {
         on: bool,
     ) -> Result<(), ErrorBody>;
 
+    /// App-owned test cases, not remote input injection. Disabled unless
+    /// explicitly supplied. Lookup must never perform the actions itself.
+    fn scenario_catalog(&mut self) -> Option<crate::scenario::catalog::control::Catalog<'_>> {
+        None
+    }
+
     /// Runs a registered fixture by name.
     ///
     /// # Errors

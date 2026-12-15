@@ -19,7 +19,7 @@
 //!   → child-exit. Each step is one closed-set op written
 //!   `<op>[=<json-params>]` — `capabilities`, `observe.windows`,
 //!   `observe.receipts`, `observe.screenshot`, `notices`,
-//!   `fixture.prepare`, `clock.advance`, `fault.set`, `fault.clear`,
+//!   `scenario.list`, `scenario.run`, `fixture.prepare`, `clock.advance`, `fault.set`, `fault.clear`,
 //!   `window.request_close` (a `test.` prefix is accepted).
 //!
 //! `drive` steps run in argv order and may chain: `"window":"last"`
@@ -43,7 +43,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use ruviform_ui_test::scenario::catalog::control::Selector;
 use ruviform_ui_test::{ClockDomain, DriverError, FaultKind, ShutdownMode, TestDriver};
+use ruviform_ui_test::{ScenarioReport, ScenarioVerdict};
 use serde_json::{Value, json};
 
 /// Lane label written into reports — distinguishes `rvf-ctl doctor`
@@ -71,6 +73,10 @@ subcommands:
            set (the `test.` prefix is optional):
 
              capabilities
+             scenario.list
+             scenario.run={\"scenario\":\"<id>\",\"case\":\"<id>\"}
+               (app-registered Rust cases only; dummy_app opts in via
+                --app-args \"--scenarios\"; a non-pass case is exit 1)
              observe.windows
              observe.receipts={\"since\":0,\"limit\":4096}   (both optional)
              observe.screenshot={\"window\":<id|\"last\">}
@@ -105,8 +111,8 @@ options (both subcommands):
   --help, -h          this help
 
 exit code:
-  0  every check and step passed (unsupported outcomes are honest
-     answers, not failures), or a plan was printed
+  0  every required check and scenario passed (an optional unsupported
+     probe is an honest answer), or a plan was printed
   1  the run could not verify — report.verdict is `fail` for a broken
      spawn/handshake/step/shutdown/exit path or a step left `not_run`,
      `not_run` + environment_blocked when the AUT binary is missing
@@ -286,6 +292,8 @@ fn step_op(name: &str) -> Option<&'static str> {
     use ruviform_ui_test::ops;
     Some(match name.strip_prefix("test.").unwrap_or(name) {
         "capabilities" => ops::CAPABILITIES,
+        "scenario.list" => ops::SCENARIO_LIST,
+        "scenario.run" => ops::SCENARIO_RUN,
         "observe.windows" => ops::OBSERVE_WINDOWS,
         "observe.receipts" => ops::OBSERVE_RECEIPTS,
         "observe.screenshot" => ops::OBSERVE_SCREENSHOT,
@@ -352,8 +360,11 @@ fn parse_step(token: &str) -> Result<Step, String> {
         return Err("step params must be a JSON object".to_string());
     }
     match op {
+        "test.scenario.run" => {
+            Selector::parse(params.clone()).map_err(|e| e.to_string())?;
+        }
         // No-param ops: `=...` must be `{}` or absent.
-        "test.capabilities" | "test.observe.windows" | "test.notices" => {
+        "test.capabilities" | "test.observe.windows" | "test.notices" | "test.scenario.list" => {
             if !params.as_object().is_none_or(serde_json::Map::is_empty) {
                 return Err(format!("{op} takes no parameters"));
             }
@@ -864,8 +875,8 @@ fn drive(options: &Options, steps: &[Step]) -> ExitCode {
 
 /// Runs the validated steps against the live session — fills
 /// `report["steps"]` with one record per step and returns whether
-/// every step reached the wire honestly (`unsupported` is an
-/// honest answer; `not_run`/`fail` are not). Async notices
+/// every required check passed. Optional probes can honestly answer
+/// `unsupported`; requested scenario cases must pass. Async notices
 /// buffered while an op ran attach to that step's record.
 fn run_steps(
     driver: &mut TestDriver,
@@ -875,13 +886,13 @@ fn run_steps(
     error: &mut Value,
 ) -> bool {
     let mut step_records: Vec<Value> = Vec::with_capacity(steps.len());
-    let mut channel_dead = false;
+    let mut stopped = None;
     let mut all_ok = true;
     for (i, step) in steps.iter().enumerate() {
         let mut rec = json!({ "seq": i + 1, "op": step.op, "params": step.params });
-        if channel_dead {
+        if let Some(reason) = stopped {
             rec["verdict"] = json!("not_run");
-            rec["detail"] = json!("control channel is already dead — session ended earlier");
+            rec["detail"] = json!(reason);
             step_records.push(rec);
             continue;
         }
@@ -889,6 +900,18 @@ fn run_steps(
             StepOutcome::Ok(reply) => {
                 rec["verdict"] = json!("pass");
                 rec["reply"] = reply;
+            }
+            StepOutcome::Scenario(result) => {
+                rec["verdict"] = json!(result.verdict);
+                rec["reply"] = json!(result);
+                if result.verdict != ScenarioVerdict::Pass {
+                    rec["error"] = json!(
+                        result
+                            .detail
+                            .as_deref()
+                            .unwrap_or("requested case did not pass")
+                    );
+                }
             }
             StepOutcome::Unsupported(e) => {
                 rec["verdict"] = json!("unsupported");
@@ -910,12 +933,30 @@ fn run_steps(
                     e,
                     DriverError::Disconnected | DriverError::Io(_) | DriverError::Timeout
                 ) {
-                    channel_dead = true;
+                    stopped = Some("control channel is already dead — session ended earlier");
                 }
                 if error.is_null() {
                     *error = failure(&format!("op:{}", step.op), &e.to_string());
                 }
                 eprintln!("rvf-ctl: step {} `{}` failed: {e}", i + 1, step.op);
+            }
+        }
+        // A protocol response is not a passing GUI scenario. Once a
+        // required case fails, do not execute dependent actions.
+        if matches!(
+            step.op,
+            ruviform_ui_test::ops::SCENARIO_LIST | ruviform_ui_test::ops::SCENARIO_RUN
+        ) && rec["verdict"] != "pass"
+        {
+            all_ok = false;
+            stopped = Some("preceding scenario request did not pass");
+            if error.is_null() {
+                *error = failure(
+                    &format!("op:{}", step.op),
+                    rec["error"]
+                        .as_str()
+                        .unwrap_or("scenario request did not pass"),
+                );
             }
         }
         let notices: Vec<Value> = driver
@@ -967,6 +1008,8 @@ fn drive_plan(app: &Path, transport_name: &str, steps: &[Step]) -> Value {
 /// `unavailable` answer, `not_run` is a step that never reached the
 /// wire, `failed` is every other refusal.
 enum StepOutcome {
+    /// An actual scenario verdict, separate from transport success.
+    Scenario(Box<ScenarioReport>),
     /// The op answered `ok` — the reply payload.
     Ok(Value),
     /// The agent answered `unavailable` (capability gate or missing
@@ -1011,6 +1054,17 @@ fn run_step(driver: &mut TestDriver, step: &Step, last_window: &mut Option<u64>)
     let window = params.get("window").and_then(Value::as_u64).unwrap_or(0);
     let result = match step.op {
         ops::CAPABILITIES => driver.capabilities(),
+        ops::SCENARIO_LIST => driver.scenario_cases().map(|cases| json!(cases)),
+        ops::SCENARIO_RUN => {
+            let selector = match Selector::parse(params) {
+                Ok(selector) => selector,
+                Err(e) => return StepOutcome::Failed(DriverError::Protocol(e)),
+            };
+            match driver.run_case(&selector) {
+                Ok(report) => return StepOutcome::Scenario(Box::new(report)),
+                Err(e) => Err(e),
+            }
+        }
         ops::OBSERVE_WINDOWS => driver.observe_windows().map(|windows| {
             *last_window = windows.last().map(|w| w.id).or(*last_window);
             json!({ "windows": windows })

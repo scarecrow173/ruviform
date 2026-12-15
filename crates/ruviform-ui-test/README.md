@@ -11,6 +11,7 @@ opt-in 専用**であり、本番クレートは本クレートに依存しな�
 - 制御ワイヤ `rvf.uitest.v1`(`proto` モジュール): `ruviform_ui::ipc`
   envelope(`Intent`/`Event`/`ErrorBody`) を再利用し、op は閉じた
   `test.*` 名前空間(`test.hello` / `test.capabilities` /
+  `test.scenario.list` / `test.scenario.run` /
   `test.fixture.prepare` / `test.clock.advance` / `test.fault.set` /
   `test.fault.clear` / `test.window.request_close` /
   `test.observe.windows` / `test.observe.receipts` /
@@ -214,3 +215,33 @@ Contract に visual capture / golden compare を接続する。
   `test-ui-scenario-contract-gpui`(parity contract test)。
 
 **RT 契約:** visual module も非 RT(capture seam・report 記録)。
+
+## 登録済み GUI Scenario を外部から再実行する
+
+```sh
+cargo build --locked -p ruviform-ui-test --bin dummy_app --bin rvf-ctl
+target/debug/rvf-ctl doctor --app-args '--scenarios'
+target/debug/rvf-ctl drive --app-args '--scenarios' scenario.list \
+  'scenario.run={"scenario":"transport","case":"idle"}' \
+  'scenario.run={"scenario":"transport","case":"play"}' \
+  'clock.advance={"domain":"host_tick","ticks":1}' \
+  'scenario.run={"scenario":"transport","case":"applied"}'
+```
+
+1回の `drive` は同じ AUT・同じ run ID。次の起動は新しい状態から始まる。
+`steps[].reply` の `ScenarioReport` で対象、`observed.tree`、intent、receipt、
+判定を確認する。上記の例は Fake の semantic 操作で、`applied` は模擬した
+応答後の binding phase（音声再生の証明ではない）。`visual` は
+`unsupported`。列挙・要求シナリオが成功しなければ後続を `not_run` として
+終了処理へ進み、exit 1。診断用の任意の screenshot probe とは区別する。
+
+別のテストアプリでは `HeadlessIo::set_scenarios(&entries)` で
+`ScenarioEntry<MyTestApp>` を明示登録してから既存の `serve_from_env` を使い、
+`--app` でそのバイナリを選ぶ。独自の `TestIo` は `scenario_catalog` で
+同じ `scenario::catalog::control::Catalog::new` を使用できる。
+登録は最大256件、シナリオ名とケース名は各128バイト以下の空白のみではない
+制御文字なしの組。実行するのはアプリが明示した有限の Rust ケースのみ。
+既存の `run_scenario` で能力検査し、時間制限と後処理は各 callback の契約を守る。
+制御フレームは1 MiB以下。画像等の大容量データはおかず、必要ならアプリ側で
+許可した証跡の参照だけを記録する。登録例は
+[テストアプリ](src/bin/dummy_app/scenarios.rs) を参照。

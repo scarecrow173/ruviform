@@ -178,7 +178,7 @@ impl TargetQuery {
 /// against the adapter's current state and fails with
 /// [`ScenarioError::StaleEpoch`]/[`ScenarioError::StaleGeneration`]
 /// when the view was recreated or regenerated in between.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScenarioTarget {
     /// Window hosting the view.
     pub window: WindowId,
@@ -499,7 +499,7 @@ pub struct MintedIntent {
 /// `pass` recorded here stays `driver: Fake` + `capabilities:
 /// {semantic-action}` — it is not simulated-input, real-OS,
 /// draw-plan, or pixel evidence.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScenarioReport {
     /// Execution run id.
     pub run_id: RunId,
