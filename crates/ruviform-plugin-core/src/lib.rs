@@ -91,6 +91,7 @@ mod control_service;
 mod declarations;
 mod descriptor;
 mod event;
+mod fixture_artifact;
 mod frame_ring_diagnostics;
 mod l1_artifact;
 mod lifecycle;
@@ -147,6 +148,7 @@ pub use event::{
     MERGE_ORDER_SCRATCH_U16_LEN, MergeError, MergeOutcome, ParamEvent, merge_call_events,
     merge_call_events_with_generated_sources, sort_events_by_frame_offset,
 };
+pub use fixture_artifact::resolve_workspace_fixture_artifact;
 pub use frame_ring_diagnostics::{
     FRAME_RING_DIAGNOSTICS_BATCH_CAPACITY, FRAME_RING_DIAGNOSTICS_QUEUE_CAPACITY,
     FRAME_RING_DIAGNOSTICS_RECORD_VERSION_V1, FrameRingCallObservation,

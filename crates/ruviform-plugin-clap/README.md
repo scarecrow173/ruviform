@@ -82,7 +82,7 @@ offset を再解釈しない）。NaN 値は `ParamValue` が表現不能なた�
 runner bin `ruviform-plugin-clap-l1-runner`（`[[bin]] required-features =
 ["host"]`）は compile-time 固定 — fixture cdylib
 `{DLL_PREFIX}ruviform_plugin_clap{DLL_SUFFIX}` を `RUVIFORM_L1_REAL_PLUGIN_DIR`
-（任意 env override）→ 未設定時は runner executable sibling
+（任意 env override）→ 未設定時は executable path から辿る Cargo final artifact
 （`target/<profile>/`）で解決し、スキャン済み factory を
 `ruviform_plugin_export::run(factories)` へ渡す。wire v2 の `run` argv 規約は
 `<runner>` のみ（v1 の `--ruviform-shm-key`/`--ruviform-plugin-id` bootstrap

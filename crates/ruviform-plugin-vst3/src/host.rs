@@ -214,7 +214,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -234,7 +234,7 @@ use ruviform_plugin_core::{
     PluginDescriptor, PluginFactory, PluginInstanceFaces, PluginProcessor, PrepareError,
     ProcessConfig, ProcessContext, ProcessResult, ProcessStatus, ProcessorLatency, RescanAspects,
     StateCaptureCapability, StateCaptureContext, StateCaptureResponse, StateCaptureScope, TailFact,
-    TransportInfo, erase, sha256_hex,
+    TransportInfo, erase, resolve_workspace_fixture_artifact, sha256_hex,
 };
 use vst3::Steinberg::IBStream_::IStreamSeekMode_::{kIBSeekCur, kIBSeekEnd, kIBSeekSet};
 use vst3::Steinberg::KeyModifier_::{kAlternateKey, kCommandKey, kControlKey, kShiftKey};
@@ -5452,9 +5452,8 @@ mod win32 {
 // ---------------------------------------------------------------------------
 
 /// The workspace-built VST3 fixture's dynamic-library file name:
-/// `{DLL_PREFIX}ruviform_plugin_vst3{DLL_SUFFIX}` — the same
-/// `current_exe`-relative convention the L1 runner and the contract
-/// tests resolve by.
+/// `{DLL_PREFIX}ruviform_plugin_vst3{DLL_SUFFIX}` — the shared
+/// convention the L1 runner and the contract tests resolve by.
 #[must_use]
 pub fn fixture_lib_name() -> String {
     format!(
@@ -5462,6 +5461,23 @@ pub fn fixture_lib_name() -> String {
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     )
+}
+
+/// Resolves the workspace-built fixture cdylib path.
+///
+/// `dir_override` wins verbatim. Otherwise the current executable's directory
+/// and its ancestors are searched for [`fixture_lib_name`]. Cargo uplifts the
+/// fixture cdylib into `target/<profile>/` as a final artifact, while test
+/// executables live in Cargo's internal build directory whose layout is not a
+/// stable interface. Searching ancestors keeps resolution dependent on the
+/// final-artifact contract rather than on any one build-dir layout.
+///
+/// # Errors
+///
+/// Returns an error when the current executable cannot be resolved or no
+/// candidate names an existing file. The error lists every searched path.
+pub fn resolve_fixture_path(dir_override: Option<&Path>) -> Result<PathBuf, String> {
+    resolve_workspace_fixture_artifact(dir_override, &fixture_lib_name())
 }
 
 // ---------------------------------------------------------------------------
@@ -5504,18 +5520,14 @@ mod tests {
     const FRAMES: usize = 64;
     const FRAMES_U32: u32 = 64;
 
-    /// `current_exe` sibling `deps/{DLL_PREFIX}ruviform_plugin_vst3{DLL_SUFFIX}`
-    /// — the test spec's fixture resolution; a missing binary is an
-    /// `assert!` failure, never a silent skip.
+    /// The test spec's fixture resolution; a missing binary is a
+    /// failure, never a silent skip.
     fn fixture_path() -> PathBuf {
-        let exe = std::env::current_exe().expect("current_exe is available");
-        let deps = exe.parent().expect("test binary lives in deps/");
-        deps.join(fixture_lib_name())
+        resolve_fixture_path(None).expect("fixture cdylib resolution succeeds")
     }
 
     fn load_fixture() -> Vst3Library {
         let path = fixture_path();
-        assert!(path.is_file(), "fixture cdylib missing: {}", path.display());
         Vst3Library::load(&path).expect("fixture dlopen succeeds")
     }
 
