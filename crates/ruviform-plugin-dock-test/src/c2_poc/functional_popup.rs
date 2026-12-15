@@ -15,14 +15,14 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::Graphics::Gdi::GetPixel;
 use windows_sys::Win32::UI::{
     Controls::{COMBOBOXINFO, GetComboBoxInfo},
     WindowsAndMessaging::{
         AllowSetForegroundWindow, GA_ROOT, GUI_INMENUMODE, GW_OWNER, GetAncestor, GetClassNameW,
-        GetParent, GetWindow,
+        GetParent, GetWindow, WindowFromPoint,
     },
 };
+use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::GetPixel};
 
 const WAIT: Duration = Duration::from_secs(20);
 const PANEL_TITLE: &str = "RF1242 native popup fixture";
@@ -143,7 +143,9 @@ fn control(root_window: u64, panel: u64, aux: u64, op: usize) -> Result<(u64, u3
 fn own_pixel(x: i32, y: i32, hwnd: u64, panel: u64, tooltip: bool) -> bool {
     // Transparent tracking tips can hit-test through to a known, colored
     // fixture backdrop. An unrelated HWND is never a permitted point.
-    win32::window_at_point(x, y).is_some_and(|(h, _, _)| h == hwnd || (tooltip && h == panel))
+    // SAFETY: read-only handle query; do not read titles of unrelated windows.
+    let h = unsafe { WindowFromPoint(POINT { x, y }) } as usize as u64;
+    h == hwnd || (tooltip && h == panel)
 }
 
 struct ScreenDc(usize);
