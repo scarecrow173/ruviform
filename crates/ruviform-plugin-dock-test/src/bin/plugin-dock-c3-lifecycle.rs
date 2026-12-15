@@ -52,9 +52,9 @@ fn main() -> std::process::ExitCode {
 }
 
 fn pair_mode() -> bool {
-    std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--pair-replacement" || arg == "--observe")
+    std::env::args_os().nth(1).is_some_and(|arg| {
+        arg == "--pair-replacement" || arg == "--pair-replacement-device" || arg == "--observe"
+    })
 }
 
 #[cfg(windows)]

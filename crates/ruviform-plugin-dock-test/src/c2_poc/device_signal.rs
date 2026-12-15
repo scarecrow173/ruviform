@@ -444,3 +444,33 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn isolation_polarity_and_ordinal_separate_original_replacement_and_survivor() {
+    // The live runner uses a two-block lookahead; test actual PCM with
+    // three windows and both negotiated 256/512-frame extremes.
+    for n in [256, 480, 512] {
+        for block in [8, 42, 150] {
+            let windows = [
+                (false, block),
+                (true, 48_000 + block),
+                (true, 96_000 + block),
+            ];
+            for (kind, source) in windows {
+                let left: Vec<_> = (0..n)
+                    .map(|i| sample(token(kind, source - 2), n, i))
+                    .collect();
+                let right: Vec<_> = left.iter().map(|v| -v).collect();
+                for (other, ordinal) in windows {
+                    assert_eq!(
+                        matches(other, ordinal, &left, &right),
+                        (kind, source) == (other, ordinal)
+                    );
+                }
+                assert!(!matches(kind, source + 1, &left, &right));
+                assert!(left.iter().all(|n| n.abs() < 0.005));
+            }
+        }
+    }
+}

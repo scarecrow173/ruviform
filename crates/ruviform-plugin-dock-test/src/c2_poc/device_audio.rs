@@ -55,6 +55,21 @@ pub(super) struct DeviceArm {
 }
 
 impl DeviceArm {
+    /// Independent, bounded WASAPI client for the controllable pair lane.
+    pub(super) fn start_isolation(
+        endpoint: PluginEndpoint,
+        replacement: bool,
+        path: PathBuf,
+    ) -> Result<Self, String> {
+        Self::start_with_pattern(
+            endpoint,
+            None,
+            Span::Comparison(60),
+            path,
+            Pattern::isolation(replacement),
+        )
+    }
+
     pub(super) fn start(
         endpoint: PluginEndpoint,
         sibling: Option<PluginEndpoint>,
@@ -64,21 +79,34 @@ impl DeviceArm {
         if !matches!(seconds, 60 | 1800) {
             return Err("WASAPI comparison needs 60 or 1800 seconds".into());
         }
-        Self::start_with(endpoint, sibling, Span::Comparison(seconds), path)
+        Self::start_with_pattern(
+            endpoint,
+            sibling,
+            Span::Comparison(seconds),
+            path,
+            Pattern::default(),
+        )
     }
 
     pub(super) fn start_for_popups(
         endpoint: PluginEndpoint,
         path: PathBuf,
     ) -> Result<Self, String> {
-        Self::start_with(endpoint, None, Span::PopupOperator, path)
+        Self::start_with_pattern(
+            endpoint,
+            None,
+            Span::PopupOperator,
+            path,
+            Pattern::default(),
+        )
     }
 
-    fn start_with(
+    fn start_with_pattern(
         endpoint: PluginEndpoint,
         sibling: Option<PluginEndpoint>,
         span: Span,
         path: PathBuf,
+        pattern: Pattern,
     ) -> Result<Self, String> {
         if path.exists() {
             return Err("WASAPI needs a fresh sample file".into());
@@ -91,7 +119,7 @@ impl DeviceArm {
             .name("c4-wasapi".to_owned())
             .spawn(move || {
                 let mut legs = (endpoint, sibling);
-                let trace = collect(&mut legs, span, &started, &stop)?;
+                let trace = collect(&mut legs, span, &started, &stop, pattern)?;
                 Ok((legs, trace))
             })
             .map_err(|e| e.to_string())?;
@@ -197,7 +225,26 @@ struct Row {
     legs: [Status; 2],
 }
 
+#[derive(Clone, Copy, Default)]
+struct Pattern {
+    offset: u32,
+}
+impl Pattern {
+    fn isolation(replacement: bool) -> Self {
+        // Two nonoverlapping short-window ordinal ranges. The opposite
+        // polarity also distinguishes both independent sessions from B.
+        Self {
+            offset: if replacement { 96_000 } else { 48_000 },
+        }
+    }
+
+    fn alternate(self) -> bool {
+        self.offset != 0
+    }
+}
+
 struct Trace {
+    pattern: Pattern,
     rows: Vec<Row>,
     info: Value,
     problem: Option<&'static str>,
@@ -222,7 +269,13 @@ impl Trace {
                 .take(routes)
                 .enumerate()
                 .map(|(i, s)| {
-                    let route = if i == 0 { "primary" } else { "sibling" };
+                    let route = if self.pattern.alternate() {
+                        "isolation"
+                    } else if i == 0 {
+                        "primary"
+                    } else {
+                        "sibling"
+                    };
                     let status = match s {
                         Status::Observed => {
                             counts[i][0] += 1;
@@ -238,7 +291,7 @@ impl Trace {
                         }
                         Status::Mismatch => "SignalMismatch",
                     };
-                    let block = seq + WARMUP as usize;
+                    let block = seq + WARMUP as usize + self.pattern.offset as usize;
                     json!({"status":status,"stimulus":route,"stimulus_block":block,
                     "output":matches!(s,Status::Observed).then_some(route),
                     "output_block":matches!(s,Status::Observed).then_some(block-2)})
@@ -259,6 +312,9 @@ impl Trace {
             hash.update(&buf);
         }
         file.flush()?;
+        if self.pattern.alternate() {
+            self.info["signal_offset"] = json!(self.pattern.offset);
+        }
         self.info["samples_file"] = json!(path.file_name().and_then(|s| s.to_str()));
         self.info["samples_sha256"] = json!(format!("{:x}", hash.finalize()));
         let legs: Vec<_> = counts[..routes]
@@ -287,10 +343,11 @@ fn render_leg(
     endpoint: &mut PluginEndpoint,
     sibling: bool,
     block: u32,
+    offset: u32,
     dst: &mut [f32],
 ) -> Result<Status, &'static str> {
     let n = dst.len() / 2;
-    let level = token(sibling, block);
+    let level = token(sibling, block + offset);
     let mut left = [0_f32; 512];
     let mut right = [0_f32; 512];
     for i in 0..n {
@@ -319,7 +376,7 @@ fn render_leg(
             if block < WARMUP {
                 return Ok(Status::Observed);
             }
-            if !matches(sibling, block, &out_l[..n], &out_r[..n]) {
+            if !matches(sibling, block + offset, &out_l[..n], &out_r[..n]) {
                 return Ok(Status::Mismatch);
             }
             for (i, stereo) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
@@ -405,6 +462,7 @@ impl Format {
 }
 
 struct Session {
+    pattern: Pattern,
     client: IAudioClient3,
     render: IAudioRenderClient,
     clock: IAudioClock,
@@ -416,7 +474,7 @@ struct Session {
 }
 
 impl Session {
-    fn open() -> Result<(Self, Value), String> {
+    fn open(pattern: Pattern) -> Result<(Self, Value), String> {
         // SAFETY: all interfaces and task allocations are acquired and
         // released in the same initialized apartment. Never export handles.
         unsafe {
@@ -487,6 +545,7 @@ impl Session {
                 "clock_hz":clock_hz,"qpc_hz":qpc_hz,"device_xruns":null,"underruns":null});
             Ok((
                 Self {
+                    pattern,
                     client,
                     render,
                     clock,
@@ -561,11 +620,17 @@ impl Session {
             }
             let mut mix = [0.0_f32; 1024];
             let dst = &mut mix[..self.frames as usize * 2];
-            let first = render_leg(&mut legs.0, false, block, dst);
+            let first = render_leg(
+                &mut legs.0,
+                self.pattern.alternate(),
+                block,
+                self.pattern.offset,
+                dst,
+            );
             let second = legs
                 .1
                 .as_mut()
-                .map_or(Ok(Status::Missing), |b| render_leg(b, true, block, dst));
+                .map_or(Ok(Status::Missing), |b| render_leg(b, true, block, 0, dst));
             // Never play unverified audio, even if an endpoint fails.
             let flags = if first.is_err() || second.is_err() {
                 AUDCLNT_BUFFERFLAGS_SILENT.0.unsigned_abs()
@@ -644,13 +709,14 @@ fn collect(
     span: Span,
     ready: &AtomicU64,
     cancel: &AtomicBool,
+    pattern: Pattern,
 ) -> Result<Trace, String> {
     // SAFETY: private COM MTA, interfaces not sent across threads.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
         .map_err(|e| e.to_string())?;
     let _apartment = Apartment;
-    let (stream, mut info) = Session::open()?;
+    let (stream, mut info) = Session::open(pattern)?;
     let window = match span {
         Span::Comparison(seconds) => Window::new(seconds, stream.frames, stream.qpc_hz)?,
         Span::PopupOperator => Window::for_popup_operator(stream.frames, stream.qpc_hz)?,
@@ -691,6 +757,7 @@ fn collect(
         return Err(problem.unwrap_or("stopped").into());
     }
     Ok(Trace {
+        pattern,
         rows,
         info,
         problem,
@@ -707,7 +774,7 @@ fn detector_control(limit: Instant) -> Result<Value, String> {
         .ok()
         .map_err(|e| e.to_string())?;
     let _apartment = Apartment;
-    let (stream, mut info) = Session::open()?;
+    let (stream, mut info) = Session::open(Pattern::default())?;
     if Instant::now() >= limit {
         return Err("detector control setup timed out".into());
     }
