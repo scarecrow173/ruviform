@@ -21,6 +21,9 @@ use std::{
     sync::{Arc, Weak},
 };
 
+#[path = "pair_device.rs"]
+mod pair_device;
+
 const MARKERS: &[(&str, &str)] = &[("RVF_C4_MARKER", "1"), ("RVF_FUNCTIONAL_MARKER", "1")];
 
 #[derive(Clone, Copy)]
@@ -85,8 +88,11 @@ impl Fixture {
                 "ruviform_plugin_test_clap.dll".to_owned(),
             ),
         };
+        let paired_device = matches!(self, Self::Vst3) && mode == "--pair-replacement-device";
         require(
-            mode == expected && !cfg!(debug_assertions) && cfg!(target_arch = "x86_64"),
+            (mode == expected || paired_device)
+                && !cfg!(debug_assertions)
+                && cfg!(target_arch = "x86_64"),
             "interactive release x64 only",
         )?;
         for (key, _) in std::env::vars_os() {
@@ -173,7 +179,15 @@ impl Fixture {
             unsafe { std::env::set_var("RVF_CLAP_PAIR_LOG_DIR", path) };
         }
         let mut b = Side::open(&mut host, descriptor.id, self, 910)?;
-        let result = run_audio(&mut host, descriptor.id, self, &mut b, &out, &mut rec);
+        let result = run_audio(
+            &mut host,
+            descriptor.id,
+            self,
+            &mut b,
+            &out,
+            &mut rec,
+            paired_device,
+        );
         let cleanup = b.finish(&mut host, &mut rec, "retire-B");
         let (registered, released) = DOCKS.with(|r| {
             let d = r.borrow();
@@ -404,6 +418,7 @@ fn exercise(
     fixture: Fixture,
     b: &mut Side,
     rec: &mut Recorder,
+    device: &mut Option<pair_device::Evidence<'_>>,
 ) -> Result<(), String> {
     let mut a = Side::open(host, id, fixture, 32)?;
     let old_pid = a.live.pid;
@@ -418,6 +433,9 @@ fn exercise(
         emit(rec, fixture, "A", a.observe(host, Some(b'A'))?);
         emit(rec, fixture, "B", b.observe(host, Some(b'B'))?);
         emit(rec, fixture, "a-audio", probe(host, old_handle, false)?);
+        if let Some(device) = device {
+            device.play(host, &a, false)?;
+        }
         let frame = a.surface.frame.clone();
         let to_new = a.surface.queued()?;
         let to_other = a.surface.queued()?;
@@ -468,6 +486,9 @@ fn exercise(
             "new-A-audio",
             probe(host, next.live.handle, true)?,
         );
+        if let Some(device) = device {
+            device.play(host, &next, true)?;
+        }
         // The last key sent to B must not change the new A optical marker.
         emit(rec, fixture, "new-A-final", next.observe(host, None)?);
         Ok::<(), String>(())
@@ -485,7 +506,11 @@ fn run_audio(
     b: &mut Side,
     out: &Path,
     rec: &mut Recorder,
+    paired_device: bool,
 ) -> Result<(), String> {
+    let mut device = paired_device
+        .then(|| pair_device::Evidence::open(out))
+        .transpose()?;
     let endpoint = host
         .prepare_endpoint(
             b.live.handle,
@@ -499,7 +524,7 @@ fn run_audio(
         .detach_token()
         .ok_or("no B endpoint detach receipt")?;
     let arm = DeviceArm::start(endpoint, None, 60, out.join("audio.jsonl"))?;
-    let result = exercise(host, id, fixture, b, rec);
+    let result = exercise(host, id, fixture, b, rec, &mut device);
     settle(250);
     let alive = !arm.is_finished();
     arm.cancel();
@@ -518,7 +543,7 @@ fn run_audio(
         "NotRun",
         None,
         report,
-        "B only; audit raw callbacks separately, not a device-xrun verdict",
+        "continuous B; audit raw callbacks separately, not a device-xrun verdict",
     );
     result?;
     require(alive, "B audio ended early")
