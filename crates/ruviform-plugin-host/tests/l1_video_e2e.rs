@@ -27,7 +27,6 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,6 +36,7 @@ use ruviform_plugin_core::{
     BufferView, BufferViewMut, EventList, FailureCause, HostError, LifecycleState, ParamId,
     ParamInfo, PlainParamValue, PluginDescriptor, PrepareError, ProcessConfig, ProcessContext,
     ProcessResult, ProcessStatus, TransportInfo, VideoProcessConfig,
+    resolve_workspace_fixture_artifact,
 };
 use ruviform_plugin_host::{
     AudioCounterSnapshot, ChildExit, DiagnosticQuery, EndpointBounds, ErasedPlugin, HostCommand,
@@ -161,40 +161,25 @@ fn audio_worker_program() -> OsString {
 /// bins; no cross-package compile-time mechanism exists).
 /// Resolution mirrors the #114 fixture convention: a
 /// `RUVIFORM_L1_VIDEO_RUNNER` env override wins verbatim, otherwise
-/// the binary is located relative to this test binary — its own
-/// directory first (the layout when the test exe sits directly in
-/// `target/<profile>/`), then `deps/`'s parent (the usual
-/// `cargo test` layout).
+/// the shared workspace-artifact resolution walks the test
+/// executable's ancestors — cargo uplifts bins into
+/// `target/<profile>/` while test executables live in Cargo's
+/// internal build directory, whose layout is not a stable interface.
 fn runner_program() -> OsString {
     if let Some(path) = std::env::var_os("RUVIFORM_L1_VIDEO_RUNNER") {
         return path;
     }
-    let exe = std::env::current_exe().expect("current_exe");
     let file_name = format!(
         "ruviform-plugin-l1-video-runner{}",
         std::env::consts::EXE_SUFFIX
     );
-    let candidates: Vec<PathBuf> = exe
-        .parent()
-        .into_iter()
-        .chain(exe.parent().and_then(Path::parent))
-        .map(|dir| dir.join(&file_name))
-        .collect();
-    for path in &candidates {
-        if path.is_file() {
-            return path.clone().into_os_string();
-        }
+    match resolve_workspace_fixture_artifact(None, &file_name) {
+        Ok(path) => path.into_os_string(),
+        Err(error) => panic!(
+            "{error}; run `mise run test` (workspace test builds all member bins) \
+             or set RUVIFORM_L1_VIDEO_RUNNER"
+        ),
     }
-    panic!(
-        "ruviform-plugin-l1-video-runner missing — searched {}; run \
-         `mise run test` (workspace test builds all member bins) \
-         or set RUVIFORM_L1_VIDEO_RUNNER",
-        candidates
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
 }
 
 /// A `VideoOutOfProcessSpec` for the hand-rolled worker with argv
