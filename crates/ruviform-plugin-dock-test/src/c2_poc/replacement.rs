@@ -88,7 +88,11 @@ impl Fixture {
                 "ruviform_plugin_test_clap.dll".to_owned(),
             ),
         };
-        let paired_device = matches!(self, Self::Vst3) && mode == "--pair-replacement-device";
+        let paired_device = match self {
+            Self::Vst3 => mode == "--pair-replacement-device",
+            #[cfg(feature = "c5-clap")]
+            Self::Clap => mode == "--pair-device",
+        };
         require(
             (mode == expected || paired_device)
                 && !cfg!(debug_assertions)

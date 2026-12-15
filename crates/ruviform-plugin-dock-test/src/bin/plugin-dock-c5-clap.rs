@@ -3,7 +3,10 @@
 fn main() -> Result<(), String> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     #[cfg(feature = "c4-device")]
-    if args.first().is_some_and(|a| a == "--pair") {
+    if args
+        .first()
+        .is_some_and(|a| a == "--pair" || a == "--pair-device")
+    {
         return ruviform_plugin_dock_test::c2_poc::clap::pair(&args);
     }
     #[cfg(feature = "c4-device")]
@@ -22,7 +25,7 @@ fn main() -> Result<(), String> {
     }
     let [path] = args.as_slice() else {
         return Err(
-            "usage: plugin-dock-c5-clap OUTPUT.jsonl, or (--interactive | --floating | --pair | --exposure) NEW_DIRECTORY (c4-device)"
+            "usage: plugin-dock-c5-clap OUTPUT.jsonl, or (--interactive | --floating | --pair | --pair-device | --exposure) NEW_DIRECTORY (c4-device)"
                 .to_owned(),
         );
     };
@@ -33,6 +36,7 @@ fn main() -> Result<(), String> {
         "--observe-popup",
         "--observe-floating",
         "--pair",
+        "--pair-device",
         "--exposure",
     ]
     .iter()
