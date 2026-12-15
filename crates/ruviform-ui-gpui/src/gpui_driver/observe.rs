@@ -13,6 +13,9 @@
 //!
 //! **RT contract:** non-RT only.
 
+mod automation;
+pub use automation::{SimulatedFrame, SimulatedInput};
+
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;

@@ -669,6 +669,19 @@ pub struct RvfView {
 }
 
 impl RvfView {
+    #[cfg(feature = "gpui-test")]
+    pub(crate) fn observed_focus(&self, window: &Window) -> Option<ComponentKey> {
+        self.focused_tab_key(window)
+            .or_else(|| self.focused_control_key(window))
+            .or_else(|| self.focused_input_key(window))
+            .or_else(|| self.focused_area(window).cloned())
+            .or_else(|| {
+                self.actions
+                    .iter()
+                    .find_map(|(key, a)| a.focus.is_focused(window).then(|| key.clone()))
+            })
+    }
+
     /// Initializes the mounted-component ledger without claiming any paint
     /// measurement. `render` repeats this at every frame boundary; calling it
     /// on mount/update is what lets an early query distinguish mounted but
@@ -1114,8 +1127,14 @@ impl RvfView {
         key: ComponentKey,
     ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
         let store = self.bounds.clone();
-        move |bounds, _window, _cx| {
+        move |bounds, window, _cx| {
+            #[cfg(not(feature = "gpui-test"))]
+            let _ = window;
             store.borrow_mut().record(&key, bounds);
+            #[cfg(feature = "gpui-test")]
+            store
+                .borrow_mut()
+                .record_clip(&key, bounds.intersect(&window.content_mask().bounds));
         }
     }
 
@@ -1470,6 +1489,10 @@ impl RvfView {
                 // Same record as `record_bounds`: pointer mapping and
                 // the drawn-size audit read the canvas bounds.
                 bounds_store.borrow_mut().record(&key, bounds);
+                #[cfg(feature = "gpui-test")]
+                bounds_store
+                    .borrow_mut()
+                    .record_clip(&key, bounds.intersect(&window.content_mask().bounds));
                 shape_axis_labels(bounds, &prepaint_marks, &prepaint_palette, window)
             },
             move |bounds, labels, window, _cx| {
@@ -2061,6 +2084,8 @@ impl Render for RvfView {
         let registry = painted_bounds_registry(&self.host);
         self.bounds.borrow_mut().begin_frame(&registry);
         self.tab_drag.begin_frame(window);
+        #[cfg(feature = "gpui-test")]
+        self.clear_splitter_bounds();
         // Slot projection frame boundary: `placeable` is repopulated
         // as `element_for` builds bound `NativeSlot` elements; slots
         // absent from the set after the tree is built are suppressed.
