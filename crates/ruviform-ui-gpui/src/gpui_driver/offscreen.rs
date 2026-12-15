@@ -65,7 +65,7 @@ fn error(e: impl Display) -> OffscreenError {
 ///
 /// # Errors
 /// Reports unsupported platforms, invalid input and any setup/readback failure
-/// separately. On Linux a Vulkan device (which may be software) is required.
+/// separately. The verified Linux backend is Vulkan, including software Vulkan.
 pub fn render_offscreen(
     mount: ViewMount,
     width: u32,

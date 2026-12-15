@@ -34,8 +34,8 @@ use ruviform_ui::behavior::{
 };
 use ruviform_ui::view::{
     ButtonSpec, CellValue, ComponentKey, ComponentSpec, ControlSpec, InputSpec, LabelSpec,
-    MeterSpec, NativeSlotSpec, Orientation, ProjectionOp, SpectrogramSpec, TableSpec, TimeAxisSpec,
-    ViewError, ViewEvent, ViewHost, ViewSpec, WaveformBin, WaveformSpec,
+    MeterSpec, NativeSlotSpec, Orientation, ProjectionOp, SpectrogramSpec, SplitSpec, TableSpec,
+    TimeAxisSpec, ViewError, ViewEvent, ViewHost, ViewSpec, WaveformBin, WaveformSpec,
 };
 use ruviform_ui::{
     Event, Intent, LogicalRect, SlotError, SlotGeometry, SlotVisibility, SurfaceSlotId,
@@ -1751,6 +1751,41 @@ impl RvfView {
         viz_slot(paint)
     }
 
+    fn split_element(
+        &mut self,
+        s: &SplitSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let horizontal = s.axis == ruviform_ui::Axis::Horizontal;
+        let el = div().size_full().flex().overflow_hidden();
+        let mut el = if horizontal {
+            el.flex_row()
+        } else {
+            el.flex_col()
+        };
+        for (i, child) in s.children.iter().enumerate() {
+            // ViewHost validates before render. Keep any malformed or
+            // unrepresentable spec out of the element tree.
+            let Some(fraction) = s.fraction(i) else { break };
+            #[expect(clippy::cast_possible_truncation)]
+            let extent = gpui::relative(fraction as f32);
+            let pane = div()
+                .flex_none()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .debug_selector(|| format!("{}-pane-{i}", s.key));
+            let pane = if horizontal {
+                pane.w(extent).h_full()
+            } else {
+                pane.w_full().h(extent)
+            };
+            el = el.child(pane.child(self.element_for(child, window, cx)));
+        }
+        el.into_any_element()
+    }
+
     fn element_for(
         &mut self,
         spec: &ComponentSpec,
@@ -1775,35 +1810,7 @@ impl RvfView {
                 }
                 el.into_any_element()
             }
-            ComponentSpec::Split(s) => {
-                let horizontal = s.axis == ruviform_ui::Axis::Horizontal;
-                let el = div().size_full().flex().overflow_hidden();
-                let mut el = if horizontal {
-                    el.flex_row()
-                } else {
-                    el.flex_col()
-                };
-                for (i, child) in s.children.iter().enumerate() {
-                    // ViewHost validates before render. Keep any malformed or
-                    // unrepresentable spec out of the element tree.
-                    let Some(fraction) = s.fraction(i) else { break };
-                    #[expect(clippy::cast_possible_truncation)]
-                    let extent = gpui::relative(fraction as f32);
-                    let pane = div()
-                        .flex_none()
-                        .min_w_0()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .debug_selector(|| format!("{}-pane-{i}", s.key));
-                    let pane = if horizontal {
-                        pane.w(extent).h_full()
-                    } else {
-                        pane.w_full().h(extent)
-                    };
-                    el = el.child(pane.child(self.element_for(child, window, cx)));
-                }
-                el.into_any_element()
-            }
+            ComponentSpec::Split(s) => self.split_element(s, window, cx),
             ComponentSpec::Tabs(t) => {
                 let active = displayed_tab(&self.host, &t.key, t.active);
                 let mut header = div()
@@ -3076,7 +3083,7 @@ mod tests {
         let sink = Rc::clone(&emitted);
         let (view, cx) = cx.add_window_view(move |_, _| {
             RvfView::new(host, ViewPalette::fallback(), move |intent| {
-                sink.borrow_mut().push(intent)
+                sink.borrow_mut().push(intent);
             })
         });
         cx.run_until_parked();

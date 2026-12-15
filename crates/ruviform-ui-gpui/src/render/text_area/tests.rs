@@ -241,7 +241,7 @@ fn explicit_mark_replacement_blur_and_read_only_are_non_destructive(cx: &mut Tes
         });
     });
     cx.run_until_parked();
-    cx.update(|window, cx| window.blur(cx));
+    cx.update(Window::blur);
     cx.run_until_parked();
     cx.update(|window, app| {
         view.update(app, |v, cx| {

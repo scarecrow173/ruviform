@@ -92,7 +92,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/gpui/wm-close.ps1 \
 
 `gpui-offscreen-test` の `render_offscreen(ViewMount, width, height)` は、本番の View 描画を
 GPUI のオフスクリーンターゲットから読み出す。Xvfb の X11 窓でも、通常の
-`gpui-test` の描画計画でもない。Linux は Vulkan（lavapipe 可）、macOS は Metal の経路。
+`gpui-test` の描画計画でもない。Linux の検証経路は Vulkan（lavapipe 可）、macOS の実装は Metal。
 Windows ではこの方式を Unsupported とし、OS capture や合成画像には切り替えない。
 
 ```sh
