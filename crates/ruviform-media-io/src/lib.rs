@@ -7,10 +7,10 @@
 //!
 //! - [`Demuxer`] — container → [`Packet`] (stream enumeration,
 //!   packet reads, time-based seek *request*)
-//! - [`Muxer`] — [`Packet`] → container (unverified: no implementor yet)
+//! - [`Muxer`] — [`Packet`] → container (e.g. the opt-in WAV backend)
 //! - [`Decoder`] — [`Packet`] → [`Frame`] (`send`/`receive` pump +
 //!   `flush` residual-state reset)
-//! - [`Encoder`] — [`Frame`] → [`Packet`] (unverified: no implementor yet)
+//! - [`Encoder`] — [`Frame`] → [`Packet`] (e.g. the opt-in WAV backend)
 //!
 //! Around them sit the boundary value types — [`Packet`] /
 //! [`PacketFlags`], [`AudioFrame`] / [`NativeAudioFrame`] / [`Frame`],
@@ -25,7 +25,7 @@
 //! Everything the boundary reports is a *classified fact about the
 //! input* — never a fabricated default:
 //!
-//! - Packet timestamps are raw [`TickTimestamp`] ticks + provenance
+//! - Packet timestamps are raw [`TickTimestamp`](ruviform_media_core::TickTimestamp) ticks + provenance
 //!   (`Carried` / `Derived` / `Estimated`) resolved against
 //!   `StreamDescriptor::time_base` — itself a `Fact` that can report
 //!   `NotDeclared`/`Unsupported`/`Malformed` instead of a guessed base.

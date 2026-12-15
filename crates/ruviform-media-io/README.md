@@ -9,10 +9,10 @@ Ruviform メディア基盤のバックエンド非依存メディア I/O 抽象
 
 - `Demuxer` — コンテナ → `Packet`（ストリーム列挙・パケット読み出し・
   時間ベースのシーク*要求*）
-- `Muxer` — `Packet` → コンテナ（未検証: 実装者なし）
+- `Muxer` — `Packet` → コンテナ（例: opt-in の [WAV バックエンド](../ruviform-io-wav/README.md)）
 - `Decoder` — `Packet` → `Frame`（`send`/`receive` ポンプ +
   `flush` 残留状態リセット）
-- `Encoder` — `Frame` → `Packet`（未検証: 実装者なし）
+- `Encoder` — `Frame` → `Packet`（例: opt-in の [WAV バックエンド](../ruviform-io-wav/README.md)）
 
 周辺の境界値型: `Packet`/`PacketFlags`, `AudioFrame`/`Frame`,
 codec レベル記述 `CodecDescriptor`/`CodecId`/`CodecFormat` を持つ `StreamInfo`,
