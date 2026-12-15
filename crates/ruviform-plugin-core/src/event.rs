@@ -965,7 +965,7 @@ mod tests {
                 .all(|pair| pair[0].frame_offset() <= pair[1].frame_offset())
         );
         // ⌈log2 LEN⌉ passes + the initial and possible final copy.
-        let passes = usize::try_from(usize::BITS - (LEN - 1).leading_zeros()).unwrap_or(usize::MAX);
+        let passes = usize::try_from((LEN - 1).bit_width()).unwrap_or(usize::MAX);
         assert!(
             moves <= LEN * (passes + 2),
             "moves={moves} exceeds n·⌈log2 n⌉+2n"

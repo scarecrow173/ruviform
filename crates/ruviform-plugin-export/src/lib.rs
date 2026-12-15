@@ -204,7 +204,6 @@ const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_STATE_CAPTURE
 ///     ruviform_plugin_export::run(vec![])
 /// }
 /// ```
-#[must_use]
 pub fn run(factories: Vec<Box<dyn PluginFactory>>) -> ExitCode {
     let stdout = io::stdout();
     let mut output = stdout.lock();
@@ -231,7 +230,6 @@ pub fn run(factories: Vec<Box<dyn PluginFactory>>) -> ExitCode {
 /// `load` receives only the explicit artifact path and must return every
 /// factory scanned from that artifact. Returning an empty vector is an
 /// unsupported-artifact failure for this runner contract.
-#[must_use]
 pub fn run_artifact<E>(
     adapter_identity: &AdapterIdentity,
     load: impl FnOnce(&Path) -> Result<Vec<Box<dyn PluginFactory>>, E>,
@@ -385,7 +383,6 @@ fn run_audio(
 ///     ruviform_plugin_export::run_video(vec![])
 /// }
 /// ```
-#[must_use]
 pub fn run_video(factories: Vec<Box<dyn VideoPluginFactory>>) -> ExitCode {
     let stdout = io::stdout();
     let mut output = stdout.lock();
