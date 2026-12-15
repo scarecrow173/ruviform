@@ -8,7 +8,8 @@
 //! `post_event`/`inbox`/`deliver_event` path — the same decode the
 //! fake adapter uses.
 //!
-//! The adapter claims `SemanticAction`, `SemanticTextEntry` and `MultiWindow`. GPUI
+//! Toolkit events are available through `GpuiObserver::simulate`, with a
+//! measured target. The semantic API below does not use that path.
 //! The offscreen constructor also supports `VisualCapture`.
 //! `dispatch_input` bypasses hit-testing: it is semantic dispatch,
 //! never simulated-pointer, real-OS, draw-plan, or pixel evidence.
@@ -211,6 +212,7 @@ impl SemanticGuiTest for GpuiGuiTest {
             ScenarioCapability::SemanticAction,
             ScenarioCapability::SemanticTextEntry,
             ScenarioCapability::MultiWindow,
+            ScenarioCapability::SimulatedPointerOrKeyboard,
         ]);
         #[cfg(feature = "gpui-offscreen-test")]
         if self.observer.has_framebuffer() {
