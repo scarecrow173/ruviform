@@ -22,6 +22,10 @@
 //! `--features c3-fixture` instead of `l1-runner`, on an interactive
 //! Windows x64 desktop with space for two unobscured docks.
 //!
+//! Separate from extended C3: build with `c4-device`, then pass
+//! `--pair-replacement NEW_OUTPUT_DIRECTORY` to run just the controlled
+//! two-instance replacement probe. Do not interact with its windows.
+//!
 //! **RT contract:** non-RT only. **Test-only:** nothing here ships.
 
 #[cfg(windows)]
@@ -30,10 +34,46 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[cfg(not(windows))]
-include!("../c2_poc/not_run.rs");
+mod unsupported {
+    include!("../c2_poc/not_run.rs");
+
+    pub(super) fn run() -> std::process::ExitCode {
+        main()
+    }
+}
+
+#[cfg(not(windows))]
+fn main() -> std::process::ExitCode {
+    if pair_mode() {
+        eprintln!("NotRun: pair replacement requires interactive Windows x64");
+        return std::process::ExitCode::from(2);
+    }
+    unsupported::run()
+}
+
+fn pair_mode() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--pair-replacement" || arg == "--observe")
+}
 
 #[cfg(windows)]
 fn main() -> ExitCode {
+    if pair_mode() {
+        #[cfg(feature = "c4-device")]
+        return match ruviform_plugin_dock_test::c2_poc::run_pair_replacement() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("pair replacement: {error}");
+                ExitCode::FAILURE
+            }
+        };
+        #[cfg(not(feature = "c4-device"))]
+        {
+            eprintln!("NotRun: pair replacement needs --features c4-device");
+            return ExitCode::from(2);
+        }
+    }
     let evidence = std::env::args_os().nth(1).map_or_else(
         || PathBuf::from("evidence/rf1242/phase3-lifecycle-evidence.jsonl"),
         PathBuf::from,
