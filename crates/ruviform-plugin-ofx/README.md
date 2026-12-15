@@ -26,19 +26,14 @@ audio `process` 系の RT 保証とは別経路。
 フレーム時刻に変換し、Begin/End の範囲を同じ時刻、step を 1 とする。
 全 action 成功後のみ画素・出力 PTS（指定時刻）・入力の duration と色を反映する。
 
-## L1（out-of-process）境界 — Issue #114 AC5
+## L1（out-of-process）境界
 
-`VideoPluginInstance` は全操作 NONRT（`render` を含む制御プレーン同期呼出し）
-で、video wire は未確立（L1 の wire/shm データ面は planar `f32` audio 専用 —
-Issue #113 design 確定面）。そのため OFX プラグインは L1 子プロセス経路
-（`ruviform_plugin_export::run(factories)` + audio shm block）に**構造上
-載らない** — `run` の argv 規約・`L1Instance` の audio block 契約は video
-port を表現できず、audio 面の `#[ignore]` E2E lane
-（`mise run test-l1-real-plugin`）も OFX を対象に取らない。
-
-OFX の L1 経路・video wire 確立は Issue #118 で追跡する。延期 trigger は
-NONRT video port の分離要求が確定した時点（L1 design の deferred 項目と
-整合）。
+video 専用の `run_video` とフレーム共有メモリは #118 の実装を使用する。
+`cargo test -p ruviform-plugin-ofx --features l1-fixture --test l1_fixture`
+は別プロセス内でビルド済みの OpenFX C fixture を実 ABI で開き、親側から
+lifecycle、パラメータ、RGBA8 の画素、時刻、終了を検証する。
+この runner はテスト専用で、任意の OFX プラグインの探索・ロードや
+音声用の L1 経路は提供しない。
 
 ## 関連
 
