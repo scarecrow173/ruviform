@@ -26,7 +26,8 @@ fn pair(light: &str, dark: &str) -> AppearanceThemes {
 
 #[test]
 fn body_updates_only_declared_fields_and_rejects_the_whole_bad_projection() {
-    use gpui::{FontWeight, relative};
+    use gpui::{FontWeight, TextStyle, relative};
+    let inherited = TextStyle::default();
     let all = theme(
         "#123456",
         &json!({
@@ -36,9 +37,10 @@ fn body_updates_only_declared_fields_and_rejects_the_whole_bad_projection() {
             "lineHeight":{"$type":"number","$value":1.5}
         }),
     );
-    let mut root = appearance::Body::from_theme(&all)
-        .unwrap()
-        .apply(div(), 2.0);
+    let mut root =
+        appearance::Body::from_theme(&all)
+            .unwrap()
+            .apply_with(div(), &inherited, px(16.0), 2.0);
     let style = root.text_style();
     assert_eq!(
         style.font_family.as_ref().map(AsRef::as_ref),
@@ -55,9 +57,12 @@ fn body_updates_only_declared_fields_and_rejects_the_whole_bad_projection() {
         "#123456",
         &json!({"weight":{"$type":"fontWeight","$value":400}}),
     );
-    let mut root = appearance::Body::from_theme(&weight)
-        .unwrap()
-        .apply(div().font_family("existing").text_size(px(20.0)), 1.0);
+    let mut root = appearance::Body::from_theme(&weight).unwrap().apply_with(
+        div().font_family("existing").text_size(px(20.0)),
+        &inherited,
+        px(16.0),
+        1.0,
+    );
     let style = root.text_style();
     assert_eq!(style.font_size, Some(px(20.0).into()));
     assert_eq!(
@@ -72,9 +77,10 @@ fn body_updates_only_declared_fields_and_rejects_the_whole_bad_projection() {
             "weight":{"$type":"fontWeight","$value":400}
         }),
     );
-    let mut root = appearance::Body::from_theme(&zero)
-        .unwrap()
-        .apply(div(), 1.0);
+    let mut root =
+        appearance::Body::from_theme(&zero)
+            .unwrap()
+            .apply_with(div(), &inherited, px(16.0), 1.0);
     assert_eq!(root.text_style(), &gpui::TextStyleRefinement::default());
     let wrong = theme(
         "#123456",
