@@ -138,6 +138,20 @@ impl GpuiGuiTest {
     }
 }
 
+impl ruviform_ui_test::scenario::inspect::InspectGuiTest for GpuiGuiTest {
+    fn inspect_view(
+        &self,
+        target: &ScenarioTarget,
+    ) -> Result<ruviform_ui_test::scenario::inspect::SemanticTree, ScenarioError> {
+        if !WindowDriver::windows(self.observer.driver()).contains(&target.window) {
+            return Err(ScenarioError::NoSuchWindow {
+                window: target.window,
+            });
+        }
+        self.observer.inspect_semantic_tree(target)
+    }
+}
+
 impl VisualGuiTest for GpuiGuiTest {
     /// The `gpui-test` platform has no pixel readback — `GpuiObserver`
     /// exposes draw plans and projections, never a framebuffer.

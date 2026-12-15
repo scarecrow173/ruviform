@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 pub mod button;
 pub mod catalog;
 pub mod fake;
+pub mod inspect;
 pub mod job;
 pub mod plugin_dock;
 pub mod runner;

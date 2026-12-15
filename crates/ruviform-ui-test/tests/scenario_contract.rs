@@ -893,3 +893,18 @@ fn component_pin_refuses_another_mounted_fader() {
     assert!(gui.observe(&target, &ch1).expect("first").mounted);
     assert!(gui.observe(&target, &ch2).expect("second").mounted);
 }
+
+#[path = "support/structure.rs"]
+mod structure;
+
+#[test]
+fn fake_visible_tree_excludes_inactive_tab_content_without_dropping_mounts() {
+    let run = || {
+        let mut gui = FakeGuiTest::new();
+        let window = gui.open_window();
+        let view = ViewInstanceId::new(1637).unwrap();
+        gui.mount_view(window, view, structure::spec()).unwrap();
+        structure::check(&mut gui, window, view)
+    };
+    assert_eq!(run(), run());
+}

@@ -19,6 +19,7 @@ use ruviform_ui::view::{
     AttachEpochAllocator, ComponentKey, ComponentSnapshot, ViewEvent, ViewHost, ViewSpec,
 };
 
+use super::inspect::{InspectGuiTest, SemanticTree};
 use super::visual::{CaptureOutcome, VisualGuiTest};
 use super::{
     MintedIntent, ScenarioCapability, ScenarioDriver, ScenarioError, ScenarioTarget,
@@ -418,6 +419,12 @@ impl SemanticGuiTest for FakeGuiTest {
             .deliver_event(event);
         self.absorb(target.window, target.view);
         Ok(())
+    }
+}
+
+impl InspectGuiTest for FakeGuiTest {
+    fn inspect_view(&self, target: &ScenarioTarget) -> Result<SemanticTree, ScenarioError> {
+        SemanticTree::read(self.host(target.window, target.view)?, target)
     }
 }
 
