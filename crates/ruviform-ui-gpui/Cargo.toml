@@ -127,6 +127,10 @@ name = "real_window_lifecycle"
 required-features = ["gpui"]
 
 [[example]]
+name = "dock_workbench"
+required-features = ["gpui"]
+
+[[example]]
 name = "component_showcase"
 # Issue #387 renderer demo — Fader/Tabs + Waveform/Seek in a real
 # GPUI window. Requires the real GPUI backend.
@@ -178,6 +182,10 @@ required-features = ["gpui"]
 name = "consumer_observation"
 # Issue #429 consumer seam test — external crate, binds only the public
 # `GpuiObserver` seam. Requires gpui test-support (`gpui-test`).
+required-features = ["gpui-test"]
+
+[[test]]
+name = "dock_workbench"
 required-features = ["gpui-test"]
 
 [[test]]
