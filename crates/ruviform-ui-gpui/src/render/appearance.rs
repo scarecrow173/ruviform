@@ -5,7 +5,7 @@ use super::{
     ViewSpacing, Window, project_spacing, px,
 };
 use crate::AppearanceThemes;
-use gpui::{Div, FontFallbacks, FontWeight, WindowAppearance, relative};
+use gpui::{Div, FontFallbacks, FontWeight, Pixels, TextStyle, WindowAppearance, relative};
 use ruviform_ui_theme::body_style::BodyStyle;
 
 fn dark(appearance: WindowAppearance) -> bool {
@@ -55,16 +55,54 @@ impl Body {
         })
     }
 
-    pub(super) fn apply(&self, mut root: Div, scale: f64) -> Div {
-        // Validate the entire projection before setting any field.
-        if let Some(len) = self.size {
-            let Some(size) = project_spacing(len, self.base, scale).filter(|v| *v > 0.0) else {
-                return root;
-            };
-            if self.height.is_some_and(|h| !(size * h).is_finite()) {
-                return root;
+    pub(super) fn apply(&self, root: Div, window: &Window) -> Div {
+        self.apply_with(
+            root,
+            &window.text_style(),
+            window.rem_size(),
+            f64::from(window.scale_factor()),
+        )
+    }
+
+    pub(super) fn apply_with(
+        &self,
+        mut root: Div,
+        inherited: &TextStyle,
+        rem: Pixels,
+        scale: f64,
+    ) -> Div {
+        // Compute exactly the values GPUI uses for layout, including the
+        // existing root style and inherited values for any absent override.
+        // Do not reassign inherited values or write any field on rejection.
+        let size = match self.size {
+            Some(len) => {
+                let Some(size) = project_spacing(len, self.base, scale).map(px) else {
+                    return root;
+                };
+                Some(size)
             }
-            root = root.text_size(px(size));
+            None => None,
+        };
+        let height = self.height.map(relative);
+        let current = root.text_style();
+        let font_size = size
+            .map(Into::into)
+            .or(current.font_size)
+            .unwrap_or(inherited.font_size)
+            .to_pixels(rem);
+        let line_height = height
+            .or(current.line_height)
+            .unwrap_or(inherited.line_height)
+            .to_pixels(font_size.into(), rem);
+        let positive_and_finite = |value: Pixels| {
+            let value = f32::from(value);
+            value.is_finite() && value > 0.0
+        };
+        if !positive_and_finite(font_size) || !positive_and_finite(line_height) {
+            return root;
+        }
+        if let Some(size) = size {
+            root = root.text_size(size);
         }
         if let Some((first, rest)) = &self.family {
             root = root.font_family(first.clone());
@@ -73,8 +111,8 @@ impl Body {
         if let Some(weight) = self.weight {
             root = root.font_weight(weight);
         }
-        if let Some(height) = self.height {
-            root = root.line_height(relative(height));
+        if let Some(height) = height {
+            root = root.line_height(height);
         }
         root
     }
@@ -138,5 +176,105 @@ impl RvfView {
         self.body.clone_from(&style.body);
         self.prime_bounds_registry();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TextStyleRefinement, div};
+    use ruviform_ui_theme::{ThemeResolver, TokenDocument};
+    use serde_json::{Value, json};
+
+    fn body(mut roles: Value) -> Body {
+        roles["family"] = json!({"$type":"fontFamily","$value":["Opt-in", "Fallback"]});
+        roles["weight"] = json!({"$type":"fontWeight","$value":700});
+        let document = json!({
+            "$extensions":{"dev.ruviform.dtcg-profile":{
+                "profile":"rvf-dtcg-profile.v1","layer":"product","id":"body-layout","modes":["light"]
+            }},
+            "view":{"body":roles}
+        });
+        let document = TokenDocument::from_json(&document.to_string()).unwrap();
+        let theme = ThemeResolver::resolve(&[document], "light").unwrap();
+        Body::from_theme(&theme).unwrap()
+    }
+
+    fn apply(roles: Value, inherited: &TextStyle) -> TextStyleRefinement {
+        body(roles)
+            .apply_with(div(), inherited, px(16.0), 1.0)
+            .text_style()
+            .clone()
+    }
+
+    #[test]
+    fn effective_body_geometry_rejects_partial_and_explicit_overflow_atomically() {
+        let inherited = TextStyle {
+            line_height: relative(1.3),
+            ..TextStyle::default()
+        };
+        for roles in [
+            json!({"lineHeight":{"$type":"number","$value":1e38}}),
+            json!({"size":{"$type":"dimension","$value":{"value":3e38,"unit":"px"}}}),
+            json!({
+                "size":{"$type":"dimension","$value":{"value":3e38,"unit":"px"}},
+                "lineHeight":{"$type":"number","$value":2}
+            }),
+        ] {
+            let root = div().font_family("Original").font_weight(FontWeight(400.0));
+            let original = div()
+                .font_family("Original")
+                .font_weight(FontWeight(400.0))
+                .text_style()
+                .clone();
+            let actual = body(roles)
+                .apply_with(root, &inherited, px(16.0), 1.0)
+                .text_style()
+                .clone();
+            assert_eq!(actual, original, "never apply siblings on rejection");
+        }
+    }
+
+    #[test]
+    fn effective_body_geometry_preserves_valid_partial_and_absolute_inheritance() {
+        let inherited = TextStyle {
+            line_height: px(20.0).into(),
+            ..TextStyle::default()
+        };
+        let size = json!({"$type":"dimension","$value":{"value":18,"unit":"px"}});
+        let height = json!({"$type":"number","$value":1.5});
+        for (roles, expected_size, expected_height) in [
+            (json!({"size":size}), Some(px(18.0).into()), None),
+            (json!({"lineHeight":height}), None, Some(relative(1.5))),
+            (
+                json!({"size":size, "lineHeight":height}),
+                Some(px(18.0).into()),
+                Some(relative(1.5)),
+            ),
+        ] {
+            let style = apply(roles, &inherited);
+            assert_eq!(style.font_family.as_deref(), Some("Opt-in"));
+            assert_eq!(style.font_weight, Some(FontWeight(700.0)));
+            assert!(style.font_fallbacks.is_some());
+            assert_eq!(style.font_size, expected_size);
+            assert_eq!(style.line_height, expected_height);
+        }
+    }
+
+    #[test]
+    fn effective_body_geometry_checks_device_underflow_and_local_root_style() {
+        let inherited = TextStyle::default();
+        let tiny_size = json!({"size":{"$type":"dimension","$value":{"value":1e-200,"unit":"px"}}});
+        assert_eq!(apply(tiny_size, &inherited), TextStyleRefinement::default());
+
+        // A nonzero f32 ratio can still resolve to zero with the current
+        // element font size (which must take precedence over inherited size).
+        let body = body(json!({"lineHeight":{"$type":"number","$value":1.5e-45}}));
+        let original = div().text_size(px(0.25)).text_style().clone();
+        let actual = body
+            .apply_with(div().text_size(px(0.25)), &inherited, px(16.0), 1.0)
+            .text_style()
+            .clone();
+        assert_eq!(actual, original);
     }
 }

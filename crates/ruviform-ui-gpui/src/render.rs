@@ -2035,7 +2035,7 @@ impl Render for RvfView {
             }),
         );
         let root = match &self.body {
-            Some(body) => body.apply(root, f64::from(window.scale_factor())),
+            Some(body) => body.apply(root, window),
             None => root,
         };
         // Hidden tabs and tables that lost selection or their last row
