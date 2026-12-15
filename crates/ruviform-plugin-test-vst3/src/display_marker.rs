@@ -18,6 +18,7 @@ unsafe extern "system" {
 }
 
 const TIMER: usize = 0x1242;
+const MK_LBUTTON: usize = 0x0001;
 static PATCH: RECT = RECT {
     left: 8,
     top: 8,
@@ -119,7 +120,7 @@ fn classify_input(
         WM_LBUTTONDOWN => Some(3),
         // Only the functional fixture marks a held motion or release. C4
         // continues to count its original down-only stimuli.
-        WM_MOUSEMOVE if functional && wparam == 1 && position != prior => Some(3),
+        WM_MOUSEMOVE if functional && wparam & MK_LBUTTON != 0 && position != prior => Some(3),
         WM_LBUTTONUP if functional => Some(3),
         _ => None,
     };
@@ -206,13 +207,16 @@ fn paint(hwnd: HWND, state: State) {
 
 #[cfg(test)]
 mod tests {
-    use super::{PointerPosition, classify_input};
+    use super::{MK_LBUTTON, PointerPosition, classify_input};
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
 
+    const MK_SHIFT: usize = 0x0004;
+    const MK_CONTROL: usize = 0x0008;
+    const MK_RBUTTON: usize = 0x0002;
+
     fn lp(x: i16, y: i16) -> isize {
-        let bits = (u32::from(u16::try_from(y).unwrap_or_default()) << 16)
-            | u32::from(u16::try_from(x).unwrap_or_default());
-        isize::try_from(bits).unwrap_or_default()
+        let bits = (u32::from(y.cast_unsigned()) << 16) | u32::from(x.cast_unsigned());
+        isize::try_from(i32::from_ne_bytes(bits.to_ne_bytes())).unwrap_or_default()
     }
 
     #[test]
@@ -221,10 +225,16 @@ mod tests {
         let down = classify_input(WM_LBUTTONDOWN, 0, at_down, true, None);
         assert_eq!(down.position, Some(PointerPosition { x: 528, y: 256 }));
 
-        let same_move = classify_input(WM_MOUSEMOVE, 1, at_down, true, down.position);
+        let same_move = classify_input(WM_MOUSEMOVE, MK_LBUTTON, at_down, true, down.position);
         assert_eq!(same_move.position, down.position);
 
-        let changed_move = classify_input(WM_MOUSEMOVE, 1, lp(529, 256), true, same_move.position);
+        let changed_move = classify_input(
+            WM_MOUSEMOVE,
+            MK_LBUTTON,
+            lp(529, 256),
+            true,
+            same_move.position,
+        );
         let up = classify_input(WM_LBUTTONUP, 0, lp(529, 256), true, changed_move.position);
 
         let mut event = 0_u32;
@@ -236,5 +246,55 @@ mod tests {
             events.push(event);
         }
         assert_eq!(events, [1, 1, 2, 3]);
+    }
+
+    #[test]
+    fn modifier_bits_do_not_mask_left_button_drags() {
+        let down = classify_input(WM_LBUTTONDOWN, 0, lp(528, 256), true, None);
+        let moved = classify_input(
+            WM_MOUSEMOVE,
+            MK_LBUTTON | MK_SHIFT | MK_CONTROL,
+            lp(529, 256),
+            true,
+            down.position,
+        );
+        assert_eq!(moved.kind, Some(3));
+
+        let right_button = classify_input(
+            WM_MOUSEMOVE,
+            MK_RBUTTON | MK_SHIFT,
+            lp(530, 256),
+            true,
+            moved.position,
+        );
+        assert_eq!(right_button.kind, None);
+    }
+
+    #[test]
+    fn negative_client_coordinates_round_trip_and_compare_exactly() {
+        let down = classify_input(WM_LBUTTONDOWN, 0, lp(-528, -256), true, None);
+        assert_eq!(down.position, Some(PointerPosition { x: -528, y: -256 }));
+
+        let same_move = classify_input(
+            WM_MOUSEMOVE,
+            MK_LBUTTON,
+            lp(-528, -256),
+            true,
+            down.position,
+        );
+        assert_eq!(same_move.kind, None);
+
+        let changed_move = classify_input(
+            WM_MOUSEMOVE,
+            MK_LBUTTON,
+            lp(-527, -256),
+            true,
+            same_move.position,
+        );
+        assert_eq!(changed_move.kind, Some(3));
+        assert_eq!(
+            changed_move.position,
+            Some(PointerPosition { x: -527, y: -256 })
+        );
     }
 }
