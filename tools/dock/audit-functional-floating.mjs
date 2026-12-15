@@ -21,17 +21,18 @@ function view(m,id,base,n) {
 function injected(m,base,raw,index) {
   const r=m.event, expected=index===0?'0x0201':'0x0202';
   const e=raw.filter(x=>x.hwnd===base.editor && x.msg_id===expected);
-  check(e.length===1 && clean(e[0]) && allowedHardware(r,base,expected) &&
-    ['seq','hwnd','msg_id','qpc','foreground','root','wp','lp','hardware'].every(k=>e[0][k]===r[k]) &&
+  check(e.length===1 && clean(e[0]) && sendInputMouse(r,base,expected) &&
+    ['seq','hwnd','msg_id','qpc','foreground','root','wp','lp','hardware','origin_id','device_type'].every(k=>e[0][k]===r[k]) &&
     r.wp===(index===0?'0x00000001':'0x00000000') &&
     typeof r.lp==='string' && /^0x[0-9a-f]{8}$/.test(r.lp),
   'unqualified injected receipt in the Floating child');
   const xy=Number.parseInt(r.lp,16);
   check((xy&0xffff)<704 && xy>>>16<512, 'Floating coordinates outside the measured editor');
 }
-function allowedHardware(r,base,expected) {
+function sendInputMouse(r,base,expected) {
   return clean(r) && natural(r.seq) && r.hwnd===base.editor && r.msg_id===expected && positive(r.qpc) &&
-    r.foreground===base.container && r.root===base.container && r.hardware===false;
+    r.foreground===base.container && r.root===base.container && r.hardware===false &&
+    r.origin_id===2 && r.device_type===2;
 }
 
 export function auditFloating(rows,audio,raw) {

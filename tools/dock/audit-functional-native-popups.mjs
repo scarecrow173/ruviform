@@ -144,7 +144,7 @@ export function auditNativePopups(manifest, popup, childInput, audio) {
   check(audio[0].start_qpc<first.qpc && end>=lastDisplay, 'audio did not cover every popup and focus return');
   return {verdict:'Vst3NativePopupControlsObserved', context_menu:2, dropdown:2, tooltip:1,
     callbacks:audio.length, late_callbacks:late, device_xrun:'NotRun', auxiliary_composition:'NotRun',
-    native_terminal_input_source:'injected-sendinput', native_dock_pass:false};
+    native_terminal_hardware_source:'NotInstrumented', native_dock_pass:false};
 }
 
 async function command(dir) {

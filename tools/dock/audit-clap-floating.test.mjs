@@ -17,7 +17,8 @@ function model() {
   add('floating-start',{...optics(0,1,100),container,editor,size:[704,512],handle});
   for (let i=1;i<=2;i++) {
     const entry={event:i,hwnd:editor,pid,kind:3,root:container,foreground:container,hardware:false,
-      generation:1,msg:i===1?0x0201:0x0202,wp:i===1?1:0,lp:330+200*65536,qpc:(i+1)*100-10};
+      origin_id:2,device_type:2,generation:1,msg:i===1?0x0201:0x0202,wp:i===1?1:0,
+      lp:330+200*65536,qpc:(i+1)*100-10};
     child.push({...entry});
     add(i===1?'floating-down':'floating-up',{...optics(i,1+i*20,(i+1)*100),child:entry,route:'floating-direct'});
   }
@@ -37,7 +38,12 @@ test('real provenance shape binds separate Floating optics, injected events and 
 });
 for (const [why,edit] of Object.entries({
   'unowned foreground': f=>{f.child[0].foreground=99;f.at('floating-down').child.foreground=99;},
-  'physical pointer': f=>{f.child[1].hardware=true;f.at('floating-up').child.hardware=true;},
+  'physical pointer': f=>{for(const x of [f.child[1],f.at('floating-up').child]) {
+    x.hardware=true;x.origin_id=1;
+  }},
+  'PostMessage pointer has no OS origin': f=>{for(const x of [f.child[1],f.at('floating-up').child]) {
+    x.origin_id=0;x.device_type=0;
+  }},
   'foreign child root': f=>f.child[1].root++,
   'forwarded key or pointer':f=>f.at('floating-up').relay=true,
   'extra release': f=>f.child.push(f.child[1]),

@@ -11,6 +11,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use windows_sys::Win32::UI::Input::{IMDT_MOUSE, IMO_INJECTED};
 
 fn pointer(
     path: &Path,
@@ -29,6 +30,8 @@ fn pointer(
                     && raw["event"] == n
                     && raw["msg"] == msg
                     && raw["hardware"] == false
+                    && raw["origin_id"] == IMO_INJECTED
+                    && raw["device_type"] == IMDT_MOUSE
                     && raw["pid"] == pid
                     && raw["hwnd"] == editor.editor
                     && raw["root"] == editor.container

@@ -71,7 +71,7 @@ function artifacts() {
 test('native controls and feedback observed, with lateness disclosed but no latency or Dock verdict',()=>{
   assert.deepEqual(auditNativePopups(...artifacts()),{verdict:'Vst3NativePopupControlsObserved',
     context_menu:2,dropdown:2,tooltip:1,callbacks:26,late_callbacks:26,device_xrun:'NotRun',
-    auxiliary_composition:'NotRun',native_terminal_input_source:'injected-sendinput',native_dock_pass:false});
+    auxiliary_composition:'NotRun',native_terminal_hardware_source:'NotInstrumented',native_dock_pass:false});
 });
 
 for(const [name,damage] of [

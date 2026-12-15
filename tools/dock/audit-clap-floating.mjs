@@ -36,7 +36,8 @@ export function floating(rows,child,audio) {
     'stale, relayed or non-independent Floating pixels '+i);
     if (i) {
       const c=m.child, x=c?.lp&0xffff, y=c?.lp>>>16;
-      check(child.length===2 && same(c,child[i-1]) && real(c) && c.hardware===false && m.route==='floating-direct'
+      check(child.length===2 && same(c,child[i-1]) && real(c) && c.hardware===false && c.origin_id===2 &&
+        c.device_type===2 && m.route==='floating-direct'
         && c.msg===(i===1?0x0201:0x0202) && c.wp===(i===1?1:0) && c.event===i && c.kind===3
         && c.pid===base.pid && c.hwnd===base.editor && c.root===base.container && c.foreground===base.container
         && c.generation===t.generation && natural(c.lp) && c.lp<=0xffffffff &&

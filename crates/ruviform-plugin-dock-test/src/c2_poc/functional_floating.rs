@@ -14,6 +14,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use windows_sys::Win32::UI::Input::{IMDT_MOUSE, IMO_INJECTED};
 
 fn roi(editor: u64, pid: u32, class: &str) -> Result<ScreenRect, String> {
     let r = win32::client_screen_rect(editor)?;
@@ -179,10 +180,12 @@ fn injected(log: &Path, live: &Live, wm: &str, after: i64) -> Result<Value, Stri
             if r["msg_id"] == wm && r["hwnd"] == live.editor {
                 require(
                     r["hardware"] == false
+                        && r["origin_id"] == IMO_INJECTED
+                        && r["device_type"] == IMDT_MOUSE
                         && r["foreground"] == live.container
                         && r["root"] == live.container
                         && r["qpc"].as_i64().is_some_and(|x| x >= after),
-                    "direct pointer receipt was physical, synthetic, stale or off-focus",
+                    "direct pointer receipt was not SendInput-injected mouse input, or was stale or off-focus",
                 )?;
                 return Ok(r);
             }
