@@ -2,6 +2,9 @@
 //! toolkit test window receives input; no OS or pixel claims.
 #![cfg(feature = "gpui-test")]
 
+#[path = "live_observer/clock.rs"]
+mod clock;
+
 use ruviform_ui::{
     Axis, DockNode, DockProjection, DockTree, DockView, DockWorkspace, LogicalRect, ViewInstanceId,
     WindowDriver, WindowId, WindowSpec,
