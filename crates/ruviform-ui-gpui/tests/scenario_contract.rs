@@ -400,7 +400,7 @@ fn component_pin_refuses_another_mounted_fader() {
         ),
         Err(expected)
     );
-    assert!(gui.drain_intents().is_empty());
+    assert_eq!(gui.drain_intents().len(), 0);
     let mut old = pinned.clone();
     old.generation += 1;
     assert!(matches!(
