@@ -47,22 +47,21 @@
 //! # Events vs. polling
 //!
 //! Two observation channels exist side by side and stay
-//! authoritative-independent: `state()` + `progress()` give an
-//! always-current snapshot (pollable), while [`events`](OfflineJob::events)
-//! delivers `Started` → `Progress`* → `Finished` over a bounded channel.
-//! Event delivery is lossy under back-pressure (`Progress` events are
-//! coalesced by dropping the oldest updates — the absolute counters in
-//! `progress()` remain exact — and even `Finished` can be dropped when
-//! the channel is saturated); the reliable end-of-stream signal is the
-//! channel closing when the worker exits.
+//! authoritative-independent: `state()` and `progress()` are pollable,
+//! while [`events`](OfflineJob::events) delivers
+//! `Started` → `Progress`* → `Finished` over a bounded channel.
+//! Unsent `Progress` updates are dropped under contention or back-pressure;
+//! `Finished` can also be dropped if the channel is full. Drain the queued
+//! events, then use channel closure as the reliable end-of-stream signal.
+//! Holding a cloned [`Progress`] does not keep the stream open after the job ends.
 //!
 //! **RT contract:** non-RT only — the whole module is thread
 //! spawn/join, atomics and channel operations.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use crate::{CancellationToken, Progress};
@@ -70,6 +69,54 @@ use crate::{CancellationToken, Progress};
 /// Event-stream capacity: enough to absorb a short burst of chunk
 /// completions while a consumer drains.
 pub(crate) const EVENT_CAPACITY: usize = 64;
+
+/// Sole owner of the sender shared by both job drivers. A scope-side
+/// progress listener has a weak reference, so user-held clones cannot
+/// keep the channel alive. The gate orders concurrent progress against
+/// terminal delivery without ever waiting in the listener.
+pub(crate) struct JobEvents(Arc<Mutex<Option<SyncSender<JobEvent>>>>);
+
+impl JobEvents {
+    pub(crate) fn new(tx: SyncSender<JobEvent>) -> Self {
+        Self(Arc::new(Mutex::new(Some(tx))))
+    }
+
+    pub(crate) fn started(&self) {
+        // The operation has not started, so no listener can yet compete
+        // and the channel has capacity for the first event.
+        if let Some(tx) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let _ = tx.try_send(JobEvent::Started);
+        }
+    }
+
+    pub(crate) fn progress_listener(&self) -> impl Fn(u64, u64) + Send + Sync + 'static {
+        let sender = Arc::downgrade(&self.0);
+        move |completed, total| {
+            if let Some(gate) = sender.upgrade()
+                && let Ok(guard) = gate.try_lock()
+                && let Some(tx) = guard.as_ref()
+            {
+                let _ = tx.try_send(JobEvent::Progress { completed, total });
+            }
+        }
+    }
+
+    pub(crate) fn finish(&self, outcome: JobOutcome) {
+        // No future progress callback can send once the sender has been
+        // taken. An in-flight callback may enqueue before this point,
+        // never after the terminal event. Closing does not require that
+        // the receiver have space for Finished.
+        let tx = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(tx) = tx {
+            let _ = tx.try_send(JobEvent::Finished { outcome });
+        }
+    }
+}
 
 /// Coarse lifecycle state of an [`OfflineJob`].
 ///
@@ -119,11 +166,10 @@ pub enum JobOutcome {
 /// One lifecycle/progress notification from an [`OfflineJob`].
 ///
 /// Delivered through [`OfflineJob::events`]. `Progress` events are
-/// best-effort (coalesced under back-pressure); `Started` is sent
-/// before the worker spawns so it is delivered unless the receiver was
-/// already dropped; `Finished` shares the channel and can also be
-/// coalesced out — consumers must treat channel-close as the terminal
-/// marker.
+/// best-effort; an update that cannot be queued is dropped. `Started`
+/// is sent before the operation runs. `Finished` can also be dropped
+/// if the channel is full, so consumers must treat channel closure as
+/// the terminal marker.
 ///
 /// **RT contract:** non-RT only — `Copy` value.
 #[non_exhaustive]
@@ -131,8 +177,9 @@ pub enum JobOutcome {
 pub enum JobEvent {
     /// The worker thread is about to start the operation body.
     Started,
-    /// Progress counters changed; carries the *absolute* snapshot so a
-    /// coalesced stream never loses the latest position.
+    /// Progress counters changed; carries absolute values at emission.
+    /// Poll [`OfflineJob::progress`] for the live counters rather than
+    /// assuming the latest update was delivered.
     Progress {
         /// Units completed so far.
         completed: u64,
@@ -226,7 +273,8 @@ impl JobScope {
     }
 
     /// The shared progress counters — pass to the driver or drive
-    /// directly for body-owned phases.
+    /// directly for body-owned phases. Clones may outlive the operation
+    /// but will not emit job events after the channel closes.
     #[must_use]
     pub fn progress(&self) -> &Progress {
         &self.progress
@@ -458,21 +506,16 @@ impl<T: Send + 'static, E: Send + 'static> OfflineJob<T, E> {
         let cancel = CancellationToken::new();
         let state = Arc::new(AtomicU8::new(STATE_RUNNING));
 
-        // The handle's `Progress` (no listener — it must not keep an
-        // event sender alive, or the channel would never close) shares
-        // counters with the scope-side clone, which alone carries the
-        // event-emitting listener. When the worker exits, the scope
-        // drops, the listener's sender drops with it, `events_tx` drops
-        // — and the receiver sees channel-close as end-of-stream.
+        // Only the worker owns the sender. Body-side progress clones
+        // share the counters and a non-owning listener, not its lifetime.
+        let event_writer = JobEvents::new(events_tx);
         let progress = Progress::new();
         let mut scope_progress = progress.clone();
-        let progress_tx = events_tx.clone();
+        let emit_progress = event_writer.progress_listener();
         let trigger_cancel = cancel.clone();
         let trigger_state = Arc::clone(&state);
         scope_progress.set_listener(move |completed, total| {
-            // Coalesce: an absolute snapshot supersedes any queued one;
-            // dropping updates under back-pressure never loses position.
-            let _ = progress_tx.try_send(JobEvent::Progress { completed, total });
+            emit_progress(completed, total);
             // The spawn-armed trigger applies the same
             // `completed >= n` comparison an events() consumer would
             // make before calling `cancel()` — but on the emitting
@@ -484,7 +527,7 @@ impl<T: Send + 'static, E: Send + 'static> OfflineJob<T, E> {
 
         // Guaranteed-delivery start marker: the channel is empty and the
         // receiver is alive unless the app dropped it already.
-        let _ = events_tx.send(JobEvent::Started);
+        event_writer.started();
 
         let scope = JobScope {
             cancel: cancel.clone(),
@@ -519,7 +562,7 @@ impl<T: Send + 'static, E: Send + 'static> OfflineJob<T, E> {
                 worker_state.store(STATE_FINISHED, Ordering::Release);
                 // Best-effort like Progress events; consumers rely on
                 // channel-close as the terminal signal.
-                let _ = events_tx.try_send(JobEvent::Finished { outcome });
+                event_writer.finish(outcome);
                 result
             })
             .expect("failed to spawn ruviform offline job thread");
