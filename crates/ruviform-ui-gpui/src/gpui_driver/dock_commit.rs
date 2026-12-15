@@ -48,6 +48,7 @@ impl GpuiDriver {
                 // Both slots were rechecked by commit after staging. Update
                 // both routing entries before notifying either root, without
                 // holding a driver borrow over a GPUI context update.
+                driver.inner.borrow().dock.cancel();
                 for (id, slot) in &mut driver.inner.borrow_mut().windows {
                     if let Some(stage) = pair.iter().find(|stage| stage.id == *id) {
                         slot.component_bounds = Some(stage.bounds.clone());

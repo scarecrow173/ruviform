@@ -1,0 +1,357 @@
+//! In-process routing only. One captured source owns a gesture and uses
+//! current painted leaves. Neither the model nor a new window is touched
+//! by hover. The driver consumes the matching release on the next turn.
+mod geometry;
+
+use super::{GpuiDriver, Inner, Op, cancelled};
+use crate::OsWindowGeometry;
+use geometry::Location;
+use ruviform_ui::{
+    DockDestination, DockDrop, DockOperation, DockRelocationError, DockRelocator, DockView,
+    LogicalPosition, LogicalRect, UiError, ViewInstanceId, WindowId, WindowSpec,
+    dock::{PaintedDockLeaf, TabDrag},
+};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::{Rc, Weak},
+    time::Duration,
+};
+
+/// One usable display region excluding taskbars etc. Obtain the logical
+/// origin from the same coordinate system used for [`WindowSpec`] placement.
+/// Dividing an absolute physical origin by scale is wrong on mixed DPI.
+#[derive(Debug, Clone)]
+pub struct DockWorkArea {
+    /// Physical bounds and scale factor of the usable region.
+    pub physical: OsWindowGeometry,
+    /// Virtual desktop logical position of its upper-left corner.
+    pub logical_origin: LogicalPosition,
+}
+
+/// One synchronous measurement covering **all** this driver's visible
+/// windows. Do not use for occluded, minimized or unmeasurable clients.
+/// Without reliable work area data leave `floating` unset. No OS-global
+/// pointer hooks or automatic cross-process drop targets are installed.
+#[derive(Debug, Clone)]
+pub struct DockDesktop {
+    /// Physical client rectangles keyed by the issuing driver.
+    pub clients: BTreeMap<WindowId, OsWindowGeometry>,
+    /// Work areas for floating releases; overlapping hits are refused.
+    pub work_areas: Vec<DockWorkArea>,
+    /// Optional template for a new window. Position is replaced; dimensions
+    /// are constrained to the work area, in logical units.
+    pub floating: Option<WindowSpec>,
+}
+
+struct Frame {
+    leaves: Weak<RefCell<Vec<PaintedDockLeaf>>>,
+    viewport: [f64; 2],
+    native: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Router {
+    desktop: RefCell<Option<Rc<DockDesktop>>>,
+    frames: RefCell<BTreeMap<WindowId, Frame>>,
+    active: RefCell<Weak<Capture>>,
+    released: RefCell<Option<(WindowId, DockDrop)>>,
+    dirty: RefCell<BTreeSet<WindowId>>,
+}
+
+pub(crate) struct Route {
+    router: Rc<Router>,
+    origin: WindowId,
+}
+
+pub(crate) struct Capture {
+    router: Rc<Router>,
+    origin: WindowId,
+    preview: RefCell<Option<DockDrop>>,
+}
+
+impl Router {
+    pub(super) fn reset(&self) {
+        self.cancel();
+        self.desktop.borrow_mut().take();
+    }
+
+    pub(super) fn remove(&self, id: WindowId) {
+        self.reset();
+        self.frames.borrow_mut().remove(&id);
+    }
+
+    pub(super) fn cancel(&self) {
+        self.released.borrow_mut().take();
+        if let Some(active) = self.active.take().upgrade() {
+            self.dirty.borrow_mut().insert(active.origin);
+            active.show(None);
+        }
+    }
+
+    pub(super) fn bind(self: &Rc<Self>, origin: WindowId) -> Route {
+        Route {
+            router: self.clone(),
+            origin,
+        }
+    }
+
+    fn frame(&self, window: WindowId) -> Option<Rc<RefCell<Vec<PaintedDockLeaf>>>> {
+        let desktop = self.desktop.borrow();
+        let g = desktop.as_ref()?.clients.get(&window)?;
+        let frames = self.frames.borrow();
+        let f = frames.get(&window)?;
+        if f.native
+            || f.viewport
+                .iter()
+                .zip([g.width, g.height])
+                .any(|(&length, physical)| {
+                    !length.is_finite()
+                        || length <= 0.
+                        || (length * g.scale_factor - f64::from(physical)).abs() > 1.
+                })
+        {
+            return None;
+        }
+        f.leaves.upgrade()
+    }
+
+    fn valid(&self, origin: WindowId, candidate: &DockDrop) -> bool {
+        let Some(source) = self.frame(origin) else {
+            return false;
+        };
+        if let Some((window, _)) = candidate.highlight() {
+            self.frame(window)
+                .is_some_and(|other| candidate.current(&source.borrow(), &other.borrow()))
+        } else {
+            candidate.current(&source.borrow(), &[])
+        }
+    }
+
+    pub(super) fn repaint(inner: &Rc<RefCell<Inner>>, cx: &mut gpui::App) {
+        let dirty = inner.borrow().dock.dirty.take();
+        for window in dirty {
+            let view = inner
+                .borrow()
+                .windows
+                .get(&window)
+                .and_then(|s| s.view.clone());
+            if let Some(view) = view {
+                view.update(cx, |_, cx| cx.notify());
+            }
+        }
+    }
+}
+
+impl Route {
+    pub(crate) fn register(
+        &self,
+        leaves: &Rc<RefCell<Vec<PaintedDockLeaf>>>,
+        viewport: [f64; 2],
+        native: bool,
+    ) {
+        let previous = self.router.frames.borrow_mut().insert(
+            self.origin,
+            Frame {
+                leaves: Rc::downgrade(leaves),
+                viewport,
+                native,
+            },
+        );
+        if previous.is_some_and(|f| {
+            !f.leaves.ptr_eq(&Rc::downgrade(leaves))
+                || f.native != native
+                || f.viewport.map(f64::to_bits) != viewport.map(f64::to_bits)
+        }) {
+            self.router.cancel();
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.router.cancel();
+    }
+
+    pub(crate) fn start(&self) -> Option<Rc<Capture>> {
+        self.router.frame(self.origin)?;
+        self.router.cancel();
+        let capture = Rc::new(Capture {
+            origin: self.origin,
+            router: self.router.clone(),
+            preview: RefCell::default(),
+        });
+        *self.router.active.borrow_mut() = Rc::downgrade(&capture);
+        Some(capture)
+    }
+
+    pub(crate) fn highlight(&self, frame: &[PaintedDockLeaf]) -> Option<LogicalRect> {
+        let active = self.router.active.borrow().upgrade()?;
+        let preview = active.preview.borrow();
+        let candidate = preview.as_ref()?;
+        if !candidate.highlights(self.origin, frame) {
+            return None;
+        }
+        Some(candidate.highlight()?.1)
+    }
+}
+
+impl Capture {
+    pub(crate) fn current(&self) -> bool {
+        self.router.active.borrow().as_ptr() == std::ptr::from_ref(self)
+            && self.router.frame(self.origin).is_some()
+            && self
+                .preview
+                .borrow()
+                .as_ref()
+                .is_none_or(|p| self.router.valid(self.origin, p))
+    }
+
+    fn resolve(&self, gesture: &TabDrag, at: [f64; 2]) -> Option<DockDrop> {
+        let source = self.router.frame(self.origin)?;
+        let location = self
+            .router
+            .desktop
+            .borrow()
+            .as_ref()?
+            .locate(self.origin, at)?;
+        match location {
+            Location::Outside(spec) => gesture.preview_detach(self.origin, &source.borrow(), spec),
+            Location::Client(window, local) => {
+                let other = self.router.frame(window)?;
+                gesture.preview_redock(
+                    self.origin,
+                    &source.borrow(),
+                    window,
+                    &other.borrow(),
+                    local,
+                )
+            }
+        }
+    }
+
+    fn show(&self, next: Option<DockDrop>) {
+        let mut preview = self.preview.borrow_mut();
+        if *preview != next {
+            for proposal in preview.iter().chain(next.iter()) {
+                if let Some((window, _)) = proposal.highlight() {
+                    self.router.dirty.borrow_mut().insert(window);
+                }
+            }
+            *preview = next;
+        }
+    }
+
+    pub(crate) fn advance(&self, gesture: &TabDrag, outside: bool, at: [f64; 2]) {
+        self.show(if outside {
+            self.resolve(gesture, at)
+        } else {
+            None
+        });
+    }
+
+    pub(crate) fn release(&self, gesture: &TabDrag, at: [f64; 2]) {
+        if self.current()
+            && let Some(hit) = self.resolve(gesture, at)
+            && Some(&hit) == self.preview.borrow().as_ref()
+        {
+            *self.router.released.borrow_mut() = Some((self.origin, hit));
+        }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.show(None);
+    }
+}
+
+fn matches(inner: &Inner, desktop: &DockDesktop) -> bool {
+    desktop.clients.keys().eq(inner.windows.keys())
+        && inner.windows.iter().all(|(&w, slot)| {
+            slot.ready && !slot.close.pending && !slot.close.approved && !cancelled(inner, w)
+        })
+        && !inner.ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::Resize { .. }
+                    | Op::UpdateView { .. }
+                    | Op::RequestClose { .. }
+                    | Op::DockCommit(_)
+            )
+        })
+}
+
+impl GpuiDriver {
+    /// Enable cross-window pointer routing for freshly measured client
+    /// rectangles (see [`Self::window_geometry`]). Every call cancels in-flight
+    /// and queued releases. Republish after window set, position, size or DPI
+    /// changes; pass `None` whenever measurements cannot be trusted.
+    ///
+    /// # Errors
+    /// Incomplete, invalid or unready snapshots disable routing.
+    pub fn set_dock_desktop(&self, desktop: Option<DockDesktop>) -> Result<(), UiError> {
+        let inner = self.inner.borrow();
+        inner.dock.reset();
+        if let Some(desktop) = desktop {
+            if !matches(&inner, &desktop)
+                || !desktop.clients.values().all(|c| c.usable())
+                || !desktop.work_areas.iter().all(|a| a.physical.usable())
+            {
+                return Err(UiError::host(
+                    "dock desktop requires fresh ready client and work area geometry",
+                ));
+            }
+            *inner.dock.desktop.borrow_mut() = Some(Rc::new(desktop));
+        }
+        Ok(())
+    }
+
+    /// Current candidate, not evidence of commitment. The pane highlight
+    /// is drawn inside the target window. Desktop placement creates nothing
+    /// until [`Self::begin_dock_drop`].
+    #[must_use]
+    pub fn dock_preview(&self) -> Option<DockDestination> {
+        let active = self.inner.borrow().dock.active.borrow().upgrade()?;
+        if !active.current() {
+            return None;
+        }
+        active
+            .preview
+            .borrow()
+            .as_ref()
+            .map(|p| p.destination().clone())
+    }
+
+    /// Consume one validated release in the app's next turn. The same
+    /// coordinator must own the mounted interactive projections. Follow a
+    /// returned operation with [`DockRelocator::mount`], Ready observation and
+    /// [`Self::queue_dock_commit`], or cancel/expire normally.
+    ///
+    /// # Errors
+    /// A changed destination or projection fails closed. Errors consume the
+    /// release, never the source. No release is `Ok(None)`.
+    pub fn begin_dock_drop(
+        &mut self,
+        dock: &mut DockRelocator,
+        deadline: Duration,
+        lookup: impl FnMut(ViewInstanceId) -> Option<DockView>,
+    ) -> Result<Option<DockOperation>, DockRelocationError> {
+        let drop = {
+            let inner = self.inner.borrow();
+            let Some((origin, drop)) = inner.dock.released.take() else {
+                return Ok(None);
+            };
+            if !inner
+                .dock
+                .desktop
+                .borrow()
+                .as_ref()
+                .is_some_and(|d| matches(&inner, d))
+                || !inner.dock.valid(origin, &drop)
+            {
+                return Err(DockRelocationError::LayoutChanged);
+            }
+            drop
+        };
+        dock.begin_drop(self, drop, deadline, lookup).map(Some)
+    }
+}

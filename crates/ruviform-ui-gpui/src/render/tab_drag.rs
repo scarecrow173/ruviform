@@ -7,12 +7,14 @@ use super::{
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Rc, RefCell, RvfView, Styled,
     Subscription, Window, canvas, div, fill, logical_rect_of, point, px, size,
 };
+use crate::gpui_driver::dock_drag::{Capture, Route};
 use gpui::{Bounds, Div, HitboxBehavior, HitboxId, MouseExitEvent};
 use ruviform_ui::dock::{DockTabDragSpec, PaintedDockLeaf, TabDrag};
 use ruviform_ui::view::TabsSpec;
 use std::cell::Cell;
 
 struct Pending {
+    desktop: Option<Rc<Capture>>,
     gesture: TabDrag,
     generation: u64,
     _blur: Subscription,
@@ -20,6 +22,9 @@ struct Pending {
 
 #[derive(Default)]
 pub(super) struct TabState {
+    #[cfg(feature = "gpui-test")]
+    highlight: Rc<Cell<Option<ruviform_ui::LogicalRect>>>,
+    route: Option<Rc<Route>>,
     frame: Rc<RefCell<Vec<PaintedDockLeaf>>>,
     pending: Rc<RefCell<Option<Pending>>>,
     rendered: bool,
@@ -32,9 +37,16 @@ fn position(p: Point<Pixels>) -> [f64; 2] {
 
 impl TabState {
     pub(super) fn begin_frame(&mut self, window: &mut Window) {
-        if !self.owns_capture(window) || self.pending.borrow().is_none() {
+        let stale = self
+            .pending
+            .borrow()
+            .as_ref()
+            .is_none_or(|p| p.desktop.as_ref().is_some_and(|d| !d.current()));
+        if !self.owns_capture(window) || stale {
             self.cancel(window);
         }
+        #[cfg(feature = "gpui-test")]
+        self.highlight.set(None);
         self.frame.borrow_mut().clear();
         self.rendered = false;
     }
@@ -53,6 +65,9 @@ impl TabState {
     // update_spec has no Window. Clear the input authority now, and
     // release our capture (if still ours) on the ensuing repaint.
     pub(super) fn invalidate(&self) {
+        if let Some(route) = &self.route {
+            route.cancel();
+        }
         self.pending.borrow_mut().take();
         self.frame.borrow_mut().clear();
     }
@@ -119,6 +134,26 @@ impl TabState {
 }
 
 impl RvfView {
+    pub(crate) fn bind_dock_route(&mut self, route: Route) {
+        self.tab_drag.route = Some(Rc::new(route));
+    }
+
+    pub(crate) fn owns_desktop_capture(&self, window: &Window) -> bool {
+        self.tab_drag.owns_capture(window)
+            && self
+                .tab_drag
+                .pending
+                .borrow()
+                .as_ref()
+                .and_then(|p| p.desktop.as_ref())
+                .is_some_and(|d| d.current())
+    }
+
+    #[cfg(feature = "gpui-test")]
+    pub(crate) fn painted_dock_highlight(&self) -> Option<ruviform_ui::LogicalRect> {
+        self.tab_drag.highlight.get()
+    }
+
     #[cfg(feature = "gpui-test")]
     pub(crate) fn painted_dock_leaves(&self) -> Vec<PaintedDockLeaf> {
         self.tab_drag.frame.borrow().clone()
@@ -161,6 +196,7 @@ impl RvfView {
             }
         });
         *self.tab_drag.pending.borrow_mut() = Some(Pending {
+            desktop: self.tab_drag.route.as_ref().and_then(|r| r.start()),
             gesture,
             generation: self.host.generation(),
             _blur: blur,
@@ -177,15 +213,19 @@ impl RvfView {
         if self.tab_drag.owns_capture(window) {
             cx.stop_propagation();
         }
+        let outside = !viewport.contains(&ev.position);
         if !self.tab_drag.owns_capture(window)
+            || active.generation != self.host.generation()
             || ev.pressed_button != Some(MouseButton::Left)
-            || !viewport.contains(&ev.position)
+            || active.desktop.as_ref().map_or(outside, |d| !d.current())
             || !active
                 .gesture
                 .advance(&self.tab_drag.frame.borrow(), position(ev.position))
         {
             drop(pending);
             self.tab_drag.cancel(window);
+        } else if let Some(d) = &active.desktop {
+            d.advance(&active.gesture, outside, position(ev.position));
         }
         cx.notify();
     }
@@ -200,6 +240,21 @@ impl RvfView {
         }
         window.release_pointer();
         cx.stop_propagation();
+        if active.generation != self.host.generation() {
+            cx.notify();
+            return;
+        }
+        if let Some(d) = &active.desktop {
+            if !d.current() {
+                cx.notify();
+                return;
+            }
+            if !Bounds::new(Point::default(), window.viewport_size()).contains(&ev.position) {
+                d.release(&active.gesture, position(ev.position));
+                cx.notify();
+                return;
+            }
+        }
         let _ = active.gesture.release(
             &self.tab_drag.frame.borrow(),
             position(ev.position),
@@ -214,18 +269,35 @@ impl RvfView {
             self.tab_drag.cancel(window);
             return root;
         }
+        let route = self.tab_drag.route.clone();
+        if let Some(r) = &route {
+            let size = window.viewport_size();
+            r.register(
+                &self.tab_drag.frame,
+                [
+                    f64::from(f32::from(size.width)),
+                    f64::from(f32::from(size.height)),
+                ],
+                self.host.has_native_slot(),
+            );
+        }
         let pending = self.tab_drag.pending.clone();
         let capture = self.tab_drag.capture.clone();
         let frame = self.tab_drag.frame.clone();
+        #[cfg(feature = "gpui-test")]
+        let highlight = self.tab_drag.highlight.clone();
         let accent = self.palette.accent;
         // Capture even a release over a child control or outside the
-        // window. No OS-global input subscription or desktop drop.
+        // window. Other clients require explicit geometry and capture.
         let move_tab = cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
             this.drag_tab(ev, window, cx);
         });
         let release =
             cx.listener(|this, ev: &MouseUpEvent, window, cx| this.release_tab(ev, window, cx));
         let exit = cx.listener(|this, _: &MouseExitEvent, window, cx| {
+            if this.owns_desktop_capture(window) {
+                return;
+            }
             if this.tab_drag.cancel(window) {
                 cx.notify();
             }
@@ -248,6 +320,11 @@ impl RvfView {
                         exit(e, window, cx);
                     }
                 });
+                if let Some(r) = route.as_ref().and_then(|r| r.highlight(&frame.borrow())) {
+                    paint(window, r, accent.opacity(0.45));
+                    #[cfg(feature = "gpui-test")]
+                    highlight.set(Some(r));
+                }
                 let previous = capture.replace(Some(id));
                 let mut active = pending.borrow_mut();
                 let Some(gesture) = active.as_ref().map(|p| &p.gesture) else {
@@ -264,19 +341,18 @@ impl RvfView {
                 }
                 window.capture_pointer(id);
                 if let Some(r) = gesture.preview() {
-                    // Rectangles originated as GPUI f32 logical pixels.
-                    #[expect(clippy::cast_possible_truncation)]
-                    let bounds = Bounds::new(
-                        point(px(r.x as f32), px(r.y as f32)),
-                        size(px(r.width as f32), px(r.height as f32)),
-                    );
-                    window.paint_quad(fill(bounds, accent.opacity(0.45)));
+                    paint(window, r, accent.opacity(0.45));
                 }
             },
         )
         .absolute()
         .size_full();
         root.capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "escape"
+                && let Some(route) = &this.tab_drag.route
+            {
+                route.cancel();
+            }
             if this.tab_drag.cancel(window) {
                 if ev.keystroke.key == "escape" {
                     cx.stop_propagation();
@@ -286,6 +362,16 @@ impl RvfView {
         }))
         .child(overlay)
     }
+}
+
+fn paint(window: &mut Window, r: ruviform_ui::LogicalRect, color: gpui::Hsla) {
+    // Rectangles originated as GPUI f32 logical pixels.
+    #[expect(clippy::cast_possible_truncation)]
+    let bounds = Bounds::new(
+        point(px(r.x as f32), px(r.y as f32)),
+        size(px(r.width as f32), px(r.height as f32)),
+    );
+    window.paint_quad(fill(bounds, color));
 }
 
 #[cfg(all(test, feature = "gpui-test"))]

@@ -16,7 +16,7 @@ use crate::{DriverEvent, UiError, WindowDriver, WindowId, WindowLifecycle, Windo
 
 /// Open an empty window, or return to a registered window without creating one.
 #[non_exhaustive]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DockDestination {
     /// A new provisional window. Only this one can be destroyed on rollback.
     Detach(WindowSpec),

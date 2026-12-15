@@ -85,7 +85,7 @@ impl LogicalPosition {
 /// `#[non_exhaustive]`.
 ///
 /// **RT contract:** non-RT only.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowSpec {
     /// Window title.
     pub title: String,

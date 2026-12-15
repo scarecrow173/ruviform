@@ -832,6 +832,7 @@ impl RvfView {
     /// (Issue #464 detach/dock-transfer simulation).
     #[cfg(feature = "gpui-test")]
     pub(crate) fn host_mut(&mut self) -> &mut ViewHost {
+        self.tab_drag.invalidate();
         &mut self.host
     }
 
