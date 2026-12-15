@@ -28,6 +28,10 @@ mod floating;
 mod focus;
 #[path = "functional_followup.rs"]
 mod followup;
+#[path = "monitor_grid.rs"]
+mod grid;
+#[path = "functional_monitor.rs"]
+mod monitor;
 use std::os::windows::process::CommandExt;
 use windows_sys::Win32::UI::{
     HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
@@ -54,6 +58,7 @@ struct Event {
     xy: (i32, i32),
     qpc: i64,
     vk: u16,
+    screen: Option<(i32, i32)>,
 }
 
 #[derive(Default)]
@@ -61,6 +66,8 @@ pub(in crate::c2_poc) struct Input {
     queue: Vec<Event>,
     rejected: bool,
     held: bool,
+    // Opt-in topology observer; all other lanes keep this disabled.
+    topology: Option<monitor::Watch>,
     #[cfg(feature = "c5-clap")]
     clap: bool,
 }
@@ -75,6 +82,9 @@ pub(super) fn qpc() -> Result<i64, String> {
 
 impl Input {
     pub(in crate::c2_poc) fn observe(&mut self, hwnd: u64, msg: u32, wp: usize, lp: isize) {
+        if let Some(watch) = &mut self.topology {
+            watch.observe(hwnd, msg);
+        }
         if msg == WM_KILLFOCUS && self.held {
             self.rejected = true;
         }
@@ -112,6 +122,10 @@ impl Input {
         // The low/high words carry signed client coordinates.
         let [x0, x1, y0, y1, ..] = lp.to_le_bytes();
         self.queue.push(Event {
+            screen: self
+                .topology
+                .as_ref()
+                .map(|_| monitor::cursor_at_dispatch()),
             msg,
             qpc,
             vk: u16::try_from(wp).unwrap_or_default(),
@@ -142,12 +156,12 @@ fn token_json(t: Token) -> Value {
     json!({"child":t.child,"generation":t.generation,"seq":t.seq,"event":t.event,"kind":t.kind,"qpc":t.qpc})
 }
 
-fn top_roi(hwnd: u64) -> Result<(), String> {
+fn top_roi(hwnd: u64, dpi: u32) -> Result<(), String> {
     let r = win32::client_screen_rect(hwnd)?;
     require(
         win32::is_visible(hwnd)
             && !win32::is_iconic(hwnd)
-            && win32::dpi_for_window(hwnd) == 96
+            && win32::dpi_for_window(hwnd) == dpi
             && r.width() >= 192
             && r.height() >= 96,
         "fixture ROI not visible",
@@ -170,11 +184,20 @@ fn desktop(hwnd: u64, host: u32, child: u32) -> Result<(), String> {
 }
 
 fn desktop_report(hwnd: u64, host: u32, child: u32) -> Result<Value, String> {
+    let mut report = observe_roi(hwnd, host, child, 96, false)?;
+    let fields = report.as_object_mut().ok_or("observer report")?;
+    for key in ["marker", "client", "dpi"] {
+        fields.remove(key);
+    }
+    Ok(report)
+}
+
+fn observe_roi(hwnd: u64, host: u32, child: u32, dpi: u32, exact: bool) -> Result<Value, String> {
     require(
         win32::window_pid(hwnd) == host && host != std::process::id() && child != host,
         "not a separate observer for this fixture",
     )?;
-    top_roi(hwnd)?;
+    top_roi(hwnd, dpi)?;
     let r = win32::client_screen_rect(hwnd)?;
     let pixels = crate::ospix::capture_screen_rect(crate::ospix::ScreenRect {
         left: r.left,
@@ -182,17 +205,22 @@ fn desktop_report(hwnd: u64, host: u32, child: u32) -> Result<Value, String> {
         width: 192,
         height: 96,
     })?;
-    top_roi(hwnd)?;
+    top_roi(hwnd, dpi)?;
     require(
         win32::client_screen_rect(hwnd)? == r,
         "ROI moved while observing",
     )?;
     // The marker is black/white; RGB(A) versus BGR(A) has no effect.
+    let mut origin = (8, 8);
     let token =
-        marker::read(&pixels.rgba, 192 * 4, child, &mut (8, 8)).ok_or("no desktop token")?;
+        marker::read(&pixels.rgba, 192 * 4, child, &mut origin).ok_or("no desktop token")?;
+    if exact {
+        origin = grid::locate(&pixels.rgba, 192 * 4, origin).ok_or("no unique desktop grid")?;
+    }
     Ok(
         json!({"source":"independent-screen-pixels","pid":std::process::id(),
-        "dock":hwnd,"qpc":qpc()?,"token":token_json(token)}),
+        "dock":hwnd,"qpc":qpc()?,"token":token_json(token),"marker":origin,
+        "dpi":dpi,"client":[r.left,r.top,r.right,r.bottom]}),
     )
 }
 
@@ -821,6 +849,30 @@ pub fn run() -> Result<(), String> {
         unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } != 0,
         "DPI setup",
     )?;
+    if let [mode, hwnd, host, child, dpi] = args.as_slice()
+        && mode == "--observe-monitor"
+    {
+        let dpi = dpi.to_string_lossy().parse().map_err(|_| "DPI")?;
+        require(matches!(dpi, 96 | 144 | 192), "unsupported control scale")?;
+        println!(
+            "{}",
+            observe_roi(
+                hwnd.to_string_lossy()
+                    .parse()
+                    .map_err(|_| "observer hwnd")?,
+                host.to_string_lossy()
+                    .parse()
+                    .map_err(|_| "observer host")?,
+                child
+                    .to_string_lossy()
+                    .parse()
+                    .map_err(|_| "observer child")?,
+                dpi,
+                true
+            )?
+        );
+        return Ok(());
+    }
     if let [mode, hwnd, host, child] = args.as_slice()
         && mode == "--observe"
     {
@@ -843,13 +895,14 @@ pub fn run() -> Result<(), String> {
         return floating::observe(editor, pid);
     }
     let [confirm, path] = args.as_slice() else {
-        return Err("usage: plugin-dock-functional (--manual-vst3 | --manual-vst3-reopen | --manual-vst3-focus | --manual-vst3-floating) NEW_OUTPUT_DIRECTORY".into());
+        return Err("usage: plugin-dock-functional (--manual-vst3 | --manual-vst3-reopen | --manual-vst3-focus | --manual-vst3-floating | --monitor-{dpi,move,plug,mixed}) NEW_OUTPUT_DIRECTORY".into());
     };
+    let monitor = monitor::Case::parse(confirm);
     let is_followup = confirm == "--manual-vst3-reopen";
     let is_focus = confirm == "--manual-vst3-focus";
     let is_floating = confirm == "--manual-vst3-floating";
     require(
-        (confirm == "--manual-vst3" || is_followup || is_focus || is_floating)
+        (confirm == "--manual-vst3" || is_followup || is_focus || is_floating || monitor.is_some())
             && !cfg!(debug_assertions)
             && cfg!(target_arch = "x86_64"),
         "interactive release x64 fixture only",
@@ -866,14 +919,16 @@ pub fn run() -> Result<(), String> {
             "fixture override present; use a clean shell",
         )?;
     }
-    let screens = win32::display_monitors();
-    require(
-        screens.len() == 1
-            && screens[0].1
-            && screens[0].0.width() >= 1280
-            && screens[0].0.height() >= 800,
-        "one unobscured desktop required",
-    )?;
+    if monitor.is_none() {
+        let screens = win32::display_monitors();
+        require(
+            screens.len() == 1
+                && screens[0].1
+                && screens[0].0.width() >= 1280
+                && screens[0].0.height() >= 800,
+            "one unobscured desktop required",
+        )?;
+    }
     let out = PathBuf::from(path);
     fs::create_dir(&out).map_err(|e| format!("new output directory required: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -890,7 +945,7 @@ pub fn run() -> Result<(), String> {
         None,
         json!({"abi":"vst3","host_pid":std::process::id(),
         "fixture_sha256":hash(&fixture)?,"runner_sha256":hash(&runner)?,"exe_sha256":hash(&exe)?,
-        "native_dock_pass":false,"mode":if is_followup {"reopen"} else if is_focus {"focus"} else if is_floating {"floating-control"} else {"baseline"}}),
+        "native_dock_pass":false,"mode":if let Some(case) = monitor {case.name()} else if is_followup {"reopen"} else if is_focus {"focus"} else if is_floating {"floating-control"} else {"baseline"}}),
         if is_floating {
             "Directly visible Floating control; no composited host surface"
         } else {
@@ -916,8 +971,13 @@ pub fn run() -> Result<(), String> {
     if is_floating {
         vars.push(("RVF_TEST_EDITOR_DIRECT", "1"));
     }
+    if monitor.is_some() {
+        vars.push(("RVF_TEST_EDITOR_MONITOR_DPI", "1"));
+    }
     let mut live = Live::begin(&mut host, descriptor.id, &vars)?;
-    let did = if is_followup {
+    let did = if let Some(case) = monitor {
+        case.exercise(&mut host, &mut live, &out, &mut rec)
+    } else if is_followup {
         followup::exercise(&mut host, &mut live, &out, &mut rec)
     } else if is_focus {
         focus::exercise(&mut host, &mut live, &out, &mut rec)
