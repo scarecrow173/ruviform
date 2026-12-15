@@ -143,13 +143,16 @@ pub mod ui {
     }
     #[cfg(feature = "ui")]
     pub mod window {
-        pub use ruviform_ui::{WindowCapabilities, WindowDriver, WindowSpec};
+        pub use ruviform_ui::{
+            DriverEvent, WindowCapabilities, WindowDriver, WindowId, WindowLifecycle, WindowSpec,
+        };
     }
     #[cfg(feature = "ui")]
     pub mod docking {
         pub use ruviform_ui::{
-            DockNode, DockProjection, DockProjectionError, DockTree, DockView, DockWorkspace,
-            ViewInstanceId,
+            DockDestination, DockMountReceipt, DockNode, DockOperation, DockProjection,
+            DockProjectionError, DockRelocationError, DockRelocator, DockTarget, DockTree,
+            DockView, DockWorkspace, DropZone, MoveReport, ViewInstanceId,
         };
     }
     #[cfg(feature = "visualization")]

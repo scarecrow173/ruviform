@@ -40,7 +40,11 @@
 //! thread.
 
 mod presentation;
+mod relocation;
 pub use presentation::{DockProjection, DockProjectionError, DockView};
+pub use relocation::{
+    DockDestination, DockMountReceipt, DockOperation, DockRelocationError, DockRelocator,
+};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU64;

@@ -62,8 +62,9 @@ pub use data::{
 pub use demo::DemoService;
 pub use detect::{BackendReport, BackendState};
 pub use dock::{
-    Axis, DockError, DockEvent, DockNode, DockPath, DockProjection, DockProjectionError,
-    DockTarget, DockTree, DockView, DockWorkspace, DropZone, LAYOUT_SCHEMA_VERSION, LayoutSnapshot,
+    Axis, DockDestination, DockError, DockEvent, DockMountReceipt, DockNode, DockOperation,
+    DockPath, DockProjection, DockProjectionError, DockRelocationError, DockRelocator, DockTarget,
+    DockTree, DockView, DockWorkspace, DropZone, LAYOUT_SCHEMA_VERSION, LayoutSnapshot,
     MonitorHint, MoveReport, MoveToken, RestoredLayout, ViewInstanceId, ViewLocation,
     WindowCloseDisposition, WindowGeometry, WindowPlacement, WindowSnapshot,
 };

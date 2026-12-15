@@ -44,6 +44,7 @@ mod gpui_driver {
     /// client-area screen geometry for real-OS input targeting
     /// (Issue #313).
     pub mod capture;
+    mod dock_commit;
     /// Consumer observation seam (Issue #429) — `gpui-test` only.
     #[cfg(feature = "gpui-test")]
     pub mod observe;
@@ -159,6 +160,7 @@ mod gpui_driver {
     /// Operations queued by [`WindowDriver`] calls, applied inside
     /// `App` context by [`drain`].
     enum Op {
+        DockCommit(dock_commit::Commit),
         Create {
             id: WindowId,
             spec: WindowSpec,
@@ -249,8 +251,8 @@ mod gpui_driver {
         /// `usize` keeps it pointer-width without naming OS types.
         raw_parent: Option<usize>,
         root: Option<Entity<AppRoot>>,
-        /// The mounted [`ViewSpec`] renderer — `Some` only for
-        /// [`GpuiDriver::create_view_window`] windows; target of
+        /// The mounted [`ViewSpec`] renderer — set on view creation
+        /// or a coordinated dock handoff; target of
         /// [`GpuiDriver::update_view`].
         view: Option<Entity<crate::render::RvfView>>,
         inbox: Rc<RefCell<Vec<Event>>>,
@@ -1147,6 +1149,7 @@ mod gpui_driver {
         let mut pending = VecDeque::new();
         while let Some(op) = next_applicable_op(inner, &mut pending) {
             match op {
+                Op::DockCommit(commit) => commit(driver, cx),
                 Op::Create { id, spec, mount } => {
                     open_window(inner, driver, cx, id, &spec, mount);
                 }

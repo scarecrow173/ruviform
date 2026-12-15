@@ -134,6 +134,7 @@ impl Style {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Follow {
     light: Style,
     dark: Style,
@@ -152,6 +153,28 @@ impl RvfView {
             dark: Style::new(&themes.dark),
             current: None,
         }));
+        self.watch_appearance(window, cx);
+    }
+
+    /// Preserve the window's style across a coordinated remount. A fresh
+    /// window takes its initial style from the source, not its subscriptions.
+    pub(crate) fn inherit_dock_style(
+        &mut self,
+        previous: &gpui::Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = previous.read(cx);
+        self.palette.clone_from(&old.palette);
+        self.spacing = old.spacing;
+        self.body.clone_from(&old.body);
+        self.follow.clone_from(&old.follow);
+        if self.follow.is_some() {
+            self.watch_appearance(window, cx);
+        }
+    }
+
+    fn watch_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_appearance(window.appearance());
         self.subscriptions
             .push(cx.observe_window_appearance(window, |this, w, cx| {

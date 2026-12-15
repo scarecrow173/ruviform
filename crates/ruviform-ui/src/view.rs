@@ -1353,6 +1353,15 @@ impl ViewHost {
         self.mounted.get(key)?.spec.a11y_node()
     }
 
+    /// True even for slots in inactive tabs. Ordinary cross-window moves
+    /// must not remount a native surface under another window's ownership.
+    #[must_use]
+    pub fn has_native_slot(&self) -> bool {
+        self.mounted
+            .values()
+            .any(|node| matches!(node.spec, ComponentSpec::NativeSlot(_)))
+    }
+
     /// Currently mounted component keys.
     #[must_use]
     pub fn mounted_keys(&self) -> Vec<ComponentKey> {
