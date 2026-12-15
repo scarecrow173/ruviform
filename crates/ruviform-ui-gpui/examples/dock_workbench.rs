@@ -8,6 +8,14 @@
 //! floating window also returns Mixer; closing the main window exits the demo.
 //! This button is an explicit command, not a desktop drag or a native editor.
 //!
+//! Windows only: append `-- --cross-window` to the run command. First
+//! float Mixer with its button. Arrange both windows fully visible and
+//! non-overlapping; this fixture cannot infer other apps covering them.
+//! Wait for "Measured both clients" in the terminal,
+//! then drag a tab to the other window. Secondary close returns all
+//! remaining views to the main window. The last main view cannot leave.
+//! No desktop drop: client measurements are not display work areas.
+//!
 //! Replay: `cargo test --locked -p ruviform-ui-gpui --features gpui-test --test dock_workbench`
 //! Pixels (Linux Vulkan, no OS window):
 //! `cargo test --locked -p ruviform-ui-gpui --features gpui-offscreen-test --test dock_workbench -- --ignored --test-threads=1`
@@ -20,8 +28,20 @@ use ruviform_ui_gpui::GpuiDriver;
 use std::time::Instant;
 
 fn main() {
+    let cross = std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--cross-window");
+    if cross && !cfg!(windows) {
+        // Linux/X11 identifies a client by PID here, not by a unique window.
+        eprintln!("Unsupported: --cross-window requires measured per-window clients on Windows");
+        std::process::exit(2);
+    }
     let mut driver = GpuiDriver::new();
     let start = Instant::now();
     let app = Workbench::open(&mut driver, move || start.elapsed());
+    if cross {
+        app.borrow_mut()
+            .enable_cross_window(|drv, w| drv.window_geometry(w).ok());
+    }
     driver.run(None, Workbench::handler(&app)).expect("GPUI");
 }

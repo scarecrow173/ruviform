@@ -6,13 +6,14 @@ use ruviform_ui::view::{
     LabelSpec, PanelSpec, ViewHost, ViewSpec,
 };
 use ruviform_ui::{
-    Axis, CloseDecision, DockDestination, DockMountReceipt, DockNode, DockRelocationError,
-    DockRelocator, DockTarget, DockTree, DockView, DockWorkspace, DriverEvent, DropZone, ErrorBody,
-    Event, Intent, LogicalSize, ViewInstanceId, WindowCloseDisposition, WindowDriver, WindowId,
-    WindowLifecycle, WindowSpec,
+    Axis, CloseDecision, DockDestination, DockMountReceipt, DockNode, DockOperation,
+    DockRelocationError, DockRelocator, DockTarget, DockTree, DockView, DockWorkspace, DriverEvent,
+    DropZone, ErrorBody, Event, Intent, LogicalSize, ViewInstanceId, WindowCloseDisposition,
+    WindowDriver, WindowId, WindowLifecycle, WindowSpec,
 };
-use ruviform_ui_gpui::{COMMAND_INTENT_OP, GpuiDriver, ViewMount};
+use ruviform_ui_gpui::{COMMAND_INTENT_OP, DockDesktop, GpuiDriver, OsWindowGeometry, ViewMount};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -102,6 +103,55 @@ impl Project {
     }
 }
 
+type ClientProbe = dyn Fn(&GpuiDriver, WindowId) -> Option<OsWindowGeometry>;
+
+struct Clients {
+    measure: Box<ClientProbe>,
+    published: Option<BTreeMap<WindowId, OsWindowGeometry>>,
+}
+
+impl Clients {
+    // No z-order or third-party occlusion info: require two fully
+    // exposed clients and reject even partially overlapping rectangles.
+    fn separate(first: OsWindowGeometry, second: OsWindowGeometry) -> bool {
+        let ends_before = |a: i32, len: u32, b: i32| i64::from(a) + i64::from(len) <= i64::from(b);
+        ends_before(first.origin_x, first.width, second.origin_x)
+            || ends_before(second.origin_x, second.width, first.origin_x)
+            || ends_before(first.origin_y, first.height, second.origin_y)
+            || ends_before(second.origin_y, second.height, first.origin_y)
+    }
+
+    fn sync(&mut self, driver: &GpuiDriver) -> Result<bool, DockRelocationError> {
+        let windows = driver.windows();
+        let next = match windows.as_slice() {
+            &[a, b] => (self.measure)(driver, a)
+                .zip((self.measure)(driver, b))
+                .filter(|&(left, right)| Self::separate(left, right))
+                .map(|(left, right)| BTreeMap::from([(a, left), (b, right)])),
+            _ => None,
+        };
+        // Republish only changed measurements. Even setting an identical
+        // desktop explicitly cancels an active capture and any pending drop.
+        if self.published != next {
+            self.published = None;
+            driver
+                .set_dock_desktop(next.clone().map(|clients| DockDesktop {
+                    clients,
+                    work_areas: vec![],
+                    floating: None,
+                }))
+                .map_err(DockRelocationError::Driver)?;
+            if next.is_some() {
+                eprintln!("Measured both clients");
+            } else {
+                eprintln!("Cross-window routing disabled");
+            }
+            self.published = next;
+        }
+        Ok(self.published.is_some())
+    }
+}
+
 pub struct Workbench {
     pub main: WindowId,
     pub dock: Rc<RefCell<DockRelocator>>,
@@ -109,6 +159,7 @@ pub struct Workbench {
     epochs: AttachEpochAllocator,
     project: Project,
     waiting: Option<DockMountReceipt>,
+    clients: Option<Clients>,
     now: Rc<dyn Fn() -> Duration>,
 }
 
@@ -150,6 +201,7 @@ impl Workbench {
             epochs,
             project: Project::default(),
             waiting: None,
+            clients: None,
             now: Rc::new(now),
         };
         app.refresh(main).unwrap();
@@ -184,28 +236,95 @@ impl Workbench {
         matches!(tree.node(&loc.leaf), Some(DockNode::Tabs {active,..}) if *active == loc.tab)
     }
 
+    pub fn enable_cross_window(
+        &mut self,
+        measure: impl Fn(&GpuiDriver, WindowId) -> Option<OsWindowGeometry> + 'static,
+    ) {
+        self.clients = Some(Clients {
+            measure: Box::new(measure),
+            published: None,
+        });
+    }
+
+    fn busy(&self) -> bool {
+        let dock = self.dock.borrow();
+        let ws = dock.workspace();
+        ws.windows()
+            .into_iter()
+            .filter_map(|w| ws.tree(w))
+            .any(|tree| tree.views().any(|view| ws.is_transferring(view)))
+    }
+
+    fn pointer_turn(&mut self) -> Result<(), DockRelocationError> {
+        if self.clients.is_none() || self.busy() {
+            return Ok(());
+        }
+        let Some(clients) = self.clients.as_mut() else {
+            return Ok(());
+        };
+        if clients.sync(&self.driver)? {
+            let now = (self.now)();
+            let op = self.driver.begin_dock_drop(
+                &mut self.dock.borrow_mut(),
+                now + Duration::from_secs(5),
+                |v| self.project.view(v),
+            )?;
+            if let Some(op) = op {
+                self.stage(op, now)?;
+            }
+        }
+        Ok(())
+    }
+
     fn relocate(&mut self, from: WindowId) -> Result<(), DockRelocationError> {
-        let destination = if from == self.main {
+        let destination = if from != self.main {
+            let anchor = id(ANALYZER);
+            let target = if self.dock.borrow().workspace().owner_of(anchor) == Some(self.main) {
+                DockTarget::Zone {
+                    window: self.main,
+                    anchor,
+                    zone: DropZone::Tab,
+                }
+            } else {
+                DockTarget::Window(self.main)
+            };
+            DockDestination::Redock(target)
+        } else if let Some(other) = self.driver.windows().into_iter().find(|w| *w != self.main) {
+            DockDestination::Redock(DockTarget::Window(other))
+        } else {
             DockDestination::Detach(WindowSpec {
-                title: "Ruviform / Mixer".into(),
+                title: if self.clients.is_some() {
+                    "Ruviform / Floating"
+                } else {
+                    "Ruviform / Mixer"
+                }
+                .into(),
                 ..WindowSpec::default()
             })
-        } else {
-            DockDestination::Redock(DockTarget::Zone {
-                window: self.main,
-                anchor: id(ANALYZER),
-                zone: DropZone::Tab,
-            })
         };
-        let mut dock = self.dock.borrow_mut();
         let now = (self.now)();
-        let op = dock.begin(
+        let op = self.dock.borrow_mut().begin(
             &mut self.driver,
             id(MIXER),
             destination,
             now + Duration::from_secs(5),
             |v| self.project.view(v),
         )?;
+        self.stage(op, now)
+    }
+
+    fn stage(&mut self, op: DockOperation, now: Duration) -> Result<(), DockRelocationError> {
+        let mut dock = self.dock.borrow_mut();
+        // A window with no rendered panes is not a valid drag target.
+        if op.source() == self.main
+            && dock
+                .workspace()
+                .tree(self.main)
+                .is_some_and(|tree| tree.views().count() == 1)
+        {
+            dock.cancel(&mut self.driver, op)?;
+            return Err(DockRelocationError::Unsupported);
+        }
         self.waiting = Some(dock.mount(
             &mut self.driver,
             op,
@@ -218,7 +337,7 @@ impl Workbench {
 
     fn reduce(&mut self, window: WindowId, intent: &Intent) -> Result<(), DockRelocationError> {
         // Do not let ordinary edits invalidate an already staged pair of hosts.
-        if self.dock.borrow().workspace().is_transferring(id(MIXER)) {
+        if self.busy() {
             return Err(DockRelocationError::Busy);
         }
         let command: CommandIntent = serde_json::from_value(intent.params["intent"].clone())
@@ -257,6 +376,26 @@ impl Workbench {
     }
 
     fn event(&mut self, ev: DriverEvent) -> Result<(), DockRelocationError> {
+        if matches!(ev, DriverEvent::Tick) {
+            self.pointer_turn()?;
+        } else if matches!(
+            ev,
+            DriverEvent::Windowed {
+                event: WindowLifecycle::Created
+                    | WindowLifecycle::Moved { .. }
+                    | WindowLifecycle::Resized { .. }
+                    | WindowLifecycle::ScaleFactorChanged { .. }
+                    | WindowLifecycle::Destroyed
+                    | WindowLifecycle::CloseRequested,
+                ..
+            }
+        ) && let Some(clients) = self.clients.as_mut()
+        {
+            clients.published = None;
+            self.driver
+                .set_dock_desktop(None)
+                .map_err(DockRelocationError::Driver)?;
+        }
         let observed = self.dock.borrow_mut().observe(&mut self.driver, &ev);
         if observed.is_err() {
             self.waiting = None;
@@ -280,8 +419,10 @@ impl Workbench {
                     result?;
                 }
                 WindowLifecycle::CloseRequested => {
-                    let busy = self.dock.borrow().workspace().is_transferring(id(MIXER));
-                    let approve = !busy && window == self.main;
+                    let busy = self.busy();
+                    // In opt-in mode a secondary may contain several views
+                    // or no Mixer. Recover all on Destroyed, not just Mixer.
+                    let approve = !busy && (window == self.main || self.clients.is_some());
                     self.driver
                         .respond_close(
                             window,
@@ -292,13 +433,13 @@ impl Workbench {
                             },
                         )
                         .map_err(DockRelocationError::Driver)?;
-                    if !busy && window != self.main {
+                    if !busy && !approve {
                         self.relocate(window)?;
                     }
                 }
                 WindowLifecycle::Destroyed if window == self.main => self.driver.exit(),
                 WindowLifecycle::Destroyed => {
-                    // If the platform bypassed CloseRequested recover the Mixer.
+                    // Relocate the entire secondary, including unexpected close.
                     let mut dock = self.dock.borrow_mut();
                     if dock.workspace().is_registered(window) {
                         let moved = dock

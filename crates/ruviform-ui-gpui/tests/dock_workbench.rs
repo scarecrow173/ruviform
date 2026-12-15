@@ -534,3 +534,131 @@ fn dropping_at_each_edge_creates_the_expected_painted_neighbor() {
         assert_eq!(model.views().filter(|v| *v == id(6)).count(), 1);
     }
 }
+
+// The test backend has no OS client positions. Supply two non-overlapping
+// virtual displays, measured client dimensions, and explicit event turns.
+mod clients {
+    use super::{
+        Cell, GpuiObserver, Input, Rc, Session, WindowId, Workbench, center, header, id, leaf,
+    };
+    use ruviform_ui::{DriverEvent, WindowDriver};
+    use ruviform_ui_gpui::OsWindowGeometry;
+
+    const OFFSET: i32 = -4096;
+
+    fn tick(s: &mut Session) {
+        Workbench::handler(&s.app)(DriverEvent::Tick, s.ui.driver_mut());
+        s.settle();
+    }
+
+    fn open() -> (Session, WindowId, Rc<Cell<Option<i32>>>) {
+        let mut s = Session::start(GpuiObserver::new());
+        let main = s.main;
+        s.click(main, "raise");
+        s.click(main, "move");
+        let other = s.owner();
+        assert_ne!(other, main);
+        let sizes = [main, other].map(|w| s.frame(w).viewport);
+        let position = Rc::new(Cell::new(Some(OFFSET)));
+        let measured = position.clone();
+        s.app.borrow_mut().enable_cross_window(move |_, w| {
+            let [width, height] = sizes[usize::from(w != main)];
+            // TestPlatform clients are small, positive and finite.
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let geometry = OsWindowGeometry {
+                origin_x: if w == main { 0 } else { measured.get()? },
+                origin_y: 0,
+                width: width.round() as u32,
+                height: height.round() as u32,
+                scale_factor: 1.,
+            };
+            Some(geometry)
+        });
+        tick(&mut s);
+        (s, other, position)
+    }
+
+    fn release(s: &mut Session, from: WindowId, view: u64, to: WindowId, anchor: u64) {
+        let (x, y) = center(header(&s.frame(from), view));
+        s.send(from, Input::MouseDown { x, y });
+        let target = leaf(&s.frame(to), anchor).body();
+        let (mut x, y) = center(target);
+        x += f64::from(if from == s.main { OFFSET } else { -OFFSET });
+        s.send(from, Input::CapturedMove { x, y });
+        tick(s); // an unchanged client measurement must not cancel the preview
+        assert_eq!(s.frame(to).dock_highlight, Some(target));
+        s.send(from, Input::CapturedUp { x, y });
+        assert!(s.tree(from).locate(id(view)).is_some());
+    }
+
+    #[test]
+    fn two_way_tab_drop_retains_state_and_closes_the_empty_secondary() {
+        let (mut s, other, _) = open();
+        let main = s.main;
+        release(&mut s, main, 6, other, 4);
+        tick(&mut s);
+        assert_eq!(leaf(&s.frame(other), 6).views(), [id(4), id(6)]);
+        assert!(s.tree(main).locate(id(6)).is_none());
+        release(&mut s, other, 6, main, 3);
+        tick(&mut s);
+        assert_eq!(leaf(&s.frame(main), 3).views(), [id(3), id(6)]);
+        s.gain(other, 1);
+        s.click(other, "raise");
+        release(&mut s, other, 4, main, 5);
+        tick(&mut s);
+        s.gain(main, 2);
+        assert_eq!(s.ui.driver().windows(), [main]);
+        assert!(s.ui.driver().destroyed().contains(&other));
+    }
+
+    #[test]
+    fn final_main_view_rolls_back_and_can_still_accept_a_returning_tab() {
+        let (mut s, other, _) = open();
+        let main = s.main;
+        for view in [6, 5, 3, 2] {
+            release(&mut s, main, view, other, 4);
+            tick(&mut s);
+            assert!(s.tree(other).locate(id(view)).is_some());
+        }
+        let last = s.tree(main);
+        assert_eq!(last.views().collect::<Vec<_>>(), [id(1)]);
+        release(&mut s, main, 1, other, 4);
+        tick(&mut s);
+        assert_eq!(s.tree(main), last);
+        assert_eq!(leaf(&s.frame(main), 1).views(), [id(1)]);
+        release(&mut s, other, 6, main, 1);
+        tick(&mut s);
+        assert_eq!(leaf(&s.frame(main), 1).views(), [id(1), id(6)]);
+    }
+
+    #[test]
+    fn unmeasurable_or_moved_target_discards_the_pending_release() {
+        for stale in [None, Some(OFFSET + 24), Some(10)] {
+            let (mut s, other, position) = open();
+            let main = s.main;
+            let before = s.tree(main);
+            release(&mut s, main, 6, other, 4);
+            position.set(stale);
+            tick(&mut s);
+            assert_eq!(s.tree(main), before);
+            s.gain(other, 1);
+            position.set(Some(OFFSET));
+            tick(&mut s);
+            release(&mut s, main, 6, other, 4);
+            tick(&mut s);
+            assert!(s.tree(main).locate(id(6)).is_none());
+            s.ui.driver_mut().request_close(other);
+            s.settle();
+            assert_eq!(s.ui.driver().windows(), [main]);
+            let (x, y) = center(header(&s.frame(main), 4));
+            s.send(main, Input::MouseDown { x, y });
+            s.send(main, Input::MouseUp { x, y });
+            s.gain(main, 1);
+            s.click(main, "raise");
+            s.gain(main, 2);
+            for n in 1..=6 {
+                assert_eq!(s.tree(main).views().filter(|v| *v == id(n)).count(), 1);
+            }
+        }
+    }
+}
