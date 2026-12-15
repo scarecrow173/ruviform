@@ -105,6 +105,9 @@ pub fn render_offscreen(
         let window = driver
             .window_of(id)
             .ok_or_else(|| error("offscreen view could not mount"))?;
+        // The GPUI test platform starts at 2x. Fix its in-memory window
+        // at 1x before drawing, rather than resizing or scaling pixels.
+        cx.simulate_window_scale_factor_change(window, 1.0);
         let scale = cx
             .update_window(window, |_, window, app| {
                 window.draw(app).clear(app);
@@ -113,7 +116,10 @@ pub fn render_offscreen(
             .map_err(error)?;
         let frame = cx.capture_screenshot(window).map_err(error)?;
         if scale.to_bits() != 1.0_f64.to_bits() || frame.dimensions() != (width, height) {
-            return Err(error("unexpected offscreen scale or framebuffer size"));
+            return Err(error(format!(
+                "unexpected offscreen scale {scale} or framebuffer {:?}, expected {width}×{height} at 1x",
+                frame.dimensions()
+            )));
         }
         let image = RgbaImage::new(width, height, frame.into_raw()).map_err(error)?;
         Ok(OffscreenFrame {

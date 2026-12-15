@@ -42,8 +42,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use ruviform_audio_core::device::{
-        BufferSize, Device, DeviceResult, OutputCallbackInfo, OutputDataCallback,
-        OutputStreamConfig, OutputTimestamp,
+        BufferSize, Device, DeviceError, DeviceResult, OutputCallbackInfo, OutputDataCallback,
+        OutputErrorCallback, OutputStreamConfig, OutputTimestamp,
     };
     use ruviform_audio_core::{
         AudioBufferViewMut, AudioFormat, ChannelLayout, NonFiniteOutcome, NonFinitePolicy,
@@ -122,6 +122,7 @@ mod tests {
     struct MockDevice {
         format: AudioFormat,
         callback: Arc<Mutex<Option<OutputDataCallback>>>,
+        error_callback: Mutex<Option<OutputErrorCallback>>,
     }
     impl MockDevice {
         fn new() -> (Self, Arc<Mutex<Option<OutputDataCallback>>>) {
@@ -133,6 +134,7 @@ mod tests {
                     sample_format: SampleFormat::F32,
                 },
                 callback: Arc::clone(&slot),
+                error_callback: Mutex::new(None),
             };
             (dev, slot)
         }
@@ -156,16 +158,17 @@ mod tests {
             &self,
             config: &OutputStreamConfig,
             data_callback: OutputDataCallback,
-            _error_callback: ruviform_audio_core::device::OutputErrorCallback,
+            error_callback: OutputErrorCallback,
         ) -> DeviceResult<Box<dyn ruviform_audio_core::device::OutputStream>> {
             *self.callback.lock().unwrap() = Some(data_callback);
+            *self.error_callback.lock().unwrap() = Some(error_callback);
             Ok(Box::new(MockStream {
                 format: config.format,
             }))
         }
 
         fn default_input_format(&self) -> DeviceResult<AudioFormat> {
-            Err(ruviform_audio_core::device::DeviceError::Unsupported)
+            Err(DeviceError::Unsupported)
         }
 
         fn supported_input_formats(
@@ -180,7 +183,7 @@ mod tests {
             _data_callback: ruviform_audio_core::device::InputDataCallback,
             _error_callback: ruviform_audio_core::device::InputErrorCallback,
         ) -> DeviceResult<Box<dyn ruviform_audio_core::device::InputStream>> {
-            Err(ruviform_audio_core::device::DeviceError::Unsupported)
+            Err(DeviceError::Unsupported)
         }
     }
 
@@ -274,6 +277,54 @@ mod tests {
         let mut buf = [0.0f32; 8];
         cb(AudioBufferViewMut::try_new(&mut buf, 2, 4).unwrap(), info());
         assert_eq!(buf, [0.5; 8]);
+    }
+
+    #[test]
+    fn session_forwards_typed_backend_notifications_without_altering_audio() {
+        let (device, slot) = MockDevice::new();
+        let (mut send, mut receive) = ruviform_rt::channel(4);
+        let mut graph = Graph::new();
+        graph.push(Box::new(FillNode(0.25)));
+        let session = Session::open_with_non_finite_policy_and_error_callback(
+            &device,
+            config(),
+            GraphPlan::new(graph),
+            SessionNonFiniteConfig::default(),
+            Box::new(move |error| {
+                let _ = send.try_push(error);
+            }),
+        )
+        .unwrap();
+        session.start().unwrap();
+
+        let expected = [
+            DeviceError::Backend("device_changed"),
+            DeviceError::Xrun,
+            DeviceError::ClockDiscontinuity,
+            DeviceError::StreamInvalidated,
+        ];
+        let mut err = device.error_callback.lock().unwrap().take().unwrap();
+        let mut audio = slot.lock().unwrap().take().unwrap();
+        let mut buf = [0.0; 8];
+        assert_no_alloc::assert_no_alloc(|| {
+            for error in expected {
+                err(error);
+            }
+            audio(AudioBufferViewMut::try_new(&mut buf, 2, 4).unwrap(), info());
+        });
+        assert_eq!(buf, [0.25; 8]);
+        assert_eq!(expected.map(|_| receive.try_pop().unwrap()), expected);
+        assert!(receive.try_pop().is_err());
+        session.stop().unwrap();
+    }
+
+    #[test]
+    fn session_legacy_open_continues_to_allow_unobserved_notifications() {
+        let (device, _) = MockDevice::new();
+        let session = Session::open(&device, config(), GraphPlan::new(Graph::new())).unwrap();
+        let mut err = device.error_callback.lock().unwrap().take().unwrap();
+        assert_no_alloc::assert_no_alloc(|| err(DeviceError::StreamInvalidated));
+        session.stop().unwrap();
     }
 
     #[test]

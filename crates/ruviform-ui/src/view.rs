@@ -31,7 +31,7 @@ use crate::behavior::{
     InteractionDispatcher, InteractionEvent, LogicalTarget, ReceiptStatus, Revision,
     StateProjection, ValueDescriptor, ValuePorts, intent_from_gesture, validate_descriptor,
 };
-use crate::dock::ViewInstanceId;
+use crate::dock::{Axis, ViewInstanceId};
 use crate::ipc::Event;
 
 /// Stable component identifier within a [`ViewSpec`] tree.
@@ -127,6 +127,48 @@ pub struct ComponentVisualState {
     /// Error message shown and exposed to a11y (`invalid` semantics).
     /// Does not block gestures.
     pub error: Option<String>,
+}
+
+/// A weighted container using the same axis and ratio as a dock split.
+///
+/// The first child takes `ratio` of the extent; all remaining children
+/// share the rest equally. It is a presentation node, not a draggable
+/// splitter or a workspace mutation. Non-RT.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SplitSpec {
+    /// Stable component key.
+    pub key: ComponentKey,
+    /// Direction along which children are laid out.
+    pub axis: Axis,
+    /// Finite, strictly between zero and one.
+    pub ratio: f64,
+    /// At least two children, in display order.
+    pub children: Vec<ComponentSpec>,
+    /// Visual state.
+    pub visual: ComponentVisualState,
+    /// Semantic grouping metadata.
+    pub a11y: A11ySpec,
+}
+
+impl SplitSpec {
+    /// The child's normalized share, or `None` for an invalid split or index.
+    #[must_use]
+    #[expect(clippy::cast_precision_loss)]
+    pub fn fraction(&self, index: usize) -> Option<f64> {
+        let count = self.children.len();
+        if count < 2
+            || index >= count
+            || !self.ratio.is_finite()
+            || !(0.0 < self.ratio && self.ratio < 1.0)
+        {
+            return None;
+        }
+        Some(if index == 0 {
+            self.ratio
+        } else {
+            (1.0 - self.ratio) / (count - 1) as f64
+        })
+    }
 }
 
 /// Grouping container.
@@ -712,6 +754,8 @@ impl TableSpec {
 pub enum ComponentSpec {
     /// Grouping container.
     Panel(PanelSpec),
+    /// Horizontal or vertical weighted container.
+    Split(SplitSpec),
     /// Tab strip + active child.
     Tabs(TabsSpec),
     /// Vertical/horizontal continuous fader.
@@ -760,6 +804,7 @@ impl ComponentSpec {
     pub fn key(&self) -> &ComponentKey {
         match self {
             Self::Panel(s) => &s.key,
+            Self::Split(s) => &s.key,
             Self::Tabs(s) => &s.key,
             Self::Fader(s) | Self::Seek(s) | Self::Knob(s) | Self::Toggle(s) => &s.key,
             Self::Waveform(s) => &s.key,
@@ -815,6 +860,7 @@ impl ComponentSpec {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Panel(_) => "panel",
+            Self::Split(_) => "split",
             Self::Tabs(_) => "tabs",
             Self::Fader(_) => "fader",
             Self::Seek(_) => "seek",
@@ -1333,7 +1379,9 @@ impl ViewHost {
 
     /// Validate a spec tree. Returns the flattened `(key, node)` list
     /// when valid.
-    fn validate_spec(spec: &ViewSpec) -> Result<Vec<(&ComponentKey, &ComponentSpec)>, ViewError> {
+    pub(crate) fn validate_spec(
+        spec: &ViewSpec,
+    ) -> Result<Vec<(&ComponentKey, &ComponentSpec)>, ViewError> {
         fn walk<'a>(
             node: &'a ComponentSpec,
             flat: &mut Vec<(&'a ComponentKey, &'a ComponentSpec)>,
@@ -1341,6 +1389,11 @@ impl ViewHost {
             flat.push((node.key(), node));
             match node {
                 ComponentSpec::Panel(p) => {
+                    for c in &p.children {
+                        walk(c, flat);
+                    }
+                }
+                ComponentSpec::Split(p) => {
                     for c in &p.children {
                         walk(c, flat);
                     }
@@ -1681,6 +1734,14 @@ impl ViewHost {
         Self::check_command(node)?;
         match node {
             ComponentSpec::Tabs(t) => Self::check_tabs(t)?,
+            ComponentSpec::Split(s) if s.fraction(0).is_none() => {
+                return Err(ViewError::InvalidSpec {
+                    detail: format!(
+                        "split {} needs at least two children and a finite ratio strictly between zero and one",
+                        s.key
+                    ),
+                });
+            }
             ComponentSpec::Toggle(c) => {
                 let d = &c.descriptor;
                 let binary = d.min.total_cmp(&0.0).is_eq()

@@ -67,6 +67,7 @@ fn actual_offscreen_frame_is_nonblank_repeatable_and_changes_with_the_view() {
         assert_eq!(std::env::var_os("DISPLAY"), None);
         assert_eq!(std::env::var_os("WAYLAND_DISPLAY"), None);
     }
+    let _ = env_logger::try_init();
     assert_eq!(OffscreenFrame::CAPTURE_PATH, CapturePath::Offscreen);
     let a = render_offscreen(mount("Play"), 320, 200)
         .expect("use a platform with a GPU readback backend");
@@ -78,7 +79,10 @@ fn actual_offscreen_frame_is_nonblank_repeatable_and_changes_with_the_view() {
     );
     let base = a.image.pixels().as_chunks::<4>().0;
     let changed_frame = c.image.pixels().as_chunks::<4>().0;
-    assert!(base.iter().all(|p| p[3] == 255));
+    // Inside the expected upper-left button inset, clear of its 1 px
+    // border and left-hand label padding. Independent known fallback RGB.
+    let interior = a.image.pixel(6, 6).expect("in viewport");
+    assert_eq!(interior, [0x1d, 0x23, 0x2a, 255]);
     assert!(base.iter().any(|p| p != &base[0]));
     assert_eq!(a.image, b.image);
     let changed = base
@@ -88,7 +92,7 @@ fn actual_offscreen_frame_is_nonblank_repeatable_and_changes_with_the_view() {
         .count();
     assert!(changed > 0);
     println!(
-        "GPUI offscreen 320x200 scale 1; repeat matched; label mutation: {changed} changing pixels"
+        "GPUI offscreen 320x200 scale 1; repeat matched; upper-left button RGB verified; label mutation: {changed} changing pixels"
     );
     let png = a.image.to_png().expect("encode measured pixels");
     assert_eq!(RgbaImage::from_png(&png).unwrap(), a.image);

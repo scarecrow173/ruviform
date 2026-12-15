@@ -35,7 +35,10 @@ pub struct Rational {
 }
 
 impl Rational {
-    /// Creates a rational timebase.
+    /// Stores the two fields without normalization or validation.
+    ///
+    /// Supply a nonzero denominator for use as a timebase. The typed
+    /// canonical serializer and vendor tag decoder reject zero.
     #[must_use]
     pub fn new(numerator: i64, denominator: i64) -> Self {
         Self {

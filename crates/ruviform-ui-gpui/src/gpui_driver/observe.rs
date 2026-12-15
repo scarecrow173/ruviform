@@ -661,6 +661,22 @@ impl GpuiObserver {
         self.driver.inbox_len(window)
     }
 
+    pub(crate) fn inspect_semantic_tree(
+        &self,
+        target: &ruviform_ui_test::ScenarioTarget,
+    ) -> Result<ruviform_ui_test::scenario::inspect::SemanticTree, ruviform_ui_test::ScenarioError>
+    {
+        let view =
+            self.view(target.window)
+                .map_err(|_| ruviform_ui_test::ScenarioError::NoSuchView {
+                    window: target.window,
+                    view: target.view,
+                })?;
+        self.cx.update(|app| {
+            ruviform_ui_test::scenario::inspect::SemanticTree::read(view.read(app).host(), target)
+        })
+    }
+
     fn view(&self, window: WindowId) -> Result<Entity<RvfView>, UiError> {
         self.cx
             .update(|app| self.driver.view_of(app, window))

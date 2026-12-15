@@ -138,6 +138,20 @@ impl GpuiGuiTest {
     }
 }
 
+impl ruviform_ui_test::scenario::inspect::InspectGuiTest for GpuiGuiTest {
+    fn inspect_view(
+        &self,
+        target: &ScenarioTarget,
+    ) -> Result<ruviform_ui_test::scenario::inspect::SemanticTree, ScenarioError> {
+        if !WindowDriver::windows(self.observer.driver()).contains(&target.window) {
+            return Err(ScenarioError::NoSuchWindow {
+                window: target.window,
+            });
+        }
+        self.observer.inspect_semantic_tree(target)
+    }
+}
+
 impl VisualGuiTest for GpuiGuiTest {
     /// The `gpui-test` platform has no pixel readback — `GpuiObserver`
     /// exposes draw plans and projections, never a framebuffer.
@@ -209,6 +223,7 @@ impl SemanticGuiTest for GpuiGuiTest {
     ) -> Result<(), ScenarioError> {
         let obs = self.check_target(target)?;
         Self::mounted(&obs, key)?;
+        target.check_component(key)?;
         self.observer
             .try_dispatch_input(target.window, key, input)?;
         Ok(())
@@ -222,6 +237,7 @@ impl SemanticGuiTest for GpuiGuiTest {
     ) -> Result<(), ScenarioError> {
         let obs = self.check_target(target)?;
         Self::mounted(&obs, key)?;
+        target.check_component(key)?;
         self.observer.try_submit_text(target.window, key, text)
     }
 
@@ -233,6 +249,7 @@ impl SemanticGuiTest for GpuiGuiTest {
     ) -> Result<(), ScenarioError> {
         let obs = self.check_target(target)?;
         Self::mounted(&obs, key)?;
+        target.check_component(key)?;
         self.observer.try_select_row(target.window, key, row)?;
         Ok(())
     }
@@ -245,6 +262,7 @@ impl SemanticGuiTest for GpuiGuiTest {
     ) -> Result<(), ScenarioError> {
         let obs = self.check_target(target)?;
         Self::mounted(&obs, key)?;
+        target.check_component(key)?;
         self.observer.try_select_tab(target.window, key, index)?;
         Ok(())
     }
@@ -252,6 +270,7 @@ impl SemanticGuiTest for GpuiGuiTest {
     fn invoke(&mut self, target: &ScenarioTarget, key: &ComponentKey) -> Result<(), ScenarioError> {
         let obs = self.check_target(target)?;
         Self::mounted(&obs, key)?;
+        target.check_component(key)?;
         self.observer.try_invoke(target.window, key)?;
         Ok(())
     }
@@ -262,7 +281,9 @@ impl SemanticGuiTest for GpuiGuiTest {
         key: &ComponentKey,
     ) -> Result<ComponentSnapshot, ScenarioError> {
         let obs = self.check_target(target)?;
-        Ok(Self::mounted(&obs, key)?.snapshot.clone())
+        let snapshot = &Self::mounted(&obs, key)?.snapshot;
+        target.check_component(key)?;
+        Ok(snapshot.clone())
     }
 
     fn settle(&mut self) -> Result<(), ScenarioError> {

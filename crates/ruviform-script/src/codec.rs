@@ -271,6 +271,11 @@ fn decode_tag(map: &BTreeMap<String, ScriptValue>) -> Result<ScriptValue, CodecE
                                 .to_string(),
                         });
                     }
+                    if den == 0 {
+                        return Err(CodecError::MalformedTag {
+                            reason: "time tag timebase.den must be non-zero".to_string(),
+                        });
+                    }
                     Rational::new(num, den)
                 }
                 _ => {

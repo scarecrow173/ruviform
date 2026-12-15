@@ -609,6 +609,11 @@ fn painted_bounds_registry(
                     walk(host, child, out);
                 }
             }
+            ComponentSpec::Split(split) => {
+                for child in &split.children {
+                    walk(host, child, out);
+                }
+            }
             ComponentSpec::Tabs(tabs) => {
                 for tab in &tabs.tabs {
                     out.insert(tab.key.clone(), profile(host, &tab.key, false));
@@ -1770,6 +1775,35 @@ impl RvfView {
                 }
                 el.into_any_element()
             }
+            ComponentSpec::Split(s) => {
+                let horizontal = s.axis == ruviform_ui::Axis::Horizontal;
+                let el = div().size_full().flex().overflow_hidden();
+                let mut el = if horizontal {
+                    el.flex_row()
+                } else {
+                    el.flex_col()
+                };
+                for (i, child) in s.children.iter().enumerate() {
+                    // ViewHost validates before render. Keep any malformed or
+                    // unrepresentable spec out of the element tree.
+                    let Some(fraction) = s.fraction(i) else { break };
+                    #[expect(clippy::cast_possible_truncation)]
+                    let extent = gpui::relative(fraction as f32);
+                    let pane = div()
+                        .flex_none()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .debug_selector(|| format!("{}-pane-{i}", s.key));
+                    let pane = if horizontal {
+                        pane.w(extent).h_full()
+                    } else {
+                        pane.w_full().h(extent)
+                    };
+                    el = el.child(pane.child(self.element_for(child, window, cx)));
+                }
+                el.into_any_element()
+            }
             ComponentSpec::Tabs(t) => {
                 let active = displayed_tab(&self.host, &t.key, t.active);
                 let mut header = div()
@@ -2001,7 +2035,7 @@ impl Render for RvfView {
             }),
         );
         let root = match &self.body {
-            Some(body) => body.apply(root, f64::from(window.scale_factor())),
+            Some(body) => body.apply(root, window),
             None => root,
         };
         // Hidden tabs and tables that lost selection or their last row
@@ -2150,6 +2184,7 @@ pub(crate) fn find_control<'a>(
 ) -> Option<&'a ControlSpec> {
     match spec {
         ComponentSpec::Panel(p) => p.children.iter().find_map(|c| find_control(c, key)),
+        ComponentSpec::Split(p) => p.children.iter().find_map(|c| find_control(c, key)),
         ComponentSpec::Tabs(t) => t.tabs.iter().find_map(|tab| find_control(&tab.child, key)),
         ComponentSpec::Fader(c)
         | ComponentSpec::Seek(c)
@@ -2591,6 +2626,10 @@ fn collect_drawn(
             .children
             .iter()
             .for_each(|c| collect_drawn(c, host, inputs, out)),
+        ComponentSpec::Split(p) => p
+            .children
+            .iter()
+            .for_each(|c| collect_drawn(c, host, inputs, out)),
         ComponentSpec::Tabs(t) => {
             if let Some(tab) = t.tabs.get(displayed_tab(host, &t.key, t.active)) {
                 collect_drawn(&tab.child, host, inputs, out);
@@ -2982,6 +3021,99 @@ mod tests {
         .expect("mount");
         host.drain_events();
         host
+    }
+
+    #[gpui::test]
+    fn projected_dock_weights_panes_and_routes_a_simulated_tab_click(cx: &mut TestAppContext) {
+        use ruviform_ui::{
+            Axis, DockNode, DockProjection, DockTree, DockView, DockWorkspace, WindowId,
+        };
+        let id = |n| ViewInstanceId::new(n).unwrap();
+        let window = WindowId::new(1).unwrap();
+        let leaf = |views, active| DockNode::tabs(views, active).unwrap();
+        let body = DockNode::split(
+            Axis::Horizontal,
+            0.25,
+            vec![
+                leaf(vec![id(1), id(2)], 0),
+                DockNode::split(
+                    Axis::Vertical,
+                    0.6,
+                    vec![leaf(vec![id(3)], 0), leaf(vec![id(4)], 0)],
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap();
+        let mut dock = DockWorkspace::new();
+        dock.register_window(window);
+        dock.attach_tree(window, DockTree::new(body).unwrap())
+            .unwrap();
+        let projected = DockProjection::build(&dock, window, "test", |id| {
+            Some(DockView {
+                title: format!("Tab {id}"),
+                body: ComponentSpec::Label(LabelSpec {
+                    key: ComponentKey(format!("body-{id}")),
+                    text: format!("Body {id}"),
+                    visual: ComponentVisualState::default(),
+                    a11y: A11ySpec::default(),
+                }),
+            })
+        })
+        .unwrap()
+        .unwrap();
+        let ComponentSpec::Split(root) = &projected.spec().root else {
+            panic!("split")
+        };
+        let ComponentSpec::Tabs(left) = &root.children[0] else {
+            panic!("tabs")
+        };
+        let tabs = left.key.clone();
+
+        let mut host = ViewHost::new(id(100), AttachEpoch::new(1));
+        host.mount(projected.spec().clone()).unwrap();
+        let emitted = Rc::new(RefCell::new(Vec::<Intent>::new()));
+        let sink = Rc::clone(&emitted);
+        let (view, cx) = cx.add_window_view(move |_, _| {
+            RvfView::new(host, ViewPalette::fallback(), move |intent| {
+                sink.borrow_mut().push(intent)
+            })
+        });
+        cx.run_until_parked();
+        // GPUI's test-only debug selector lookup accepts static strings.
+        // These names are tied to window 1, namespace "test", and the
+        // known split paths in this fixture; production keys remain dynamic.
+        let bounds = ["dock:4:test:w1:split-pane-0", "dock:4:test:w1:split-pane-1"]
+            .map(|id| cx.debug_bounds(id).expect("horizontal pane"));
+        let widths = bounds.map(|b| f32::from(b.size.width));
+        assert!(
+            widths[0] > 0.0 && (widths[1] - 3.0 * widths[0]).abs() <= 2.0,
+            "{widths:?}"
+        );
+        assert!(bounds[1].origin.x >= bounds[0].origin.x + bounds[0].size.width - px(1.0));
+        let heights = [
+            "dock:4:test:w1:split:1-pane-0",
+            "dock:4:test:w1:split:1-pane-1",
+        ]
+        .map(|id| f32::from(cx.debug_bounds(id).expect("vertical pane").size.height));
+        assert!(
+            heights[1] > 0.0 && (heights[0] - 1.5 * heights[1]).abs() <= 2.0,
+            "{heights:?}"
+        );
+
+        let tab = cx
+            .debug_bounds("dock:4:test:w1:tabs:0-tab-1")
+            .expect("real rendered tab");
+        cx.simulate_mouse_down(tab.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let selection = emitted.borrow().last().unwrap().params["intent"].clone();
+        let selection = serde_json::from_value(selection).unwrap();
+        assert_eq!(
+            projected.select(&mut dock, &selection).unwrap(),
+            Some(id(2))
+        );
+        let selected = view.update(cx, |v, _| v.host.observe(&tabs).unwrap().selected);
+        assert_eq!(selected, Some(1));
     }
 
     /// Issue #451: a press on a tab header selects that tab through the

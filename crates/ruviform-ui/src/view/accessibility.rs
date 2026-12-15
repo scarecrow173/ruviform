@@ -136,6 +136,19 @@ impl ViewHost {
                     .collect::<Option<_>>()?;
                 n.decorate(&p.a11y, &p.visual)
             }
+            C::Split(s) => {
+                let mut n = make(Role::Group);
+                n.children = s
+                    .children
+                    .iter()
+                    .map(|c| self.visible_node(c))
+                    .collect::<Option<_>>()?;
+                n.orientation = Some(s.a11y.orientation.unwrap_or(match s.axis {
+                    crate::dock::Axis::Horizontal => Orientation::Horizontal,
+                    crate::dock::Axis::Vertical => Orientation::Vertical,
+                }));
+                n.decorate(&s.a11y, &s.visual)
+            }
             C::Tabs(t) => {
                 let mut n = make(Role::TabList);
                 let current = self.observe(k)?.selected?;

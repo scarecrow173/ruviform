@@ -26,7 +26,9 @@ use ruviform_exec::CancellationToken;
 use ruviform_numeric::fft::RealFft;
 use ruviform_numeric::window::Window;
 
-use crate::source::{BinAxis, SpectrumData, SpectrumInfo, SpectrumSource, WaveformSource};
+use crate::source::{
+    BinAxis, SpectrumData, SpectrumInfo, SpectrumSource, WaveformInfo, WaveformSource,
+};
 use crate::timeline::FrameGrid;
 use crate::{Result, VizError};
 
@@ -44,7 +46,7 @@ pub struct StftConfig {
     /// `true` anchors frame 0's window centered on sample 0
     /// (`first_start = -fft/2`); `false` starts it at sample 0.
     pub center: bool,
-    /// Frames read per [`WaveformSource::read`] during analysis.
+    /// Upper bound on per-channel frames requested in each [`WaveformSource::read`].
     pub read_chunk: u64,
 }
 
@@ -65,10 +67,11 @@ impl StftConfig {
     /// Validates the parameters.
     ///
     /// # Errors
-    /// [`VizError::Invalid`] when `fft_size` is not a power of two,
-    /// `hop == 0`, or `read_chunk == 0`.
+    /// [`VizError::Invalid`] when `fft_size` is not a power of two or
+    /// cannot be represented by the signed frame grid, `hop == 0`, or
+    /// `read_chunk == 0`.
     pub fn validate(&self) -> Result<()> {
-        if !self.fft_size.is_power_of_two() {
+        if !self.fft_size.is_power_of_two() || i64::try_from(self.fft_size).is_err() {
             return Err(VizError::Invalid("fft_size"));
         }
         if self.hop == 0 {
@@ -250,6 +253,71 @@ pub struct TileRequest {
 /// **RT contract:** non-RT only.
 pub struct Stft;
 
+fn analysis_buffer(len: usize, field: &'static str) -> Result<Vec<f64>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)
+        .map_err(|_| VizError::Invalid(field))?;
+    v.resize(len, 0.0);
+    Ok(v)
+}
+
+struct StftInput<'a> {
+    source: &'a dyn WaveformSource,
+    info: WaveformInfo,
+    channel: usize,
+    max_read: usize,
+    cancel: Option<&'a CancellationToken>,
+}
+
+impl StftInput<'_> {
+    fn check_cancel(&self) -> Result<()> {
+        if self.cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(VizError::Cancelled);
+        }
+        Ok(())
+    }
+
+    // The destination is already the exact FFT window. Only its
+    // in-range intersection is read; the rest is intentional padding.
+    fn fill(&self, start: i128, coeffs: &[f64], out: &mut [f64]) -> Result<bool> {
+        out.fill(0.0);
+        let end = start + i128::try_from(out.len()).map_err(|_| VizError::Invalid("fft_size"))?;
+        let limit = i128::from(self.info.frames);
+        let mut cursor = start.clamp(0, limit);
+        let limit = end.clamp(0, limit);
+        let mut missing = false;
+        while cursor < limit {
+            self.check_cancel()?;
+            let take = usize::try_from(limit - cursor)
+                .unwrap_or(usize::MAX)
+                .min(self.max_read);
+            let index = u64::try_from(cursor).map_err(|_| VizError::Invalid("frames"))?;
+            let samples = take
+                .checked_mul(self.info.channels)
+                .ok_or(VizError::Invalid("pcm_shape"))?;
+            let block = self.source.read(index, take)?;
+            self.check_cancel()?;
+            if block.start != index || block.frames != take || block.samples.len() != samples {
+                return Err(VizError::Source(
+                    "PCM block geometry differs from requested range".into(),
+                ));
+            }
+            let offset =
+                usize::try_from(cursor - start).map_err(|_| VizError::Invalid("frames"))?;
+            for (i, frame) in block.samples.chunks_exact(self.info.channels).enumerate() {
+                let sample = frame[self.channel];
+                if sample.is_finite() {
+                    out[offset + i] = sample * coeffs[offset + i];
+                } else {
+                    missing = true;
+                }
+            }
+            cursor += i128::try_from(take).map_err(|_| VizError::Invalid("frames"))?;
+        }
+        Ok(missing)
+    }
+}
+
 impl Stft {
     /// Analyzes `channel` of `src` into a complex-bin [`Spectrogram`].
     ///
@@ -263,14 +331,10 @@ impl Stft {
     /// **RT contract:** non-RT only.
     ///
     /// # Errors
-    /// [`VizError`] on invalid config/channel, source failures, or
-    /// cancellation.
-    #[expect(
-        clippy::cast_possible_wrap,
-        clippy::cast_sign_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss
-    )]
+    /// [`VizError`] on invalid configuration or shape, a malformed
+    /// in-range PCM block, source failure, or cancellation. Out-of-range
+    /// edge padding does not require a read.
+    #[expect(clippy::cast_precision_loss)]
     pub fn analyze(
         src: &dyn WaveformSource,
         channel: usize,
@@ -283,67 +347,62 @@ impl Stft {
         if channel >= info.channels {
             return Err(VizError::Invalid("channel"));
         }
+        if info.sample_rate == 0 {
+            return Err(VizError::Invalid("sample_rate"));
+        }
+        let input = StftInput {
+            source: src,
+            info,
+            channel,
+            max_read: usize::try_from(cfg.read_chunk)
+                .unwrap_or(usize::MAX)
+                .min(cfg.fft_size),
+            cancel,
+        };
+        input.check_cancel()?;
         let grid = cfg.grid();
-        let n_frames = usize::try_from(grid.frame_count(info.frames))
-            .map_err(|_| VizError::Invalid("frames"))?;
+        // Widen before adding the centered pre-roll, even if the
+        // provider's declared frame extent is near u64::MAX.
+        let span = i128::from(info.frames) - i128::from(grid.first_start);
+        let frames = u64::try_from(
+            u128::try_from(span)
+                .unwrap_or(0)
+                .div_ceil(u128::from(grid.hop)),
+        )
+        .map_err(|_| VizError::Invalid("frames"))?;
+        let n_frames = usize::try_from(frames).map_err(|_| VizError::Invalid("frames"))?;
         let n_bins = cfg.fft_size / 2 + 1;
+        let cells = n_frames
+            .checked_mul(n_bins)
+            .ok_or(VizError::Invalid("stft_cells"))?;
+        let mut re = analysis_buffer(cells, "stft_cells")?;
+        let mut im = analysis_buffer(cells, "stft_cells")?;
+        let mut frame_buf = analysis_buffer(cfg.fft_size, "fft_size")?;
+        let mut coeffs = analysis_buffer(cfg.fft_size, "fft_size")?;
+        cfg.window.fill(&mut coeffs);
         let mut fft = RealFft::new(cfg.fft_size)?;
-        let coeffs = cfg.window.coeffs(cfg.fft_size);
-        let mut re = vec![0.0; n_frames * n_bins];
-        let mut im = vec![0.0; n_frames * n_bins];
-        let mut frame_buf = vec![0.0; cfg.fft_size];
 
-        for f in 0..n_frames {
-            if cancel.is_some_and(CancellationToken::is_cancelled) {
-                return Err(VizError::Cancelled);
-            }
-            let s0 = grid.frame_start(f as u64);
-            let (read_start, frames_wanted) = if s0 < 0 {
-                // |s0| <= fft_size/2 (center mode), so the isize cast fits.
-                (0u64, cfg.fft_size.saturating_add_signed(s0 as isize))
+        for (f, (r, i)) in
+            (0..frames).zip(re.chunks_exact_mut(n_bins).zip(im.chunks_exact_mut(n_bins)))
+        {
+            input.check_cancel()?;
+            let position = i128::try_from(u128::from(f) * u128::from(grid.hop))
+                .map_err(|_| VizError::Invalid("frames"))?;
+            let start = i128::from(grid.first_start) + position;
+            if input.fill(start, &coeffs, &mut frame_buf)? {
+                r.fill(f64::NAN);
+                i.fill(f64::NAN);
             } else {
-                (s0 as u64, cfg.fft_size)
-            };
-            let block = src.read(read_start, frames_wanted.max(1))?;
-            frame_buf.fill(0.0);
-            let mut missing = false;
-            for i in 0..cfg.fft_size {
-                let s = s0 + i as i64;
-                if s < 0 || s >= info.frames as i64 {
-                    continue; // zero-pad outside the sequence
-                }
-                let off = usize::try_from(s - block.start as i64)
-                    .ok()
-                    .and_then(|o| o.checked_mul(info.channels))
-                    .and_then(|o| o.checked_add(channel))
-                    .ok_or(VizError::Source("block offset overflow".to_string()))?;
-                let v = block.samples.get(off).copied().unwrap_or(0.0);
-                if !v.is_finite() {
-                    missing = true;
-                    break;
-                }
-                frame_buf[i] = v * coeffs[i];
-            }
-            if missing {
-                // Missing data stays missing: whole column is NaN.
-                for b in 0..n_bins {
-                    re[f * n_bins + b] = f64::NAN;
-                    im[f * n_bins + b] = f64::NAN;
-                }
-            } else {
-                let (r, i) = (
-                    &mut re[f * n_bins..(f + 1) * n_bins],
-                    &mut im[f * n_bins..(f + 1) * n_bins],
-                );
                 fft.forward(&frame_buf, r, i)?;
             }
             if let Some(p) = progress {
-                p(f as u64 + 1, n_frames as u64);
+                p(f + 1, frames);
             }
         }
+        input.check_cancel()?;
 
         let spec = SpectrumInfo {
-            frames: n_frames as u64,
+            frames,
             bins: n_bins,
             grid,
             axis: BinAxis::Uniform {

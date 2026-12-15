@@ -7,11 +7,25 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Opt-in only: a child binary for the real OpenFX ABI/Video L1 integration test.
+# Neither the ordinary adapter library nor production routes gain a runner.
+l1-fixture = ["dep:ruviform-plugin-export"]
+
+[[bin]]
+name = "ruviform-plugin-ofx-l1-fixture"
+path = "src/bin/l1_fixture.rs"
+required-features = ["l1-fixture"]
+
 [dependencies]
 ruviform-plugin-core = { path = "../ruviform-plugin-core" }
 ruviform-video-core = { path = "../ruviform-video-core" }
 ruviform-media-core = { path = "../ruviform-media-core" }
 libloading = "0.8.9"
+ruviform-plugin-export = { path = "../ruviform-plugin-export", optional = true }
+
+[dev-dependencies]
+ruviform-plugin-host = { path = "../ruviform-plugin-host" }
 
 [build-dependencies]
 cc = "1.9.0"

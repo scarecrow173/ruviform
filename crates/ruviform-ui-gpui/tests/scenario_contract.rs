@@ -375,3 +375,68 @@ fn transport_structure_and_semantic_command_are_reproducible() {
         assert_eq!(run(reject), run(reject));
     }
 }
+
+#[test]
+fn component_pin_refuses_another_mounted_fader() {
+    let (mut gui, target) = mounted();
+    let ch1 = key("fader-ch1");
+    let ch2 = key("fader-ch2");
+    let pinned = gui
+        .resolve_target(&TargetQuery::new(target.window, target.view).component(ch1.clone()))
+        .expect("resolve first fader");
+    let observed = gui.observe(&pinned, &ch2);
+    let dispatch = gui.dispatch_input(&pinned, &ch2, begin("wrong-target"));
+    gui.settle().expect("settle");
+    let expected = ScenarioError::WrongComponent {
+        expected: ch1.clone(),
+        got: ch2.clone(),
+    };
+    assert_eq!(observed.unwrap_err(), expected);
+    assert_eq!(dispatch.unwrap_err(), expected);
+    assert_eq!(
+        gui.perform(
+            &pinned,
+            ruviform_ui_test::GuiAction::Invoke { key: ch2.clone() }
+        ),
+        Err(expected)
+    );
+    assert_eq!(gui.drain_intents().len(), 0);
+    let mut old = pinned.clone();
+    old.generation += 1;
+    assert!(matches!(
+        gui.observe(&old, &ch2),
+        Err(ScenarioError::StaleGeneration { .. })
+    ));
+    gui.dispatch_input(&pinned, &ch1, begin("right-target"))
+        .expect("pinned key still accepted");
+    gui.settle().expect("settle accepted action");
+    // View-scoped queries intentionally retain access to both components.
+    assert!(gui.observe(&target, &ch1).expect("first").mounted);
+    assert!(gui.observe(&target, &ch2).expect("second").mounted);
+}
+
+#[path = "../../ruviform-ui-test/tests/support/structure.rs"]
+mod structure;
+
+#[test]
+fn gpui_visible_semantic_tree_agrees_with_fake_on_tab_switch() {
+    let view = ViewInstanceId::new(1637).unwrap();
+    let mut fake = ruviform_ui_test::FakeGuiTest::new();
+    let fake_window = fake.open_window();
+    fake.mount_view(fake_window, view, structure::spec())
+        .unwrap();
+    let expected = structure::check(&mut fake, fake_window, view);
+    for _ in 0..2 {
+        let mut gui = GpuiGuiTest::new();
+        let mut host = ViewHost::new(view, AttachEpoch::new(1));
+        host.mount(structure::spec()).unwrap();
+        host.drain_events();
+        let window = gui
+            .observer_mut()
+            .driver_mut()
+            .create_view_window(&WindowSpec::default(), ViewMount { host, theme: None })
+            .unwrap();
+        gui.settle().unwrap();
+        assert_eq!(structure::check(&mut gui, window, view), expected);
+    }
+}

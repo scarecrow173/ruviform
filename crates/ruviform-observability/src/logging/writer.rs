@@ -138,14 +138,20 @@ impl Drop for EventWriter {
 #[must_use]
 pub struct WriterGuard {
     tx: Option<SyncSender<WorkerMsg>>,
-    done_rx: Option<Receiver<()>>,
+    done_rx: Option<Receiver<bool>>,
     join: Option<JoinHandle<()>>,
     metrics: Arc<SinkMetrics>,
     shutdown_timeout: Duration,
 }
 
-impl Drop for WriterGuard {
-    fn drop(&mut self) {
+impl WriterGuard {
+    /// Close this worker and report whether it joined after a successful final flush.
+    #[cfg(feature = "integration")]
+    pub(crate) fn close(mut self) -> bool {
+        self.finish()
+    }
+
+    fn finish(&mut self) -> bool {
         let deadline = Instant::now() + self.shutdown_timeout;
         if let Some(tx) = &self.tx {
             // Signal shutdown — retry while the queue stays full, inside
@@ -165,24 +171,30 @@ impl Drop for WriterGuard {
         // all-senders-dropped path when the shutdown marker never landed.
         drop(self.tx.take());
         let Some(done_rx) = self.done_rx.take() else {
-            return;
+            return false;
         };
         let remaining = deadline.saturating_duration_since(Instant::now());
         match done_rx.recv_timeout(remaining) {
             // Worker drained, flushed, and signalled done — or its done
             // sender dropped because it already exited (e.g. panicked);
             // either way `join` returns promptly.
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => {
-                if let Some(join) = self.join.take() {
-                    let _ = join.join();
-                }
+            result @ (Ok(_) | Err(RecvTimeoutError::Disconnected)) => {
+                let joined = self.join.take().is_some_and(|join| join.join().is_ok());
                 self.metrics.set_state(SinkState::Failed);
+                joined && matches!(result, Ok(true))
             }
             Err(RecvTimeoutError::Timeout) => {
                 self.metrics.mark_shutdown_abandoned();
                 self.metrics.set_state(SinkState::Failed);
+                false
             }
         }
+    }
+}
+
+impl Drop for WriterGuard {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -206,7 +218,7 @@ fn spawn_with_timeout(
     shutdown_timeout: Duration,
 ) -> (BoundedSender, WriterGuard) {
     let (tx, rx) = sync_channel::<WorkerMsg>(queue_capacity.get());
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<bool>();
     let worker_metrics = Arc::clone(&metrics);
     let join = thread::Builder::new()
         .name(format!("ruviform-log-sink-{}", metrics.sink_index))
@@ -235,7 +247,7 @@ fn worker_loop(
     rx: &Receiver<WorkerMsg>,
     mut inner: Box<dyn Write + Send>,
     metrics: &Arc<SinkMetrics>,
-    done_tx: &Sender<()>,
+    done_tx: &Sender<bool>,
 ) {
     use std::sync::atomic::Ordering::Relaxed;
     'outer: while let Ok(message) = rx.recv() {
@@ -265,11 +277,12 @@ fn worker_loop(
     }
     // Drain complete (Shutdown received, or every sender dropped): final
     // flush, mark the sink no longer writing, and signal done.
-    if inner.flush().is_err() {
+    let flushed = inner.flush().is_ok();
+    if !flushed {
         metrics.flush_failures.fetch_add(1, Relaxed);
     }
     metrics.set_state(SinkState::Failed);
-    let _ = done_tx.send(());
+    let _ = done_tx.send(flushed);
 }
 
 #[cfg(test)]
@@ -499,7 +512,7 @@ mod tests {
         let metrics = metrics();
         let buf = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = sync_channel::<WorkerMsg>(8);
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<bool>();
         let worker_metrics = Arc::clone(&metrics);
         let worker_buf = Arc::clone(&buf);
         let join = thread::spawn(move || {
@@ -540,5 +553,110 @@ mod tests {
         let snapshot = metrics.snapshot();
         assert!(snapshot.shutdown_abandoned);
         assert_eq!(snapshot.state, SinkState::Failed);
+    }
+
+    #[cfg(feature = "integration")]
+    fn shutdown_report_for_writer(
+        writer: Box<dyn Write + Send>,
+        timeout: Duration,
+    ) -> (
+        crate::integration::ShutdownReport,
+        crate::logging::LoggingHealth,
+    ) {
+        use crate::collector::CollectorConfig;
+        use crate::integration::{ObservabilityConfig, ObservationRunner};
+        use crate::logging::health::HealthBuilder;
+        let metrics = metrics();
+        let mut health = HealthBuilder::new();
+        health.register(Arc::clone(&metrics));
+        let health = health.finish();
+        let (sender, guard) =
+            spawn_with_timeout(writer, NonZeroUsize::new(4).unwrap(), metrics, timeout);
+        drop(sender);
+        let mut runner = ObservationRunner::new();
+        runner
+            .prepare(&ObservabilityConfig {
+                collection: CollectorConfig::default(),
+                diagnostics: None,
+                debug: None,
+                #[cfg(feature = "tracing-export")]
+                export: crate::integration::ExportPolicy::default(),
+            })
+            .unwrap();
+        runner.attach_logging(vec![guard], health.clone()).unwrap();
+        runner.activate().unwrap();
+        (runner.shutdown(Instant::now()).unwrap(), health)
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn shutdown_report_accepts_a_successful_flush_and_join() {
+        let (report, health) =
+            shutdown_report_for_writer(Box::new(io::sink()), Duration::from_secs(5));
+        let sink = &health.snapshot().sinks[0];
+        assert_eq!(sink.flush_failures, 0);
+        assert!(!sink.shutdown_abandoned);
+        assert!(report.writers_closed);
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn shutdown_report_rejects_flush_failure() {
+        struct FlushFailure;
+        impl Write for FlushFailure {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("fixture flush failure"))
+            }
+        }
+        let (report, health) =
+            shutdown_report_for_writer(Box::new(FlushFailure), Duration::from_secs(5));
+        let sink = &health.snapshot().sinks[0];
+        assert_eq!(sink.flush_failures, 1);
+        assert!(!sink.shutdown_abandoned);
+        assert!(!report.writers_closed, "the writer failed its final flush");
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn shutdown_report_rejects_abandoned_writer() {
+        struct GatedFlush(Receiver<()>);
+        impl Write for GatedFlush {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.0.recv().map_err(io::Error::other)
+            }
+        }
+        let (release, held) = std::sync::mpsc::channel();
+        let (report, health) =
+            shutdown_report_for_writer(Box::new(GatedFlush(held)), Duration::from_millis(100));
+        let _ = release.send(());
+        assert!(health.snapshot().sinks[0].shutdown_abandoned);
+        assert!(!report.writers_closed, "the writer was not joined");
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn shutdown_report_rejects_a_panicked_worker() {
+        struct PanickingFlush;
+        impl Write for PanickingFlush {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                panic!("fixture flush panic");
+            }
+        }
+        let (report, health) =
+            shutdown_report_for_writer(Box::new(PanickingFlush), Duration::from_secs(5));
+        assert!(!health.snapshot().sinks[0].shutdown_abandoned);
+        assert!(
+            !report.writers_closed,
+            "the writer never completed flushing"
+        );
     }
 }

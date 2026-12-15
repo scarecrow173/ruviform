@@ -1527,6 +1527,7 @@ fn checked_view(
     let mounted = mounted_view(inner, driver, cx, target.window, target.view)?;
     check_pins(&mounted, target)?;
     component(&mounted, key)?;
+    target.check_component(key)?;
     Ok(mounted)
 }
 
@@ -1619,6 +1620,7 @@ fn exec_painted_component(
     let mounted = mounted_view(inner, driver, cx, target.window, target.view)?;
     check_pins(&mounted, target)?;
     component(&mounted, key)?;
+    target.check_component(key)?;
     driver
         .painted_component(target.window, key)
         .map_err(ScenarioError::from)
@@ -1709,6 +1711,7 @@ fn exec_check_os_target(
     check_pins(&mounted, target)?;
     if let Some(key) = key {
         component(&mounted, key)?;
+        target.check_component(key)?;
     }
     Ok(())
 }
@@ -1735,6 +1738,7 @@ fn exec_resolve_os_aim(
     let mounted = mounted_view(inner, driver, cx, target.window, target.view)?;
     check_pins(&mounted, target)?;
     component(&mounted, key)?;
+    target.check_component(key)?;
     let painted = match driver.painted_input_target(target.window, key) {
         Ok(painted) => painted,
         Err(crate::PaintedInputTargetError::Window { detail, .. }) => {

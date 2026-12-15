@@ -6077,6 +6077,8 @@ dependencies = [
  "libloading",
  "ruviform-media-core",
  "ruviform-plugin-core",
+ "ruviform-plugin-export",
+ "ruviform-plugin-host",
  "ruviform-video-core",
 ]
 
