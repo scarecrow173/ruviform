@@ -35,6 +35,9 @@ pub(crate) struct ComponentPaintEntry {
     pub bounds: Option<Bounds<Pixels>>,
     /// Frame number that produced `bounds`.
     pub bounds_frame: u64,
+    /// Prepaint bounds after applying the active content mask.
+    #[cfg(feature = "gpui-test")]
+    pub clipped: Option<LogicalRect>,
 }
 
 /// Mounted-component paint-oracle profile: whether the component kind has
@@ -74,6 +77,10 @@ impl PaintedBoundsStore {
             entry.rendered = false;
             entry.bounds = None;
             entry.bounds_frame = 0;
+            #[cfg(feature = "gpui-test")]
+            {
+                entry.clipped = None;
+            }
         }
     }
 
@@ -95,6 +102,14 @@ impl PaintedBoundsStore {
         if let Some(entry) = self.entries.get_mut(key) {
             entry.bounds = Some(bounds);
             entry.bounds_frame = self.frame;
+        }
+    }
+
+    #[cfg(feature = "gpui-test")]
+    pub(crate) fn record_clip(&mut self, key: &ComponentKey, b: Bounds<Pixels>) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            let r = crate::render::logical_rect_of(b);
+            entry.clipped = (r.width > 0. && r.height > 0.).then_some(r);
         }
     }
 

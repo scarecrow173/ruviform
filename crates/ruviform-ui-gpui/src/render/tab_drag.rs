@@ -119,6 +119,11 @@ impl TabState {
 }
 
 impl RvfView {
+    #[cfg(feature = "gpui-test")]
+    pub(crate) fn painted_dock_leaves(&self) -> Vec<PaintedDockLeaf> {
+        self.tab_drag.frame.borrow().clone()
+    }
+
     pub(super) fn cancel_tab_drag(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab_drag.cancel(window) {
             cx.notify();

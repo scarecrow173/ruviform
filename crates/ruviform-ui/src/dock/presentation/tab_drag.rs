@@ -266,6 +266,36 @@ fn contains(r: LogicalRect, [x, y]: [f64; 2]) -> bool {
 }
 
 impl PaintedDockLeaf {
+    /// Projected tab strip identity. Only meaningful in this painted frame.
+    #[must_use]
+    pub const fn key(&self) -> &ComponentKey {
+        &self.key
+    }
+
+    /// Header rectangles in tab order. A clipped-away tab has no hit area.
+    #[must_use]
+    pub fn headers(&self) -> &[LogicalRect] {
+        &self.headers
+    }
+
+    /// View identities corresponding one-to-one to [`Self::headers`].
+    #[must_use]
+    pub fn views(&self) -> &[ViewInstanceId] {
+        &self.binding.views
+    }
+
+    /// Clipped tab strip in window-logical coordinates.
+    #[must_use]
+    pub const fn strip(&self) -> LogicalRect {
+        self.strip
+    }
+
+    /// Clipped content region in window-logical coordinates.
+    #[must_use]
+    pub const fn body(&self) -> LogicalRect {
+        self.body
+    }
+
     /// `strip`, `headers` and `body` must all be intersected with their active
     /// clip. Never guess an insertion point past a hidden tab.
     #[must_use]
