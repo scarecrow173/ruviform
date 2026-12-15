@@ -14,6 +14,7 @@ publish.workspace = true
 default = []
 gpui = [
     "dep:gpui",
+    "dep:gpui_platform",
     "dep:ruviform-ui-theme",
     "dep:serde_json",
     "dep:raw-window-handle",
@@ -50,14 +51,11 @@ required-features = ["uitest"]
 ruviform-ui = { path = "../ruviform-ui" }
 # - gpui: Zed's GPU-accelerated UI framework — the standard Driver
 #   backend per the Issue #384 direction. Optional: only under `gpui`.
-#   The pre-split v0.2.2-rf2 copy keeps native child HWNDs visible under
-#   DirectComposition. A non-topmost target (#532) alone was not
-#   sufficient: #839 also restores child rasterization and clips the
-#   swapchain around visible descendants on present and while idle.
-#   See the copy's PATCHES.md and #1600 for the comparison criteria.
-#   Recheck the real VST3 and CLAP dock lanes before replacing this pin;
-#   version checks the base package, the tag and Cargo.lock pin the source.
-gpui = { git = "https://github.com/scarecrow173/gpui", tag = "v0.2.2-rf2", version = "=0.2.2", optional = true }
+#   The standalone fork clips Windows DirectComposition around native
+#   child HWNDs even when idle (#1600). Keep both sources identical;
+#   recheck unassisted VST3 and CLAP before changing this revision.
+gpui = { git = "https://github.com/scarecrow173/gpui-standalone", rev = "7a57eae3b0e2ea945b3692907a167c9d1bb492e4", version = "=0.3.0", optional = true }
+gpui_platform = { git = "https://github.com/scarecrow173/gpui-standalone", rev = "7a57eae3b0e2ea945b3692907a167c9d1bb492e4", version = "=0.3.0", optional = true, default-features = false, features = ["x11", "wayland", "font-kit", "native-child-windows"] }
 # - ruviform-ui-theme: Issue #387 renderer maps `ResolvedTheme` one-way
 #   into GPUI colors/lengths (second theme source of truth is never
 #   created). Optional: only needed by the gpui-gated render module.
@@ -89,6 +87,7 @@ windows-sys = { version = "0.61", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
@@ -109,7 +108,7 @@ x11rb = { version = "0.13.1", optional = true, features = ["image"] }
 #   (Issue #386). Test-only; the production graph is untouched, and the
 #   test crate depends on no GPUI type, so the boundary stays one-way.
 ruviform-ui-test = { path = "../ruviform-ui-test" }
-# - env_logger: surfaces gpui/blade `log` records in the real-window
+# - env_logger: surfaces gpui/wgpu `log` records in the real-window
 #   lane when RUST_LOG is set — required to diagnose host GPU/X11
 #   stack failures that the capture verdict alone cannot explain.
 env_logger = "0.11"

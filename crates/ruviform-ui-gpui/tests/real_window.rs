@@ -132,7 +132,7 @@ fn run_story_session(
     scale_factor: f64,
     body: impl FnOnce(&mut RealOsGuiTest, WindowId, ScenarioTarget) -> Result<(), ScenarioError>,
 ) {
-    // Surface gpui/blade platform logs when RUST_LOG is set — the
+    // Surface gpui/wgpu platform logs when RUST_LOG is set — the
     // real-window lane depends on the host GPU/X11 stack, so CI
     // failures need the renderer's own diagnostics, not just the
     // capture verdict.

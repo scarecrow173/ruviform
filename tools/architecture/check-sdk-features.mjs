@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 const sdk = 'ruviform';
 const testing = 'ruviform-test';
 const rf = names => names.map(name => 'ruviform-' + name);
-const baseBans = ['gpui', 'wry', 'cpal', 'alsa', 'alsa-sys', 'clap-sys', 'vst3', 'mlua', 'mlua-sys', 'luau0-src', ...rf([
+const baseBans = ['gpui', 'gpui_*', 'gpui-*', 'wry', 'cpal', 'alsa', 'alsa-sys', 'clap-sys', 'vst3', 'mlua', 'mlua-sys', 'luau0-src', ...rf([
   'script-luau', 'plugin-vst3', 'plugin-clap', 'ui-gpui', 'ui-webview',
 ])];
 const pluginFixtures = rf(['plugin-dock-test', 'plugin-test-*']);
@@ -65,7 +65,8 @@ export const profiles = [
   codecProfile('codec-opus', 'opus'),
   {
     root: 'ruviform-ui-gpui', features: 'gpui',
-    required: ['ruviform-ui-gpui', 'ruviform-ui-gpui/gpui', 'ruviform-ui', 'ruviform-ui-theme', 'gpui'],
+    required: ['ruviform-ui-gpui', 'ruviform-ui-gpui/gpui', 'ruviform-ui', 'ruviform-ui-theme',
+      'gpui', 'gpui_platform', 'gpui_platform/native-child-windows'],
     forbidden: [...testOnly, ...pluginFixtures, 'gpui/test-support', 'ruviform-ui-gpui/gpui-test',
       'ruviform-ui-gpui/real-scenario', 'ruviform-ui-gpui/uitest'],
   },

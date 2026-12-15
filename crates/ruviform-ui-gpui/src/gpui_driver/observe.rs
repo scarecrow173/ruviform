@@ -415,11 +415,13 @@ impl GpuiObserver {
             .driver
             .window_of(window)
             .ok_or_else(|| UiError::host(format!("no window {window}")))?;
-        let keystroke = Keystroke::parse(keystroke).map_err(|e| UiError::host(e.to_string()))?;
+        let keystroke =
+            Keystroke::parse_with_os(keystroke, self.cx.read(|cx| cx.platform_info().os))
+                .map_err(|e| UiError::host(e.to_string()))?;
         self.cx
             .update_window(handle, |_, win, app| {
                 let focus = view.update(app, |v, cx| v.tab_focus(key, cx));
-                win.focus(&focus);
+                win.focus(&focus, app);
                 win.dispatch_keystroke(keystroke, app);
             })
             .map_err(|e| UiError::host(e.to_string()))
@@ -441,7 +443,9 @@ impl GpuiObserver {
             .driver
             .window_of(window)
             .ok_or_else(|| UiError::host(format!("no window {window}")))?;
-        let keystroke = Keystroke::parse(keystroke).map_err(|e| UiError::host(e.to_string()))?;
+        let keystroke =
+            Keystroke::parse_with_os(keystroke, self.cx.read(|cx| cx.platform_info().os))
+                .map_err(|e| UiError::host(e.to_string()))?;
         self.cx
             .update_window(handle, |_, win, app| {
                 win.dispatch_keystroke(keystroke, app);
@@ -500,7 +504,9 @@ impl GpuiObserver {
             .driver
             .window_of(window)
             .ok_or_else(|| UiError::host(format!("no window {window}")))?;
-        let keystroke = Keystroke::parse(keystroke).map_err(|e| UiError::host(e.to_string()))?;
+        let keystroke =
+            Keystroke::parse_with_os(keystroke, self.cx.read(|cx| cx.platform_info().os))
+                .map_err(|e| UiError::host(e.to_string()))?;
         self.cx
             .update_window(handle, |_, win, app| -> Result<(), UiError> {
                 let focus: FocusHandle = view.update(app, |v, cx| -> Result<_, UiError> {
@@ -516,7 +522,7 @@ impl GpuiObserver {
                     }
                     Ok(v.control_focus(key, cx))
                 })?;
-                win.focus(&focus);
+                win.focus(&focus, app);
                 win.dispatch_keystroke(keystroke, app);
                 Ok(())
             })

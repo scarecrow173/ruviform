@@ -93,7 +93,8 @@ for (const optional of [false, true]) {
 for (const [feature, leak] of [
   ['audio-analysis', 'ruviform-audio'], ['media-reader', 'ruviform-io-symphonia'],
   ['media-reader', 'symphonia'], ['plugin-host', 'ruviform-plugin-vst3'],
-  ['ui', 'gpui'], ['visualization', 'ruviform-ui'], ['script', 'mlua'],
+  ['ui', 'gpui'], ['ui', 'gpui_platform'], ['ui', 'gpui_renderer_d3d11'], ['ui', 'gpui-macros'],
+  ['visualization', 'ruviform-ui'], ['script', 'mlua'],
   ['audio-device-port', 'ruviform-audio-device'], ['midi-device-port', 'ruviform-midi-device'],
   ['codec-symphonia', 'symphonia/isomp4'], ['codec-mp4', 'ruviform-io-symphonia/aac'],
   ['codec-mp4', 'symphonia-codec-aac'], ['codec-aac', 'opusic-sys'],
@@ -108,7 +109,8 @@ for (const [feature, leak] of [
 test('require demux, decoder and owner flags separately', () => {
   for (const [feature, missing] of [['codec-mp4', 'symphonia-format-isomp4'],
     ['codec-aac', 'ruviform-io-symphonia/mp4'], ['codec-aac', 'symphonia-codec-aac'],
-    ['codec-opus', 'opusic-sys'], ['gpui', 'ruviform-ui-gpui/gpui']]) {
+    ['codec-opus', 'opusic-sys'], ['gpui', 'ruviform-ui-gpui/gpui'],
+    ['gpui', 'gpui_platform'], ['gpui', 'gpui_platform/native-child-windows']]) {
     const row = profiles.find(p => p.features === feature);
     assert.throws(() => mock(row, row.required.filter(n => n !== missing)), new RegExp('missing ' + missing));
   }

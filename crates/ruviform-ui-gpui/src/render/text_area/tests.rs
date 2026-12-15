@@ -20,10 +20,11 @@ fn host() -> ViewHost {
     h.drain_events();
     h
 }
-fn keyevent(key: &str) -> KeyDownEvent {
+fn keyevent(key: &'static str) -> KeyDownEvent {
     KeyDownEvent {
         keystroke: Keystroke::parse(key).unwrap(),
         is_held: false,
+        prefer_character_input: false,
     }
 }
 
@@ -63,7 +64,7 @@ fn mark_is_provisional_until_single_commit_and_undo(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|w, app| {
         view.update(app, |v, cx| {
-            w.focus(&v.areas[&key()].focus);
+            w.focus(&v.areas[&key()].focus, cx);
             v.area_edit(
                 &key(),
                 EditOp::Select(TextSelection { anchor: 5, head: 1 }),
@@ -131,7 +132,7 @@ fn painted_rows_and_keys_share_one_draft_and_send_only_on_explicit_commit(cx: &m
     cx.run_until_parked();
     cx.update(|w, app| {
         view.update(app, |v, cx| {
-            w.focus(&v.areas[&key()].focus);
+            w.focus(&v.areas[&key()].focus, cx);
             let first = v.area_bounds(w, 0..0).unwrap();
             let second = v.area_bounds(w, 4..4).unwrap();
             assert!(first.top() < second.top());
@@ -183,7 +184,7 @@ fn replacement_and_detach_invalidate_composition_without_affecting_twin(cx: &mut
     right.run_until_parked();
     left.update(|w, app| {
         view.update(app, |v, cx| {
-            w.focus(&v.areas[&key()].focus);
+            w.focus(&v.areas[&key()].focus, cx);
             v.replace_and_mark_text_in_range(None, "仮", None, w, cx);
             assert_eq!(v.marked_text_range(w, cx), Some(0..1));
             v.update_spec(spec("new", 1, "new"), cx).unwrap();
@@ -194,7 +195,7 @@ fn replacement_and_detach_invalidate_composition_without_affecting_twin(cx: &mut
     left.run_until_parked();
     left.update(|w, app| {
         view.update(app, |v, cx| {
-            w.focus(&v.areas[&key()].focus);
+            w.focus(&v.areas[&key()].focus, cx);
             v.replace_and_mark_text_in_range(None, "仮", None, w, cx);
             v.host.detach("transfer");
             v.host.attach();
@@ -205,7 +206,7 @@ fn replacement_and_detach_invalidate_composition_without_affecting_twin(cx: &mut
     });
     right.update(|w, app| {
         twin.update(app, |v, cx| {
-            w.focus(&v.areas[&key()].focus);
+            w.focus(&v.areas[&key()].focus, cx);
             assert_eq!(v.marked_text_range(w, cx), None);
             assert_eq!(v.host.text_draft(&key()).unwrap().text(), ORIGINAL);
             v.replace_text_in_range(None, "abc", w, cx);
@@ -225,7 +226,7 @@ fn explicit_mark_replacement_blur_and_read_only_are_non_destructive(cx: &mut Tes
     cx.run_until_parked();
     cx.update(|window, app| {
         view.update(app, |v, cx| {
-            window.focus(&v.areas[&key()].focus);
+            window.focus(&v.areas[&key()].focus, cx);
             v.replace_and_mark_text_in_range(Some(1..3), "仮", None, window, cx);
             v.replace_and_mark_text_in_range(Some(1..2), "仮名", Some(1..2), window, cx);
             assert_eq!(v.area_text(window, 0..5).unwrap(), "A仮名\nあ");
@@ -240,11 +241,11 @@ fn explicit_mark_replacement_blur_and_read_only_are_non_destructive(cx: &mut Tes
         });
     });
     cx.run_until_parked();
-    cx.update(|window, _| window.blur());
+    cx.update(|window, cx| window.blur(cx));
     cx.run_until_parked();
     cx.update(|window, app| {
         view.update(app, |v, cx| {
-            window.focus(&v.areas[&key()].focus);
+            window.focus(&v.areas[&key()].focus, cx);
             assert!(v.marked_text_range(window, cx).is_none());
             let mut s = spec("origin", 1, ORIGINAL);
             let ruviform_ui::view::ComponentSpec::TextArea(area) = &mut s.root else {

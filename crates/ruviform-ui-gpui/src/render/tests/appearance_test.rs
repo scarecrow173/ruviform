@@ -39,7 +39,7 @@ fn body_updates_only_declared_fields_and_rejects_the_whole_bad_projection() {
     let mut root = appearance::Body::from_theme(&all)
         .unwrap()
         .apply(div(), 2.0);
-    let style = root.text_style().as_ref().unwrap();
+    let style = root.text_style();
     assert_eq!(
         style.font_family.as_ref().map(AsRef::as_ref),
         Some(".SystemUIFont")
@@ -58,7 +58,7 @@ fn body_updates_only_declared_fields_and_rejects_the_whole_bad_projection() {
     let mut root = appearance::Body::from_theme(&weight)
         .unwrap()
         .apply(div().font_family("existing").text_size(px(20.0)), 1.0);
-    let style = root.text_style().as_ref().unwrap();
+    let style = root.text_style();
     assert_eq!(style.font_size, Some(px(20.0).into()));
     assert_eq!(
         style.font_family.as_ref().map(AsRef::as_ref),
@@ -75,7 +75,7 @@ fn body_updates_only_declared_fields_and_rejects_the_whole_bad_projection() {
     let mut root = appearance::Body::from_theme(&zero)
         .unwrap()
         .apply(div(), 1.0);
-    assert!(root.text_style().is_none());
+    assert_eq!(root.text_style(), &gpui::TextStyleRefinement::default());
     let wrong = theme(
         "#123456",
         &json!({"family":{"$type":"number","$value":125}}),

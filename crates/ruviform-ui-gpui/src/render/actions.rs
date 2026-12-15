@@ -127,7 +127,7 @@ impl RvfView {
                 .border_color(palette.border)
                 .children(cells.into_iter().map(|cell| {
                     div()
-                        .flex_grow()
+                        .flex_grow(1.0)
                         .px(px(palette.space_sm))
                         .text_color(color)
                         .child(cell.unwrap_or_default())
@@ -162,7 +162,7 @@ impl RvfView {
                 line = line.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _ev: &MouseDownEvent, w, cx| {
-                        w.focus(&handle);
+                        w.focus(&handle, cx);
                         if let Some(state) = this.actions.get_mut(&key) {
                             state.cursor = Some(index);
                         }
@@ -221,7 +221,7 @@ impl RvfView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _ev: &MouseDownEvent, w, cx| {
-                    w.focus(&focus);
+                    w.focus(&focus, cx);
                     this.invoke(&key, cx);
                 }),
             )
@@ -258,7 +258,7 @@ mod tests {
             let key = ComponentKey::from(key);
             cx.update(|w, app| {
                 let handle = view.read(app).actions[&key].focus.clone();
-                w.focus(&handle);
+                w.focus(&handle, app);
             });
             cx.run_until_parked();
             cx.simulate_keystrokes("enter");
@@ -272,6 +272,7 @@ mod tests {
                         &KeyDownEvent {
                             keystroke: Keystroke::parse("enter").unwrap(),
                             is_held: true,
+                            prefer_character_input: false,
                         },
                         w,
                         cx,

@@ -26,7 +26,7 @@ use gpui::{
     App, Bounds, Canvas, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, LineLayout, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba,
-    ScrollDelta, ScrollWheelEvent, SharedString, Styled, Subscription, UTF16Selection, Window,
+    ScrollDelta, ScrollEvent, SharedString, Styled, Subscription, UTF16Selection, Window,
     WrappedLine, canvas, div, fill, point, px, rgb, size,
 };
 use ruviform_ui::behavior::{
@@ -347,7 +347,7 @@ fn grow_slot(child: impl IntoElement) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
-        .flex_grow()
+        .flex_grow(1.0)
         .min_h(px(120.0))
         .child(child)
 }
@@ -1158,7 +1158,7 @@ impl RvfView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    window.focus(&focus_down);
+                    window.focus(&focus_down, cx);
                     let gid = this.mint_gesture();
                     this.drags.insert(
                         down_key.clone(),
@@ -1207,7 +1207,7 @@ impl RvfView {
                     this.end_drag(&up_key, orientation, ev.position, cx);
                 }),
             )
-            .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _w, cx| {
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _w, cx| {
                 this.scroll_input(&scroll_key, ev, cx);
             }))
     }
@@ -1241,7 +1241,7 @@ impl RvfView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _ev: &MouseDownEvent, window, cx| {
-                    window.focus(&focus_down);
+                    window.focus(&focus_down, cx);
                     let next = !this.toggle_on(&key);
                     this.input(
                         &key,
@@ -1278,7 +1278,7 @@ impl RvfView {
     }
 
     /// Wheel input → `Adjust` (Shift = fine step).
-    fn scroll_input(&mut self, key: &ComponentKey, ev: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn scroll_input(&mut self, key: &ComponentKey, ev: &ScrollEvent, cx: &mut Context<Self>) {
         let steps = match ev.delta {
             ScrollDelta::Lines(p) => f64::from(p.y),
             ScrollDelta::Pixels(p) => f64::from(p.y) / 20.0,
@@ -1344,7 +1344,7 @@ impl RvfView {
                 window.paint_quad(fill(bounds, palette.surface_bg));
                 // Issue #461: spec-proportional quads share one layer
                 // order instead of paying a `BoundsTree::insert` each.
-                window.paint_layer(bounds, |window| {
+                window.paint_layer(|window| {
                     for (ci, bins) in channels.iter().enumerate() {
                         let top = bounds.origin.y + ch_h * ci as f32;
                         // baseline
@@ -1407,7 +1407,7 @@ impl RvfView {
                 let ch_h = bounds.size.height / channel_count as f32;
                 // Issue #461: spec-proportional quads share one layer
                 // order instead of paying a `BoundsTree::insert` each.
-                window.paint_layer(bounds, |window| {
+                window.paint_layer(|window| {
                     for bar in &bars {
                         let floor = bounds.origin.y + ch_h * (bar.channel + 1) as f32;
                         let x0 = bounds.origin.x + bounds.size.width * bar.x0;
@@ -1459,7 +1459,7 @@ impl RvfView {
             move |bounds, labels, window, _cx| {
                 // Issue #461: spec-proportional quads share one layer
                 // order instead of paying a `BoundsTree::insert` each.
-                window.paint_layer(bounds, |window| {
+                window.paint_layer(|window| {
                     for m in &*marks {
                         let h = if m.major {
                             bounds.size.height
@@ -1478,8 +1478,8 @@ impl RvfView {
                 // label ink — the region the per-line layers of the
                 // old label `div`s covered — so draw order against
                 // sibling elements is preserved.
-                if let Some(ink) = labels.ink {
-                    window.paint_layer(ink, |window| {
+                if labels.ink.is_some() {
+                    window.paint_layer(|window| {
                         for label in &labels.items {
                             let mut line_origin = label.origin;
                             for line in &label.lines {
@@ -1690,7 +1690,9 @@ impl RvfView {
             .border_color(if error { error_color } else { palette.border })
             .track_focus(&focus)
             .focus(move |style| style.border_color(if error { error_color } else { accent }))
-            .on_mouse_down(MouseButton::Left, move |_, window, _| window.focus(&focus))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&focus, cx);
+            })
             .on_key_down(cx.listener(move |this, event, _, cx| {
                 this.input_key_down(&key, event, cx);
             }))
@@ -1723,7 +1725,7 @@ impl RvfView {
                 window.paint_quad(fill(bounds, palette.surface_bg));
                 // Issue #461: spec-proportional quads share one layer
                 // order instead of paying a `BoundsTree::insert` each.
-                window.paint_layer(bounds, |window| {
+                window.paint_layer(|window| {
                     for cell in &cells {
                         let x0 = bounds.origin.x + bounds.size.width * cell.x0;
                         let y0 = bounds.origin.y + bounds.size.height * cell.y0;
@@ -1814,7 +1816,7 @@ impl RvfView {
                         tab_el = tab_el.on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _ev: &MouseDownEvent, window, cx| {
-                                window.focus(&focus);
+                                window.focus(&focus, cx);
                                 this.select_tab(&key, i, cx);
                             }),
                         );
@@ -1867,7 +1869,7 @@ impl RvfView {
             .as_ref()
             .and_then(|p| p.borrow().mount.bindings.borrow().get(&spec.key).copied());
         let mut el = div()
-            .flex_grow()
+            .flex_grow(1.0)
             .border_1()
             .border_color(self.palette.border)
             .bg(self.palette.surface_raised);
@@ -3379,7 +3381,7 @@ mod tests {
         // to the normal step — the shared fixture covers `fine_step`.
         cx.update(|window, app| {
             let focus = view.update(app, |v, cx| v.control_focus(&key, cx));
-            window.focus(&focus);
+            window.focus(&focus, app);
         });
         for (keystroke, want) in [
             ("right", 0.55),

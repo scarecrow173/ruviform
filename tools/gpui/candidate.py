@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""GPUI #1414/#1406/#1600 trial only. Use Python 3.11+, rustup run 1.100.0 python
-tools/gpui/candidate.py <new-path> [--fork] [--validate | --windows-dock].
-Without flags, generate both disposable checkouts and audit dependency trees.
+"""GPUI #1600 dependency audit and historical replay. Use Python 3.11+, rustup run 1.100.0 python
+tools/gpui/candidate.py <new-path> [--production | --fork] [--validate | --windows-dock].
+--production audits the current locked checkout. Otherwise replay the original
+rf2 vs release (or --fork) comparison in two disposable checkouts. Use a full
+clone: the original sources and measured fork lock come from Git history.
 Only --windows-dock opens native windows and sends input; use an isolated,
 interactive Windows desktop. The checkout containing this script is never
-patched. Each invocation uses the committed HEAD, not local edits.
+patched. --windows-dock is only available for historical comparisons.
 """
 
 import argparse
@@ -21,6 +23,11 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[2]
 UI = "ruviform-ui-gpui"
 DOCK = "ruviform-plugin-dock-test"
+# Keep both A and B on the same source/fixture baseline, not a moving HEAD.
+TRIAL_BASE = "1504f2c1497db6186568bad3a290a1e5da116100"
+# Cargo.lock blob from the promotion. Resolving against today's registry
+# instead would silently change the dependencies of the measured B lane.
+TRIAL_LOCK = "2bad63234affd75425570d128011569e40fb9c29"
 RF2 = "b3144f286b942fbb5f478da73db13a826cef054a"
 FORK = "https://github.com/scarecrow173/gpui-standalone"
 FORK_REV = "7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
@@ -80,7 +87,7 @@ def lock_guard(packages, candidate, fork_rev=None):
     if not candidate:
         require(gpui[0]["version"] == "0.2.2" and gpui[0]["source"] ==
                 "git+https://github.com/scarecrow173/gpui?tag=v0.2.2-rf2#" + RF2,
-                "not the current rf2 control")
+                "not the historical rf2 control")
         return
     source = "registry+https://github.com/rust-lang/crates.io-index"
     if fork_rev is not None:
@@ -136,9 +143,29 @@ def feature_guard(tree, target, profile, fork=False):
         require("font-kit" in features["gpui_platform_macos"], "missing macOS font backend")
 
 
+def audit_graphs(out, cwd, label, candidate, fork_rev):
+    lock = cwd / "Cargo.lock"
+    lock_guard(tomllib.loads(lock.read_text("utf-8"))["package"], candidate, fork_rev)
+    for target in TARGETS:
+        for profile in PROFILES:
+            args = ["--features", profile] if profile else []
+            tree = run(cwd, "cargo", "tree", "--locked", "-p", UI, "--no-default-features",
+                       "-e", "normal", "--prefix", "none", "--format", "{p}|{f}",
+                       "--target", target, *args, capture=True)
+            (out / f"{label}-{target}-{profile or 'off'}.tree").write_text(tree, "utf-8")
+            if candidate or not profile:
+                feature_guard(tree, target, profile, fork_rev is not None)
+    return digest(lock)
+
+
 def prepare(out, fork_rev=None):
-    sha = run(ROOT, "git", "rev-parse", "HEAD", capture=True).strip()
-    receipt = {"base": sha, "production": "keep-rf2"}
+    receipt = {"base": TRIAL_BASE, "control": "rf2", "mode": "historical"}
+    try:
+        run(ROOT, "git", "cat-file", "-e", TRIAL_BASE + "^{commit}")
+        if fork_rev is not None:
+            trial_lock = subprocess.check_output(["git", "cat-file", "blob", TRIAL_LOCK], cwd=ROOT)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("historical GPUI comparison requires full repository history") from exc
     if fork_rev is not None:
         fork_pin(fork_rev)
         receipt["candidate"] = {"git": FORK, "rev": fork_rev, "feature": CHILD}
@@ -147,7 +174,7 @@ def prepare(out, fork_rev=None):
         run(out, "git", "clone", "--no-checkout", ROOT, cwd)
         run(cwd, "git", "sparse-checkout", "set", "crates", "drivers", "ffi-poc",
             "tools", "ui", "vendor", "ci")
-        run(cwd, "git", "-c", "core.autocrlf=false", "checkout", "--detach", sha)
+        run(cwd, "git", "-c", "core.autocrlf=false", "checkout", "--detach", TRIAL_BASE)
         if cwd == b:
             patch = cwd / "tools/gpui/adapter.patch"
             receipt["patch"] = digest(patch)
@@ -158,23 +185,10 @@ def prepare(out, fork_rev=None):
                 manifest.write_text(pin_candidate(manifest.read_text("utf-8"), fork_rev),
                                     encoding="utf-8", newline="\n")
                 receipt["manifest"] = digest(manifest)
-                # The git workspace requires ^4.8.0. Cargo can retain the
-                # control's incompatible 4.7.1 via accesskit_unix on first resolve.
-                run(cwd, "cargo", "update", "-p", "async-task", "--precise", "4.8.0")
+                (cwd / "Cargo.lock").write_bytes(trial_lock)
             else:
                 run(cwd, "cargo", "tree", "-p", UI, "--features", "gpui", "--depth", "0")
-        lock = cwd / "Cargo.lock"
-        lock_guard(tomllib.loads(lock.read_text("utf-8"))["package"], cwd == b, fork_rev)
-        receipt[cwd.name] = digest(lock)
-        for target in TARGETS:
-            for profile in PROFILES:
-                args = ["--features", profile] if profile else []
-                tree = run(cwd, "cargo", "tree", "--locked", "-p", UI, "--no-default-features",
-                           "-e", "normal", "--prefix", "none", "--format", "{p}|{f}",
-                           "--target", target, *args, capture=True)
-                (out / f"{cwd.name}-{target}-{profile or 'off'}.tree").write_text(tree, "utf-8")
-                if cwd == b or not profile:
-                    feature_guard(tree, target, profile, fork_rev is not None)
+        receipt[cwd.name] = audit_graphs(out, cwd, cwd.name, cwd == b, fork_rev)
     (out / "sources.json").write_text(json.dumps(receipt, indent=2), "utf-8")
     return a, b
 
@@ -249,14 +263,18 @@ def windows_dock(a, b):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("new_path", type=Path)
-    parser.add_argument("--fork", action="store_true",
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--fork", action="store_true",
                         help=f"test {FORK} at {FORK_REV} in B instead of the registry release")
+    source.add_argument("--production", action="store_true",
+                        help="audit the current checkout instead of replaying A/B")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--validate", action="store_true", help="run adapter checks, no OS input")
     mode.add_argument("--windows-dock", action="store_true",
                       help="validate B, then run A/B/A native screen and input probes")
     args = parser.parse_args()
     if args.windows_dock:
+        require(not args.production, "native comparison requires historical A and B")
         require(sys.platform == "win32", "requires an interactive Windows desktop")
         for name in ("GPUI_DISABLE_DIRECT_COMPOSITION", "GPUI_SHADERS_DIR",
                      "RUVIFORM_L1_REAL_PLUGIN_DIR", "CARGO_BUILD_TARGET"):
@@ -267,12 +285,20 @@ def main():
         require(run(ROOT, tool, "--version", capture=True).split()[1] == "1.100.0",
                 f"use isolated {tool} 1.100.0")
     out.mkdir(parents=True)
+    if args.production:
+        lock = audit_graphs(out, ROOT, "production", True, FORK_REV)
+        receipt = {"mode": "production", "lock": lock, "git": FORK, "rev": FORK_REV}
+        (out / "sources.json").write_text(json.dumps(receipt, indent=2), "utf-8")
+        if args.validate:
+            validate(ROOT)
+        print("Production checks passed; results in", out)
+        return
     a, b = prepare(out, FORK_REV if args.fork else None)
     if args.validate or args.windows_dock:
         validate(b)
     if args.windows_dock:
         windows_dock(a, b)
-    print("Keep rf2; results in", out)
+    print("Historical comparison; results in", out)
 
 
 if __name__ == "__main__":

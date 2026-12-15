@@ -138,7 +138,10 @@ impl Viewport {
                     palette.accent.opacity(0.32),
                 ));
             }
-            if glyphs.paint(origin, line, w, cx).is_err() {
+            if glyphs
+                .paint(origin, line, gpui::TextAlign::Left, None, w, cx)
+                .is_err()
+            {
                 self.geometry = None;
                 return;
             }

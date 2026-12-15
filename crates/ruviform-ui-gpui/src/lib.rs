@@ -80,9 +80,9 @@ mod gpui_driver {
     use std::time::Duration;
 
     use gpui::{
-        AnyWindowHandle, App, AppContext, Application, Bounds, Context, Entity, IntoElement,
-        ParentElement, Render, Styled, Subscription, TitlebarOptions, Window,
-        WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
+        AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement,
+        Render, Styled, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance,
+        WindowBounds, WindowKind, WindowOptions, div, point, px, size,
     };
     use ruviform_ui::view::{ComponentKey, ViewSpec};
     use ruviform_ui::{
@@ -817,19 +817,27 @@ mod gpui_driver {
             let tick = tick.unwrap_or(DEFAULT_TICK);
             let inner = self.inner.clone();
             let driver = self.clone();
-            let app = Application::new();
+            let app = gpui_platform::application();
             app.run(move |cx| {
                 // Global teardown hook: any window close sweeps
                 // stale handles into the terminal `Destroyed` path.
                 let closed_sub = cx.on_window_closed({
                     let inner = inner.clone();
                     let driver = driver.clone();
-                    move |cx| {
+                    move |cx, _closed_id| {
                         sweep_destroyed(&inner, cx);
                         flush_events(&inner, &driver);
                     }
                 });
                 inner.borrow_mut().app_subs.push(closed_sub);
+                // AsyncApp::update no longer reports application teardown.
+                let quitting = Rc::new(std::cell::Cell::new(false));
+                let stop = quitting.clone();
+                let quit_sub = cx.on_app_quit(move |_| {
+                    stop.set(true);
+                    std::future::ready(())
+                });
+                inner.borrow_mut().app_subs.push(quit_sub);
                 // Periodic pump: applies queued WindowDriver ops and
                 // emits Tick — the loop-global job-drain wakeup.
                 cx.spawn({
@@ -838,16 +846,16 @@ mod gpui_driver {
                     async move |cx: &mut gpui::AsyncApp| {
                         loop {
                             cx.background_executor().timer(tick).await;
-                            if cx
-                                .update(|cx| {
-                                    drain(&inner, &driver, cx);
-                                    inner.borrow_mut().events.push_back(DriverEvent::Tick);
-                                    flush_events(&inner, &driver);
-                                })
-                                .is_err()
-                            {
+                            if quitting.get() {
                                 break;
                             }
+                            cx.update(|cx| {
+                                drain(&inner, &driver, cx);
+                                if !inner.borrow().exited {
+                                    inner.borrow_mut().events.push_back(DriverEvent::Tick);
+                                }
+                                flush_events(&inner, &driver);
+                            });
                         }
                     }
                 })
@@ -890,12 +898,12 @@ mod gpui_driver {
                 return Err(UiError::host(format!("no window {window}")));
             };
             if !focused {
-                // gpui 0.2.2 exposes window activation but no OS-level
+                // The driver supports window activation but no OS-level
                 // deactivation — report honestly rather than silently
                 // no-op.
                 return Err(UiError::unsupported(
                     "focus",
-                    "gpui 0.2.2 cannot release window focus",
+                    "gpui driver cannot release window focus",
                 ));
             }
             // Focus requests stay meaningful before the OS window
@@ -1088,20 +1096,37 @@ mod gpui_driver {
         if inner.borrow().focus_nav_wired {
             return;
         }
-        let sub = cx.observe_keystrokes(|event, window, _cx| {
+        let sub = cx.observe_keystrokes(|event, window, cx| {
             if event.keystroke.key != "tab" {
                 return;
             }
             let m = event.keystroke.modifiers;
             if !m.modified() {
-                window.focus_next();
+                window.focus_next(cx);
             } else if m.shift && !m.control && !m.alt && !m.platform && !m.function {
-                window.focus_prev();
+                window.focus_prev(cx);
             }
         });
         let mut inner = inner.borrow_mut();
         inner.focus_nav_wired = true;
         inner.app_subs.push(sub);
+    }
+
+    fn next_applicable_op(inner: &RefCell<Inner>, pending: &mut VecDeque<Op>) -> Option<Op> {
+        loop {
+            let op = inner.borrow_mut().ops.pop_front()?;
+            if let Op::Resize { id, .. } | Op::UpdateView { id, .. } = &op
+                && inner
+                    .borrow()
+                    .windows
+                    .get(id)
+                    .is_some_and(|slot| slot.handle.is_none())
+            {
+                pending.push_back(op);
+                continue;
+            }
+            return Some(op);
+        }
     }
 
     /// Applies queued [`Op`]s inside `App` context — window ops
@@ -1114,9 +1139,10 @@ mod gpui_driver {
         wire_focus_navigation(inner, cx);
         refresh_monitors(inner, cx);
         sweep_destroyed(inner, cx);
-        loop {
-            let op = inner.borrow_mut().ops.pop_front();
-            let Some(op) = op else { break };
+        // Do not lose pre-Ready updates on an asynchronous open, and do
+        // not spin: a later tick resumes them. Destroy may overtake them.
+        let mut pending = VecDeque::new();
+        while let Some(op) = next_applicable_op(inner, &mut pending) {
             match op {
                 Op::Create { id, spec, mount } => {
                     open_window(inner, driver, cx, id, &spec, mount);
@@ -1216,11 +1242,12 @@ mod gpui_driver {
                 Op::Exit => cx.quit(),
             }
         }
-        // Cross-thread scenario jobs run after the queued window ops
-        // so they observe post-op state (a `Create` applied this pass
-        // is visible to a `ResolveTarget` job in the same pass).
+        inner.borrow_mut().ops = pending;
+        // ResolveTarget must not see an incompletely mounted view.
         #[cfg(any(feature = "real-scenario", feature = "uitest"))]
-        drain_ui_jobs(inner, driver, cx);
+        if inner.borrow().windows.values().all(|slot| slot.ready) {
+            drain_ui_jobs(inner, driver, cx);
+        }
     }
 
     /// Polls the [`GpuiDriver::set_ui_jobs`] receiver and runs every
@@ -1383,6 +1410,7 @@ mod gpui_driver {
             window_min_size: None,
             window_decorations: None,
             tabbing_identifier: None,
+            ..WindowOptions::default()
         }
     }
 
@@ -1455,6 +1483,7 @@ mod gpui_driver {
             .windows
             .get(&id)
             .map_or_default(|s| s.inbox.clone());
+        let title = spec.title.clone();
         let created = cx.open_window(options, move |window, cx| {
             let scale = window.scale_factor();
             {
@@ -1482,10 +1511,7 @@ mod gpui_driver {
                         component_bounds = Some(bounds);
                         (view.clone().into(), Some(view))
                     }
-                    None => (
-                        cx.new(|_| RvfRoot::new(spec.title.clone(), inbox)).into(),
-                        None,
-                    ),
+                    None => (cx.new(|_| RvfRoot::new(title, inbox)).into(), None),
                 };
             let entity =
                 cx.new(|cx| AppRoot::new(id, content, inner2.clone(), driver2, window, cx));
@@ -1499,43 +1525,144 @@ mod gpui_driver {
             }
             entity
         });
-        match created {
-            Ok(handle) => {
-                let any: AnyWindowHandle = handle.into();
+        // GPUI 0.3 schedules creation on its foreground executor. No
+        // RefCell borrow may survive this await or a handle update.
+        let inner = inner.clone();
+        let driver = driver.clone();
+        cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+            let handle = created.await.ok().map(Into::into);
+            cx.update(|cx| {
+                finish_open(&inner, id, handle, cx);
+                flush_events(&inner, &driver);
+            });
+        })
+        .detach();
+    }
+
+    fn cancelled(inner: &Inner, id: WindowId) -> bool {
+        inner.exited
+            || !inner.windows.contains_key(&id)
+            || inner
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::Destroy { id: other } if *other == id))
+    }
+
+    fn finish_open(
+        inner: &Rc<RefCell<Inner>>,
+        id: WindowId,
+        handle: Option<AnyWindowHandle>,
+        cx: &mut App,
+    ) {
+        let Some(handle) = handle else {
+            retire(inner, id);
+            return;
+        };
+        // IDs are never reused. A late open after cancellation owns
+        // its OS window, not a new slot or the old slot's leases.
+        if cancelled(&inner.borrow(), id) {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            retire(inner, id);
+            return;
+        }
+        let ready = inner.clone();
+        if handle
+            .update(cx, |_, window, cx| {
                 {
                     let mut guard = inner.borrow_mut();
                     if let Some(slot) = guard.windows.get_mut(&id) {
-                        slot.handle = Some(any);
+                        slot.handle = Some(handle);
+                        guard.events.push_back(DriverEvent::Windowed {
+                            window: id,
+                            event: WindowLifecycle::Created,
+                        });
                     }
-                    guard.events.push_back(DriverEvent::Windowed {
-                        window: id,
-                        event: WindowLifecycle::Created,
-                    });
                 }
-                // Ready = first applied frame — defer one cycle.
-                let inner3 = inner.clone();
-                let _ = any.update(cx, |_, window, cx| {
-                    window.defer(cx, move |window, _cx| {
-                        let mut guard = inner3.borrow_mut();
-                        if let Some(slot) = guard.windows.get_mut(&id) {
-                            slot.ready = true;
-                            slot.scale_factor = window.scale_factor();
-                            if slot.pending_focus.take() == Some(true) {
-                                window.activate_window();
-                            }
-                            guard.events.push_back(DriverEvent::Windowed {
-                                window: id,
-                                event: WindowLifecycle::Ready,
-                            });
+                window.defer(cx, move |window, _cx| {
+                    let focus = {
+                        let mut guard = ready.borrow_mut();
+                        if cancelled(&guard, id) {
+                            return;
                         }
-                    });
+                        let Some(slot) = guard.windows.get_mut(&id) else {
+                            return;
+                        };
+                        if slot.handle != Some(handle) || slot.ready {
+                            return;
+                        }
+                        slot.ready = true;
+                        slot.scale_factor = window.scale_factor();
+                        let focus = slot.pending_focus.take();
+                        guard.events.push_back(DriverEvent::Windowed {
+                            window: id,
+                            event: WindowLifecycle::Ready,
+                        });
+                        focus
+                    };
+                    if focus == Some(true) {
+                        window.activate_window();
+                    }
                 });
-            }
-            Err(_err) => {
-                // Creation failure terminates as Destroyed — the id
-                // is retired and never reused.
-                retire(inner, id);
-            }
+            })
+            .is_err()
+        {
+            retire(inner, id);
+        }
+    }
+
+    #[cfg(all(test, feature = "gpui-test"))]
+    mod asynchronous_open {
+        use super::*;
+        use gpui::TestAppContext;
+
+        #[test]
+        fn cancelled_create_releases_late_window_without_reusing_id() {
+            let mut cx = TestAppContext::single();
+            let mut driver = GpuiDriver::new();
+            let spec = WindowSpec::default();
+            let old = driver.create_window(&spec).unwrap();
+            driver.destroy_window(old).unwrap();
+            let live = driver.create_window(&spec).unwrap();
+            assert_ne!(old, live);
+            driver.focus(live, true).unwrap();
+            let trace = Rc::new(RefCell::new(Vec::new()));
+            let seen = trace.clone();
+            driver.settle_turn(&mut cx, move |ev, _| {
+                if let DriverEvent::Windowed { window, event } = ev {
+                    let name = match event {
+                        WindowLifecycle::Destroyed => "destroyed",
+                        WindowLifecycle::Created => "created",
+                        WindowLifecycle::Ready => "ready",
+                        _ => return,
+                    };
+                    seen.borrow_mut().push((window, name));
+                }
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                *trace.borrow(),
+                [(old, "destroyed"), (live, "created"), (live, "ready")]
+            );
+            assert_eq!(cx.read(|app| app.windows().len()), 1);
+            assert_eq!(driver.windows(), [live]);
+            assert_eq!(driver.inner.borrow().windows[&live].pending_focus, None);
+        }
+
+        #[test]
+        fn failed_open_retires_once_and_never_issues_ready() {
+            let cx = TestAppContext::single();
+            let mut driver = GpuiDriver::new();
+            let id = driver.create_window(&WindowSpec::default()).unwrap();
+            driver.inner.borrow_mut().ops.clear();
+            cx.update(|app| {
+                finish_open(&driver.inner, id, None, app);
+                finish_open(&driver.inner, id, None, app);
+            });
+            let state = driver.inner.borrow();
+            assert!(state.windows.is_empty());
+            assert_eq!(state.events.len(), 1);
+            assert!(matches!(state.events.front(),
+                Some(DriverEvent::Windowed { window, event: WindowLifecycle::Destroyed }) if *window == id));
         }
     }
 
@@ -1571,12 +1698,8 @@ mod gpui_driver {
     }
 
     fn refresh_monitors(inner: &Rc<RefCell<Inner>>, cx: &App) {
-        // gpui 0.2.2 `PlatformDisplay` exposes logical-pixel bounds
-        // only — no per-display scale factor. `MonitorInfo` asks for
-        // physical pixels, so the estimate uses the scale factor
-        // observed on a live window (typically the primary display);
-        // heterogeneous-DPI precision is an extension point for the
-        // real native-surface work (Issue #388).
+        // Estimate physical dimensions from logical display bounds and
+        // one live window's scale. Mixed-DPI displays are approximate.
         let sf = {
             let guard = inner.borrow();
             guard

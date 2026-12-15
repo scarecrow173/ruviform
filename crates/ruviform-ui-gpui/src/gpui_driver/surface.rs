@@ -106,14 +106,9 @@ fn clip_local(clip: Option<LogicalRect>, geometry: SlotGeometry) -> Option<PhysR
 /// redemption seam's raw material. Called once at window open while
 /// `&mut Window` is in scope. Only the non-test driver calls it
 /// (see `capture_raw_parent` in `lib.rs`).
-/// Linux cannot use the raw-window-handle seam: gpui 0.2.2's X11
-/// `PlatformWindow` leaves `HasWindowHandle`/`HasDisplayHandle`
-/// `unimplemented!()` — the call panics rather than erroring (same
-/// reason `capture_raw_parent` keeps `gpui-test` builds unset). The
-/// slot records [`super::capture::X11_RESOLVE_BY_PID`] instead; the
-/// capture backend resolves the process's own X11 toplevel lazily
-/// through `_NET_WM_PID` — set by gpui at open — when pixels or
-/// geometry are actually queried.
+/// Preserve Linux's lazy X11 resolution via `_NET_WM_PID`. The standalone
+/// backend now exposes Xcb handles, but the capture path still uses
+/// [`super::capture::X11_RESOLVE_BY_PID`] rather than a Wayland token.
 #[cfg(all(not(feature = "gpui-test"), target_os = "linux"))]
 #[expect(
     clippy::unnecessary_wraps,
