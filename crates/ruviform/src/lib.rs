@@ -137,8 +137,8 @@ pub mod ui {
     #[cfg(feature = "ui")]
     pub mod view {
         pub use ruviform_ui::view::{
-            AttachEpoch, AttachEpochAllocator, ComponentKey, ComponentSpec, ViewError, ViewHost,
-            ViewSpec,
+            AttachEpoch, AttachEpochAllocator, ComponentKey, ComponentSpec, SplitSpec, ViewError,
+            ViewHost, ViewSpec,
         };
     }
     #[cfg(feature = "ui")]
@@ -147,7 +147,10 @@ pub mod ui {
     }
     #[cfg(feature = "ui")]
     pub mod docking {
-        pub use ruviform_ui::{DockNode, DockTree, DockWorkspace, ViewInstanceId};
+        pub use ruviform_ui::{
+            DockNode, DockProjection, DockProjectionError, DockTree, DockView, DockWorkspace,
+            ViewInstanceId,
+        };
     }
     #[cfg(feature = "visualization")]
     pub mod visualization {
