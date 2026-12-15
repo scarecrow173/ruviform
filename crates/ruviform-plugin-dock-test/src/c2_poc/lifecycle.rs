@@ -30,7 +30,9 @@
 #![expect(clippy::too_many_lines)]
 
 #[path = "lifecycle_extra.rs"]
-mod extra;
+pub(super) mod extra;
+#[cfg(feature = "c4-device")]
+pub use extra::functional::run as run_functional;
 #[cfg(feature = "c4-device")]
 pub use extra::performance::device::run as run_device;
 pub use extra::performance::run as run_perf;
@@ -491,7 +493,7 @@ fn spawn_dock_ui() -> Result<(u64, Arc<AtomicBool>, thread::JoinHandle<()>), Str
 /// other threads (dock UI pump) never read the environment, and the
 /// mutation window covers only the synchronous `Instantiate` spawn.
 fn with_spawn_env<T>(
-    vars: &[(&'static str, &'static str)],
+    vars: &[(&str, &str)],
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     for &(key, value) in vars {
@@ -517,7 +519,7 @@ fn with_spawn_env<T>(
 fn prepare_instance(
     host: &mut PluginHost,
     plugin_id: &str,
-    spawn_env: &[(&'static str, &'static str)],
+    spawn_env: &[(&str, &str)],
 ) -> Result<(PluginHandle, u32, u32), String> {
     let (handle, runner_pid) = with_spawn_env(spawn_env, || instantiate(host, plugin_id))?;
     if let Err(error) = drive_to_processing(host, handle) {

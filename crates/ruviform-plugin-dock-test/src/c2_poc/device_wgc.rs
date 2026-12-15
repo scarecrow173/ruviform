@@ -2,14 +2,12 @@
 //! The shared, pure decoder reads fixture tokens, never captures screenshots.
 use super::{Leg, Run, Trial, Value, json, now, require};
 use crate::c2_poc::capture::{Arrival, CapturedFrame, FrameSink};
+use crate::c2_poc::marker;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{BufWriter, Write},
 };
-
-#[path = "../../../../tools/dock/observer/src/marker.rs"]
-mod marker;
 
 #[derive(Default)]
 pub(super) struct Paints {

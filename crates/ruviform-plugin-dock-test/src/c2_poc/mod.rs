@@ -30,6 +30,11 @@ mod capture;
 pub mod clap;
 mod input;
 mod lifecycle;
+#[cfg(feature = "c4-device")]
+pub use lifecycle::run_functional;
+#[cfg(feature = "c4-device")]
+#[path = "../../../../tools/dock/observer/src/marker.rs"]
+mod marker;
 mod win32;
 
 pub use input::run as run_input;
@@ -181,6 +186,8 @@ struct DockShared {
     route: RefCell<Option<Route>>,
     queue: RefCell<Vec<input::PendingKey>>,
     pointer: RefCell<Option<Vec<crate::dock_pointer::Sample>>>,
+    #[cfg(feature = "c4-device")]
+    manual: RefCell<Option<lifecycle::extra::functional::Input>>,
     stale_frames: Cell<usize>,
     stale_inputs: Cell<usize>,
 }
@@ -274,6 +281,10 @@ unsafe extern "system" fn dock_wndproc(
     let Some(shared) = dock_shared(hwnd as u64) else {
         return unsafe { win32::def_window_proc(hwnd, msg, wparam, lparam) };
     };
+    #[cfg(feature = "c4-device")]
+    if let Some(input) = shared.manual.borrow_mut().as_mut() {
+        input.observe(hwnd as u64, msg, wparam, lparam);
+    }
     input::observe_dock_input(hwnd as u64, msg, wparam, lparam);
     match msg {
         WM_ERASEBKGND => 1,
@@ -520,6 +531,8 @@ impl Dock {
             route: RefCell::new(None),
             queue: RefCell::new(Vec::new()),
             pointer: RefCell::new(None),
+            #[cfg(feature = "c4-device")]
+            manual: RefCell::new(None),
             stale_frames: Cell::new(0),
             stale_inputs: Cell::new(0),
         });
