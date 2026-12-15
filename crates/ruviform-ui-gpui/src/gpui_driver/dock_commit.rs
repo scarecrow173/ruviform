@@ -13,8 +13,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-pub(super) type Commit = Box<dyn FnOnce(&GpuiDriver, &mut App)>;
-
 impl GpuiDriver {
     /// Finish a staged ordinary-view relocation in a driver turn, after
     /// [`DockRelocator::ready`]. Both roots are staged privately; neither is
@@ -32,7 +30,7 @@ impl GpuiDriver {
         now: impl FnMut() -> Duration + 'static,
         done: impl FnOnce(Result<MoveReport, DockRelocationError>) + 'static,
     ) {
-        let commit: Commit = Box::new(move |driver, cx| {
+        let commit: super::ViewCommit = Box::new(move |driver, cx| {
             let op = receipt.operation();
             let result = coordinator
                 .try_borrow_mut()
@@ -67,7 +65,7 @@ impl GpuiDriver {
         self.inner
             .borrow_mut()
             .ops
-            .push_back(Op::DockCommit(commit));
+            .push_back(Op::CommitViews(commit));
     }
 }
 

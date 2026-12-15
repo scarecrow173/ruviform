@@ -331,3 +331,85 @@ mod live {
         }
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[ignore = "requires a production GPUI renderer; Linux software Vulkan is sufficient"]
+fn fixed_theme_batch_updates_real_pixels_only_after_all_mounts_validate() {
+    use ruviform_ui::{LogicalSize, WindowSpec};
+    use ruviform_ui_gpui::{FixedThemeTarget, GpuiGuiTest};
+    use ruviform_ui_test::SemanticGuiTest;
+    use ruviform_ui_theme::{ThemeResolver, TokenDocument};
+    use std::{cell::Cell, rc::Rc};
+
+    let mut gui = GpuiGuiTest::offscreen().unwrap();
+    let size = LogicalSize::new(320, 200);
+    let mut pins = Vec::new();
+    let mut before = Vec::new();
+    let mut epochs = AttachEpochAllocator::new();
+    for n in 1..=2 {
+        let mut host = ViewHost::new(ViewInstanceId::new(n).unwrap(), epochs.mint());
+        host.mount(mount("Play").host.spec().unwrap().clone())
+            .unwrap();
+        let fields = (host.view_id(), host.attach_epoch(), host.generation());
+        let window = gui
+            .observer_mut()
+            .driver_mut()
+            .create_view_window(
+                &WindowSpec {
+                    logical_size: size,
+                    ..WindowSpec::default()
+                },
+                ViewMount { host, theme: None },
+            )
+            .unwrap();
+        gui.settle().unwrap();
+        gui.observer_mut()
+            .set_offscreen_viewport(window, size, 1.0)
+            .unwrap();
+        before.push(
+            gui.observer_mut()
+                .capture_offscreen(window)
+                .unwrap()
+                .frame
+                .image,
+        );
+        pins.push(FixedThemeTarget::new(window, fields.0, fields.1, fields.2));
+    }
+    let doc = TokenDocument::from_json(include_str!(
+        "../../ruviform-ui-test/fixtures/themes/audiolens-dark.dtcg.json"
+    ))
+    .unwrap();
+    let theme = ThemeResolver::resolve(&[doc], "dark").unwrap();
+    for valid in [false, true] {
+        let result = Rc::new(Cell::new(None));
+        let reply = result.clone();
+        let mut targets = pins.clone();
+        if !valid {
+            targets[1].generation += 1;
+        }
+        gui.observer()
+            .driver()
+            .queue_fixed_theme(targets, theme.clone(), move |r| reply.set(Some(r.is_ok())));
+        assert_eq!(result.get(), None);
+        assert!(matches!(
+            gui.observer_mut().capture_offscreen(pins[0].window),
+            Err(OffscreenError::Pending)
+        ));
+        gui.settle().unwrap();
+        assert_eq!(result.get(), Some(valid));
+        for (pin, old) in pins.iter().zip(&before) {
+            let shot = gui.observer_mut().capture_offscreen(pin.window).unwrap();
+            assert_eq!(shot.observation.attach_epoch, pin.attach_epoch);
+            assert_eq!(shot.observation.generation, pin.generation);
+            if valid {
+                assert_eq!(shot.theme_mode.as_deref(), Some("dark"));
+                assert_eq!(shot.frame.image.pixel(6, 6), Some([0x17, 0x1d, 0x25, 255]));
+                assert_ne!(&shot.frame.image, old);
+            } else {
+                assert_eq!(shot.theme_mode, None);
+                assert_eq!(&shot.frame.image, old);
+            }
+        }
+    }
+}

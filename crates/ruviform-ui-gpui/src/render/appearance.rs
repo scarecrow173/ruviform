@@ -204,13 +204,13 @@ impl RvfView {
         self.apply_style(resolved);
         true
     }
-    #[cfg(feature = "gpui-offscreen-test")]
-    pub(crate) fn set_fixed_theme(&mut self, theme: &ResolvedTheme) -> bool {
-        if self.follow.is_some() {
-            return false;
-        }
+    pub(crate) fn follows_appearance(&self) -> bool {
+        self.follow.is_some()
+    }
+    pub(crate) fn apply_fixed_theme(&mut self, theme: &ResolvedTheme) {
+        // Spacing and font metrics can invalidate a pending dock hit.
+        self.tab_drag.invalidate();
         self.apply_style(Style::new(theme));
-        true
     }
     fn apply_style(&mut self, style: Style) {
         #[cfg(feature = "gpui-offscreen-test")]
