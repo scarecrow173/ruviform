@@ -41,6 +41,12 @@ use windows::core::{GUID, Interface, w};
 type Endpoints = (PluginEndpoint, Option<PluginEndpoint>);
 type Completed = Result<(PluginEndpoint, Option<PluginEndpoint>, Value), String>;
 
+#[derive(Clone, Copy)]
+enum Span {
+    Comparison(u32),
+    PopupOperator,
+}
+
 pub(super) struct DeviceArm {
     cancel: Arc<AtomicBool>,
     start: Arc<AtomicU64>,
@@ -55,8 +61,27 @@ impl DeviceArm {
         seconds: u32,
         path: PathBuf,
     ) -> Result<Self, String> {
-        if !matches!(seconds, 60 | 1800) || path.exists() {
-            return Err("WASAPI needs 60 or 1800 seconds and a fresh sample file".into());
+        if !matches!(seconds, 60 | 1800) {
+            return Err("WASAPI comparison needs 60 or 1800 seconds".into());
+        }
+        Self::start_with(endpoint, sibling, Span::Comparison(seconds), path)
+    }
+
+    pub(super) fn start_for_popups(
+        endpoint: PluginEndpoint,
+        path: PathBuf,
+    ) -> Result<Self, String> {
+        Self::start_with(endpoint, None, Span::PopupOperator, path)
+    }
+
+    fn start_with(
+        endpoint: PluginEndpoint,
+        sibling: Option<PluginEndpoint>,
+        span: Span,
+        path: PathBuf,
+    ) -> Result<Self, String> {
+        if path.exists() {
+            return Err("WASAPI needs a fresh sample file".into());
         }
         let ready = Arc::new(AtomicU64::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -66,7 +91,7 @@ impl DeviceArm {
             .name("c4-wasapi".to_owned())
             .spawn(move || {
                 let mut legs = (endpoint, sibling);
-                let trace = collect(&mut legs, seconds, &started, &stop)?;
+                let trace = collect(&mut legs, span, &started, &stop)?;
                 Ok((legs, trace))
             })
             .map_err(|e| e.to_string())?;
@@ -616,7 +641,7 @@ fn qpc() -> Result<u64, &'static str> {
 
 fn collect(
     legs: &mut Endpoints,
-    seconds: u32,
+    span: Span,
     ready: &AtomicU64,
     cancel: &AtomicBool,
 ) -> Result<Trace, String> {
@@ -626,7 +651,10 @@ fn collect(
         .map_err(|e| e.to_string())?;
     let _apartment = Apartment;
     let (stream, mut info) = Session::open()?;
-    let window = Window::new(seconds, stream.frames, stream.qpc_hz)?;
+    let window = match span {
+        Span::Comparison(seconds) => Window::new(seconds, stream.frames, stream.qpc_hz)?,
+        Span::PopupOperator => Window::for_popup_operator(stream.frames, stream.qpc_hz)?,
+    };
     info["coverage"] = json!("frames+qpc-v1");
     let mut rows = vec![Row::default(); window.capacity];
     let mut used = 0;
