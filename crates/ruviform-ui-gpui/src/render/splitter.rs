@@ -1,6 +1,7 @@
 //! A narrow, overlay hitbox, never a third flex item. Capture belongs
 //! to the pressed handle and is handed to its freshly painted hitbox
 //! only while it still owns the old one.
+mod keyboard;
 use super::{
     Bounds, ComponentKey, Context, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Rc, RefCell,
@@ -27,7 +28,15 @@ pub(super) struct State(
 );
 
 #[cfg(feature = "gpui-test")]
-type Measurements = Rc<RefCell<Vec<(ComponentKey, ruviform_ui::LogicalRect)>>>;
+type Measurements = Rc<
+    RefCell<
+        Vec<(
+            ComponentKey,
+            ruviform_ui::LogicalRect,
+            ruviform_ui::view::SplitterRange,
+        )>,
+    >,
+>;
 
 fn clear(active: &mut Option<Active>, window: &mut Window) {
     if let Some(drag) = active.take()
@@ -69,6 +78,7 @@ fn bar(mut b: Bounds<Pixels>, horizontal: bool, ratio: f64, width: f32) -> Bound
 #[derive(Clone, Copy)]
 enum Input {
     Press(Bounds<Pixels>),
+    Adjust(Bounds<Pixels>, f64),
     Preview(f64),
     Release(f64),
     Cancel,
@@ -188,7 +198,24 @@ fn listen(
 impl RvfView {
     #[cfg(feature = "gpui-test")]
     pub(crate) fn painted_splitters(&self) -> Vec<(ComponentKey, ruviform_ui::LogicalRect)> {
-        self.splitter.1.borrow().clone()
+        self.splitter
+            .1
+            .borrow()
+            .iter()
+            .map(|(key, rect, _)| (key.clone(), *rect))
+            .collect()
+    }
+
+    #[cfg(feature = "gpui-test")]
+    pub(crate) fn splitter_ranges(
+        &self,
+    ) -> std::collections::BTreeMap<ComponentKey, ruviform_ui::view::SplitterRange> {
+        self.splitter
+            .1
+            .borrow()
+            .iter()
+            .map(|(key, _, range)| (key.clone(), *range))
+            .collect()
     }
 
     #[cfg(feature = "gpui-test")]
@@ -250,7 +277,7 @@ impl RvfView {
     }
 
     pub(super) fn add_splitter(
-        &self,
+        &mut self,
         el: Div,
         split: &SplitSpec,
         binding: &DockSplitterSpec,
@@ -265,7 +292,7 @@ impl RvfView {
             .as_mut()
             .filter(|d| d.key == key)
             .map_or_else(
-                || cx.focus_handle(),
+                || self.control_focus(&key, cx),
                 |d| {
                     d.present = true;
                     d.focus.clone()
@@ -280,18 +307,18 @@ impl RvfView {
             focus: focus.clone(),
         });
         let source = Rc::clone(&handle);
-        let listener = cx.listener(move |view, &(hit, input): &(HitboxId, Input), w, cx| {
-            if let Input::Press(bounds) = input {
-                source.press(view, hit, bounds, w, cx);
-            } else {
-                view.splitter_pointer(hit, input, w, cx);
-            }
-        });
-        // Don't enter the entity for every unrelated pointer move: only
-        // the captured splitter can continue or finish this drag.
+        let listener = cx.listener(
+            move |view, &(hit, input): &(HitboxId, Input), w, cx| match input {
+                Input::Press(bounds) => source.press(view, hit, bounds, w, cx),
+                Input::Adjust(bounds, pointer) => source.adjust(view, bounds, pointer, w, cx),
+                _ => view.splitter_pointer(hit, input, w, cx),
+            },
+        );
+        // Atomic adjustments are independent of pointer state. Only
+        // the captured splitter can continue or finish a drag.
         let current = Rc::clone(&state);
         let dispatch = Rc::new(move |id, input, w: &mut Window, cx: &mut gpui::App| {
-            if matches!(input, Input::Press(_))
+            if matches!(input, Input::Press(_) | Input::Adjust(..))
                 || current.borrow().as_ref().is_some_and(|d| d.capture == id)
             {
                 listener(&(id, input), w, cx);
@@ -300,15 +327,27 @@ impl RvfView {
         let (border, accent) = (self.palette.border, self.palette.accent);
         #[cfg(feature = "gpui-test")]
         let measurement = (Rc::clone(&self.splitter.1), handle.key.clone());
+        let keyboard_dispatch = dispatch.clone();
         let handle = canvas(
-            move |bounds, w, _| handle.prepaint(bounds, &mut state.borrow_mut(), w),
-            move |bounds, (handle, preview), w, _| {
-                let Some(hit) = handle else { return };
+            move |bounds, w, cx| {
+                let (hit, preview) = handle.prepaint(bounds, &mut state.borrow_mut(), w);
+                let hit = hit?;
+                let (element, range) = handle.keyboard(bounds, &hit, keyboard_dispatch, w, cx)?;
+                Some((hit, preview, element, range))
+            },
+            move |bounds, prepared, w, cx| {
+                let Some((hit, preview, mut element, range)) = prepared else {
+                    return;
+                };
+                element.paint(w, cx);
+                #[cfg(not(feature = "gpui-test"))]
+                let _ = range;
                 #[cfg(feature = "gpui-test")]
-                measurement
-                    .0
-                    .borrow_mut()
-                    .push((measurement.1, super::logical_rect_of(hit.bounds)));
+                measurement.0.borrow_mut().push((
+                    measurement.1,
+                    super::logical_rect_of(hit.bounds),
+                    range,
+                ));
                 w.set_cursor_style(
                     if horizontal {
                         CursorStyle::ResizeLeftRight
@@ -317,7 +356,8 @@ impl RvfView {
                     },
                     &hit,
                 );
-                w.paint_quad(fill(bar(bounds, horizontal, ratio, 2.), border));
+                let color = if focus.is_focused(w) { accent } else { border };
+                w.paint_quad(fill(bar(bounds, horizontal, ratio, 2.), color));
                 if let Some(r) = preview {
                     w.paint_quad(fill(bar(bounds, horizontal, r, 2.), accent));
                 }
@@ -329,7 +369,6 @@ impl RvfView {
         .left_0()
         .size_full();
         el.relative()
-            .track_focus(&focus)
             .on_key_down(cx.listener(|view, ev: &KeyDownEvent, w, cx| {
                 if ev.keystroke.key == "escape" && view.splitter.0.borrow().is_some() {
                     view.cancel_splitter(w, cx);

@@ -10,30 +10,101 @@ use serde::{Deserialize, Serialize};
 /// Action consumed by [`crate::DockProjection::resize`].
 pub const SPLITTER_RESIZE_ACTION: &str = "dock.resize";
 
+/// Per-pane logical sizes along the split axis, first (left/top) then
+/// second. Bounds constrain adjustments, never implicitly mutate a layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplitterLimits {
+    /// Strictly positive minima.
+    pub minimum: [f64; 2],
+    /// Optional finite inclusive caps, each at least its minimum.
+    pub maximum: [Option<f64>; 2],
+}
+
+impl From<[f64; 2]> for SplitterLimits {
+    fn from(minimum: [f64; 2]) -> Self {
+        Self {
+            minimum,
+            maximum: [None; 2],
+        }
+    }
+}
+
+/// Readable position of one measured interactive splitter. Values are
+/// first-pane logical lengths. A restored position can be outside the
+/// feasible interval until the user adjusts it after a window resize.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SplitterRange {
+    /// Adjustment axis (horizontal means moving left/right).
+    pub axis: crate::Axis,
+    /// Total logical length of both panes.
+    pub extent: f64,
+    /// First-pane length before the adjustment.
+    pub current: f64,
+    /// Smallest allowed first pane.
+    pub minimum: f64,
+    /// Largest allowed first pane.
+    pub maximum: f64,
+}
+
+fn no_caps(caps: &[Option<f64>; 2]) -> bool {
+    caps.iter().all(Option::is_none)
+}
+
 /// Projection-owned metadata for an interactive binary split.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DockSplitterSpec {
     pub(crate) path: DockPath,
     pub(crate) generation: u64,
     pub(crate) minimum: [f64; 2],
+    #[serde(default, skip_serializing_if = "no_caps")]
+    pub(crate) maximum: [Option<f64>; 2],
 }
 
 impl DockSplitterSpec {
     pub(super) fn valid(&self) -> bool {
-        self.minimum.iter().all(|n| n.is_finite() && *n > 0.0)
+        self.minimum.iter().zip(self.maximum).all(|(&min, max)| {
+            min.is_finite() && min > 0.0 && max.is_none_or(|m| m.is_finite() && m >= min)
+        })
+    }
+
+    fn fractions(&self, extent: f64) -> Option<(f64, f64)> {
+        let [first, second] = self.minimum;
+        if !self.valid() || !extent.is_finite() || first + second >= extent {
+            return None;
+        }
+        let [max_first, max_second] = self.maximum;
+        if let (Some(a), Some(b)) = (max_first, max_second)
+            && a + b <= extent
+        {
+            return None;
+        }
+        let low = (first / extent).max(1.0 - max_second.unwrap_or(extent) / extent);
+        let high = (1.0 - second / extent).min(max_first.unwrap_or(extent) / extent);
+        (0.0 < low && low < high && high < 1.0).then_some((low, high))
+    }
+
+    /// Exact range used by the preview and release reducer. A point,
+    /// impossible intersection or invalid geometry is not interactive.
+    #[must_use]
+    pub fn range(&self, axis: crate::Axis, ratio: f64, extent: f64) -> Option<SplitterRange> {
+        let (low, high) = self.fractions(extent)?;
+        (ratio > 0. && ratio < 1.).then_some(SplitterRange {
+            axis,
+            extent,
+            current: ratio * extent,
+            minimum: low * extent,
+            maximum: high * extent,
+        })
     }
 
     /// Resolve a logical pointer on this split's axis within its measured
     /// container. Also the availability check: an unusable range has no hitbox.
     #[must_use]
     pub fn ratio(&self, origin: f64, extent: f64, pointer: f64) -> Option<f64> {
-        let [first, second] = self.minimum;
-        if !self.valid() || !extent.is_finite() || first + second >= extent {
-            return None;
-        }
-        let (low, high) = (first / extent, 1.0 - second / extent);
+        let (low, high) = self.fractions(extent)?;
         let ratio = (pointer - origin) / extent;
-        (ratio.is_finite() && 0.0 < low && low < high && high < 1.0).then(|| ratio.clamp(low, high))
+        ratio.is_finite().then(|| ratio.clamp(low, high))
     }
 
     pub(crate) fn target(&self, key: &ComponentKey, session: u64, sequence: u64) -> String {

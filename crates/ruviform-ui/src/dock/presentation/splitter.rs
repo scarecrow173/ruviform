@@ -2,7 +2,7 @@ use super::{
     CommandIntent, ComponentSpec, DockNode, DockPath, DockProjection, DockProjectionError,
     DockView, DockWorkspace, ViewHost, ViewInstanceId, WindowId,
 };
-use crate::view::{DockSplitterSpec, Resize, SPLITTER_RESIZE_ACTION};
+use crate::view::{DockSplitterSpec, Resize, SPLITTER_RESIZE_ACTION, SplitterLimits};
 
 // One shared structural snapshot per enabled window, not a serialized
 // copy of the subtree in every handle or in every pointer event.
@@ -16,7 +16,7 @@ fn decorate(
     node: ComponentSpec,
     path: &DockPath,
     generation: u64,
-    minima: &mut impl FnMut(&DockPath) -> Option<[f64; 2]>,
+    limits: &mut impl FnMut(&DockPath) -> Option<SplitterLimits>,
 ) -> ComponentSpec {
     let ComponentSpec::Split(mut split) = node else {
         // Stop at the projected tab strip. Consumer bodies are not dock nodes.
@@ -26,15 +26,16 @@ fn decorate(
         .children
         .into_iter()
         .enumerate()
-        .map(|(i, child)| decorate(child, &path.child(i), generation, minima))
+        .map(|(i, child)| decorate(child, &path.child(i), generation, limits))
         .collect();
     if split.children.len() == 2
-        && let Some(minimum) = minima(path)
+        && let Some(SplitterLimits { minimum, maximum }) = limits(path)
     {
         let splitter = DockSplitterSpec {
             path: path.clone(),
             generation,
             minimum,
+            maximum,
         };
         return ComponentSpec::DockSplit { split, splitter };
     }
@@ -55,10 +56,31 @@ impl DockProjection {
         mut minima: impl FnMut(&DockPath) -> Option<[f64; 2]>,
         lookup: impl FnMut(ViewInstanceId) -> Option<DockView>,
     ) -> Result<Option<Self>, DockProjectionError> {
+        Self::build_with_splitter_limits(
+            workspace,
+            window,
+            namespace,
+            generation,
+            |path| minima(path).map(Into::into),
+            lookup,
+        )
+    }
+
+    /// As [`Self::build_with_splitters`], with independent optional upper
+    /// bounds. Limits constrain interactive operations, not passive layout
+    /// or snapshot restoration.
+    pub fn build_with_splitter_limits(
+        workspace: &DockWorkspace,
+        window: WindowId,
+        namespace: &str,
+        generation: u64,
+        mut limits: impl FnMut(&DockPath) -> Option<SplitterLimits>,
+        lookup: impl FnMut(ViewInstanceId) -> Option<DockView>,
+    ) -> Result<Option<Self>, DockProjectionError> {
         let Some(mut result) = Self::build(workspace, window, namespace, lookup)? else {
             return Ok(None);
         };
-        result.spec.root = decorate(result.spec.root, &DockPath::root(), generation, &mut minima);
+        result.spec.root = decorate(result.spec.root, &DockPath::root(), generation, &mut limits);
         ViewHost::validate_spec(&result.spec).map_err(DockProjectionError::InvalidView)?;
         result.resize = Some(Snapshot {
             root: workspace

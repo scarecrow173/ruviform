@@ -20,7 +20,9 @@ pub use crate::text_edit::TextAreaSpec;
 use crate::text_edit::TextDraft;
 pub use accessibility::{VisibleA11yId, VisibleA11yNode};
 pub(crate) use splitter::Resize;
-pub use splitter::{DockSplitterSpec, SPLITTER_RESIZE_ACTION, SplitterDrag};
+pub use splitter::{
+    DockSplitterSpec, SPLITTER_RESIZE_ACTION, SplitterDrag, SplitterLimits, SplitterRange,
+};
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::{Display, Formatter};

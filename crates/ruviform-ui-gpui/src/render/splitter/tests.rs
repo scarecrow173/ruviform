@@ -351,3 +351,79 @@ fn splitter_hidden_by_parent_tab_drops_capture_without_unmount(cx: &mut TestAppC
     f.release(end);
     assert_eq!(f.emitted.borrow().len(), 1);
 }
+
+#[gpui::test]
+fn splitter_keyboard_extremes_and_capture_use_one_reducer(cx: &mut TestAppContext) {
+    for (key, first) in [("home", true), ("end", false)] {
+        let mut f = fixture(cx, Axis::Horizontal, 32.);
+        let (point, length) = f.begin(true);
+        f.cx.simulate_keystrokes(key);
+        f.cx.run_until_parked();
+        assert_eq!(f.emitted.borrow().len(), 0);
+        assert!(f.active());
+        f.release(point);
+        f.emitted.borrow_mut().clear();
+        f.cx.simulate_keystrokes(key);
+        f.cx.run_until_parked();
+        assert_eq!(f.emitted.borrow().len(), 1);
+        let intent: CommandIntent =
+            serde_json::from_value(f.emitted.borrow()[0].params["intent"].clone()).unwrap();
+        let ratio = f
+            .projection
+            .resize(&mut f.dock, f.window, &intent)
+            .unwrap()
+            .unwrap();
+        let actual = if first { ratio } else { 1. - ratio };
+        assert!((actual * f64::from(length) - 32.).abs() < 1e-6);
+    }
+}
+
+#[gpui::test]
+fn splitter_accesskit_ranges_are_measured_and_unavailable_handle_is_absent(
+    cx: &mut TestAppContext,
+) {
+    for (axis, orientation, minimum) in [
+        (Axis::Horizontal, "Vertical", 32.),
+        (Axis::Vertical, "Horizontal", 32.),
+        (Axis::Horizontal, "Vertical", 100_000.),
+    ] {
+        let f = fixture(cx, axis, minimum);
+        f.cx.simulate_accessibility_activation();
+        f.cx.update(|w, app| {
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+        let tree = f.cx.update(|w, _| {
+            w.debug_a11y_tree_json()
+                .expect("live toolkit accessibility tree")
+        });
+        let json: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let mut handles = json["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|node| &node["aria"])
+            .filter(|aria| aria["role"] == "Splitter");
+        if minimum > 1000. {
+            assert!(handles.next().is_none());
+            continue;
+        }
+        let item = handles.next().unwrap();
+        assert!(handles.next().is_none());
+        let ranges = f.view.update(f.cx, |v, _| v.splitter_ranges());
+        let range = ranges.values().next().unwrap();
+        assert_eq!(item["orientation"], orientation);
+        assert_eq!(item["numeric_value"], range.current);
+        assert_eq!(item["min_numeric_value"], range.minimum);
+        assert_eq!(item["max_numeric_value"], range.maximum);
+        for name in ["Focus", "Increment", "Decrement"] {
+            assert!(
+                item["on_action"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a == name)
+            );
+        }
+    }
+}
