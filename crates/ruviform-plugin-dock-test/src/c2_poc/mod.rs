@@ -1559,13 +1559,21 @@ fn bail_all(rec: &mut Recorder, verdict: &str, reason: &str) {
 /// `Instantiate` with the bounded `SpawnFailed{Timeout}` retry the
 /// `real_dock` lane established (rf#841 signature).
 fn instantiate(host: &mut PluginHost, plugin_id: &str) -> Result<(PluginHandle, u32), String> {
+    instantiate_named(host, plugin_id, &runner_file_name())
+}
+
+fn instantiate_named(
+    host: &mut PluginHost,
+    plugin_id: &str,
+    runner: &str,
+) -> Result<(PluginHandle, u32), String> {
     for attempt in 0..=3 {
-        let before = win32::fixture_runners()?;
+        let before = win32::fixture_runners_named(runner)?;
         match host.execute(HostCommand::Instantiate {
             plugin_id: plugin_id.to_owned(),
         }) {
             Ok(HostReply::Instantiated { handle }) => {
-                let pid = win32::fixture_runners().and_then(|after| {
+                let pid = win32::fixture_runners_named(runner).and_then(|after| {
                     crate::dock_routing::new_runner(&before, &after)
                         .ok_or_else(|| "dedicated fixture PID absent or ambiguous".to_string())
                 });

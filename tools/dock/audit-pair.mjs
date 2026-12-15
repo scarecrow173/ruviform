@@ -97,12 +97,18 @@ function verifyAudio(m,audio) {
 }
 
 export function pair(rows,audio) {
+  return checkPair(rows,audio,'vst3');
+}
+
+// ABI is selected by the entrypoint, never by an evidence-supplied field.
+function checkPair(rows,audio,abi) {
+  const caseName=abi==='clap'?'CLAP-pair':'VST3-pair';
   check(rows.length === sequence.length && rows.every((r,i) => real(r) && real(r.metrics) &&
-    r.case === 'VST3-pair' && r.requirement === 'Required' && r.sub === sequence[i] &&
+    r.case === caseName && r.requirement === 'Required' && r.sub === sequence[i] &&
     r.verdict === (r.sub === 'wasapi' ? 'NotRun' : 'Pass')), 'missing, reordered or failed pair rows');
   const m = Object.fromEntries(rows.map(r => [r.sub,r.metrics]));
   const id = m.identity;
-  check(positive(id.host) && id.abi === 'vst3' && id.native_dock_pass === false && id.hardware_input === false &&
+  check(positive(id.host) && id.abi === abi && id.native_dock_pass === false && id.hardware_input === false &&
     [id.exe,id.runner,id.fixture].every(digest) && new Set([id.exe,id.runner,id.fixture]).size === 3,
   'unbound test fixture');
   verifyPixels(m,id.host);
@@ -130,9 +136,57 @@ export function pair(rows,audio) {
     hardware_input:'NotRun',device_xrun:'NotRun',native_dock_pass:false};
 }
 
+export function clapPair(rows,audio,childByPid) {
+  const result=checkPair(rows,audio,'clap');
+  const by=Object.fromEntries(rows.map(r=>[r.sub,r.metrics]));
+  check(by.identity.fixture_id==='org.ruviform-test.clap-test-editor' &&
+    by.identity.editor_class==='RuviformClapTestEditor' &&
+    by.wasapi.endpoint_returned===true && sameHandle(by.wasapi.owner_handle,by.B.handle) &&
+    Number.isFinite(by['exit-A'].lost.blue) && by['exit-A'].lost.blue>=0 && by['exit-A'].lost.blue<0.01,
+  'incorrect fixture, B return or blue pixels survived A cleanup');
+  const childNext=new Map();
+  for (const [step,,key,event] of exposures) {
+    if (key===null) continue;
+    const v=by[step], journal=childByPid.get(v.pid), index=childNext.get(v.pid)??0;
+    const raw=journal?.[index];
+    const value=n=>n.toString(16).padStart(4,'0');
+    const pattern=value(key+32)+':'+value(key)+':0000';
+    check(real(raw) && raw.pid===v.pid && raw.hwnd===v.editor && raw.generation===v.wgc.generation &&
+      raw.event===event && raw.kind===1 && raw.msg===0 && raw.wp===0 && raw.lp===0 &&
+      positive(raw.qpc) && raw.qpc>=v.start && raw.qpc<=v.wgc.qpc &&
+      typeof v.editor_title==='string' && v.editor_title.includes('kd:'+pattern+',ku:'+pattern),
+    'raw CLAP child key, epoch or title disagreement: '+step);
+    childNext.set(v.pid,index+1);
+  }
+  check(childByPid.size===3 && childNext.size===3 &&
+    [...childNext].every(([pid,count])=>childByPid.get(pid).length===count),'extra or missing CLAP child event');
+  return {...result,verdict:'ClapPairReplacementObserved'};
+}
+
+export async function auditClapPair(dir) {
+  const {rows,audio}=await loadPair(dir,'clap-pair.jsonl');
+  const by=new Map();
+  for (const name of ['A','B','new-A']) {
+    const pid=rows.find(r=>r.sub===name)?.metrics?.pid;
+    check(positive(pid) && !by.has(pid),'missing or duplicate child PID');
+    const log=[];
+    for await (const entry of records(join(dir,'child-'+pid+'.jsonl'))) {
+      check(log.length<8,'unexpected CLAP child event');
+      log.push(entry);
+    }
+    by.set(pid,log);
+  }
+  return clapPair(rows,audio,by);
+}
+
 export async function auditPair(dir) {
+  const {rows,audio}=await loadPair(dir,'pair.jsonl');
+  return pair(rows,audio);
+}
+
+async function loadPair(dir, filename) {
   const rows = [], audio = [], hash = createHash('sha256');
-  for await (const row of records(join(dir,'pair.jsonl'))) {
+  for await (const row of records(join(dir,filename))) {
     check(rows.length < sequence.length, 'additional pair row');
     rows.push(row);
   }
@@ -142,7 +196,7 @@ export async function auditPair(dir) {
   }
   check(hash.digest('hex') === rows.find(r => r.sub==='wasapi')?.metrics?.samples_sha256,
     'wrong B audio digest');
-  return pair(rows,audio);
+  return {rows,audio};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

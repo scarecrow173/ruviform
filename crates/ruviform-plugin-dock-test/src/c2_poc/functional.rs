@@ -302,7 +302,7 @@ pub(super) fn receipt(
     )
 }
 
-fn receipt_for(
+pub(super) fn receipt_for(
     surface: &mut Surface,
     (pid, container, editor, class): (u32, u64, u64, &str),
     not_before: i64,

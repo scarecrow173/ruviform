@@ -3,6 +3,10 @@
 fn main() -> Result<(), String> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     #[cfg(feature = "c4-device")]
+    if args.first().is_some_and(|a| a == "--pair") {
+        return ruviform_plugin_dock_test::c2_poc::clap::pair(&args);
+    }
+    #[cfg(feature = "c4-device")]
     if args
         .first()
         .is_some_and(|a| a == "--interactive" || a == "--observe" || a == "--observe-popup")
@@ -15,7 +19,7 @@ fn main() -> Result<(), String> {
                 .to_owned(),
         );
     };
-    if path == "--interactive" || path == "--observe" {
+    if path == "--interactive" || path == "--observe" || path == "--pair" {
         return Err("interactive CLAP tests require c4-device".into());
     }
     ruviform_plugin_dock_test::c2_poc::clap::run(std::path::Path::new(path))
