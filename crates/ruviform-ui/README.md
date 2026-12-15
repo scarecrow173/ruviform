@@ -105,4 +105,7 @@ cargo run -p ruviform-ui --example demo_dock
 `DockProjection::build` に対象 window と、論理 view ごとの名前・`ComponentSpec` を渡すと、
 `DockTree` の分割比・タブを持つ `ViewSpec` が得られる。既存の `ViewHost` で mount し、
 プランの `select` にタブ選択 intent を渡す。Dock の構成を変えたら再投影する。
-これは意味・構造の入口で、特定の描画 Driver に Split の表示を追加したり、window や plugin editor を所有したりしない。
+通常 View の境界を GPUI でドラッグ可能にする場合は `DockProjection::build_with_splitters` に
+再投影ごとに新しい世代と、パス別の最小寸法（例: `|_| Some([80., 60.])`、論理 px）を渡す。
+`dock.resize` を現在の投影の `resize` に渡し、通常の receipt を返して再投影する。
+操作可能なのは子が 2 つで最小寸法の合計より軸長が大きいときだけ。window や plugin editor の所有は変わらない。

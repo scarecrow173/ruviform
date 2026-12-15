@@ -1,6 +1,8 @@
 //! Project the ownership model into existing app view components.
 //! No toolkit, OS window or native plugin lifecycle is managed here.
 
+mod splitter;
+
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
@@ -32,6 +34,10 @@ pub enum DockProjectionError {
     InvalidSelection,
     /// The projected leaf's identity or ordered views no longer match.
     StaleSelection,
+    /// A splitter action does not describe a valid, current handle or release.
+    InvalidSplitter,
+    /// The window, display generation, session or split tree is no longer current.
+    StaleSplitter,
     /// The workspace refused the requested operation.
     Workspace(DockError),
 }
@@ -41,6 +47,8 @@ impl fmt::Display for DockProjectionError {
         match self {
             Self::MissingView(id) => write!(f, "no dock view definition for {id}"),
             Self::InvalidView(err) => write!(f, "invalid dock presentation: {err:?}"),
+            Self::InvalidSplitter => f.write_str("invalid dock splitter action"),
+            Self::StaleSplitter => f.write_str("stale dock splitter action"),
             Self::InvalidSelection => f.write_str("invalid dock tab selection"),
             Self::StaleSelection => f.write_str("stale dock tab selection"),
             Self::Workspace(err) => err.fmt(f),
@@ -74,6 +82,7 @@ pub struct DockProjection {
     window: WindowId,
     prefix: String,
     spec: ViewSpec,
+    resize: Option<splitter::Snapshot>,
     selections: BTreeMap<String, Selection>,
 }
 
@@ -117,6 +126,7 @@ impl DockProjection {
             window,
             prefix,
             spec,
+            resize: None,
             selections,
         }))
     }
