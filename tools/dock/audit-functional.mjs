@@ -11,6 +11,9 @@ const plan = [
   [0x100, true, 6, 1], [0x101, true, 6, 1],
 ];
 
+const injectedInput = e => e?.hardware === false && e.input_origin === 'injected-sendinput' &&
+  e.origin_id === 2 && positive(e.device_type);
+
 const keys = ['identity', 'baseline', ...plan.map((_, i) => 'op-' + (i + 1)),
   'reopen', 'wasapi', 'function-end', 'cleanup'];
 
@@ -52,7 +55,7 @@ export function functional(rows, audio) {
     const m = rest[i];
     const t = token(m,id.host_pid);
     generation ??= m.wgc_generation;
-    check(m.operation === i+1 && m.hardware === true && m.wm === wm && m.relay === relay &&
+    check(m.operation === i+1 && injectedInput(m) && m.wm === wm && m.relay === relay &&
       m.pid === base.pid && m.gui_session?.slot === base.session?.slot &&
       m.gui_session?.generation === base.session?.generation &&
       positive(m.wgc_generation) && m.wgc_generation === generation &&

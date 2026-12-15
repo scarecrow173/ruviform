@@ -1,4 +1,4 @@
-//! Opt-in, operator-driven VST3 WGC + WASAPI control. Not a Docked capability verdict.
+//! Opt-in SendInput-driven VST3 WGC + WASAPI control. Not a Docked capability verdict.
 fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     {
@@ -12,7 +12,7 @@ fn main() -> std::process::ExitCode {
     }
     #[cfg(not(windows))]
     {
-        eprintln!("NotRun: interactive Windows x64 desktop required");
+        eprintln!("NotRun: visible Windows x64 desktop required");
         std::process::ExitCode::from(2)
     }
 }

@@ -1,11 +1,12 @@
-//! #1242 C1.7/C2.2: a single test editor session. Only the operator may
-//! change OS settings. Retire the old capture route on a display event;
+//! #1242 C1.7/C2.2: a single test editor session. Pointer input is SendInput-driven;
+//! OS display topology changes remain environment operations. Retire the old capture route on a display event;
 //! never present a new-epoch frame until its own optical time is fresh.
 use super::super::{editor_size, session_id_json};
 use super::{
     Duration, Event, Input, Instant, L1EditorOps, Live, Path, PluginHost, Recorder, Surface, Token,
-    Value, WM_LBUTTONDOWN, WM_LBUTTONUP, align_source, independent_with, json, marker, point, qpc,
-    read_child_rows, require, send, settle, thread, title, token_json, top_roi, win32,
+    Value, WM_LBUTTONDOWN, WM_LBUTTONUP, align_source, editor_target, independent_with,
+    inject_button, inject_window_down, input_source, json, marker, point, qpc, read_child_rows,
+    require, send, settle, thread, title, token_json, top_roi, win32,
 };
 use crate::c2_poc::{capture::CapturedFrame, coverage_facts, win32::WinRect};
 use std::ffi::OsStr;
@@ -181,7 +182,7 @@ impl Case {
             }
             Ok::<(), String>(())
         })();
-        s.dock.shared.manual.take();
+        s.dock.shared.input.take();
         let closed = s.close_window();
         if let Err(reason) = &run {
             rec.row_json(
@@ -425,17 +426,17 @@ fn visible_source(hwnd: u64) -> Result<[i32; 4], String> {
 }
 
 fn enable(s: &Surface) {
-    s.dock.shared.manual.replace(Some(Input {
+    s.dock.shared.input.replace(Some(Input {
         topology: Some(Watch::default()),
         ..Input::default()
     }));
 }
 
 fn watch(s: &Surface) -> Result<Watch, String> {
-    let input = s.dock.shared.manual.take().ok_or("monitor watch missing")?;
+    let input = s.dock.shared.input.take().ok_or("monitor watch missing")?;
     require(
         !input.rejected && !input.held && input.queue.is_empty(),
-        "unexpected operator input",
+        "unexpected input while watching topology",
     )?;
     input
         .topology
@@ -610,20 +611,19 @@ impl Stage<'_> {
         Ok(json!({"retired":old.generation(),"rejected_frames":1,"route_accepted":false}))
     }
 
-    fn wait(&self, down: bool) -> Result<Event, String> {
+    fn wait(&self, down: bool, after: i64) -> Result<Event, String> {
         title(
             self.s,
             if down {
-                "Monitor: LEFT DOWN at 3/4 width and HOLD"
+                "Monitor: inject LEFT DOWN at 3/4 width; hold"
             } else {
-                "Monitor: RELEASE"
+                "Monitor: inject LEFT release"
             },
         )?;
-        let after = qpc()?;
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             pump(self.s)?;
-            if let Some(input) = self.s.dock.shared.manual.borrow_mut().as_mut() {
+            if let Some(input) = self.s.dock.shared.input.borrow_mut().as_mut() {
                 require(
                     !input.rejected && input.topology.as_ref().is_some_and(|w| w.first.is_none()),
                     "input source lost or display changed during gesture",
@@ -636,18 +636,34 @@ impl Stage<'_> {
                     require(
                         event.qpc >= after
                             && event.msg == if down { WM_LBUTTONDOWN } else { WM_LBUTTONUP },
-                        "unexpected or premature physical input",
+                        "unexpected or premature injected input",
                     )?;
                     return Ok(event);
                 }
             }
-            require(Instant::now() < deadline, "operator step timed out")?;
+            require(Instant::now() < deadline, "injected monitor step timed out")?;
             thread::sleep(Duration::from_millis(10));
         }
     }
 
     fn edge(&mut self, down: bool, hint: (usize, usize)) -> Result<Value, String> {
-        let event = self.wait(down)?;
+        let after = qpc()?;
+        if down {
+            let at = editor_target(
+                super::DockGeometry {
+                    surface: self.s,
+                    container: self.live.container,
+                    editor: self.live.editor,
+                    hint,
+                },
+                super::PointerTarget::RightQuarter,
+                None,
+            )?;
+            inject_window_down(self.s.dock.hwnd(), at, win32::MouseButton::Left)?;
+        } else {
+            inject_button(win32::MouseButton::Left, false)?;
+        }
+        let event = self.wait(down, after)?;
         require(
             self.layout == geometry(self.s, self.live)?,
             "topology drift at dispatch",
@@ -686,8 +702,10 @@ impl Stage<'_> {
                 && row["lp"] == format!("0x{lp:08x}"),
             "child receipt differs from measured pointer",
         )?;
+        let (input_origin, hardware) = input_source(event);
         Ok(
-            json!({"hardware":true,"input_qpc":event.qpc,"screen":screen,"client":event.xy,"wire":xy,
+            json!({"hardware":hardware,"input_origin":input_origin,"origin_id":event.origin_id,
+            "device_type":event.device_type,"input_qpc":event.qpc,"screen":screen,"client":event.xy,"wire":xy,
             "child":[x,y],"child_seq":row["seq"],"held":down,"view":view}),
         )
     }

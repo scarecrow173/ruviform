@@ -12,11 +12,13 @@ const fields=['child','generation','seq','event','kind','qpc'];
 const rawFields=['hwnd','seq','msg','msg_id','lp','wp','t_ms'];
 const match=(a,b,f)=>f.every(k=>a?.[k]===b?.[k]);
 const pair=(x,test)=>Array.isArray(x)&&x.length===2&&x.every(test);
+const injectedPair=r=>pair(r.hardware,x=>x===false)&&pair(r.input_origin,x=>x==='injected-sendinput')&&
+  pair(r.origin_id,x=>x===2)&&pair(r.device_type,positive);
 
 export function auditInputEdges(rows,raw,audio) {
   check(rows.length===keys.length&&rows.every((x,i)=>clear(x)&&clear(x.metrics)&&x.case==='VST3'&&
     x.requirement==='Required'&&x.sub===keys[i]&&x.verdict===(x.sub==='wasapi'?'NotRun':'Pass')),
-  'incomplete physical input-edge manifest');
+  'incomplete injected input-edge manifest');
   const [id,base,reserved,forwarded,outside,loss,inside,dev,clean,source]=rows.map(x=>x.metrics);
   const host=id.host_pid,child=base.pid,dock=base.dock,aux=base.aux,editor=base.editor;
   check(id.abi==='vst3'&&id.mode==='input-edges'&&id.native_dock_pass===false&&
@@ -34,7 +36,7 @@ export function auditInputEdges(rows,raw,audio) {
   };
   let prev=state(base,0,0), after=base.display.qpc;
   const first=prev.qpc, focus=base.focus_pair_qpc;
-  check(pair(focus,positive)&&focus[0]>after&&focus[1]>focus[0],'no hardware focus pair');
+  check(pair(focus,positive)&&focus[0]>after&&focus[1]>focus[0]&&injectedPair(base),'no injected focus pair');
   after=focus[1];
   const advance=(r,event,kind,latest)=>{
     const t=state(r,event,kind);
@@ -44,8 +46,8 @@ export function auditInputEdges(rows,raw,audio) {
   for (const [i,r] of [reserved,forwarded].entries()) {
     const isReserved=i===0, e=r.edges;
     check(r.reserved===isReserved&&r.relay===!isReserved&&r.foreground===dock&&r.vk===0x44&&
-      r.physical_pairs===1&&r.child_abi===(isReserved?'none':'IPlugView')&&
-      pair(e,positive)&&e[0]>after&&e[1]>e[0],'same Dock did not reserve/route the physical D');
+      r.injected_pairs===1&&r.child_abi===(isReserved?'none':'IPlugView')&&injectedPair(r)&&
+      pair(e,positive)&&e[0]>after&&e[1]>e[0],'same Dock did not reserve/route the injected D');
     advance(r.visible,i,i,e[1]);
   }
   check(Array.isArray(raw)&&raw.every((r,i)=>clear(r)&&natural(r.seq)&&r.seq>(raw[i-1]?.seq??-1)),
@@ -55,7 +57,8 @@ export function auditInputEdges(rows,raw,audio) {
     const expected=['outside x','capture lost','inside'][i], e=r.qpc, dim=r.display_size;
     const move=r.move, p=r.down;
     const within=([x,y])=>x>=0&&y>=0&&x<dim[0]&&y<dim[1];
-    check(r.dock===dock&&r.aux===aux&&r.editor===editor&&r.hardware===true&&
+    check(r.dock===dock&&r.aux===aux&&r.editor===editor&&r.hardware===false&&
+      r.input_origin==='injected-sendinput'&&r.origin_id===2&&positive(r.device_type)&&
       pair(dim,positive)&&pair(r.container_size,positive)&&pair(r.editor_size,positive)&&
       pair(r.editor_origin,Number.isSafeInteger)&&pair(p,Number.isSafeInteger)&&pair(move,Number.isSafeInteger)&&within(p)&&
       (i===1?r.release===null:pair(r.release,Number.isSafeInteger)&&(i===2?within(r.release):r.release[0]>=dim[0]))&&

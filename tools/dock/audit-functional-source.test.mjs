@@ -35,7 +35,7 @@ function fixture(t) {
       msg_id:'0x0'+wm.toString(16),wp:held?'0x00000001':'0x00000000',
       lp:'0x0040'+x.toString(16).padStart(4,'0')});
     return row('op-'+(i+1),{...view(i+2,relay?Math.min(i-1,6):0,relay?(mouse?3:1):0),
-      operation:i+1,wm,relay,hardware:true,gui_session:{...session},
+      operation:i+1,wm,relay,hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:1,gui_session:{...session},
       received_qpc:416+i*10,wgc_generation:1,wgc_seq:1+i,client:mouse?[x+4,68]:null,
       container_client:mouse?[x+8,80]:null,child_pointer});
   });

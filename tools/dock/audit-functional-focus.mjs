@@ -10,6 +10,9 @@ const keys=['identity','focus-start','host-focus','op-1','op-2','op-3','op-4',
 const allowed=x=>x && !x.synthetic && !x.mock && !x.simulated && !x.fallback &&
   !x.native_dock_pass && !x.docked;
 const fields=['child','generation','seq','event','kind','qpc'];
+const injectedInput = e => e?.hardware === false && e.input_origin === 'injected-sendinput' &&
+  e.origin_id === 2 && positive(e.device_type);
+
 
 function sample(m, host, child, dock) {
   const {wgc:t,display:d}=m;
@@ -33,9 +36,13 @@ export function auditFocus(rows,audio) {
     natural(base.session?.slot) && natural(base.session?.generation),'invalid focus route');
   const first=sample(base,host,child,dock);
   const ctrl=sample(control,host,child,dock);
-  const h=control.hardware_qpc;
+  const h=control.input_qpc;
   check(Array.isArray(h) && h.length===4 &&
-    h.every((q,i)=>positive(q) && q>(i?h[i-1]:first.qpc)) && ctrl.qpc>h[3] &&
+    h.every((q,i)=>positive(q) && q>(i?h[i-1]:first.qpc)) &&
+    Array.isArray(control.hardware) && control.hardware.length===4 && control.hardware.every(x=>x===false) &&
+    Array.isArray(control.input_origin) && control.input_origin.every(x=>x==='injected-sendinput') &&
+    Array.isArray(control.origin_id) && control.origin_id.every(x=>x===2) &&
+    Array.isArray(control.device_type) && control.device_type.every(positive) && ctrl.qpc>h[3] &&
     ctrl.child===first.child && ctrl.generation===first.generation && ctrl.seq>first.seq &&
     ctrl.event===0 && ctrl.kind===0 && first.event===0 && first.kind===0 &&
     control.foreground===control.host_hwnd && control.focus===control.host_hwnd &&
@@ -47,7 +54,7 @@ export function auditFocus(rows,audio) {
     const t=sample(op,host,child,dock);
     const isKey=i>=2;
     generation??=op.wgc_generation;
-    check(op.operation===i+1 && op.hardware===true && op.relay===isKey &&
+    check(op.operation===i+1 && injectedInput(op) && op.relay===isKey &&
       op.wm===[0x201,0x202,0x100,0x101][i] && op.child_pointer===null &&
       op.gui_session?.slot===base.session.slot && op.gui_session?.generation===base.session.generation &&
       op.wgc_generation===generation && positive(generation) && positive(op.wgc_seq) &&
@@ -90,7 +97,7 @@ export function auditFocus(rows,audio) {
     end=r.end_qpc;
   }
   check(audio[0].start_qpc<first.qpc && end>=pop.display.qpc,'audio does not cover the focus/popup observations');
-  return {verdict:'Vst3FocusControlsObserved',hardware_dock_edges:4,popup_controls:2,
+  return {verdict:'Vst3FocusControlsObserved',input_dock_edges:4,popup_controls:2,
     callbacks:audio.length,popup_real_gesture:'NotRun',device_xrun:'NotRun',native_dock_pass:false};
 }
 

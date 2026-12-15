@@ -98,12 +98,13 @@ function transition(m, previous, mode, qpc) {
 
 function gesture(edge,row,layout,marker,down,last) {
   const {client,screen,wire,child,input_qpc} = edge;
-  check(edge.hardware === true && edge.held === down && positive(input_qpc) && input_qpc > last &&
+  check(edge.hardware === false && edge.input_origin === 'injected-sendinput' && edge.origin_id === 2 &&
+    positive(edge.device_type) && edge.held === down && positive(input_qpc) && input_qpc > last &&
     [client,screen,wire,child].every(pair) && client.every((v,i) =>
       v >= 0 && v < size(layout.client)[i] && screen[i] === v + layout.client[i] &&
       child[i] === v+8-marker[i] && wire[i] === child[i]+layout.origin[i] &&
       wire[i] >= 0 && wire[i] < size(layout.container_client)[i]),
-  'physical pointer or signed screen/client/child mapping');
+  'injected pointer or signed screen/client/child mapping');
   const [x,y] = child, [w,h] = size(layout.editor_client);
   check(Math.abs(4*x-3*w) <= w/2 && Math.abs(2*y-h) <= h/2 &&
     row && row.seq === edge.child_seq && row.msg_id === (down ? '0x0201' : '0x0202') &&
@@ -168,7 +169,7 @@ export function monitor(rows, raw) {
   check(rawClicks.length === event && natural(c?.ms) && c.closed_once === true &&
     c.destroyed === true && c.lease_retired === true && c.pid_gone === true,
   'extra pointer or incomplete cleanup');
-  return {verdict:'MonitorControlsObserved',mode,stages:steps.length,hardware_edges:event,
+  return {verdict:'MonitorControlsObserved',mode,stages:steps.length,input_edges:event,
     marker_offset_error_px:[0,0],pointer_error_px:[0,0],clipped_editor_stages:clipped,transitions,
     every_refresh:'NotRun',device_xrun:'NotRun',native_dock_pass:false};
 }

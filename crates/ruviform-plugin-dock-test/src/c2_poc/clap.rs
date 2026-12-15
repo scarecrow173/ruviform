@@ -1,4 +1,4 @@
-//! RF#1242 independent, manual CLAP fixture controls. No VST3 inference,
+//! RF#1242 independent, SendInput-driven CLAP fixture controls. No VST3 inference,
 //! driver input, performance gate, or production capability promotion.
 use super::{
     BLOCK_FRAMES_U32, Dock, GuiSize, HostCommand, HostReply, OutOfProcessIsolation,
@@ -441,15 +441,15 @@ fn hex(bytes: &[u8]) -> String {
     value
 }
 
-/// Record independent operator-driven CLAP controls (requires both
+/// Record independent SendInput-driven CLAP controls (requires both
 /// c5-clap and c4-device). This cannot advertise a native capability.
 ///
 /// # Errors
 /// Returns an error on missing or ambiguous evidence, unsupported platform
 /// prerequisites, failed teardown, or I/O errors.
 #[cfg(feature = "c4-device")]
-pub fn interactive(args: &[std::ffi::OsString]) -> Result<(), String> {
-    super::lifecycle::interactive_clap::run(args)
+pub fn sendinput(args: &[std::ffi::OsString]) -> Result<(), String> {
+    super::lifecycle::sendinput_clap::run(args)
 }
 
 /// Test-only A/B/A′ isolation sequence using the real CLAP editor.

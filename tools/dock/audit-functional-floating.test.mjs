@@ -10,7 +10,7 @@ function sample() {
     return {pid,wgc:t,display:{source:'independent-floating-pixels',pid:7,observed_qpc:qpc+2,
       token:{...t,seq:t.seq+1,qpc:qpc+1}}};
   };
-  const edge=(i)=>({seq:i,hwnd:editor,msg_id:i===1?'0x0201':'0x0202',hardware:true,
+  const edge=(i)=>({seq:i,hwnd:editor,msg_id:i===1?'0x0201':'0x0202',hardware:false,
     qpc:30+i*12,foreground:container,root:container,lp:'0x00700200',wp:i===1?'0x00000001':'0x00000000'});
   const rows=[
     row('identity',{abi:'vst3',mode:'floating-control',native_dock_pass:false,host_pid,
@@ -27,11 +27,11 @@ function sample() {
   return [rows,audio,[edge(1),edge(2)]];
 }
 test('later independent screen marker can identify the same directly delivered event',()=>{
-  assert.deepEqual(auditFloating(...sample()),{verdict:'Vst3FloatingControlsObserved',physical_edges:2,
+  assert.deepEqual(auditFloating(...sample()),{verdict:'Vst3FloatingControlsObserved',injected_edges:2,
     callbacks:12,device_xrun:'NotRun',native_dock_pass:false});
 });
 for(const [name, fn] of [
-  ['injected origin',r=>r[2].metrics.event.hardware=false],
+  ['physical origin claimed',r=>r[2].metrics.event.hardware=true],
   ['record detached from raw ledger',(_,__,raw)=>raw[0].qpc--],
   ['old screen paint',r=>r[3].metrics.display.token.seq=1],
   ['distinct input event',r=>r[3].metrics.display.token.event=1],

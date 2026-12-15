@@ -43,12 +43,14 @@ function artifacts() {
       const lp=hex(x+y*65536,8);
       const r={seq:i*2+k,hwnd:editor,msg:'native-input',msg_id:hex(wm,4),lp,wp,t_ms:10+i*2+k};
       raw.push({...r}); receipts.push(r);
-      return {wm,lp,wp,qpc:q+k*(op===3?65:10),child_x:x,child_y:y,hardware:true};
+      return {wm,lp,wp,qpc:q+k*(op===3?65:10),child_x:x,child_y:y,hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:1};
     });
     const wgc=t(seq,event,kind);
     control.push(row('native-popup-'+seq,{ready,open,terminal,op,seq,editor,
-      destroyed:true,foreground:dock,route_generation:5,popup_composition:'NotRun',native_terminal_input:'operator-controlled-os-surface',
-      wgc,display:display(wgc),opening_and_hover_edges:input,raw_child:receipts,focus_return_hardware_qpc:[q+100,q+105],
+      destroyed:true,foreground:dock,route_generation:5,popup_composition:'NotRun',native_terminal_input:'injected-os-surface',
+      wgc,display:display(wgc),opening_and_hover_edges:input,raw_child:receipts,focus_return_input_qpc:[q+100,q+105],
+      focus_return_hardware:[false,false],focus_return_input_origin:Array(2).fill('injected-sendinput'),
+      focus_return_origin_id:[2,2],focus_return_device_type:[1,1],
       surface:{source:'independent-native-popup-pixels',host_pid:host,child_pid:child,observer_pid:128,
         root,panel,aux,widget,rect:[900,158,1020,210],pixel_count:100,contrast:140,outliers:25,
         observed_qpc:observed,op,class:cls,thread_id:170,
@@ -69,14 +71,14 @@ function artifacts() {
 test('native controls and feedback observed, with lateness disclosed but no latency or Dock verdict',()=>{
   assert.deepEqual(auditNativePopups(...artifacts()),{verdict:'Vst3NativePopupControlsObserved',
     context_menu:2,dropdown:2,tooltip:1,callbacks:26,late_callbacks:26,device_xrun:'NotRun',
-    auxiliary_composition:'NotRun',native_terminal_hardware_source:'NotInstrumented',native_dock_pass:false});
+    auxiliary_composition:'NotRun',native_terminal_input_source:'injected-sendinput',native_dock_pass:false});
 });
 
 for(const [name,damage] of [
   ['forged Docked verdict',([m])=>m[0].metrics.native_dock_pass=true],
   ['Windows test not completed',([m])=>m.pop()],
   ['synthetic right down',([m])=>m[2].metrics.opening_and_hover_edges[0].synthetic=true],
-  ['injected right down',([m])=>m[2].metrics.opening_and_hover_edges[0].hardware=false],
+  ['physical right down claimed',([m])=>m[2].metrics.opening_and_hover_edges[0].hardware=true],
   ['same-process pixels',([m])=>m[2].metrics.surface.observer_pid=32],
   ['other instance',([m])=>m[2].metrics.surface.child_pid=50],
   ['dialog substituted for the menu',([m])=>m[2].metrics.surface.class='#32770'],
@@ -85,7 +87,7 @@ for(const [name,damage] of [
   ['overlay was closed before observer read it',([m])=>m[6].metrics.opening_and_hover_edges[1].qpc=935],
   ['dropdown selection while canceled',([m])=>m[5].metrics.terminal.value=0],
   ['native menu fallback missing owner',([m])=>m[2].metrics.surface.panel=m[2].metrics.surface.root],
-  ['no physical focus return',([m])=>m[3].metrics.focus_return_hardware_qpc=[]],
+  ['no injected focus return',([m])=>m[3].metrics.focus_return_input_qpc=[]],
   ['menu survived',([m])=>m[2].metrics.destroyed=false],
   ['clipped parser row',([,p])=>p.pop()],
   ['missing real child WM row',([,,raw])=>raw.shift()],
