@@ -147,3 +147,17 @@ fn scenario_runs_and_reports_through_the_facade() {
     });
     assert_eq!(report.verdict, ScenarioVerdict::Unsupported);
 }
+
+#[cfg(feature = "ui")]
+#[test]
+fn inspect_interface_is_the_same_type_in_the_dev_facade() {
+    use ruviform_test::ui::{
+        driver::FakeGuiTest,
+        inspect::{InspectGuiTest, SemanticTree},
+        scenario::{ScenarioError, ScenarioTarget},
+    };
+    let _: fn(&FakeGuiTest, &ScenarioTarget) -> Result<SemanticTree, ScenarioError> =
+        FakeGuiTest::inspect_view;
+    let _: fn(SemanticTree) -> ruviform_ui_test::scenario::inspect::SemanticTree =
+        std::convert::identity;
+}

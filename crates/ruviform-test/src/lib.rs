@@ -39,8 +39,13 @@ pub mod ui {
     pub mod scenario {
         pub use ruviform_ui_test::{
             CaseId, GuiAction, RunId, ScenarioCapability, ScenarioDriver, ScenarioError,
-            ScenarioId, ScenarioOutcome, ScenarioReport, ScenarioSpec, ScenarioVerdict,
-            SemanticGuiTest, run_scenario,
+            ScenarioId, ScenarioOutcome, ScenarioReport, ScenarioSpec, ScenarioTarget,
+            ScenarioVerdict, SemanticGuiTest, TargetQuery, run_scenario,
+        };
+    }
+    pub mod inspect {
+        pub use ruviform_ui_test::scenario::inspect::{
+            InspectGuiTest, SemanticId, SemanticNode, SemanticTree,
         };
     }
     pub mod driver {
