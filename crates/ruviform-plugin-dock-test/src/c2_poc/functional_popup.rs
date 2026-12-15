@@ -726,19 +726,6 @@ pub(super) fn exercise(
     };
     let (endpoint, _, report) = samples?;
     drop(endpoint);
-    if did.is_ok() {
-        let hash = |name| crate::sha256_hex(&out.join(name)).map_err(|e| e.to_string());
-        rec.row_json(
-            "VST3",
-            "native-popup-source",
-            "Required",
-            "Pass",
-            Some("Attached"),
-            json!({"fixture_rows_sha256":hash("native-popup.jsonl")?,
-                "child_rows_sha256":hash("child-input.jsonl")?}),
-            "trace digests only; no desktop screenshot or keyboard content saved",
-        );
-    }
     rec.row_json(
         "VST3",
         "wasapi",
