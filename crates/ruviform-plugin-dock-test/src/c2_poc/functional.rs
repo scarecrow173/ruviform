@@ -22,6 +22,8 @@ use std::{
 };
 
 use crate::c2_poc::marker::{self, Token};
+#[path = "functional_followup.rs"]
+mod followup;
 use std::os::windows::process::CommandExt;
 use windows_sys::Win32::UI::{
     HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
@@ -770,10 +772,13 @@ pub fn run() -> Result<(), String> {
         );
     }
     let [confirm, path] = args.as_slice() else {
-        return Err("usage: plugin-dock-functional --manual-vst3 NEW_OUTPUT_DIRECTORY".into());
+        return Err("usage: plugin-dock-functional (--manual-vst3 | --manual-vst3-reopen) NEW_OUTPUT_DIRECTORY".into());
     };
+    let is_followup = confirm == "--manual-vst3-reopen";
     require(
-        confirm == "--manual-vst3" && !cfg!(debug_assertions) && cfg!(target_arch = "x86_64"),
+        (confirm == "--manual-vst3" || is_followup)
+            && !cfg!(debug_assertions)
+            && cfg!(target_arch = "x86_64"),
         "interactive release x64 fixture only",
     )?;
     for (key, _) in std::env::vars_os() {
@@ -812,7 +817,7 @@ pub fn run() -> Result<(), String> {
         None,
         json!({"abi":"vst3","host_pid":std::process::id(),
         "fixture_sha256":hash(&fixture)?,"runner_sha256":hash(&runner)?,"exe_sha256":hash(&exe)?,
-        "native_dock_pass":false}),
+        "native_dock_pass":false,"mode":if is_followup {"reopen"} else {"baseline"}}),
         "Floating source composited onto a test surface",
     );
     let library = Vst3Library::load(&fixture).map_err(|e| e.to_string())?;
@@ -832,7 +837,11 @@ pub fn run() -> Result<(), String> {
     let mut vars = MARKER_ENV.to_vec();
     vars.push(("RVF_TEST_EDITOR_INPUT_LOG", log));
     let mut live = Live::begin(&mut host, descriptor.id, &vars)?;
-    let did = exercise(&mut host, &mut live, &out, &mut rec);
+    let did = if is_followup {
+        followup::exercise(&mut host, &mut live, &out, &mut rec)
+    } else {
+        exercise(&mut host, &mut live, &out, &mut rec)
+    };
     let mut cleanup = json!({});
     let clean = live.cleanup(&mut host, &mut cleanup);
     rec.row_json(
