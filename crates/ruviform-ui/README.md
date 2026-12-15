@@ -78,6 +78,13 @@ Ruviform の再利用可能なデスクトップ GUI 基盤の WebView 非依存
 - デモ(`demo` モジュール): `DemoService` — synthesize/sleep/fail/panic/
   peaks を提供し、`demo_cli` から headless に検証する。
 
+## 通常の Dock 操作を移動後も維持する
+
+1. `DockRelocator::new(workspace, "editor").with_interaction(|_, _| Some([80., 80.]))` でタブ移動と二分割の最小寸法を指定する。操作させない分割は `None`。有効化しない場合の既存投影は変わらない。
+2. 各窓の `project(window, lookup)` が返す `Some(projection)` の `spec()` をマウントする。`lookup` はアプリの状態を論理 View ID で引く。空窓は `None`。
+3. ドライバーの送信元窓と `CommandIntent` を `apply_action` へ渡す。受理されたら通常の receipt を返し、再投影する。`None` は受理ではない。アプリ固有のコマンドは既存の経路へ。
+4. 窓のイベントを開始時から `observe` に渡す。窓間の移設には従来の `begin` → `mount` → Ready と mount の両方を確認 → `commit`（GPUI は `queue_dock_commit`）を使う。両窓の操作用投影も成功時に切り替わる。[Fake での公開 API テスト](../ruviform-ui-test/tests/dock_relocation.rs)と [GPUI の再 Dock 後のキー操作](../ruviform-ui-gpui/tests/dock_relocation.rs)を参照。
+
 ## 層・許可依存
 
 - 層: 利用側層(engine と同順位・engine ではない)。

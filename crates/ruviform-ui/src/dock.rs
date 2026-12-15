@@ -41,11 +41,13 @@
 
 mod presentation;
 mod relocation;
+mod relocation_interaction;
 pub use presentation::tab_drag::{DockTabDragSpec, PaintedDockLeaf, TabDrag};
 pub use presentation::{DockProjection, DockProjectionError, DockView};
 pub use relocation::{
     DockDestination, DockMountReceipt, DockOperation, DockRelocationError, DockRelocator,
 };
+pub use relocation_interaction::DockChange;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU64;
@@ -127,7 +129,7 @@ pub enum Axis {
 ///
 /// Structural edits (view removal, restore of untrusted data) may
 /// still produce empty leaves or under-populated splits;
-/// [`DockTree::normalize`] repairs those (empty `Tabs` removed,
+/// `DockTree::normalize` repairs those (empty `Tabs` removed,
 /// `<2`-child splits collapsed, `active` clamped). Invalid ratios
 /// are always rejected, never repaired.
 ///
