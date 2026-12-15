@@ -97,3 +97,237 @@ fn actual_offscreen_frame_is_nonblank_repeatable_and_changes_with_the_view() {
     let png = a.image.to_png().expect("encode measured pixels");
     assert_eq!(RgbaImage::from_png(&png).unwrap(), a.image);
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod live {
+    use super::*;
+    use ruviform_ui::view::{TabSpec, TabsSelectionSpec, TabsSpec};
+    use ruviform_ui::{LogicalSize, WindowDriver, WindowId, WindowSpec};
+    use ruviform_ui_gpui::{GpuiGuiTest, SessionFrame};
+    use ruviform_ui_test::scenario::visual::{CaptureOutcome, VisualGuiTest};
+    use ruviform_ui_test::{ScenarioCapability, SemanticGuiTest, TargetQuery};
+    use ruviform_ui_theme::{ThemeResolver, TokenDocument};
+
+    fn tabs() -> ViewMount {
+        let mut epochs = AttachEpochAllocator::new();
+        let mut host = ViewHost::new(ViewInstanceId::new(2).unwrap(), epochs.mint());
+        let tab = |name: &str| TabSpec {
+            key: format!("tab.{name}").as_str().into(),
+            title: name.into(),
+            child: Box::new(ComponentSpec::Button(ButtonSpec {
+                key: name.into(),
+                label: name.into(),
+                target: "fixture".into(),
+                action: "press".into(),
+                params: None,
+                visual: ComponentVisualState::default(),
+                a11y: A11ySpec::default(),
+            })),
+        };
+        host.mount(ViewSpec {
+            root: ComponentSpec::Tabs(TabsSpec {
+                key: "tabs".into(),
+                active: 0,
+                tabs: vec![tab("Mix"), tab("Edit")],
+                selection: Some(TabsSelectionSpec {
+                    target: "fixture".into(),
+                }),
+                visual: ComponentVisualState::default(),
+                a11y: A11ySpec::default(),
+            }),
+        })
+        .unwrap();
+        ViewMount { host, theme: None }
+    }
+
+    fn open(gui: &mut GpuiGuiTest, mount: ViewMount) -> WindowId {
+        let logical_size = LogicalSize::new(320, 200);
+        let id = gui
+            .observer_mut()
+            .driver_mut()
+            .create_view_window(
+                &WindowSpec {
+                    logical_size,
+                    ..WindowSpec::default()
+                },
+                mount,
+            )
+            .unwrap();
+        gui.settle().unwrap();
+        gui.observer_mut()
+            .set_offscreen_viewport(id, logical_size, 1.0)
+            .unwrap();
+        id
+    }
+
+    fn selected(shot: &SessionFrame) -> Option<usize> {
+        shot.observation
+            .components
+            .iter()
+            .find(|c| c.key == "tabs".into())
+            .unwrap()
+            .snapshot
+            .selected
+    }
+
+    #[test]
+    #[ignore = "requires a production GPUI renderer; Linux software Vulkan is sufficient"]
+    fn repeated_readback_tracks_live_toolkit_input_and_never_reuses_lost_pixels() {
+        let mut gui = GpuiGuiTest::offscreen().unwrap();
+        assert!(
+            gui.capabilities()
+                .contains(&ScenarioCapability::VisualCapture)
+        );
+        let a = open(&mut gui, tabs());
+        let b = open(&mut gui, mount("Play"));
+        let query = TargetQuery::new(a, ViewInstanceId::new(2).unwrap());
+        let window = gui.resolve_target(&query).unwrap();
+        let component = gui.resolve_target(&query.component("Mix".into())).unwrap();
+        let ticket = gui.observer_mut().inspect_frame(&window).unwrap();
+        let before = gui.observer_mut().capture_offscreen(a).unwrap();
+        assert!(ticket.serial() < before.serial);
+        assert!(
+            gui.observer_mut()
+                .simulate(
+                    &ticket,
+                    ruviform_ui_gpui::SimulatedInput::Key("right".into())
+                )
+                .is_err()
+        );
+        let other = gui.observer_mut().capture_offscreen(b).unwrap();
+        assert_eq!(selected(&before), Some(0));
+        assert!(matches!(
+            before.component_image(&"Edit".into()),
+            Err(OffscreenError::NoRegion)
+        ));
+        let crop = before.component_image(&"Mix".into()).unwrap();
+        let CaptureOutcome::Captured(same) = gui.capture_frame(&component).unwrap() else {
+            panic!("no live region");
+        };
+        assert_eq!(same, crop);
+        assert!(same.height() < before.frame.image.height());
+        assert_eq!(RgbaImage::from_png(&same.to_png().unwrap()).unwrap(), same);
+        let CaptureOutcome::Captured(full) = gui.capture_frame(&window).unwrap() else {
+            panic!("no live window");
+        };
+        assert_eq!(full, before.frame.image);
+
+        gui.observer_mut()
+            .press_tab_key(a, &"tabs".into(), "right")
+            .unwrap();
+        gui.settle().unwrap();
+        let after = gui.observer_mut().capture_offscreen(a).unwrap();
+        assert!(after.serial > before.serial);
+        assert_eq!(after.observation.window, a);
+        assert_eq!(
+            after.observation.attach_epoch,
+            before.observation.attach_epoch
+        );
+        assert_eq!(after.observation.generation, before.observation.generation);
+        assert_eq!(selected(&after), Some(1));
+        assert!(gui.capture_frame(&component).is_err());
+        let changed = before
+            .frame
+            .image
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(after.frame.image.pixels().as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(changed > 0);
+        println!(
+            "GPUI simulated right key, live selection 0 -> 1: {changed} changed pixels; independent second window stable"
+        );
+        assert_eq!(
+            other.frame.image,
+            gui.observer_mut().capture_offscreen(b).unwrap().frame.image
+        );
+        gui.detach_view(a, "stale control").unwrap();
+        assert!(gui.capture_frame(&window).is_err());
+        gui.observer_mut().driver_mut().destroy_window(b).unwrap();
+        assert!(matches!(
+            gui.observer_mut().capture_offscreen(b),
+            Err(OffscreenError::Pending)
+        ));
+        gui.settle().unwrap();
+        assert!(matches!(
+            gui.observer_mut().capture_offscreen(b),
+            Err(OffscreenError::Unmounted)
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires a production GPUI renderer; Linux software Vulkan is sufficient"]
+    fn actual_scene_resizes_scales_and_rethemes_without_remounting() {
+        let mut gui = GpuiGuiTest::offscreen().unwrap();
+        let id = open(&mut gui, mount("Play"));
+        let obs = gui.observer_mut();
+        let base = obs.capture_offscreen(id).unwrap();
+        assert_eq!(base.theme_mode, None);
+        let size = LogicalSize::new(321, 211);
+        for scale in [0.0, 0.5, 2.5, f32::NAN, f32::INFINITY] {
+            assert!(matches!(
+                obs.set_offscreen_viewport(id, size, scale),
+                Err(OffscreenError::InvalidViewport)
+            ));
+        }
+        for bad in [LogicalSize::new(0, 200), LogicalSize::new(32, 2049)] {
+            assert!(matches!(
+                obs.set_offscreen_viewport(id, bad, 1.0),
+                Err(OffscreenError::InvalidViewport)
+            ));
+            assert!(
+                obs.driver_mut()
+                    .create_view_window(
+                        &WindowSpec {
+                            logical_size: bad,
+                            ..WindowSpec::default()
+                        },
+                        mount("bad")
+                    )
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            base.frame.image,
+            obs.capture_offscreen(id).unwrap().frame.image
+        );
+        let doc = TokenDocument::from_json(include_str!(
+            "../../ruviform-ui-test/fixtures/themes/audiolens-dark.dtcg.json"
+        ))
+        .unwrap();
+        obs.set_offscreen_theme(id, &ThemeResolver::resolve(&[doc], "dark").unwrap())
+            .unwrap();
+        let themed = obs.capture_offscreen(id).unwrap();
+        assert_eq!(themed.theme_mode.as_deref(), Some("dark"));
+        assert_eq!(
+            themed.frame.image.pixel(6, 6),
+            Some([0x17, 0x1d, 0x25, 255])
+        );
+        assert_ne!(themed.frame.image, base.frame.image);
+        for (scale, w, h) in [(1.5, 482, 317), (2.0, 642, 422), (1.0, 321, 211)] {
+            obs.set_offscreen_viewport(id, size, scale).unwrap();
+            let shot = obs.capture_offscreen(id).unwrap();
+            assert_eq!(shot.viewport, size);
+            assert_eq!(shot.observation.attach_epoch, base.observation.attach_epoch);
+            assert_eq!(shot.observation.generation, base.observation.generation);
+            assert_eq!(
+                (
+                    shot.frame.image.width(),
+                    shot.frame.image.height(),
+                    shot.frame.scale_factor
+                ),
+                (w, h, f64::from(scale))
+            );
+            let crop = shot.component_image(&"button".into()).unwrap();
+            assert_eq!(crop.pixel(12, 12), Some([0x17, 0x1d, 0x25, 255]));
+            println!(
+                "GPUI simulated {size:?} at {scale}: {w}x{h}, button {}x{}",
+                crop.width(),
+                crop.height()
+            );
+        }
+    }
+}

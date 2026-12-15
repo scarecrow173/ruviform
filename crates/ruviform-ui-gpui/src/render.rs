@@ -635,6 +635,8 @@ fn painted_bounds_registry(
 pub struct RvfView {
     host: ViewHost,
     palette: ViewPalette,
+    #[cfg(feature = "gpui-offscreen-test")]
+    pub(crate) theme_mode: Option<String>,
     spacing: Option<ViewSpacing>,
     body: Option<appearance::Body>,
     follow: Option<Box<appearance::Follow>>,
@@ -726,6 +728,8 @@ impl RvfView {
         let view = Self {
             host,
             palette,
+            #[cfg(feature = "gpui-offscreen-test")]
+            theme_mode: None,
             spacing: None,
             body: None,
             follow: None,
@@ -770,6 +774,8 @@ impl RvfView {
         let view = Self {
             host,
             palette,
+            #[cfg(feature = "gpui-offscreen-test")]
+            theme_mode: theme.map(|t| t.mode().to_owned()),
             spacing: theme.map(ViewSpacing::from_theme),
             body: theme.and_then(appearance::Body::from_theme),
             follow: None,

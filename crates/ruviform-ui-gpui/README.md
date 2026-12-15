@@ -38,12 +38,9 @@ Rust action ingress)。
 scale API が無いため、monitor の physical 寸法は live window の
 scale factor で推定(#388 の拡張点)。
 
-Scenario Contract(#464) adapter(`gpui_driver::scenario`)は
-semantic capability のみ宣言し、`VisualCapture` は未宣言。
-`VisualGuiTest::capture_frame` は pinned target を検証した上で
-`Unsupported` を返す — `GpuiObserver::drawn()` は描画 plan であり
-pixel framebuffer ではないため、golden 比較の pixel evidence に
-昇格しない(Issue #314 slice 2。実 capture は slice 3)。
+通常の `GpuiGuiTest::new()` は `VisualCapture` を宣言せず、
+`VisualGuiTest::capture_frame` は target の pin を検証後に `Unsupported` を返す。
+`GpuiObserver::drawn()` は描画計画であり実画素ではない。
 
 `gpui-test` の [継続セッション例](tests/live_observer.rs) は同じ
 `GpuiGuiTest` で `resolve_target` → `observer_mut().inspect_frame` →
@@ -107,8 +104,16 @@ GPUI のオフスクリーンターゲットから読み出す。Xvfb の X11 �
 Windows ではこの方式を Unsupported とし、OS capture や合成画像には切り替えない。
 
 ```sh
-env -u DISPLAY -u WAYLAND_DISPLAY cargo test --locked -p ruviform-ui-gpui --features gpui-offscreen-test --test offscreen actual_offscreen_frame_is_nonblank_repeatable_and_changes_with_the_view -- --ignored
+env -u DISPLAY -u WAYLAND_DISPLAY cargo test --locked -p ruviform-ui-gpui --features gpui-offscreen-test --test offscreen -- --include-ignored --test-threads=1 --nocapture
 ```
 
-返された RGBA を既存の `BaselineStore` に渡す場合は、theme・font・GPU・revision を固定し、
-`OffscreenFrame::DRIVER_CLASS` と `CAPTURE_PATH` で実窓の baseline と分ける。
+`GpuiGuiTest::offscreen()?` または `GpuiObserver::offscreen()?` では同じ Window を保ったまま
+操作と撮影を繰り返せる。通常どおり mount → settle 後、`set_offscreen_viewport(id, size, scale)?` で
+論理サイズ（各辺 1–2048）と模擬 scale（1–2）を指定する。固定テーマは `set_offscreen_theme` で更新できる。
+`capture_offscreen(id)?` の `frame.image` は全体、`component_image(&key)?` は同じ描画の可視範囲。
+`VisualGuiTest::capture_frame` も Window / Component 指定に対応する。
+撮影自体が再描画なので、入力チケットは撮影**後**に `inspect_frame` で取り直す。
+
+`BaselineStore` には `OffscreenFrame::DRIVER_CLASS` と `CAPTURE_PATH` を使い、実窓と分離する。
+論理 viewport、実 scale、テーマ ID とトークン revision（mode だけでは不足）、
+フォント環境、OS、GPU/renderer を固定して比較する。模擬入力は OS 入力の証明ではない。

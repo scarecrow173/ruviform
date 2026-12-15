@@ -4,8 +4,8 @@ use super::GpuiObserver;
 use crate::PaintedComponent;
 use crate::painted::PaintedBoundsStore;
 use gpui::{
-    AppContext, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, point, px,
+    InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollDelta, ScrollEvent, point, px,
 };
 use ruviform_ui::{LogicalRect, WindowId, dock::PaintedDockLeaf, view::ComponentKey};
 use ruviform_ui_test::{ScenarioError, ScenarioTarget, scenario::inspect::SemanticTree};

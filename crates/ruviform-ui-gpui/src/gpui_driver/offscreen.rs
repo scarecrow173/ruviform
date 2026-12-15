@@ -1,8 +1,7 @@
-use super::{GpuiDriver, ViewMount, drain, flush_events};
+use super::{Inner, ViewMount, observe::GpuiObserver};
 use ruviform_ui::{LogicalSize, WindowDriver, WindowSpec};
 use ruviform_ui_test::golden::{CapturePath, RgbaImage};
 use std::fmt::{Display, Formatter};
-use std::sync::Arc;
 
 /// A framebuffer read back from the same GPUI scene used by the adapter.
 /// It is not a screenshot of a desktop, compositor, native child, or plugin.
@@ -31,6 +30,10 @@ pub enum OffscreenError {
     InvalidViewport,
     /// The supplied host has no installed view spec.
     Unmounted,
+    /// A completed paint matching the live state is not available yet.
+    Pending,
+    /// The component has no current visible pixel rectangle.
+    NoRegion,
     /// Device creation, rendering, or readback failed. Never an empty golden.
     Backend(String),
 }
@@ -39,7 +42,9 @@ impl Display for OffscreenError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsupported => f.write_str("GPUI offscreen renderer unavailable on this OS"),
-            Self::InvalidViewport => f.write_str("offscreen viewport must be 1–2048 logical px"),
+            Self::InvalidViewport => f.write_str("expected 1–2048 logical px and scale 1–2"),
+            Self::Pending => f.write_str("settle the observer before capture"),
+            Self::NoRegion => f.write_str("no current component region"),
             Self::Unmounted => f.write_str("no spec mounted on the supplied view host"),
             Self::Backend(reason) => write!(f, "GPUI offscreen capture: {reason}"),
         }
@@ -47,7 +52,7 @@ impl Display for OffscreenError {
 }
 impl std::error::Error for OffscreenError {}
 
-fn error(e: impl Display) -> OffscreenError {
+pub(super) fn error(e: impl Display) -> OffscreenError {
     OffscreenError::Backend(e.to_string())
 }
 
@@ -71,73 +76,46 @@ pub fn render_offscreen(
     width: u32,
     height: u32,
 ) -> Result<OffscreenFrame, OffscreenError> {
-    if !(1..=2048).contains(&width) || !(1..=2048).contains(&height) {
+    let logical_size = LogicalSize::new(width, height);
+    if !valid_size(logical_size) {
         return Err(OffscreenError::InvalidViewport);
     }
     if mount.host.spec().is_none() {
         return Err(OffscreenError::Unmounted);
     }
-    if !cfg!(any(target_os = "linux", target_os = "macos")) {
-        return Err(OffscreenError::Unsupported);
-    }
-    let renderer = gpui_platform::current_headless_renderer().map_err(error)?;
-    if renderer.is_none() {
-        return Err(OffscreenError::Unsupported);
-    }
-    let renderer = std::cell::RefCell::new(renderer);
-    let mut cx = gpui::HeadlessAppContext::with_platform(
-        gpui_platform::current_platform(true).text_system(),
-        Arc::new(()),
-        move || Ok(renderer.borrow_mut().take()),
-    );
-    let mut driver = GpuiDriver::new();
-    let id = driver
+    let mut session = GpuiObserver::offscreen()?;
+    let id = session
+        .driver_mut()
         .create_view_window(
             &WindowSpec {
-                logical_size: LogicalSize::new(width, height),
+                logical_size,
                 ..WindowSpec::default()
             },
             mount,
         )
         .map_err(error)?;
-    settle(&mut cx, &driver);
-    let capture = (|| {
-        let window = driver
-            .window_of(id)
-            .ok_or_else(|| error("offscreen view could not mount"))?;
-        // The GPUI test platform starts at 2x. Fix its in-memory window
-        // at 1x before drawing, rather than resizing or scaling pixels.
-        cx.simulate_window_scale_factor_change(window, 1.0);
-        let scale = cx
-            .update_window(window, |_, window, app| {
-                window.draw(app).clear(app);
-                f64::from(window.scale_factor())
-            })
-            .map_err(error)?;
-        let frame = cx.capture_screenshot(window).map_err(error)?;
-        if scale.to_bits() != 1.0_f64.to_bits() || frame.dimensions() != (width, height) {
-            return Err(error(format!(
-                "unexpected offscreen scale {scale} or framebuffer {:?}, expected {width}×{height} at 1x",
-                frame.dimensions()
-            )));
-        }
-        let image = RgbaImage::new(width, height, frame.into_raw()).map_err(error)?;
-        Ok(OffscreenFrame {
-            image,
-            scale_factor: scale,
-        })
-    })();
-    let closed = driver.destroy_window(id).map_err(error);
-    settle(&mut cx, &driver);
-    closed?;
-    capture
+    session.settle(|_, _| {});
+    let capture = session
+        .set_offscreen_viewport(id, logical_size, 1.0)
+        .and_then(|()| session.capture_offscreen(id));
+    session.driver_mut().destroy_window(id).map_err(error)?;
+    session.settle(|_, _| {});
+    capture.map(|s| s.frame)
 }
 
-fn settle(cx: &mut gpui::HeadlessAppContext, driver: &GpuiDriver) {
-    // Same app turn sequence as GpuiObserver, on a configured in-memory
-    // renderer rather than the renderless TestAppContext::single platform.
-    cx.update(|app| drain(&driver.inner, driver, app));
-    cx.run_until_parked();
-    cx.update(|app| drain(&driver.inner, driver, app));
-    flush_events(&driver.inner, driver);
+pub(super) const MAX_VIEWPORT: u32 = 2048;
+
+pub(super) fn valid_size(size: LogicalSize) -> bool {
+    fits(size, MAX_VIEWPORT)
+}
+
+fn fits(size: LogicalSize, max: u32) -> bool {
+    (1..=max).contains(&size.width) && (1..=max).contains(&size.height)
+}
+
+pub(super) fn check_size(inner: &Inner, size: LogicalSize) -> Result<(), ruviform_ui::UiError> {
+    if inner.max_viewport.is_some_and(|max| !fits(size, max)) {
+        return Err(ruviform_ui::UiError::host("invalid offscreen viewport"));
+    }
+    Ok(())
 }

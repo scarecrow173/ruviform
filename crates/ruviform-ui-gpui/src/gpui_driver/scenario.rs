@@ -9,6 +9,7 @@
 //! fake adapter uses.
 //!
 //! The adapter claims `SemanticAction`, `SemanticTextEntry` and `MultiWindow`. GPUI
+//! The offscreen constructor also supports `VisualCapture`.
 //! `dispatch_input` bypasses hit-testing: it is semantic dispatch,
 //! never simulated-pointer, real-OS, draw-plan, or pixel evidence.
 //!
@@ -62,6 +63,18 @@ impl GpuiGuiTest {
             observer: GpuiObserver::new(),
             intent_cursor: 0,
         }
+    }
+
+    /// Start a persistent simulated-input session with real GPUI pixels.
+    ///
+    /// # Errors
+    /// Reports missing backend or device initialization failure separately.
+    #[cfg(feature = "gpui-offscreen-test")]
+    pub fn offscreen() -> Result<Self, crate::OffscreenError> {
+        Ok(Self {
+            observer: GpuiObserver::offscreen()?,
+            intent_cursor: 0,
+        })
     }
 
     /// The wrapped observer, for mounting views and test inspection.
@@ -153,15 +166,35 @@ impl ruviform_ui_test::scenario::inspect::InspectGuiTest for GpuiGuiTest {
 }
 
 impl VisualGuiTest for GpuiGuiTest {
-    /// The `gpui-test` platform has no pixel readback — `GpuiObserver`
-    /// exposes draw plans and projections, never a framebuffer.
-    /// `GpuiObserver::drawn()` is a semantic render plan, not a
-    /// screenshot, so it must not be returned as `Captured`. Pins are
-    /// still re-checked first. Slice 3 adds the real capture path;
-    /// until then the honest outcome is `Unsupported` — and
-    /// `capabilities()` keeps not claiming `VisualCapture`.
+    /// Never substitute draw plans for pixels. Only an explicitly
+    /// framebuffer-backed observer can produce a captured image.
     fn capture_frame(&mut self, target: &ScenarioTarget) -> Result<CaptureOutcome, ScenarioError> {
         self.check_target(target)?;
+        #[cfg(feature = "gpui-offscreen-test")]
+        if self.observer.has_framebuffer() {
+            let shot = match self.observer.capture_offscreen(target.window) {
+                Err(crate::OffscreenError::Unsupported) => {
+                    return Ok(CaptureOutcome::Unsupported {
+                        reason: "offscreen_surface_unsupported".into(),
+                    });
+                }
+                Err(crate::OffscreenError::Pending) => {
+                    return Ok(CaptureOutcome::NotRun {
+                        reason: "offscreen_settle_required".into(),
+                    });
+                }
+                Err(e) => return Err(ScenarioError::Driver(e.to_string())),
+                Ok(shot) => shot,
+            };
+            self.check_target(target)?;
+            return match &target.component {
+                Some(key) => shot
+                    .component_image(key)
+                    .map(CaptureOutcome::Captured)
+                    .map_err(|e| ScenarioError::Driver(e.to_string())),
+                None => Ok(CaptureOutcome::Captured(shot.frame.image)),
+            };
+        }
         Ok(CaptureOutcome::Unsupported {
             reason: "gpui_test_platform_has_no_pixel_readback".to_string(),
         })
@@ -174,11 +207,19 @@ impl SemanticGuiTest for GpuiGuiTest {
     }
 
     fn capabilities(&self) -> BTreeSet<ScenarioCapability> {
-        BTreeSet::from([
+        let caps = BTreeSet::from([
             ScenarioCapability::SemanticAction,
             ScenarioCapability::SemanticTextEntry,
             ScenarioCapability::MultiWindow,
-        ])
+        ]);
+        #[cfg(feature = "gpui-offscreen-test")]
+        if self.observer.has_framebuffer() {
+            return caps
+                .into_iter()
+                .chain([ScenarioCapability::VisualCapture])
+                .collect();
+        }
+        caps
     }
 
     fn windows(&self) -> Vec<WindowId> {
