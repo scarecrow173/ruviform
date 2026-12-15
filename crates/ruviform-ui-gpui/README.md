@@ -51,6 +51,11 @@ pixel framebuffer ではないため、golden 比較の pixel evidence に
 描画を再取得する。`simulate` が成功しても、操作結果は別途検証する。
 実OSや実画素、意味操作へのフォールバックは使わない。
 
+[遅延更新のテスト](tests/live_observer/clock.rs) は `supports_gpui_test_clock`
+で GPUI テスト時計の有無を確認し、`schedule_after` のチケットを保ったまま
+`advance_clock` / `settle_until` で時刻を進める。大きなジャンプでは
+途中の期限をすべて到着時に処理する。OS・Audio・MIDI・外部タスクは進めない。
+
 ## 層・許可依存
 
 - 層: Optional platform adapter(利用側層)。

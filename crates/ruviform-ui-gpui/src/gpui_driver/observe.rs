@@ -14,7 +14,9 @@
 //! **RT contract:** non-RT only.
 
 mod automation;
+mod clock;
 pub use automation::{SimulatedFrame, SimulatedInput};
+pub use clock::{ObserverClockError, ObserverTimer};
 
 use std::cell::RefCell;
 use std::ops::Range;
