@@ -257,3 +257,263 @@ fn lease_encode_decode_roundtrips_parts() {
         lease.raw()
     );
 }
+
+mod handoff {
+    use super::*;
+    use ruviform_ui::{
+        DockNode, DockTarget, DockTree, DockWorkspace, SlotLease, SurfaceSlotId,
+        native_slot::SlotMoveError,
+    };
+
+    struct Fixture {
+        workspace: DockWorkspace,
+        ledger: SurfaceSlotRegistry,
+        old: SurfaceSlotId,
+        lease: SlotLease,
+        target: DockTarget,
+        next: SlotSpec,
+    }
+
+    impl Fixture {
+        fn new(movable: bool) -> Self {
+            let mut workspace = DockWorkspace::new();
+            let other = WindowId::new(2).unwrap();
+            workspace.register_window(window());
+            workspace.register_window(other);
+            workspace
+                .attach_tree(
+                    window(),
+                    DockTree::new(DockNode::tabs(vec![view()], 0).unwrap()).unwrap(),
+                )
+                .unwrap();
+            let mut ledger = SurfaceSlotRegistry::new();
+            let mut spec = spec();
+            if movable {
+                spec.capabilities.cross_window_move = Support::Supported;
+            }
+            let old = ledger.declare_slot(spec).unwrap();
+            let lease = ledger.lease_parent(old).unwrap();
+            spec.window = other;
+            spec.geometry.scale_factor = 1.75;
+            spec.geometry.rect.x = 22.;
+            spec.geometry.rect.width = 120.;
+            Self {
+                workspace,
+                ledger,
+                old,
+                lease,
+                target: DockTarget::Window(other),
+                next: spec,
+            }
+        }
+
+        fn unchanged(&self) {
+            assert_eq!(self.workspace.owner_of(view()), Some(window()));
+            assert!(!self.workspace.is_transferring(view()));
+            assert_eq!(
+                self.ledger.validate_lease(self.lease).unwrap().slot,
+                self.old
+            );
+        }
+
+        fn reject(&mut self, spec: SlotSpec, clip: Option<LogicalRect>, want: SlotError) {
+            let err = self
+                .ledger
+                .recreate_docked(
+                    &mut self.workspace,
+                    self.lease,
+                    self.target,
+                    spec,
+                    clip,
+                    |_| -> Result<(), SlotError> { panic!("must not stage") },
+                )
+                .unwrap_err();
+            assert!(matches!(err, SlotMoveError::Slot(actual) if actual == want));
+            self.unchanged();
+        }
+    }
+
+    #[test]
+    fn recreates_inert_surface_then_retires_source_without_reparenting() {
+        let mut f = Fixture::new(true);
+        let clip = Some(LogicalRect {
+            width: 90.,
+            ..f.next.geometry.rect
+        });
+        let spec = f.next;
+        let (report, next, guard) = f
+            .ledger
+            .recreate_docked(&mut f.workspace, f.lease, f.target, spec, clip, |stage| {
+                assert_eq!(stage.spec, spec);
+                assert_eq!(stage.clip, clip);
+                assert_ne!(stage.lease, f.lease);
+                assert_ne!(stage.slot, f.old);
+                Ok((stage.slot, "private"))
+            })
+            .unwrap();
+        assert_eq!(report.from, Some(window()));
+        assert_eq!(report.to, spec.window);
+        assert_eq!(f.workspace.owner_of(view()), Some(spec.window));
+        assert_eq!(guard.0, next.slot);
+        assert_eq!(f.ledger.spec(next.slot), Some(&spec));
+        assert_eq!(f.ledger.validate_lease(next.lease).unwrap().slot, next.slot);
+        assert_eq!(
+            f.ledger.validate_lease(f.lease),
+            Err(SlotError::LeaseRevoked)
+        );
+        assert_eq!(
+            f.ledger.set_geometry(f.old, geometry()),
+            Err(SlotError::Released)
+        );
+        let recycled = f.ledger.declare_slot(super::spec()).unwrap();
+        assert_eq!(recycled.index(), f.old.index());
+        assert_ne!(recycled.generation(), f.old.generation());
+        assert_eq!(
+            f.ledger.set_visibility(f.old, SlotVisibility::Hidden),
+            Err(SlotError::StaleGeneration)
+        );
+    }
+
+    #[test]
+    fn refuses_missing_capabilities_bad_binding_or_geometry_before_staging() {
+        let mut unsupported = Fixture::new(false);
+        let mut target = unsupported.next;
+        target.capabilities.cross_window_move = Support::Supported;
+        unsupported.reject(target, None, SlotError::Unsupported);
+        let mut f = Fixture::new(true);
+        for property in 0..4 {
+            let mut target = f.next;
+            let c = &mut target.capabilities;
+            let cap = match property {
+                0 => &mut c.attach_parent,
+                1 => &mut c.cross_window_move,
+                2 => &mut c.hide_show,
+                _ => &mut c.clip,
+            };
+            *cap = Support::Unsupported;
+            f.reject(target, None, SlotError::Unsupported);
+        }
+        f.reject(
+            SlotSpec {
+                view: ViewInstanceId::new(19).unwrap(),
+                ..f.next
+            },
+            None,
+            SlotError::InvalidValue,
+        );
+        f.reject(
+            SlotSpec {
+                window: window(),
+                ..f.next
+            },
+            None,
+            SlotError::InvalidValue,
+        );
+        f.reject(
+            f.next,
+            Some(LogicalRect {
+                x: f64::NAN,
+                ..geometry().rect
+            }),
+            SlotError::InvalidValue,
+        );
+        f.reject(
+            SlotSpec {
+                geometry: SlotGeometry {
+                    scale_factor: f64::MAX,
+                    ..geometry()
+                },
+                ..f.next
+            },
+            None,
+            SlotError::InvalidValue,
+        );
+        f.ledger.mark_busy(f.old).unwrap();
+        f.reject(f.next, None, SlotError::SlotBusy);
+        f.ledger.clear_busy(f.old).unwrap();
+        f.ledger.declare_slot(spec()).unwrap();
+        f.reject(f.next, None, SlotError::Unsupported);
+    }
+
+    #[test]
+    fn moving_or_mismatched_dock_owner_never_stages() {
+        let mut f = Fixture::new(true);
+        let token = f.workspace.begin_move(view(), f.target).unwrap();
+        let result = f.ledger.recreate_docked(
+            &mut f.workspace,
+            f.lease,
+            f.target,
+            f.next,
+            None,
+            |_| -> Result<(), SlotError> { panic!("must not stage") },
+        );
+        assert!(matches!(result, Err(SlotMoveError::Dock(_))));
+        assert!(f.workspace.is_transferring(view()));
+        f.workspace.commit_move(token).unwrap();
+        let result = f.ledger.recreate_docked(
+            &mut f.workspace,
+            f.lease,
+            f.target,
+            f.next,
+            None,
+            |_| -> Result<(), SlotError> { panic!("must not stage") },
+        );
+        assert!(matches!(
+            result,
+            Err(SlotMoveError::Slot(SlotError::InvalidValue))
+        ));
+        assert_eq!(f.workspace.owner_of(view()), Some(f.next.window));
+        assert_eq!(f.ledger.validate_lease(f.lease).unwrap().slot, f.old);
+    }
+
+    #[test]
+    fn aborted_lease_is_never_redeemable_and_drop_cleans_up_on_unwind() {
+        let mut f = Fixture::new(true);
+        let mut provisional = None;
+        let result =
+            f.ledger
+                .recreate_docked(&mut f.workspace, f.lease, f.target, f.next, None, |stage| {
+                    provisional = Some(stage);
+                    Err::<(), _>(SlotError::Backend)
+                });
+        assert!(matches!(
+            result,
+            Err(SlotMoveError::Slot(SlotError::Backend))
+        ));
+        f.unchanged();
+        let provisional = provisional.unwrap();
+        assert_eq!(f.ledger.state(provisional.slot), Some(SlotState::Released));
+        assert_eq!(
+            f.ledger.validate_lease(provisional.lease),
+            Err(SlotError::LeaseRevoked)
+        );
+        let refused = f.ledger.recreate_docked(
+            &mut f.workspace,
+            provisional.lease,
+            f.target,
+            f.next,
+            None,
+            |_| Ok(()),
+        );
+        assert!(matches!(
+            refused,
+            Err(SlotMoveError::Slot(SlotError::LeaseRevoked))
+        ));
+        f.unchanged();
+        #[cfg(panic = "unwind")]
+        {
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = f.ledger.recreate_docked(
+                    &mut f.workspace,
+                    f.lease,
+                    f.target,
+                    f.next,
+                    None,
+                    |_| -> Result<(), SlotError> { panic!("staging failed") },
+                );
+            }));
+            assert!(failed.is_err());
+            f.unchanged();
+        }
+    }
+}
