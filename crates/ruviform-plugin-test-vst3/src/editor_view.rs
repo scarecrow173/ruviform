@@ -904,7 +904,7 @@ mod win32 {
         // previous proc; arguments pass through unchanged.
         let result = unsafe { forward(hwnd, msg, wparam, lparam) };
         #[cfg(feature = "c3-fixture")]
-        super::display_marker::message(hwnd, msg, wparam);
+        super::display_marker::message(hwnd, msg, wparam, lparam);
         result
     }
 
@@ -954,7 +954,7 @@ mod win32 {
             fn QueryPerformanceCounter(ticks: *mut i64) -> i32;
         }
         static ENABLED: OnceLock<bool> = OnceLock::new();
-        if !matches!(msg, 0x0201 | 0x0202)
+        if !matches!(msg, 0x0200..=0x0202)
             || !*ENABLED.get_or_init(|| {
                 std::env::var("RVF_TEST_EDITOR_DIRECT").as_deref() == Ok("1")
                     && std::env::current_exe().is_ok_and(|file| {
