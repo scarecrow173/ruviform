@@ -418,6 +418,21 @@ fn open_surface(live: &Live) -> Result<Surface, String> {
     Ok(surface)
 }
 
+fn read_child_rows(path: &Path) -> Result<Vec<Value>, String> {
+    let data = match fs::read_to_string(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    require(
+        data.len() <= 4 * 1024 * 1024,
+        "fixture child input log exceeds limit",
+    )?;
+    data.lines()
+        .map(|s| serde_json::from_str(s).map_err(|e| e.to_string()))
+        .collect()
+}
+
 struct Check<'a> {
     host: &'a mut PluginHost,
     live: &'a mut Live,
@@ -432,14 +447,7 @@ struct Check<'a> {
 
 impl Check<'_> {
     fn child_rows(&self) -> Result<Vec<Value>, String> {
-        let data = fs::read_to_string(&self.child_log).map_err(|e| e.to_string())?;
-        require(
-            data.len() <= 4 * 1024 * 1024,
-            "fixture child input log exceeds limit",
-        )?;
-        data.lines()
-            .map(|s| serde_json::from_str(s).map_err(|e| e.to_string()))
-            .collect()
+        read_child_rows(&self.child_log)
     }
 
     fn step(
@@ -848,4 +856,47 @@ pub fn run() -> Result<(), String> {
         );
     }
     did.and(clean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_case_dir() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "rf1242-functional-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn missing_child_input_log_is_empty() {
+        let dir = temp_case_dir();
+        fs::create_dir(&dir).unwrap();
+        let rows = read_child_rows(&dir.join("child-input.jsonl")).unwrap();
+        assert_eq!(rows, Vec::<Value>::new());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn malformed_child_input_log_still_fails() {
+        let dir = temp_case_dir();
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("child-input.jsonl");
+        fs::write(&path, b"{not json}\n").unwrap();
+        assert!(read_child_rows(&path).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unreadable_child_input_path_still_fails() {
+        let dir = temp_case_dir();
+        fs::create_dir(&dir).unwrap();
+        assert!(read_child_rows(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
