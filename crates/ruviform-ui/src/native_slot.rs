@@ -17,6 +17,9 @@
 //!
 //! **RT contract:** non-RT only — everything here is UI-thread only.
 
+mod handoff;
+pub use handoff::{SlotHandoff, SlotMoveError};
+
 use crate::dock::ViewInstanceId;
 use crate::window::WindowId;
 
@@ -449,9 +452,7 @@ impl SlotRecord {
 ///   index stays a tombstone so a stale id can never alias a new slot.
 /// - A [`SlotLease`] is valid only while it is the slot's live lease.
 ///   Sequences are minted from one registry-global `u32` counter, so a
-///   lease can never collide with an earlier or later lease (the
-///   counter would need 4 billion mints to wrap — unreachable on a UI
-///   lifetime).
+///   lease cannot collide with an earlier lease: exhaustion fails closed.
 /// - At most one live lease per slot; released/stale leases are rejected.
 /// - A released slot's index may be recycled with a bumped generation.
 ///
@@ -567,6 +568,13 @@ impl SurfaceSlotRegistry {
         if self.slots[pos].state == SlotState::Released {
             return Err(SlotError::Released);
         }
+        self.retire(pos);
+        Ok(())
+    }
+
+    // The caller holds exclusive access and has validated this live slot.
+    fn retire(&mut self, pos: usize) {
+        let slot = self.slots[pos].id;
         if self.slots[pos].live_lease_seq.is_some() {
             self.slots[pos].live_lease_seq = None;
             self.events.push(SlotEvent::LeaseRevoked { slot });
@@ -574,7 +582,6 @@ impl SurfaceSlotRegistry {
         self.slots[pos].state = SlotState::Released;
         self.slots[pos].busy = false;
         self.events.push(SlotEvent::Destroyed { slot });
-        Ok(())
     }
 
     /// Mints the single live lease for `slot`.
@@ -583,7 +590,8 @@ impl SurfaceSlotRegistry {
     /// Returns [`SlotError::Released`]/[`SlotError::StaleGeneration`]/
     /// [`SlotError::UnknownSlot`] on a bad slot; [`SlotError::LeaseBusy`]
     /// if a lease is already live; [`SlotError::SlotBusy`] while the slot
-    /// is mid two-phase move.
+    /// is mid two-phase move; [`SlotError::InvalidValue`] if the
+    /// registry-global sequence is exhausted (no token reuse).
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn lease_parent(&mut self, slot: SurfaceSlotId) -> Result<SlotLease, SlotError> {
@@ -603,7 +611,7 @@ impl SurfaceSlotRegistry {
             return Err(SlotError::Unsupported);
         }
         let seq = self.next_lease_seq;
-        self.next_lease_seq = self.next_lease_seq.wrapping_add(1);
+        self.next_lease_seq = seq.checked_add(1).ok_or(SlotError::InvalidValue)?;
         let rec = &mut self.slots[pos];
         rec.live_lease_seq = Some(seq);
         rec.state = SlotState::Leased;

@@ -80,8 +80,8 @@ pub use ipc::{
 };
 pub use native_slot::{
     LeaseInfo, LogicalRect, NativeSurfaceSlot, SlotCapabilities, SlotError, SlotEvent,
-    SlotGeometry, SlotLease, SlotSpec, SlotState, SlotVisibility, Support, SurfaceSlotId,
-    SurfaceSlotRegistry,
+    SlotGeometry, SlotHandoff, SlotLease, SlotMoveError, SlotSpec, SlotState, SlotVisibility,
+    Support, SurfaceSlotId, SurfaceSlotRegistry,
 };
 pub use render::{NativeSurfaceHost, SurfaceId, SurfaceRegion};
 pub use runtime::UiRuntime;
