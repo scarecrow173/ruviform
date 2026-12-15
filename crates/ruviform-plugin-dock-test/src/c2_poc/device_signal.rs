@@ -115,6 +115,30 @@ pub(crate) fn stamp(hns: u64, qpc_hz: u64) -> Option<u64> {
 pub(crate) struct Budget {
     single: [Option<Summary>; 2],
     paired: [Option<Summary>; 2],
+    resize_p99_continue: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct Continuation {
+    observed_p99: u64,
+    closed_p99: u64,
+    limit_p99: u64,
+    failure: String,
+}
+
+impl Continuation {
+    pub(crate) fn evidence(&self) -> serde_json::Value {
+        serde_json::json!({
+            "opt_in":"RVF_C4_RESIZE_P99_CONTINUE=1",
+            "reason":"explicit test-only continuation after an isolated observed resize-arm callback p99 excess; measurement continuation only",
+            "observed_p99_ticks":self.observed_p99,
+            "closed_p99_ticks":self.closed_p99,
+            "limit_p99_ticks":self.limit_p99,
+            "limit_rule":"callback p99 <= closed p99 x 1.10",
+            "waived_stop_conditions":[self.failure.as_str()],
+            "audit_effect":"none"
+        })
+    }
 }
 
 struct Summary {
@@ -161,7 +185,18 @@ impl Summary {
 }
 
 impl Budget {
-    pub(crate) fn observe(&mut self, name: &str, audio: &serde_json::Value) -> Result<(), String> {
+    pub(crate) fn with_resize_p99_continue(enabled: bool) -> Self {
+        Self {
+            resize_p99_continue: enabled,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        name: &str,
+        audio: &serde_json::Value,
+    ) -> Result<Option<Continuation>, String> {
         let (pair, control) = match name {
             "closed" => (false, Some(0)),
             "floating" => (false, Some(1)),
@@ -182,25 +217,39 @@ impl Budget {
                 return Err(format!("{name}: duplicate audio control"));
             }
             refs[slot] = Some(observed);
-            return Ok(());
+            return Ok(None);
         }
         let [Some(closed), Some(floating)] = refs else {
             return Err(format!("{name}: missing audio controls"));
         };
-        if u128::from(observed.p99) * 10 > u128::from(closed.p99) * 11 {
-            return Err(format!("{name}: callback p99 > closed + 10%"));
+        let mut failures = Vec::new();
+        let p99_exceeded = u128::from(observed.p99) * 10 > u128::from(closed.p99) * 11;
+        if p99_exceeded {
+            failures.push(format!("{name}: callback p99 > closed + 10%"));
         }
         if observed.late > closed.late.min(floating.late) {
-            return Err(format!("{name}: added deadline misses"));
+            failures.push(format!("{name}: added deadline misses"));
         }
         for (i, leg) in observed.losses.iter().enumerate() {
             for (k, field) in ["Missing", "SubmitDropped"].iter().enumerate() {
                 if leg[k] > closed.losses[i][k].min(floating.losses[i][k]) {
-                    return Err(format!("{name}: route {i} added {field}"));
+                    failures.push(format!("{name}: route {i} added {field}"));
                 }
             }
         }
-        Ok(())
+        if failures.is_empty() {
+            return Ok(None);
+        }
+        if self.resize_p99_continue && name == "resize" && p99_exceeded && failures.len() == 1 {
+            let limit = u64::try_from(u128::from(closed.p99) * 11 / 10).unwrap_or(u64::MAX);
+            return Ok(Some(Continuation {
+                observed_p99: observed.p99,
+                closed_p99: closed.p99,
+                limit_p99: limit,
+                failure: failures.remove(0),
+            }));
+        }
+        Err(failures.remove(0))
     }
 }
 
@@ -298,23 +347,23 @@ mod tests {
         let mut b = Budget::default();
         assert!(b.observe("composed", &single).is_err());
         assert!(b.observe("closed2", &single).is_err());
-        b.observe("closed", &single).unwrap();
+        assert!(b.observe("closed", &single).unwrap().is_none());
         assert!(b.observe("closed", &single).is_err());
         single["acquisition"]["late"] = json!(1);
-        b.observe("floating", &single).unwrap();
+        assert!(b.observe("floating", &single).unwrap().is_none());
         assert!(b.observe("composed", &single).is_err());
         single["acquisition"]["late"] = json!(0);
         single["acquisition"]["callback_ticks"]["p99"] = json!(110);
-        b.observe("resize", &single).unwrap();
+        assert!(b.observe("resize", &single).unwrap().is_none());
         single["acquisition"]["callback_ticks"]["p99"] = json!(111);
         assert!(b.observe("keys", &single).is_err());
 
         let mut pair = single;
         pair["acquisition"]["legs"] = json!([leg, leg]);
         assert!(b.observe("pair", &pair).is_err());
-        b.observe("closed2", &pair).unwrap();
-        b.observe("floating2", &pair).unwrap();
-        b.observe("pair", &pair).unwrap();
+        assert!(b.observe("closed2", &pair).unwrap().is_none());
+        assert!(b.observe("floating2", &pair).unwrap().is_none());
+        assert!(b.observe("pair", &pair).unwrap().is_none());
         for field in ["Missing", "SubmitDropped"] {
             let mut bad = pair.clone();
             bad["acquisition"]["legs"][1]["Observed"] = json!(99);
@@ -323,5 +372,52 @@ mod tests {
         }
         pair["complete"] = json!(false);
         assert!(b.observe("pair", &pair).is_err());
+    }
+
+    #[test]
+    fn resize_p99_continue_applies_only_to_an_isolated_resize_excess() {
+        use serde_json::json;
+        let leg = json!({"Observed":100,"Missing":0,"SubmitDropped":0});
+        let audio = || {
+            json!({"complete":true,"sample_count":100,"acquisition":{
+                "callback_ticks":{"n":100,"p99":100},"late":0,"legs":[leg]}})
+        };
+        let controls = |b: &mut Budget| {
+            assert!(b.observe("closed", &audio()).unwrap().is_none());
+            assert!(b.observe("floating", &audio()).unwrap().is_none());
+        };
+        let mut excess = audio();
+        excess["acquisition"]["callback_ticks"]["p99"] = json!(111);
+
+        let mut locked = Budget::default();
+        controls(&mut locked);
+        assert!(locked.observe("resize", &excess).is_err());
+
+        let mut b = Budget::with_resize_p99_continue(true);
+        controls(&mut b);
+        let continuation = b
+            .observe("resize", &excess)
+            .unwrap()
+            .expect("isolated resize p99 continuation");
+        let evidence = continuation.evidence();
+        assert_eq!(evidence["opt_in"], "RVF_C4_RESIZE_P99_CONTINUE=1");
+        assert_eq!(evidence["observed_p99_ticks"], 111);
+        assert_eq!(evidence["closed_p99_ticks"], 100);
+        assert_eq!(evidence["limit_p99_ticks"], 110);
+        assert_eq!(
+            evidence["waived_stop_conditions"][0],
+            "resize: callback p99 > closed + 10%"
+        );
+        assert!(b.observe("keys", &excess).is_err());
+
+        let mut late = excess.clone();
+        late["acquisition"]["late"] = json!(1);
+        assert!(b.observe("resize", &late).is_err());
+        for field in ["Missing", "SubmitDropped"] {
+            let mut loss = excess.clone();
+            loss["acquisition"]["legs"][0]["Observed"] = json!(99);
+            loss["acquisition"]["legs"][0][field] = json!(1);
+            assert!(b.observe("resize", &loss).is_err());
+        }
     }
 }

@@ -499,7 +499,13 @@ impl Trial<'_> {
         row["ownership_after"] = after;
         row["kind"] = json!("arm");
         row["error"] = json!(status.as_ref().err());
-        let gate = status.and_then(|()| budget.observe(self.mode.name(), &row["audio"]));
+        let gate = status.and_then(|()| {
+            let continuation = budget.observe(self.mode.name(), &row["audio"])?;
+            if let Some(continuation) = continuation {
+                row["resize_p99_continue"] = continuation.evidence();
+            }
+            Ok(())
+        });
         row["halt"] = json!(gate.as_ref().err());
         let write = run.row(row);
         run.publish(self.info(), "post-close", now()?)?;
@@ -520,7 +526,12 @@ fn gui_bits(host: &PluginHost, live: &Live) -> Result<u32, String> {
     Ok(mask)
 }
 
-fn series(host: &mut PluginHost, id: &str, run: &mut Run) -> Result<(), String> {
+fn series(
+    host: &mut PluginHost,
+    id: &str,
+    run: &mut Run,
+    resize_p99_continue: bool,
+) -> Result<(), String> {
     let mut a = Live::begin(host, id, MARKER)?;
     let mut b = None;
     let result = (|| {
@@ -529,7 +540,8 @@ fn series(host: &mut PluginHost, id: &str, run: &mut Run) -> Result<(), String> 
             "use matching c3-fixture",
         )?;
         a.close(host)?;
-        let mut budget = crate::dock_device_signal::Budget::default();
+        let mut budget =
+            crate::dock_device_signal::Budget::with_resize_p99_continue(resize_p99_continue);
         for mode in PLAN {
             if mode == Mode::Closed2 {
                 let second = b.insert(Live::begin(host, id, MARKER)?);
@@ -607,6 +619,12 @@ pub fn run(path: &Path) -> Result<(), String> {
         .unwrap_or_else(|_| "60".to_owned())
         .parse::<u32>()
         .map_err(|e| e.to_string())?;
+    let resize_p99_continue = match std::env::var("RVF_C4_RESIZE_P99_CONTINUE") {
+        Ok(value) if value == "0" => false,
+        Ok(value) if value == "1" => true,
+        Err(std::env::VarError::NotPresent) => false,
+        _ => return Err("RVF_C4_RESIZE_P99_CONTINUE: 0 or 1".into()),
+    };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("no binary directory")?;
     let fixture = dir.join(fixture_lib_name());
@@ -652,5 +670,5 @@ pub fn run(path: &Path) -> Result<(), String> {
     let mut host = PluginHost::new();
     host.register_out_of_process(spec)
         .map_err(|e| e.to_string())?;
-    series(&mut host, descriptor.id, &mut run)
+    series(&mut host, descriptor.id, &mut run, resize_p99_continue)
 }
