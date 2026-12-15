@@ -1,6 +1,8 @@
 //! Project the ownership model into existing app view components.
 //! No toolkit, OS window or native plugin lifecycle is managed here.
 
+pub(super) mod tab_drag;
+
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
@@ -32,6 +34,8 @@ pub enum DockProjectionError {
     InvalidSelection,
     /// The projected leaf's identity or ordered views no longer match.
     StaleSelection,
+    /// A drop was malformed or no longer refers to this projection.
+    InvalidTabDrop,
     /// The workspace refused the requested operation.
     Workspace(DockError),
 }
@@ -43,6 +47,7 @@ impl fmt::Display for DockProjectionError {
             Self::InvalidView(err) => write!(f, "invalid dock presentation: {err:?}"),
             Self::InvalidSelection => f.write_str("invalid dock tab selection"),
             Self::StaleSelection => f.write_str("stale dock tab selection"),
+            Self::InvalidTabDrop => f.write_str("stale or invalid dock tab drop"),
             Self::Workspace(err) => err.fmt(f),
         }
     }
@@ -61,6 +66,7 @@ struct Selection {
     path: DockPath,
     key: ComponentKey,
     views: Vec<ViewInstanceId>,
+    native: bool,
 }
 
 /// A reusable driver-neutral projection of one registered dock window.
@@ -74,6 +80,7 @@ pub struct DockProjection {
     window: WindowId,
     prefix: String,
     spec: ViewSpec,
+    tab_generation: Option<u64>,
     selections: BTreeMap<String, Selection>,
 }
 
@@ -117,6 +124,7 @@ impl DockProjection {
             window,
             prefix,
             spec,
+            tab_generation: None,
             selections,
         }))
     }
@@ -246,6 +254,7 @@ impl<F: FnMut(ViewInstanceId) -> Option<DockView>> Builder<'_, F> {
                         path: path.clone(),
                         key: key.clone(),
                         views: views.clone(),
+                        native: false,
                     },
                 );
                 ComponentSpec::Tabs(TabsSpec {

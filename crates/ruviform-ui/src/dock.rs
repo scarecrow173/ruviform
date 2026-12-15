@@ -40,6 +40,7 @@
 //! thread.
 
 mod presentation;
+pub use presentation::tab_drag::{DockTabDragSpec, PaintedDockLeaf, TabDrag};
 pub use presentation::{DockProjection, DockProjectionError, DockView};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
