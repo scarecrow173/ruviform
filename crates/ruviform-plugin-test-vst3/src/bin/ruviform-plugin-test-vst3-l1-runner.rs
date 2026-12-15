@@ -83,6 +83,21 @@ const FAULT_ARG_PREFIX: &str = "--ruviform-test-fault=";
 const STDERR_MARKER: &[u8] = b"ruviform-test-vst3-spawn-fault-stderr\n";
 
 fn main() -> ExitCode {
+    // Only the explicit monitor control wants unvirtualized client pixels
+    // on both sides. Do not change the default/production runner context.
+    #[cfg(all(windows, feature = "c3-fixture"))]
+    if env::var("RVF_TEST_EDITOR_MONITOR_DPI").as_deref() == Ok("1") {
+        use windows_sys::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+        };
+        // SAFETY: the fixture owns this process, before DLL load or any HWND.
+        #[expect(unsafe_code)]
+        let ready =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        if ready == 0 {
+            return ExitCode::FAILURE;
+        }
+    }
     let fault = SpawnFault::parse(env::args_os().skip(1));
     let resolved = if matches!(fault, Some(SpawnFault::BadFixture)) {
         missing_fixture_path()
