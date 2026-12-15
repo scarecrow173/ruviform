@@ -297,6 +297,8 @@ mod gpui_driver {
         /// registered — set once by [`wire_focus_navigation`] on the
         /// first [`drain`].
         focus_nav_wired: bool,
+        #[cfg(feature = "gpui-offscreen-test")]
+        max_viewport: Option<u32>,
         next: u64,
         started: bool,
         exited: bool,
@@ -390,6 +392,8 @@ mod gpui_driver {
                 handler: None,
                 app_subs: Vec::new(),
                 focus_nav_wired: false,
+                #[cfg(feature = "gpui-offscreen-test")]
+                max_viewport: None,
                 next: 1,
                 started: false,
                 exited: false,
@@ -559,13 +563,15 @@ mod gpui_driver {
         /// the OS window appears at the next `run` drain.
         ///
         /// # Errors
-        /// Currently infallible — kept `Result` for parity with
-        /// `create_window` and future backend failures.
+        /// An opt-in framebuffer observer rejects oversized or empty viewports
+        /// before allocating a renderer. Other contexts reserve synchronously.
         pub fn create_view_window(
             &mut self,
             spec: &WindowSpec,
             mount: ViewMount,
         ) -> Result<WindowId, UiError> {
+            #[cfg(feature = "gpui-offscreen-test")]
+            offscreen::check_size(&self.inner.borrow(), spec.logical_size)?;
             Ok(reserve_window(
                 &self.inner,
                 spec,
@@ -585,6 +591,8 @@ mod gpui_driver {
             host: ruviform_ui::view::ViewHost,
             themes: AppearanceThemes,
         ) -> Result<WindowId, UiError> {
+            #[cfg(feature = "gpui-offscreen-test")]
+            offscreen::check_size(&self.inner.borrow(), spec.logical_size)?;
             Ok(reserve_window(
                 &self.inner,
                 spec,
@@ -879,11 +887,15 @@ mod gpui_driver {
         }
 
         fn create_window(&mut self, spec: &WindowSpec) -> Result<WindowId, UiError> {
+            #[cfg(feature = "gpui-offscreen-test")]
+            offscreen::check_size(&self.inner.borrow(), spec.logical_size)?;
             Ok(reserve_window(&self.inner, spec, None))
         }
 
         fn resize(&mut self, window: WindowId, size: LogicalSize) -> Result<(), UiError> {
             let mut inner = self.inner.borrow_mut();
+            #[cfg(feature = "gpui-offscreen-test")]
+            offscreen::check_size(&inner, size)?;
             if inner.capabilities.resize != Capability::Supported {
                 return Err(UiError::unsupported("resize", "gpui driver cannot resize"));
             }
@@ -1872,6 +1884,8 @@ mod gpui_driver {
 
 #[cfg(feature = "gpui")]
 pub use gpui_driver::capture::{OsCapturedFrame, OsWindowGeometry};
+#[cfg(feature = "gpui-offscreen-test")]
+pub use gpui_driver::observe::SessionFrame;
 #[cfg(feature = "gpui-test")]
 pub use gpui_driver::observe::{
     ComponentDrawn, ComponentObservation, DrawnBar, DrawnCell, DrawnMark, DrawnPlan,

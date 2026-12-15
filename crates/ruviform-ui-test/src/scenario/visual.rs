@@ -21,12 +21,10 @@
 //!   never a verdict.
 //! - `capture_frame` MUST return [`CaptureOutcome::Unsupported`] or
 //!   [`CaptureOutcome::NotRun`] rather than fabricate pixels when the
-//!   adapter/environment cannot capture. Neither current adapter
-//!   (Fake, GPUI-simulated) claims [`ScenarioCapability::VisualCapture`]
-//!   nor produces pixels — the slice-3 real capture backend lives on
-//!   the real-window `GpuiDriver` (`capture_window`), which is not a
-//!   `SemanticGuiTest` adapter, so both scenario adapters keep
-//!   returning `Unsupported`.
+//!   adapter/environment cannot capture. Fake and renderless GPUI
+//!   sessions return `Unsupported`. Only a renderer-backed session can
+//!   claim [`ScenarioCapability::VisualCapture`]; its evidence is
+//!   offscreen, not a screenshot of a native window.
 //! - A semantic or draw-plan observation is never promoted into pixel
 //!   evidence: only `Captured` pixels reach `BaselineStore::compare`,
 //!   and only a measured comparison yields `pass`/`fail`.

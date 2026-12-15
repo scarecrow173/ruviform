@@ -120,6 +120,8 @@ impl Body {
 
 #[derive(Clone)]
 struct Style {
+    #[cfg(feature = "gpui-offscreen-test")]
+    mode: String,
     palette: ViewPalette,
     spacing: ViewSpacing,
     body: Option<Body>,
@@ -127,6 +129,8 @@ struct Style {
 impl Style {
     fn new(t: &ResolvedTheme) -> Self {
         Self {
+            #[cfg(feature = "gpui-offscreen-test")]
+            mode: t.mode().to_owned(),
             palette: ViewPalette::from_theme(t),
             spacing: ViewSpacing::from_theme(t),
             body: Body::from_theme(t),
@@ -165,6 +169,8 @@ impl RvfView {
         cx: &mut Context<Self>,
     ) {
         let old = previous.read(cx);
+        #[cfg(feature = "gpui-offscreen-test")]
+        self.theme_mode.clone_from(&old.theme_mode);
         self.palette.clone_from(&old.palette);
         self.spacing = old.spacing;
         self.body.clone_from(&old.body);
@@ -194,11 +200,27 @@ impl RvfView {
         }
         pair.current = Some(next);
         let style = if next { &pair.dark } else { &pair.light };
-        self.palette.clone_from(&style.palette);
-        self.spacing = Some(style.spacing);
-        self.body.clone_from(&style.body);
-        self.prime_bounds_registry();
+        let resolved = style.clone();
+        self.apply_style(resolved);
         true
+    }
+    #[cfg(feature = "gpui-offscreen-test")]
+    pub(crate) fn set_fixed_theme(&mut self, theme: &ResolvedTheme) -> bool {
+        if self.follow.is_some() {
+            return false;
+        }
+        self.apply_style(Style::new(theme));
+        true
+    }
+    fn apply_style(&mut self, style: Style) {
+        #[cfg(feature = "gpui-offscreen-test")]
+        {
+            self.theme_mode = Some(style.mode);
+        }
+        self.palette = style.palette;
+        self.spacing = Some(style.spacing);
+        self.body = style.body;
+        self.prime_bounds_registry();
     }
 }
 

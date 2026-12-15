@@ -18,13 +18,18 @@ mod clock;
 pub use automation::{SimulatedFrame, SimulatedInput};
 pub use clock::{ObserverClockError, ObserverTimer};
 
+mod context;
+use context::ObserverContext;
+#[cfg(feature = "gpui-offscreen-test")]
+mod framebuffer;
+#[cfg(feature = "gpui-offscreen-test")]
+pub use framebuffer::SessionFrame;
+
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{
-    AnyWindowHandle, AppContext, ClipboardItem, Entity, FocusHandle, Keystroke, TestAppContext,
-};
+use gpui::{AnyWindowHandle, ClipboardItem, Entity, FocusHandle, Keystroke, TestAppContext};
 use ruviform_ui::behavior::ControlInput;
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::view::{AttachEpoch, ComponentKey, ComponentSnapshot};
@@ -209,7 +214,7 @@ pub struct ComponentDrawn {
 /// the emitted [`DriverEvent`]s reach the consumer's handler. `Action`
 /// intents are also recorded and readable through [`intents`](Self::intents).
 pub struct GpuiObserver {
-    cx: TestAppContext,
+    cx: ObserverContext,
     driver: GpuiDriver,
     intents: Rc<RefCell<Vec<Intent>>>,
 }
@@ -225,7 +230,7 @@ impl GpuiObserver {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            cx: TestAppContext::single(),
+            cx: ObserverContext::Simulated(TestAppContext::single()),
             driver: GpuiDriver::new(),
             intents: Rc::default(),
         }
@@ -253,7 +258,7 @@ impl GpuiObserver {
         mut on_event: impl FnMut(DriverEvent, &mut dyn WindowDriver) + 'static,
     ) {
         let intents = self.intents.clone();
-        self.driver.settle_turn(&mut self.cx, move |event, drv| {
+        self.cx.settle_turn(&self.driver, move |event, drv| {
             if let DriverEvent::Windowed {
                 event: WindowLifecycle::Action(intent),
                 ..
