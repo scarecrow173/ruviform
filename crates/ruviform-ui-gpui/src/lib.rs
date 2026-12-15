@@ -45,6 +45,7 @@ mod gpui_driver {
     /// (Issue #313).
     pub mod capture;
     mod dock_commit;
+    pub(crate) mod dock_drag;
     /// Consumer observation seam (Issue #429) — `gpui-test` only.
     #[cfg(feature = "gpui-test")]
     pub mod observe;
@@ -279,6 +280,7 @@ mod gpui_driver {
     }
 
     struct Inner {
+        dock: Rc<dock_drag::Router>,
         ops: VecDeque<Op>,
         events: VecDeque<DriverEvent>,
         windows: BTreeMap<WindowId, Slot>,
@@ -367,6 +369,7 @@ mod gpui_driver {
         #[must_use]
         pub fn new() -> Self {
             let inner = Rc::new(RefCell::new(Inner {
+                dock: Rc::default(),
                 ops: VecDeque::new(),
                 events: VecDeque::new(),
                 windows: BTreeMap::new(),
@@ -1027,6 +1030,7 @@ mod gpui_driver {
         let mut inner = inner.borrow_mut();
         let id = WindowId::new(inner.next).expect("counter nonzero");
         inner.next += 1;
+        inner.dock.reset();
         inner.windows.insert(
             id,
             Slot {
@@ -1261,6 +1265,7 @@ mod gpui_driver {
             }
         }
         inner.borrow_mut().ops = pending;
+        dock_drag::Router::repaint(inner, cx);
         // ResolveTarget must not see an incompletely mounted view.
         #[cfg(any(feature = "real-scenario", feature = "uitest"))]
         if inner.borrow().windows.values().all(|slot| slot.ready) {
@@ -1384,6 +1389,7 @@ mod gpui_driver {
                 window,
                 cx,
             );
+            view.bind_dock_route(inner.borrow().dock.bind(id));
             if let Some(themes) = follow {
                 view.follow_appearance(&themes, window, cx);
             }
@@ -1707,6 +1713,7 @@ mod gpui_driver {
     fn retire(inner: &Rc<RefCell<Inner>>, id: WindowId) {
         let mut guard = inner.borrow_mut();
         if guard.windows.remove(&id).is_some() {
+            guard.dock.remove(id);
             guard.destroyed.insert(id);
             guard.events.push_back(DriverEvent::Windowed {
                 window: id,
@@ -1782,6 +1789,9 @@ mod gpui_driver {
             (scale, size, pos)
         };
         let mut guard = inner.borrow_mut();
+        if scale.is_some() || size.is_some() || pos.is_some() {
+            guard.dock.reset();
+        }
         if let Some(factor) = scale {
             guard.events.push_back(DriverEvent::Windowed {
                 window: id,
@@ -1884,6 +1894,8 @@ mod gpui_driver {
 
 #[cfg(feature = "gpui")]
 pub use gpui_driver::capture::{OsCapturedFrame, OsWindowGeometry};
+#[cfg(feature = "gpui")]
+pub use gpui_driver::dock_drag::{DockDesktop, DockWorkArea};
 #[cfg(feature = "gpui-offscreen-test")]
 pub use gpui_driver::observe::SessionFrame;
 #[cfg(feature = "gpui-test")]

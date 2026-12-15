@@ -21,6 +21,19 @@ Rust action ingress)。
 - 最小 root view `RvfRoot`: fixture 表示面(RF388/RF389 が差替する
   拡張 seam)。
 
+## 窓をまたぐタブ操作
+
+`DockRelocator::with_interaction` で投影した通常 View に対し、全 Ready 窓の
+現在のクライアント実座標と縮尺を `GpuiDriver::set_dock_desktop` に渡す。
+移動・サイズ・DPI・窓構成の変更時は再測定する。取得不能・遮蔽・最小化は
+`None`。X11 の PID だけでは複数窓を識別できない。空白への切離しは
+`DockWorkArea` に正確な物理範囲と論理原点を渡せるときだけ有効にする。
+
+操作中は `dock_preview`、次のターンに同じ driver と coordinator で
+`begin_dock_drop` → `mount` → Ready → `queue_dock_commit`。空窓の扱いは
+アプリが決める。[実行例](tests/dock_relocation.rs) は GPUI 模擬入力で、
+OS のキャプチャ継続や実画面の判定ではない。
+
 ## feature
 
 - `gpui`(非 default): `gpui` 依存と Driver 実装を有効化。

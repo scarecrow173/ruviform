@@ -32,6 +32,8 @@ pub struct SimulatedFrame {
     pub clipped: BTreeMap<ComponentKey, LogicalRect>,
     /// Clipped header and pane rectangles of drag-enabled leaves.
     pub leaves: Vec<PaintedDockLeaf>,
+    /// Cross-window destination highlight issued to the toolkit, not pixel proof.
+    pub dock_highlight: Option<LogicalRect>,
     /// Clipped hit rectangles of enabled splitters, in paint order.
     pub splitters: Vec<(ComponentKey, LogicalRect)>,
     /// Key for the focused component when the renderer has a keyed focus handle.
@@ -88,6 +90,20 @@ pub enum SimulatedInput {
         /// Horizontal coordinate.
         x: f64,
         /// Vertical coordinate.
+        y: f64,
+    },
+    /// Continue an opted-in, captured dock gesture beyond the viewport.
+    CapturedMove {
+        /// X, logical relative to the capture client.
+        x: f64,
+        /// Y, logical relative to the capture client.
+        y: f64,
+    },
+    /// Release the same captured gesture, without granting global input.
+    CapturedUp {
+        /// X, logical relative to the capture client.
+        x: f64,
+        /// Y, logical relative to the capture client.
         y: f64,
     },
     /// Scroll in logical pixels.
@@ -159,6 +175,7 @@ impl GpuiObserver {
                         .filter_map(|(key, entry)| entry.clipped.map(|rect| (key.clone(), rect)))
                         .collect(),
                     leaves: v.painted_dock_leaves(),
+                    dock_highlight: v.painted_dock_highlight(),
                     splitters: v.painted_splitters(),
                     focused: v.observed_focus(win),
                     captured: win.captured_hitbox().is_some(),
@@ -197,6 +214,13 @@ impl GpuiObserver {
                 check_identity(&frame.target, view.read(app).host())?;
                 if ledger.borrow().frame() != frame.serial {
                     return Err(invalid("stale simulated frame"));
+                }
+                if matches!(
+                    input,
+                    SimulatedInput::CapturedMove { .. } | SimulatedInput::CapturedUp { .. }
+                ) && !view.read(app).owns_desktop_capture(win)
+                {
+                    return Err(invalid("no live cross-window tab capture"));
                 }
                 frame.consumed.set(true);
                 dispatch(input, win, app, |key| {
@@ -294,6 +318,8 @@ fn dispatch(
                 win.dispatch_event(up(p, count), app);
             }
         }
+        SimulatedInput::CapturedMove { x, y } => dispatch_captured(win, app, x, y, false)?,
+        SimulatedInput::CapturedUp { x, y } => dispatch_captured(win, app, x, y, true)?,
         SimulatedInput::MouseDown { x, y } => {
             win.dispatch_event(down(position(viewport, x, y)?, 1), app);
         }
@@ -349,5 +375,40 @@ fn dispatch(
             );
         }
     }
+    Ok(())
+}
+
+fn dispatch_captured(
+    win: &mut gpui::Window,
+    app: &mut gpui::App,
+    x: f64,
+    y: f64,
+    release: bool,
+) -> Result<(), ScenarioError> {
+    #[expect(clippy::cast_possible_truncation)]
+    let (x, y) = (x as f32, y as f32);
+    if !x.is_finite() || !y.is_finite() {
+        return Err(invalid("invalid capture point"));
+    }
+    let position = point(px(x), px(y));
+    let button = MouseButton::Left;
+    let modifiers = Modifiers::default();
+    let input = if release {
+        MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        }
+        .to_platform_input()
+    } else {
+        MouseMoveEvent {
+            position,
+            modifiers,
+            pressed_button: Some(button),
+        }
+        .to_platform_input()
+    };
+    win.dispatch_event(input, app);
     Ok(())
 }

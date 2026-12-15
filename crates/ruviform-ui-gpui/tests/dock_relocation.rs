@@ -1,5 +1,6 @@
 //! Public GPUI mock path: actually mount both projections and inspect the
-//! active drawing plan. No real OS window, pixels, drag-and-drop or native plugin.
+//! active drawing plan. Simulated client geometry and pointer capture,
+//! not real OS windows, pixels, global drag-and-drop or native plugins.
 #![cfg(feature = "gpui-test")]
 
 use ruviform_ui::view::{
@@ -317,4 +318,363 @@ fn keyboard_selection_after_interactive_redock_reaches_the_same_model() {
     drop(dock);
     app.settle();
     app.check(app.main, 1);
+}
+
+mod desktop {
+    use super::*;
+    use ruviform_ui::{DockOperation, DropZone, LogicalPosition, LogicalSize};
+    use ruviform_ui_gpui::{
+        DockDesktop, DockWorkArea, OsWindowGeometry, SimulatedFrame, SimulatedInput as Input,
+    };
+    use ruviform_ui_test::ScenarioTarget;
+
+    impl Session {
+        fn frame(&mut self, window: WindowId) -> SimulatedFrame {
+            let v = self.observer.observe(window).unwrap();
+            self.observer
+                .inspect_frame(&ScenarioTarget {
+                    window,
+                    view: v.view,
+                    attach_epoch: v.attach_epoch,
+                    generation: v.generation,
+                    component: None,
+                })
+                .unwrap()
+        }
+
+        fn input(&mut self, w: WindowId, input: Input) {
+            let frame = self.frame(w);
+            self.observer.simulate(&frame, input).unwrap();
+            self.settle();
+        }
+
+        fn desktop(&mut self) -> DockDesktop {
+            let clients = self
+                .observer
+                .driver()
+                .windows()
+                .into_iter()
+                .map(|w| {
+                    let [width, height] = self.frame(w).viewport;
+                    let (origin_x, scale_factor) = if w == self.main {
+                        (1000, 1.5)
+                    } else {
+                        (-4096, 1.)
+                    };
+                    // GPUI TestAppContext provides small finite viewport sizes.
+                    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let g = OsWindowGeometry {
+                        width: (width * scale_factor).round() as u32,
+                        height: (height * scale_factor).round() as u32,
+                        origin_x,
+                        origin_y: 0,
+                        scale_factor,
+                    };
+                    (w, g)
+                })
+                .collect();
+            DockDesktop {
+                clients,
+                work_areas: vec![DockWorkArea {
+                    physical: OsWindowGeometry {
+                        origin_x: 10000,
+                        origin_y: 2000,
+                        width: 600,
+                        height: 600,
+                        scale_factor: 2.,
+                    },
+                    logical_origin: LogicalPosition::new(6000, 200),
+                }],
+                floating: Some(WindowSpec {
+                    logical_size: LogicalSize::new(180, 420),
+                    ..WindowSpec::default()
+                }),
+            }
+        }
+
+        fn press(&mut self, w: WindowId) {
+            let frame = self.frame(w);
+            let leaf = &frame.leaves[0];
+            let r = leaf.headers()[leaf.views().iter().position(|v| *v == id(2)).unwrap()];
+            self.input(
+                w,
+                Input::MouseDown {
+                    x: r.x + r.width / 2.,
+                    y: r.y + r.height / 2.,
+                },
+            );
+            assert!(self.frame(w).captured);
+        }
+
+        fn two() -> (Self, WindowId, [f64; 2]) {
+            let mut app = Self::open_interactive();
+            let receipt = app.prepare(DockDestination::Detach(WindowSpec::default()));
+            let source = receipt.operation().target();
+            app.settle();
+            app.publish(receipt, Duration::ZERO).unwrap();
+            app.settle();
+            let geometry = app.desktop();
+            app.observer
+                .driver()
+                .set_dock_desktop(Some(geometry))
+                .unwrap();
+            let rect = app.frame(app.main).leaves[0].body();
+            // Source client starts at -4096, target at +1000, scale 1 → 1.5.
+            let at = [
+                5096. + (rect.x + rect.width / 2.) * 1.5,
+                (rect.y + rect.height / 2.) * 1.5,
+            ];
+            (app, source, at)
+        }
+
+        fn begin(&mut self) -> Result<Option<DockOperation>, DockRelocationError> {
+            self.observer.driver_mut().begin_dock_drop(
+                &mut self.dock.borrow_mut(),
+                Duration::from_secs(3),
+                |v| Some(definition(v)),
+            )
+        }
+
+        fn stage(&mut self, op: DockOperation) -> DockMountReceipt {
+            self.dock
+                .borrow_mut()
+                .mount(
+                    self.observer.driver_mut(),
+                    op,
+                    Duration::ZERO,
+                    |w| ViewHost::new(id(100 + w.get()), self.epochs.mint()),
+                    |v| Some(definition(v)),
+                )
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn captured_tab_moves_between_live_renderers_on_distinct_scales() {
+        let (mut app, source, [x, y]) = Session::two();
+        let other = app.main;
+        app.press(source);
+        app.input(source, Input::CapturedMove { x, y });
+        assert_eq!(
+            app.observer.driver().dock_preview(),
+            Some(DockDestination::Redock(DockTarget::Zone {
+                window: other,
+                anchor: id(1),
+                zone: DropZone::Tab
+            }))
+        );
+        let frame = app.frame(other);
+        assert_eq!(frame.dock_highlight, Some(frame.leaves[0].body()));
+        assert_eq!(app.dock.borrow().workspace().owner_of(id(2)), Some(source));
+        app.input(source, Input::CapturedUp { x, y });
+        assert!(!app.frame(source).captured);
+        let op = app.begin().unwrap().unwrap();
+        assert_eq!((op.source(), op.target()), (source, other));
+        assert_eq!(app.begin().unwrap(), None);
+        assert_eq!(app.frame(other).dock_highlight, None);
+        let receipt = app.stage(op);
+        assert!(app.dock.borrow().ready(receipt));
+        app.publish(receipt, Duration::ZERO).unwrap();
+        app.check(other, 2);
+        assert!(app.observer.observe(source).unwrap().components.is_empty());
+    }
+
+    #[test]
+    fn empty_desktop_drop_uses_clamped_monitor_local_offsets_and_ready() {
+        let mut app = Session::open_interactive();
+        let source = app.main;
+        let desktop = app.desktop();
+        app.observer
+            .driver()
+            .set_dock_desktop(Some(desktop))
+            .unwrap();
+        app.press(source);
+        let (x, y) = ((10500. - 1000.) / 1.5, 2550. / 1.5);
+        app.input(source, Input::CapturedMove { x, y });
+        let Some(DockDestination::Detach(spec)) = app.observer.driver().dock_preview() else {
+            panic!("floating preview");
+        };
+        assert_eq!(spec.position, Some(LogicalPosition::new(6120, 200)));
+        assert_eq!(spec.logical_size, LogicalSize::new(180, 300));
+        assert_eq!(app.observer.driver().windows(), [source]);
+        app.input(source, Input::CapturedUp { x, y });
+        assert_eq!(app.observer.driver().windows(), [source]);
+        let op = app.begin().unwrap().unwrap();
+        assert_eq!(app.begin().unwrap(), None);
+        let receipt = app.stage(op);
+        assert!(!app.dock.borrow().ready(receipt));
+        app.settle();
+        assert!(app.dock.borrow().ready(receipt));
+        app.publish(receipt, Duration::ZERO).unwrap();
+        app.check(source, 1);
+        app.check(op.target(), 2);
+    }
+
+    #[test]
+    fn adjacent_zone_preview_must_match_release() {
+        let (mut app, source, [cx, cy]) = Session::two();
+        let other = app.main;
+        let body = app.frame(other).leaves[0].body();
+        for (dx, dy, zone) in [
+            (-0.45, 0., DropZone::Left),
+            (0.45, 0., DropZone::Right),
+            (0., -0.45, DropZone::Top),
+            (0., 0.45, DropZone::Bottom),
+        ] {
+            app.press(source);
+            let x = cx + dx * body.width * 1.5;
+            let y = cy + dy * body.height * 1.5;
+            app.input(source, Input::CapturedMove { x, y });
+            assert_eq!(
+                app.observer.driver().dock_preview(),
+                Some(DockDestination::Redock(DockTarget::Zone {
+                    window: other,
+                    anchor: id(1),
+                    zone
+                }))
+            );
+            app.input(source, Input::CapturedUp { x: cx, y: cy });
+            assert_eq!(app.begin().unwrap(), None);
+            app.check(source, 2);
+        }
+    }
+
+    #[test]
+    fn geometry_change_or_escape_clears_the_target_and_releases_capture() {
+        let (mut app, source, [x, y]) = Session::two();
+        let other = app.main;
+        app.press(source);
+        app.input(source, Input::CapturedMove { x, y });
+        app.input(source, Input::Key("escape".into()));
+        assert!(!app.frame(source).captured);
+        assert_eq!(app.frame(other).dock_highlight, None);
+        app.press(source);
+        app.input(source, Input::CapturedMove { x, y });
+        let mut moved = app.desktop();
+        moved.clients.get_mut(&other).unwrap().origin_x += 1;
+        app.observer.driver().set_dock_desktop(Some(moved)).unwrap();
+        app.settle();
+        assert!(!app.frame(source).captured);
+        assert_eq!(app.frame(other).dock_highlight, None);
+        let mut frame = app.frame(source);
+        frame.captured = true; // A mutable inspection does not confer capture.
+        assert!(
+            app.observer
+                .simulate(&frame, Input::CapturedUp { x, y })
+                .is_err()
+        );
+        assert_eq!(app.begin().unwrap(), None);
+        app.press(source);
+        let stale = app.frame(source);
+        assert!(
+            app.observer
+                .simulate(&stale, Input::CapturedMove { x: f64::MAX, y })
+                .is_err()
+        );
+        app.input(source, Input::Key("escape".into()));
+        app.check(source, 2);
+    }
+
+    #[test]
+    fn release_is_local_one_shot_and_cannot_outlive_either_host_or_generation() {
+        let (mut twin, _, _) = Session::two();
+        for mutation in 0..6 {
+            let (mut app, source, [x, y]) = Session::two();
+            let target = app.main;
+            app.press(source);
+            app.input(source, Input::CapturedMove { x, y });
+            app.input(source, Input::CapturedUp { x, y });
+            assert_eq!(twin.begin().unwrap(), None);
+            match mutation {
+                0 => {
+                    app.observer
+                        .detach_view(target, "invalidate target")
+                        .unwrap();
+                }
+                1 => {
+                    app.observer
+                        .detach_view(source, "invalidate source")
+                        .unwrap();
+                }
+                2 => {
+                    app.dock
+                        .borrow_mut()
+                        .project(target, |v| Some(definition(v)))
+                        .unwrap();
+                }
+                3 => app.observer.driver_mut().destroy_window(target).unwrap(),
+                4 => app.observer.driver().set_dock_desktop(None).unwrap(),
+                _ => app.input(source, Input::Key("escape".into())),
+            }
+            assert!(
+                matches!(
+                    app.begin(),
+                    Ok(None) | Err(DockRelocationError::LayoutChanged)
+                ),
+                "mutation {mutation}"
+            );
+            assert_eq!(app.begin().unwrap(), None);
+            assert_eq!(app.dock.borrow().workspace().owner_of(id(2)), Some(source));
+        }
+    }
+
+    #[test]
+    fn invalid_client_map_and_ambiguous_work_area_are_not_a_desktop() {
+        let (mut app, source, [x, y]) = Session::two();
+        let mut snapshot = app.desktop();
+        snapshot.clients.remove(&app.main);
+        assert!(
+            app.observer
+                .driver()
+                .set_dock_desktop(Some(snapshot))
+                .is_err()
+        );
+        let mut snapshot = app.desktop();
+        snapshot.clients.get_mut(&app.main).unwrap().scale_factor = f64::NAN;
+        assert!(
+            app.observer
+                .driver()
+                .set_dock_desktop(Some(snapshot))
+                .is_err()
+        );
+        let mut snapshot = app.desktop();
+        snapshot.work_areas.push(snapshot.work_areas[0].clone());
+        app.observer
+            .driver()
+            .set_dock_desktop(Some(snapshot))
+            .unwrap();
+        app.press(source);
+        for (dx, dy) in [(14596., 2550.), (-1000., -900.)] {
+            app.input(source, Input::CapturedMove { x: dx, y: dy });
+            assert_eq!(app.observer.driver().dock_preview(), None);
+        }
+        app.input(source, Input::CapturedUp { x, y });
+        assert_eq!(app.begin().unwrap(), None);
+        assert_eq!(app.observer.driver().windows(), [app.main, source]);
+    }
+
+    #[test]
+    fn cancelled_desktop_release_rolls_back_provisional_window() {
+        let mut app = Session::open_interactive();
+        let source = app.main;
+        let desktop = app.desktop();
+        app.observer
+            .driver()
+            .set_dock_desktop(Some(desktop))
+            .unwrap();
+        app.press(source);
+        let (x, y) = ((10500. - 1000.) / 1.5, 2550. / 1.5);
+        app.input(source, Input::CapturedMove { x, y });
+        app.input(source, Input::CapturedUp { x, y });
+        let op = app.begin().unwrap().unwrap();
+        let _prepared = app.stage(op);
+        app.dock
+            .borrow_mut()
+            .cancel(app.observer.driver_mut(), op)
+            .unwrap();
+        app.settle();
+        assert_eq!(app.observer.driver().windows(), [source]);
+        assert_eq!(app.dock.borrow().workspace().owner_of(id(2)), Some(source));
+        app.check(source, 2);
+    }
 }
