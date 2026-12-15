@@ -9,9 +9,9 @@
 //! terminate on drop. No `Plugin` port fake is involved anywhere in
 //! the path — the module binary is the only artifact under test.
 //!
-//! The fixture binary resolves by the same `current_exe`-relative
-//! `deps/` convention the adapter's own fixture tests use; a missing
-//! binary is an assertion failure, never a silent skip.
+//! The fixture binary resolves through Cargo's final-artifact location in
+//! `target/<profile>/`; a missing binary is an assertion failure, never a
+//! silent skip.
 
 use std::path::PathBuf;
 
@@ -26,6 +26,7 @@ use ruviform_plugin_core::{
     BusDescriptor, BusDirection, BusRole, ErasedPlugin, Event, EventKind, EventList,
     GuiFocusTarget, GuiPopupKind, HostError, HostInput, HostOutput, ParamEvent, ParamId,
     ParamValue, ParentLease, PluginFactory, ProcessConfig, ProcessContext, ProcessResult,
+    resolve_workspace_fixture_artifact,
 };
 use ruviform_plugin_host::{
     BusReport, EndpointBounds, HostCommand, HostReply, InProcessHost, PluginHandle, PluginHost,
@@ -44,21 +45,14 @@ fn fixture_lib_name() -> String {
     )
 }
 
-/// `current_exe` sibling `deps/{DLL_PREFIX}ruviform_plugin_test_vst3{DLL_SUFFIX}`
-/// — the test spec's fixture resolution.
+/// The test spec's fixture resolution.
 fn fixture_path() -> PathBuf {
-    let exe = std::env::current_exe().expect("current_exe is available");
-    let deps = exe.parent().expect("test binary lives in deps/");
-    deps.join(fixture_lib_name())
+    resolve_workspace_fixture_artifact(None, &fixture_lib_name())
+        .expect("test fixture cdylib resolution succeeds")
 }
 
 fn load_library() -> Vst3Library {
     let path = fixture_path();
-    assert!(
-        path.is_file(),
-        "test fixture cdylib missing: {}",
-        path.display()
-    );
     Vst3Library::load(&path).expect("fixture dlopen succeeds")
 }
 

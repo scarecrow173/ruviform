@@ -22,8 +22,8 @@
 //!
 //! `RUVIFORM_L1_REAL_PLUGIN_DIR` (optional, shell-only env override
 //! for out-of-tree fixture layouts — env injection, not an argv
-//! extension) → unset: the runner executable's own directory
-//! (`target/<profile>/`, or `deps/` for the unit-test binary). A
+//! extension) → unset: Cargo's final-artifact location
+//! (`target/<profile>/`) discovered from the executable path. A
 //! resolution or load failure is a defined rejection — a stderr
 //! diagnostic + exit 1 before `run` is reached, so no `Hello` frame is
 //! sent and the parent's spawn converges to `Err(HostError::Ipc)`
@@ -31,11 +31,11 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ruviform_plugin_core::PluginFactory;
-use ruviform_plugin_vst3::host::{Vst3Library, fixture_lib_name};
+use ruviform_plugin_vst3::host::{Vst3Library, resolve_fixture_path};
 
 /// Optional env override for the fixture directory — the lane's
 /// escape hatch for out-of-tree fixture layouts. Never an argv
@@ -71,34 +71,19 @@ fn main() -> ExitCode {
 
 /// Resolves the fixture cdylib path: `dir_override` (the
 /// `RUVIFORM_L1_REAL_PLUGIN_DIR` value when set) wins verbatim;
-/// otherwise the runner executable's own directory. The file name is
-/// the crate's shared convention — [`fixture_lib_name`].
+/// otherwise Cargo's final-artifact location is discovered from the
+/// executable path. The file name is the crate's shared convention —
+/// [`ruviform_plugin_vst3::host::fixture_lib_name`].
 fn fixture_path(dir_override: Option<OsString>) -> Result<PathBuf, String> {
-    let dir = match dir_override {
-        Some(dir) => PathBuf::from(dir),
-        None => exe_dir()?,
-    };
-    Ok(dir.join(fixture_lib_name()))
-}
-
-/// The runner executable's parent directory — `target/<profile>/`
-/// where cargo places both this binary and the fixture cdylib (and
-/// `deps/` for the unit-test binary, which the cdylib is also emitted
-/// into).
-fn exe_dir() -> Result<PathBuf, String> {
-    let exe = env::current_exe()
-        .map_err(|error| format!("cannot resolve the runner executable path: {error}"))?;
-    exe.parent().map(Path::to_path_buf).ok_or_else(|| {
-        format!(
-            "runner executable has no parent directory: {}",
-            exe.display()
-        )
-    })
+    let dir_override = dir_override.map(PathBuf::from);
+    resolve_fixture_path(dir_override.as_deref())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruviform_plugin_vst3::host::fixture_lib_name;
+    use std::path::Path;
 
     /// The env override is used verbatim — resolution is a plain join,
     /// so an override pointing at an empty dir lands on a nonexistent
@@ -110,25 +95,20 @@ mod tests {
         assert_eq!(path, Path::new("fixture-dir").join(fixture_lib_name()));
     }
 
-    /// Default resolution lands next to the executable. This unit-test
-    /// binary lives under `target/<profile>/deps/`, where cargo also
-    /// emits the fixture cdylib — the missing fixture is a failure,
-    /// never a silent skip (same convention as the `host` bridge
-    /// tests).
+    /// Default resolution finds Cargo's workspace-final fixture artifact.
+    /// The missing fixture is a failure, never a silent skip (same
+    /// convention as the `host` bridge tests).
     #[test]
-    fn sibling_resolution_finds_the_workspace_fixture() {
-        let path = fixture_path(None).expect("test binary lives under target/<profile>/deps");
-        let exe_dir = env::current_exe()
-            .expect("current_exe")
-            .parent()
-            .expect("test binary lives in deps/")
-            .to_path_buf();
-        assert_eq!(path, exe_dir.join(fixture_lib_name()));
-        assert!(
-            path.is_file(),
-            "fixture cdylib missing: {} — build with `cargo build -p ruviform-plugin-vst3 \
-             --features host` first",
-            path.display()
+    fn default_resolution_finds_the_workspace_fixture() {
+        let path = fixture_path(None).unwrap_or_else(|reason| {
+            panic!(
+                "fixture cdylib missing: {reason} — build with `cargo build -p ruviform-plugin-vst3 \
+                 --features host` first"
+            )
+        });
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some(fixture_lib_name().as_str())
         );
     }
 }
