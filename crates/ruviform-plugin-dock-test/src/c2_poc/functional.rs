@@ -30,6 +30,8 @@ mod focus;
 mod followup;
 #[path = "monitor_grid.rs"]
 mod grid;
+#[path = "functional_input_edges.rs"]
+mod input_edges;
 #[path = "functional_monitor.rs"]
 mod monitor;
 #[path = "functional_popup.rs"]
@@ -41,8 +43,8 @@ use windows_sys::Win32::UI::{
         GetCurrentInputMessageSource, IMDT_KEYBOARD, IMDT_MOUSE, IMO_HARDWARE, INPUT_MESSAGE_SOURCE,
     },
     WindowsAndMessaging::{
-        SetWindowTextW, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        SetWindowTextW, WM_CAPTURECHANGED, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
     },
 };
 
@@ -77,6 +79,7 @@ pub(in crate::c2_poc) struct Input {
     rejected: bool,
     held: bool,
     popup_kind: PopupInput,
+    capture_loss: Option<(u64, i64)>,
     // Opt-in topology observer; all other lanes keep this disabled.
     topology: Option<monitor::Watch>,
     #[cfg(feature = "c5-clap")]
@@ -95,6 +98,12 @@ impl Input {
     pub(in crate::c2_poc) fn observe(&mut self, hwnd: u64, msg: u32, wp: usize, lp: isize) {
         if let Some(watch) = &mut self.topology {
             watch.observe(hwnd, msg);
+        }
+        if msg == WM_CAPTURECHANGED
+            && self.held
+            && let Ok(now) = qpc()
+        {
+            self.capture_loss = Some((lp.cast_unsigned() as u64, now));
         }
         if msg == WM_KILLFOCUS && self.held {
             self.rejected = true;
@@ -914,19 +923,21 @@ pub fn run() -> Result<(), String> {
         return popup::observe(host, root, sidecar, aux, op);
     }
     let [confirm, path] = args.as_slice() else {
-        return Err("usage: plugin-dock-functional (--manual-vst3 | --manual-vst3-reopen | --manual-vst3-focus | --manual-vst3-floating | --manual-vst3-native-popups | --monitor-{dpi,move,plug,mixed}) NEW_OUTPUT_DIRECTORY".into());
+        return Err("usage: plugin-dock-functional (--manual-vst3 | --manual-vst3-reopen | --manual-vst3-focus | --manual-vst3-floating | --manual-vst3-native-popups | --manual-vst3-input-edges | --monitor-{dpi,move,plug,mixed}) NEW_OUTPUT_DIRECTORY".into());
     };
     let monitor = monitor::Case::parse(confirm);
     let is_followup = confirm == "--manual-vst3-reopen";
     let is_focus = confirm == "--manual-vst3-focus";
     let is_floating = confirm == "--manual-vst3-floating";
     let is_popup = confirm == "--manual-vst3-native-popups";
+    let is_input_edges = confirm == "--manual-vst3-input-edges";
     require(
         (confirm == "--manual-vst3"
             || is_followup
             || is_focus
             || is_floating
             || is_popup
+            || is_input_edges
             || monitor.is_some())
             && !cfg!(debug_assertions)
             && cfg!(target_arch = "x86_64"),
@@ -970,7 +981,7 @@ pub fn run() -> Result<(), String> {
         None,
         json!({"abi":"vst3","host_pid":std::process::id(),
         "fixture_sha256":hash(&fixture)?,"runner_sha256":hash(&runner)?,"exe_sha256":hash(&exe)?,
-        "native_dock_pass":false,"mode":if let Some(case) = monitor {case.name()} else if is_followup {"reopen"} else if is_focus {"focus"} else if is_floating {"floating-control"} else if is_popup {"native-popups"} else {"baseline"}}),
+        "native_dock_pass":false,"mode":if let Some(case) = monitor {case.name()} else if is_followup {"reopen"} else if is_focus {"focus"} else if is_floating {"floating-control"} else if is_popup {"native-popups"} else if is_input_edges {"input-edges"} else {"baseline"}}),
         if is_floating {
             "Directly visible Floating control; no composited host surface"
         } else {
@@ -1018,6 +1029,8 @@ pub fn run() -> Result<(), String> {
         floating::exercise(&mut host, &mut live, &out, &mut rec)
     } else if is_popup {
         popup::exercise(&mut host, &mut live, &out, &mut rec)
+    } else if is_input_edges {
+        input_edges::exercise(&mut host, &mut live, &out, &mut rec)
     } else {
         exercise(&mut host, &mut live, &out, &mut rec)
     };
@@ -1044,6 +1057,18 @@ pub fn run() -> Result<(), String> {
             json!({"fixture_rows_sha256":hash(&popup_log)?,
                 "child_rows_sha256":hash(&out.join("child-input.jsonl"))?}),
             "final trace digests after verified child exit; no desktop images",
+        );
+    }
+    if is_input_edges && did.is_ok() && clean.is_ok() {
+        rec.row_json(
+            "VST3",
+            "input-edge-source",
+            "Required",
+            "Pass",
+            None,
+            json!({"child_rows_sha256":hash(&out.join("child-input.jsonl"))?,
+                "aux_destroyed":true,"capture_gone":true}),
+            "owned capture cleanup and final trace after the verified L1 exit",
         );
     }
     if let Some(e) = did.as_ref().err().or(clean.as_ref().err()) {
