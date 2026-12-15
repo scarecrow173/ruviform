@@ -332,3 +332,54 @@ fn fmt_skips_large_odd_extensions_instead_of_reading_them() {
     assert_eq!(r.facts().data_start, 65_618);
     assert_eq!(r.read_packet().unwrap().unwrap().data, &b[65_618..]);
 }
+
+#[test]
+fn sealed_readback_needs_no_send_or_path_reopen() {
+    use ruviform_io_file::StagedFile;
+    use std::io::Write;
+
+    fn still_send<T: Send>() {}
+    still_send::<Reader<Cursor<Vec<u8>>>>();
+
+    let destination =
+        std::env::temp_dir().join(format!("rf64-borrow-{}-test.wav", std::process::id()));
+    assert!(!destination.exists());
+    let mut stage = StagedFile::create(&destination).unwrap();
+    stage.write_all(&fixture(true, true)).unwrap();
+    let mut sealed = stage.seal();
+    {
+        // ReadbackFile holds a non-Send borrow of the staged OS object.
+        let mut borrow = sealed.open_readback().unwrap();
+        let (format, _) = ruviform_io_wav::observe_rf64_format(&mut borrow).unwrap();
+        assert_eq!(format.channels, 2);
+        borrow.rewind().unwrap();
+        let mut r = Reader::open(borrow.reader(), 16).unwrap();
+        assert_eq!(r.facts().data_size, 24);
+        assert_eq!(r.facts().sample_count, 3);
+        assert_eq!(
+            r.facts()
+                .bext
+                .get()
+                .unwrap()
+                .reference
+                .samples_since_midnight,
+            4_294_967_313
+        );
+        assert_eq!(
+            r.read_packet().unwrap().unwrap().data,
+            (0..16u8).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            r.read_packet().unwrap().unwrap().data,
+            (16..24u8).collect::<Vec<_>>()
+        );
+        assert!(r.read_packet().unwrap().is_none());
+        r.seek_frame(2).unwrap();
+        assert_eq!(
+            r.read_packet().unwrap().unwrap().data,
+            (16..24u8).collect::<Vec<_>>()
+        );
+    }
+    sealed.abort().unwrap();
+    assert!(!destination.exists());
+}

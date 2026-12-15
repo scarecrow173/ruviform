@@ -5,10 +5,9 @@ use crate::{BextTiming, observe_bext_timing};
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_media_core::{Fact, StreamId, TickTimestamp};
 use ruviform_media_io::{
-    Error, ErrorKind, ExtensibleFacts, MediaSource, Packet, PacketFlags, Result, Subformat,
-    WavFormat,
+    Error, ErrorKind, ExtensibleFacts, Packet, PacketFlags, Result, Subformat, WavFormat,
 };
-use std::io::{Read, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 
 /// Source declarations and derived geometry. Absolute positions refer to
 /// the same seekable source from which this object was read.
@@ -118,7 +117,7 @@ fn pcm_format(f: WavFormat, ext: Fact<ExtensibleFacts>) -> Result<AudioFormat> {
         sample_format,
     })
 }
-fn directory(s: &mut impl MediaSource) -> Result<Directory> {
+fn directory(s: &mut (impl Read + Seek)) -> Result<Directory> {
     let start = s.stream_position().map_err(io)?;
     let end = s.seek(SeekFrom::End(0)).map_err(io)?;
     jump(s, start)?;
@@ -220,14 +219,16 @@ fn directory(s: &mut impl MediaSource) -> Result<Directory> {
 ///
 /// # Errors
 /// Unsupported directory profile, malformed structure, bounds or I/O failure.
-pub fn observe_rf64_format(s: &mut impl MediaSource) -> Result<(WavFormat, Fact<ExtensibleFacts>)> {
+pub fn observe_rf64_format(
+    s: &mut (impl Read + Seek),
+) -> Result<(WavFormat, Fact<ExtensibleFacts>)> {
     let start = s.stream_position().map_err(io)?;
     let result = directory(s);
     jump(s, start)?;
     result.map(|d| (d.format, d.extensible))
 }
 
-fn scan(s: &mut impl MediaSource) -> Result<Rf64Facts> {
+fn scan(s: &mut (impl Read + Seek)) -> Result<Rf64Facts> {
     let Directory {
         start,
         riff_size,
@@ -263,17 +264,18 @@ fn scan(s: &mut impl MediaSource) -> Result<Rf64Facts> {
     })
 }
 
-/// Non-RT, seekable RF64 PCM packet reader. The caller must keep the
+/// Non-RT, synchronous RF64 PCM packet reader. A borrowed readback need
+/// not be Send; the reader is Send if its source is. The caller must keep the
 /// underlying source immutable. No codec or playback capability is implied.
 #[derive(Debug)]
-pub struct Rf64PcmReader<S: MediaSource> {
+pub struct Rf64PcmReader<S: Read + Seek> {
     source: S,
     facts: Rf64Facts,
     cursor: u64,
     index: u64,
     capacity: u64,
 }
-impl<S: MediaSource> Rf64PcmReader<S> {
+impl<S: Read + Seek> Rf64PcmReader<S> {
     /// Validate and scan metadata from the current position, never buffering
     /// audio. The byte budget must accommodate at least one complete frame.
     ///
