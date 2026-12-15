@@ -10,11 +10,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject,
     EndPaint, FillRect, GetDC, InvalidateRect, PAINTSTRUCT, ReleaseDC, SetDIBitsToDevice,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows_sys::Win32::UI::Input::{
+    GetCurrentInputMessageSource, IMDT_MOUSE, IMO_HARDWARE, INPUT_MESSAGE_SOURCE,
+    KeyboardAndMouse::GetFocus,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GWLP_WNDPROC, GetWindowLongPtrW, KillTimer, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_TIMER,
+    DefWindowProcW, GA_ROOT, GWLP_WNDPROC, GetAncestor, GetForegroundWindow, GetWindowLongPtrW,
+    KillTimer, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_TIMER,
 };
 
 #[link(name = "kernel32")]
@@ -105,8 +108,20 @@ fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
         let Some(stamp) = qpc() else { return; };
         let Some(event) = ed.marker.event.checked_add(1) else { return; };
         let pid = std::process::id();
+        let mut source = INPUT_MESSAGE_SOURCE::default();
+        // SAFETY: ownership was checked above; no raw handles leave the
+        // child except its own IDs and one bounded current message record.
+        let (hardware,root,foreground) = unsafe {
+            let root=GetAncestor(hwnd as HWND,GA_ROOT);
+            let foreground=GetForegroundWindow();
+            (matches!(msg,WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEMOVE)
+                && GetCurrentInputMessageSource(&raw mut source)!=0 && source.originId==IMO_HARDWARE
+                && source.deviceType==IMDT_MOUSE,
+             root as usize,
+             if foreground == root {foreground as usize} else {0})
+        };
         // Commit an event only after its child-side observation is recorded.
-        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp}}}",
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"root\":{root},\"foreground\":{foreground}}}",
             ed.marker.generation, lp.cast_unsigned() & 0xffff_ffff).is_ok()
         {
             ed.marker.event = event;
