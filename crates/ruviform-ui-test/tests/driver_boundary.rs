@@ -396,3 +396,58 @@ fn adapter_removal_must_retire_its_exact_grant_atomically() {
     rules.allowlist.retain(|entry| entry.package != "adapter");
     assert_eq!(driver_boundary::run(&rules, &meta).verdict, "pass");
 }
+
+/// #1680: permit the exact opt-in readback path, not a new production
+/// route into the test stack. Work on metadata copies, not manifests.
+#[test]
+fn offscreen_permission_is_scoped_to_the_test_feature() {
+    const ADAPTER: &str = "ruviform-ui-gpui";
+    const OFFSCREEN: &str = "gpui-offscreen-test";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut rules =
+        driver_boundary::load_ruleset(&root.join("fixtures/driver-lab/boundary.json")).unwrap();
+    let mut meta = MetadataCommand::new()
+        .manifest_path(root.join("../../Cargo.toml"))
+        .no_deps()
+        .other_options(vec!["--locked".into()])
+        .exec()
+        .unwrap();
+    let check = |rules: &driver_boundary::Ruleset, meta: &cargo_metadata::Metadata, name: &str| {
+        let hits: Vec<_> = driver_boundary::check_dep_graph(rules, meta)
+            .into_iter()
+            .filter(|f| {
+                f.package == ADAPTER
+                    && f.code == "forbidden-dep-feature"
+                    && f.detail.contains(&format!("`{name}`"))
+            })
+            .collect();
+        for dependency in ["gpui", "gpui_platform", "raw-window-handle"] {
+            assert!(
+                hits.iter()
+                    .any(|f| f.detail.contains(&format!("`{dependency}`"))),
+                "{name} → {dependency}: {hits:?}"
+            );
+        }
+    };
+    let adapter = meta
+        .packages
+        .iter_mut()
+        .find(|p| p.name == ADAPTER)
+        .unwrap();
+    assert_eq!(adapter.features["default"], Vec::<String>::new());
+    for name in ["default", "production-alias"] {
+        adapter
+            .features
+            .insert(name.to_owned(), vec![OFFSCREEN.into()]);
+    }
+    check(&rules, &meta, "default");
+    check(&rules, &meta, "production-alias");
+    rules
+        .allowlist
+        .iter_mut()
+        .find(|g| g.package == ADAPTER)
+        .unwrap()
+        .via_features
+        .retain(|f| f != OFFSCREEN);
+    check(&rules, &meta, OFFSCREEN);
+}
