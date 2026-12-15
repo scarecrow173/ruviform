@@ -164,6 +164,12 @@ export function clapPair(rows,audio,childByPid) {
 }
 
 export async function auditClapPair(dir) {
+  return (await auditedClapPair(dir)).result;
+}
+
+// Share the same validated snapshots with the independent dual WASAPI
+// audit, rather than reopening and potentially binding different owners.
+export async function auditedClapPair(dir) {
   const {rows,audio}=await loadPair(dir,'clap-pair.jsonl');
   const by=new Map();
   for (const name of ['A','B','new-A']) {
@@ -176,7 +182,7 @@ export async function auditClapPair(dir) {
     }
     by.set(pid,log);
   }
-  return clapPair(rows,audio,by);
+  return {rows,audio,result:clapPair(rows,audio,by)};
 }
 
 export async function auditPair(dir) {
