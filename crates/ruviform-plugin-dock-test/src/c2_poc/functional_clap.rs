@@ -1,11 +1,12 @@
-//! Independent CLAP hardware→child→WGC→desktop test on continuous WASAPI.
+//! Independent CLAP injected-input→child→WGC→desktop test on continuous WASAPI.
 use super::{
     BLOCK_FRAMES_U32, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DeviceArm, EndpointBounds, Event,
-    HostCommand, Input, OutOfProcessIsolation, OutOfProcessSpec, PluginHost, Recorder,
-    SetProcessDpiAwarenessContext, Surface, TIME, Token, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, align_source_for, capture, desktop, desktop_report, fs,
-    independent_with, json, next, point_for, qpc, read_child_rows, receipt_for, refresh, require,
-    send_for, settle, title, token_json, win32,
+    HostCommand, Input, OutOfProcessIsolation, OutOfProcessSpec, PluginHost, PointerTarget,
+    Recorder, SetProcessDpiAwarenessContext, Surface, TIME, Token, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, align_source_for, capture, desktop, desktop_report,
+    fs, independent_with, inject_button, inject_dock_target, inject_window_down, input_source,
+    json, next, point_for, qpc, read_child_rows, receipt_for, refresh, require, send_for, settle,
+    title, token_json, win32,
 };
 use crate::c2_poc::{
     PixelCapture,
@@ -48,6 +49,15 @@ fn edit_surface(t: &Trial, ed: &Editor) -> Result<Surface, String> {
     refresh(&mut s)?;
     align_source_for(&s, ed.container)?;
     Ok(s)
+}
+
+#[derive(Clone, Copy)]
+struct OpStep {
+    wm: u32,
+    vk: u16,
+    relay: bool,
+    previous: Option<Event>,
+    target: PointerTarget,
 }
 
 struct Check<'a> {
@@ -207,21 +217,32 @@ impl Check<'_> {
         Ok(())
     }
 
-    fn op(
-        &mut self,
-        action: &str,
-        prompt: &str,
-        wm: u32,
-        vk: u16,
-        relay: bool,
-        previous: Option<Event>,
-    ) -> Result<Event, String> {
+    fn op(&mut self, action: &str, prompt: &str, step: OpStep) -> Result<Event, String> {
+        let OpStep {
+            wm,
+            vk,
+            relay,
+            previous,
+            target,
+        } = step;
         title(self.surface, prompt)?;
         let before = if wm == WM_KEYUP {
             previous.ok_or("no key down")?.qpc + 1
         } else {
             qpc()?
         };
+        inject_dock_target(
+            super::DockGeometry {
+                surface: self.surface,
+                container: self.editor.container,
+                editor: self.editor.editor,
+                hint: self.hint,
+            },
+            wm,
+            target,
+            previous,
+            vk,
+        )?;
         let deadline = Instant::now() + TIME;
         let e = loop {
             let e = next(self.surface, deadline)?;
@@ -234,10 +255,13 @@ impl Check<'_> {
             }
             require(
                 e.msg == WM_MOUSEMOVE && wm != WM_LBUTTONDOWN,
-                "unexpected CLAP operator input",
+                "unexpected CLAP input",
             )?;
         };
-        let mut extra = json!({"hardware":true,"relay":relay,"wm":e.msg,"vk":vk,"qpc":e.qpc});
+        let (input_origin, hardware) = input_source(e);
+        let mut extra = json!({"hardware":hardware,"input_origin":input_origin,
+            "origin_id":e.origin_id,"device_type":e.device_type,
+            "relay":relay,"wm":e.msg,"vk":vk,"qpc":e.qpc});
         let is_pointer = matches!(wm, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE);
         let at = if is_pointer {
             let xy = point_for(
@@ -309,19 +333,25 @@ impl Check<'_> {
     fn popup(&mut self) -> Result<(), String> {
         let p = self.op(
             "popup-key-down",
-            "Tap P once to request CLAP popup",
-            WM_KEYDOWN,
-            0x50,
-            true,
-            None,
+            "Inject P key down to request CLAP popup",
+            OpStep {
+                wm: WM_KEYDOWN,
+                vk: 0x50,
+                relay: true,
+                previous: None,
+                target: PointerTarget::Center,
+            },
         )?;
         self.op(
             "popup-key-up",
-            "Checking P release",
-            WM_KEYUP,
-            0x50,
-            true,
-            Some(p),
+            "Inject P key release",
+            OpStep {
+                wm: WM_KEYUP,
+                vk: 0x50,
+                relay: true,
+                previous: Some(p),
+                target: PointerTarget::Center,
+            },
         )?;
         let handle = self.trial.handle;
         let stamp = qpc()?;
@@ -416,7 +446,7 @@ fn exercise(
             "wgc":token_json(first),"display":display,"gui":format!("{:?}", ed.gui),
             "wgc_route":dock.frame.route.as_ref().map(crate::dock_routing::Route::generation),"wgc_seq":dock.frame.seq,"initial":"5243453100000000ffffffff"}),
         );
-        dock.dock.shared.manual.replace(Some(Input {
+        dock.dock.shared.input.replace(Some(Input {
             clap: true,
             ..Input::default()
         }));
@@ -433,54 +463,102 @@ fn exercise(
         };
         check.op(
             "control-down",
-            "Control: LEFT DOWN in center and HOLD",
-            WM_LBUTTONDOWN,
-            0,
-            false,
-            None,
+            "Control: inject LEFT DOWN in center; hold",
+            OpStep {
+                wm: WM_LBUTTONDOWN,
+                vk: 0,
+                relay: false,
+                previous: None,
+                target: PointerTarget::Center,
+            },
         )?;
         check.op(
             "control-up",
-            "Control: RELEASE",
-            WM_LBUTTONUP,
-            0,
-            false,
-            None,
+            "Control: inject LEFT release",
+            OpStep {
+                wm: WM_LBUTTONUP,
+                vk: 0,
+                relay: false,
+                previous: None,
+                target: PointerTarget::Center,
+            },
         )?;
         check.op(
             "click-down",
-            "Click: LEFT DOWN in center and HOLD",
-            WM_LBUTTONDOWN,
-            0,
-            true,
-            None,
+            "Click: inject LEFT DOWN in center; hold",
+            OpStep {
+                wm: WM_LBUTTONDOWN,
+                vk: 0,
+                relay: true,
+                previous: None,
+                target: PointerTarget::Center,
+            },
         )?;
-        check.op("click-up", "Click: RELEASE", WM_LBUTTONUP, 0, true, None)?;
+        check.op(
+            "click-up",
+            "Click: inject LEFT release",
+            OpStep {
+                wm: WM_LBUTTONUP,
+                vk: 0,
+                relay: true,
+                previous: None,
+                target: PointerTarget::Center,
+            },
+        )?;
         let from = check.op(
             "drag-down",
-            "Drag: LEFT DOWN left of center; HOLD",
-            WM_LBUTTONDOWN,
-            0,
-            true,
-            None,
+            "Drag: inject LEFT DOWN left of center; hold",
+            OpStep {
+                wm: WM_LBUTTONDOWN,
+                vk: 0,
+                relay: true,
+                previous: None,
+                target: PointerTarget::LeftQuarter,
+            },
         )?;
         check.op(
             "drag-move",
-            "Drag: MOVE RIGHT at least 32 px; HOLD",
-            WM_MOUSEMOVE,
-            0,
-            true,
-            Some(from),
+            "Drag: inject MOVE right at least 32 px; hold",
+            OpStep {
+                wm: WM_MOUSEMOVE,
+                vk: 0,
+                relay: true,
+                previous: Some(from),
+                target: PointerTarget::RightOfPrevious(48),
+            },
         )?;
-        check.op("drag-up", "Drag: RELEASE", WM_LBUTTONUP, 0, true, None)?;
-        let key_down = check.op("key-down", "Tap D once", WM_KEYDOWN, 0x44, true, None)?;
+        check.op(
+            "drag-up",
+            "Drag: inject LEFT release",
+            OpStep {
+                wm: WM_LBUTTONUP,
+                vk: 0,
+                relay: true,
+                previous: None,
+                target: PointerTarget::Center,
+            },
+        )?;
+        let key_down = check.op(
+            "key-down",
+            "Inject D key down",
+            OpStep {
+                wm: WM_KEYDOWN,
+                vk: 0x44,
+                relay: true,
+                previous: None,
+                target: PointerTarget::Center,
+            },
+        )?;
         check.op(
             "key-up",
-            "Checking D release",
-            WM_KEYUP,
-            0x44,
-            true,
-            Some(key_down),
+            "Inject D key release",
+            OpStep {
+                wm: WM_KEYUP,
+                vk: 0x44,
+                relay: true,
+                previous: Some(key_down),
+                target: PointerTarget::Center,
+            },
         )?;
         require(
             win32::window_text(ed.editor).contains("kd:0064:0044:0000,ku:0064:0044:0000"),
@@ -510,8 +588,8 @@ fn exercise(
             &json!({"saved":"5243453110325476efcdab89"}),
         )?;
         let old = check.prior;
-        dock.dock.shared.manual.take();
-        title(&dock, "Reopening: do not interact")?;
+        dock.dock.shared.input.take();
+        title(&dock, "Reopening: injected input paused")?;
         let old_frame = dock.frame.clone();
         dock.dock.shared.relay.set(true);
         let stale = dock.queued()?;
@@ -559,7 +637,7 @@ fn exercise(
             "wgc_route":dock.frame.route.as_ref().map(crate::dock_routing::Route::generation),"wgc_seq":dock.frame.seq,
             "stale_wgc":1,"stale_keys":2,"size":[size.width(),size.height()],"saved":"5243453110325476efcdab89"}),
         );
-        dock.dock.shared.manual.replace(Some(Input {
+        dock.dock.shared.input.replace(Some(Input {
             clap: true,
             ..Input::default()
         }));
@@ -575,19 +653,25 @@ fn exercise(
         };
         check.op(
             "resized-down",
-            "Resized editor: LEFT DOWN in last 64 px at right; HOLD",
-            WM_LBUTTONDOWN,
-            0,
-            true,
-            None,
+            "Resized editor: inject LEFT DOWN in last 64 px at right; hold",
+            OpStep {
+                wm: WM_LBUTTONDOWN,
+                vk: 0,
+                relay: true,
+                previous: None,
+                target: PointerTarget::RightEdge,
+            },
         )?;
         check.op(
             "resized-up",
-            "Resized editor: RELEASE",
-            WM_LBUTTONUP,
-            0,
-            true,
-            None,
+            "Resized editor: inject LEFT release",
+            OpStep {
+                wm: WM_LBUTTONUP,
+                vk: 0,
+                relay: true,
+                previous: None,
+                target: PointerTarget::RightEdge,
+            },
         )?;
         let stamp = qpc()?;
         check.trial.exec(HostCommand::RestoreState {
@@ -607,7 +691,7 @@ fn exercise(
             0,
             &json!({"saved":"5243453100000000ffffffff"}),
         )?;
-        dock.dock.shared.manual.take();
+        dock.dock.shared.input.take();
         settle(250);
         Ok::<_, String>(())
     })();
@@ -815,13 +899,13 @@ pub(in crate::c2_poc) fn run(args: &[OsString]) -> Result<(), String> {
         return super::floating::observe_for(editor, pid, CLASS);
     }
     let [mode, out] = args else {
-        return Err("usage: plugin-dock-c5-clap (--interactive | --floating) NEW_DIR".into());
+        return Err("usage: plugin-dock-c5-clap (--sendinput | --floating) NEW_DIR".into());
     };
     require(
-        (mode == "--interactive" || mode == "--floating")
+        (mode == "--sendinput" || mode == "--floating")
             && !cfg!(debug_assertions)
             && cfg!(target_arch = "x86_64"),
-        "interactive release x64 CLAP fixture only",
+        "visible-desktop release x64 CLAP fixture only",
     )?;
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy();

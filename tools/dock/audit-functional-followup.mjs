@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { check, digest, natural, positive, records } from './native-common.mjs';
+import { check, digest, inputDeviceMatches, natural, positive, records } from './native-common.mjs';
 
 const keys = ['identity', 'before-reopen', 'reopened', 'op-1', 'op-2', 'restored-initial',
   'wasapi', 'cleanup'];
@@ -12,6 +12,9 @@ const clean = x => x && !x.synthetic && !x.simulated && !x.mock && !x.fallback &
   !x.docked && !x.native_dock_pass;
 const session = s => natural(s?.slot) && natural(s?.generation);
 const same = (keys,a,b) => a && b && keys.every(k => a[k] === b[k]);
+const injectedInput = (e,wm) => e?.hardware === false && e.input_origin === 'injected-sendinput' &&
+  e.origin_id === 2 && inputDeviceMatches(wm,e.device_type);
+
 
 function visual(m,pid,host) {
   const {wgc:t,display:d}=m;
@@ -63,7 +66,7 @@ export function auditReopen(rows,audio,childRows) {
   let last=reopened, lastStamp=b.display.qpc, lastWgc=0;
   for (const [i,op] of [down,up].entries()) {
     const token=visual(op,pid,host);
-    check(op.operation===i+1 && op.hardware===true && op.relay===true && op.wm===0x201+i &&
+    check(op.operation===i+1 && injectedInput(op,0x201+i) && op.relay===true && op.wm===0x201+i &&
       positive(op.received_qpc) && op.received_qpc>lastStamp &&
       same(['slot','generation'],op.gui_session,b.session) && op.wgc_generation===b.wgc_generation &&
       positive(op.wgc_seq) && op.wgc_seq>lastWgc && op.display.dock===b.display.dock &&

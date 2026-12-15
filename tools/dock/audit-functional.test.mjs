@@ -16,7 +16,7 @@ function fixture() {
     ...[[513,false,0,0],[514,false,0,0],[513,true,1,3],[514,true,2,3],
       [513,true,3,3],[512,true,4,3],[514,true,5,3],[256,true,6,1],[257,true,6,1]].map(([wm,relay,e,k],i)=>{
         const m=pose(i+2,e,k);
-        return row('op-'+(i+1),{...m,operation:i+1,wm,relay,hardware:true,gui_session:session,
+        return row('op-'+(i+1),{...m,operation:i+1,wm,relay,hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:wm>=0x200?2:1,gui_session:session,
           received_qpc:m.wgc.qpc-4,wgc_generation:1,wgc_seq:1+i,client:[i*32,64],container_client:[i*32,64],
           child_pointer:relay&&wm>=512?{seq:i,x:i*32,y:64,held:wm!==514}:null});
       }),
@@ -36,7 +36,9 @@ test('valid bounded controls do not declare Dock or xrun accepted',()=>{
 });
 for (const [name,mutate] of [
   ['synthetic row', r=>r[2].synthetic=true],
-  ['unqualified hardware', r=>r[2].metrics.hardware=false],
+  ['physical input claimed', r=>r[2].metrics.hardware=true],
+  ['mouse input reported as keyboard', r=>r[2].metrics.device_type=1],
+  ['key input reported as mouse', r=>r[9].metrics.device_type=2],
   ['floating fallback', r=>r[2].metrics.fallback=true],
   ['same-process screen observation', r=>r[3].metrics.display.pid=50],
   ['ambiguously bound visible frame', r=>r[3].metrics.display.token.seq++],

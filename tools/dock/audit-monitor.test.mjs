@@ -51,7 +51,7 @@ function fixture(mode = 'mixed') {
       raw.push({hwnd:4,msg:held?'WM_LBUTTONDOWN':'WM_LBUTTONUP',msg_id:held?'0x0201':'0x0202',
         seq:child_seq,t_ms:120000+child_seq,wp:held?'0x00000001':'0x00000000',
         lp:'0x'+(child[0]+65536*child[1]).toString(16).padStart(8,'0')});
-      return {hardware:true,held,input_qpc:++qpc,screen,client,wire,child,child_seq,view:view()};
+      return {hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:2,held,input_qpc:++qpc,screen,client,wire,child,child_seq,view:view()};
     }
     add(step,{layout,transition,session:{slot:0,generation:1},handle:[1,0],
       pid:12,container:3,editor:4,qpc_hz:10000000,
@@ -71,7 +71,7 @@ for (const mode of ['dpi','move','plug','mixed']) {
     assert.ok(transitions.every(t => t.first_verified_ms > t.clear_observed_ms));
     assert.deepEqual(clipped_editor_stages,rows.slice(1,-1).map(r=>r.sub));
     assert.deepEqual(result,{marker_offset_error_px:[0,0],pointer_error_px:[0,0],every_refresh:'NotRun',verdict:'MonitorControlsObserved',mode:'monitor-'+mode,
-      stages:mode==='mixed'?5:3,hardware_edges:mode==='mixed'?10:6,device_xrun:'NotRun',native_dock_pass:false});
+      stages:mode==='mixed'?5:3,input_edges:mode==='mixed'?10:6,device_xrun:'NotRun',native_dock_pass:false});
   });
 }
 
@@ -91,7 +91,8 @@ for (const [name,mutate] of Object.entries({
   'double scaled child': m => m.edges[0].child[0] *= 1.5,
   'wrong wire origin': m => m.edges[0].wire[1]++,
   'wrong screen position': m => m.edges[1].screen[0]++,
-  'lost hardware': m => m.edges[0].hardware = false,
+  'physical input claimed': m => m.edges[0].hardware = true,
+  'mouse input reported as keyboard': m => m.edges[0].device_type = 1,
   'early release': m => m.edges[1].input_qpc = m.edges[0].input_qpc,
   'token predates switch': m => m.first.wgc.qpc = m.first.display.token.qpc = m.transition.first_event_qpc,
   'foreign optical token': m => m.first.display.token.child++,
@@ -124,7 +125,7 @@ test('CLI requires both complete files, refuses an unparseable log without echoi
   writeFileSync(join(dir,'child-input.jsonl'),lines(raw));
   const ok = run();
   assert.equal(ok.status,0,ok.stderr);
-  assert.equal(JSON.parse(ok.stdout).hardware_edges,6);
+  assert.equal(JSON.parse(ok.stdout).input_edges,6);
   writeFileSync(join(dir,'child-input.jsonl'),lines(raw)+'{');
   const bad = run();
   assert.equal(bad.status,1);

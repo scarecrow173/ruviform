@@ -1,8 +1,8 @@
 //! Direct Floating positive control, never a Docked capability.
 use super::{
     super::session_id_json, DeviceArm, EndpointBounds, L1EditorOps, Live, Path, PluginHost,
-    Recorder, TIME, Token, Value, json, marker, qpc, read_child_rows, require, settle, token_json,
-    win32,
+    Recorder, TIME, Token, Value, inject_button, inject_window_down, json, marker, qpc,
+    read_child_rows, require, settle, token_json, win32,
 };
 use crate::c2_poc::capture::WgcCapture;
 use crate::ospix::{ScreenRect, capture_screen_rect};
@@ -14,6 +14,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use windows_sys::Win32::UI::Input::{IMDT_MOUSE, IMO_INJECTED};
 
 fn roi(editor: u64, pid: u32, class: &str) -> Result<ScreenRect, String> {
     let r = win32::client_screen_rect(editor)?;
@@ -171,25 +172,27 @@ pub(super) fn frame_for(
     Err("no direct Floating visual receipt".into())
 }
 
-fn hardware(log: &Path, live: &Live, wm: &str, after: i64) -> Result<Value, String> {
+fn injected(log: &Path, live: &Live, wm: &str, after: i64) -> Result<Value, String> {
     let limit = Instant::now() + TIME;
     while Instant::now() < limit {
         let rows = read_child_rows(log)?;
         for r in rows {
             if r["msg_id"] == wm && r["hwnd"] == live.editor {
                 require(
-                    r["hardware"] == true
+                    r["hardware"] == false
+                        && r["origin_id"] == IMO_INJECTED
+                        && r["device_type"] == IMDT_MOUSE
                         && r["foreground"] == live.container
                         && r["root"] == live.container
                         && r["qpc"].as_i64().is_some_and(|x| x >= after),
-                    "direct pointer receipt was synthetic, stale or off-focus",
+                    "direct pointer receipt was not SendInput-injected mouse input, or was stale or off-focus",
                 )?;
                 return Ok(r);
             }
         }
         thread::sleep(Duration::from_millis(12));
     }
-    Err("no hardware pointer event at direct fixture".into())
+    Err("no injected pointer event at direct fixture".into())
 }
 
 pub(super) fn exercise(
@@ -235,19 +238,29 @@ pub(super) fn exercise(
         rec.row_json("VST3","floating-start","Required","Pass",Some("Attached"),
             json!({"pid":live.pid,"editor":live.editor,"container":live.container,
                 "editor_size":[704,512],"session":session_id_json(live.id),"wgc":token_json(t),"display":v}),
-            "directly visible Floating child; no host display compositor or input relay");
+            "directly visible Floating child; no host display compositor or input relay; OS input is SendInput-injected");
         let log = out.join("child-input.jsonl");
         for (n, wm, instruction) in [
             (
                 1,
                 "0x0201",
-                "FLOATING: LEFT DOWN near right quarter and HOLD",
+                "FLOATING: inject LEFT DOWN near right quarter; hold",
             ),
-            (2, "0x0202", "FLOATING: RELEASE"),
+            (2, "0x0202", "FLOATING: inject LEFT release"),
         ] {
             let start = qpc()?;
             eprintln!("{instruction}");
-            let event = hardware(&log, live, wm, start)?;
+            if wm == "0x0201" {
+                let editor = win32::client_rect(live.editor)?;
+                inject_window_down(
+                    live.editor,
+                    (editor.width() * 3 / 4, editor.height() / 2),
+                    win32::MouseButton::Left,
+                )?;
+            } else {
+                inject_button(win32::MouseButton::Left, false)?;
+            }
+            let event = injected(&log, live, wm, start)?;
             let (wgc, screen) = frame(&cap, live, event["qpc"].as_i64().ok_or("event clock")?, n)?;
             require(
                 wgc.generation == t.generation && wgc.seq > t.seq,

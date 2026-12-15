@@ -1,8 +1,8 @@
 //! Same real CLAP ABI as the dock fixture, with *no* host dock or relay.
 use super::{
     BLOCK_FRAMES_U32, CLASS, DeviceArm, Editor, EndpointBounds, HostCommand, Path, Recorder, TIME,
-    Trial, Value, capture, json, qpc, read_child_rows, require, row, settle, token_json, win32,
-    wire,
+    Trial, Value, capture, inject_button, inject_window_down, json, qpc, read_child_rows, require,
+    row, settle, token_json, win32, wire,
 };
 use crate::c2_poc::capture::WgcCapture;
 use ruviform_plugin_core::GuiSize;
@@ -11,6 +11,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use windows_sys::Win32::UI::Input::{IMDT_MOUSE, IMO_INJECTED};
 
 fn pointer(
     path: &Path,
@@ -28,14 +29,16 @@ fn pointer(
                 rows.len() == n as usize
                     && raw["event"] == n
                     && raw["msg"] == msg
-                    && raw["hardware"] == true
+                    && raw["hardware"] == false
+                    && raw["origin_id"] == IMO_INJECTED
+                    && raw["device_type"] == IMDT_MOUSE
                     && raw["pid"] == pid
                     && raw["hwnd"] == editor.editor
                     && raw["root"] == editor.container
                     && raw["foreground"] == editor.container
                     && raw["wp"] == u32::from(msg == 0x0201)
                     && raw["qpc"].as_i64().is_some_and(|ts| ts >= after),
-                "not exactly one direct physical CLAP pointer operation",
+                "not exactly one direct injected CLAP pointer operation",
             )?;
             let lp = u32::try_from(raw["lp"].as_u64().ok_or("direct pointer coordinates")?)
                 .map_err(|e| e.to_string())?;
@@ -57,7 +60,7 @@ fn pointer(
         }
         thread::sleep(Duration::from_millis(12));
     }
-    Err("direct CLAP pointer not observed; do not use injected input".into())
+    Err("direct CLAP pointer not observed from the SendInput driver".into())
 }
 
 pub(super) fn exercise(
@@ -133,12 +136,27 @@ pub(super) fn exercise(
                 "floating-down",
                 0x0201,
                 1,
-                "CLAP Floating: LEFT DOWN near right quarter and HOLD",
+                "CLAP Floating: inject LEFT DOWN near right quarter; hold",
             ),
-            ("floating-up", 0x0202, 2, "CLAP Floating: RELEASE"),
+            (
+                "floating-up",
+                0x0202,
+                2,
+                "CLAP Floating: inject LEFT release",
+            ),
         ] {
             let start = qpc()?;
             eprintln!("{prompt}");
+            if wm == 0x0201 {
+                let size = win32::client_rect(editor.editor)?;
+                inject_window_down(
+                    editor.editor,
+                    (size.width() * 3 / 4, size.height() / 2),
+                    win32::MouseButton::Left,
+                )?;
+            } else {
+                inject_button(win32::MouseButton::Left, false)?;
+            }
             let raw = pointer(
                 &out.join("child-input.jsonl"),
                 trial.pid,

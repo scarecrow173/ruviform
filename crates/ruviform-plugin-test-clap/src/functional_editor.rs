@@ -11,8 +11,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     EndPaint, FillRect, GetDC, InvalidateRect, PAINTSTRUCT, ReleaseDC, SetDIBitsToDevice,
 };
 use windows_sys::Win32::UI::Input::{
-    GetCurrentInputMessageSource, IMDT_MOUSE, IMO_HARDWARE, INPUT_MESSAGE_SOURCE,
-    KeyboardAndMouse::GetFocus,
+    GetCurrentInputMessageSource, IMDT_MOUSE, IMDT_UNAVAILABLE, IMO_HARDWARE, IMO_UNAVAILABLE,
+    INPUT_MESSAGE_SOURCE, KeyboardAndMouse::GetFocus,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GA_ROOT, GWLP_WNDPROC, GetAncestor, GetForegroundWindow, GetWindowLongPtrW,
@@ -111,17 +111,21 @@ fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
         let mut source = INPUT_MESSAGE_SOURCE::default();
         // SAFETY: ownership was checked above; no raw handles leave the
         // child except its own IDs and one bounded current message record.
-        let (hardware,root,foreground) = unsafe {
-            let root=GetAncestor(hwnd as HWND,GA_ROOT);
-            let foreground=GetForegroundWindow();
-            (matches!(msg,WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEMOVE)
-                && GetCurrentInputMessageSource(&raw mut source)!=0 && source.originId==IMO_HARDWARE
-                && source.deviceType==IMDT_MOUSE,
-             root as usize,
-             if foreground == root {foreground as usize} else {0})
+        let pointer = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE);
+        let (hardware, origin_id, device_type, root, foreground) = unsafe {
+            let root = GetAncestor(hwnd as HWND, GA_ROOT);
+            let foreground = GetForegroundWindow();
+            let queried = pointer && GetCurrentInputMessageSource(&raw mut source) != 0;
+            (
+                queried && source.originId == IMO_HARDWARE && source.deviceType == IMDT_MOUSE,
+                if queried { source.originId } else { IMO_UNAVAILABLE },
+                if queried { source.deviceType } else { IMDT_UNAVAILABLE },
+                root as usize,
+                if foreground == root { foreground as usize } else { 0 },
+            )
         };
         // Commit an event only after its child-side observation is recorded.
-        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"root\":{root},\"foreground\":{foreground}}}",
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"origin_id\":{origin_id},\"device_type\":{device_type},\"root\":{root},\"foreground\":{foreground}}}",
             ed.marker.generation, lp.cast_unsigned() & 0xffff_ffff).is_ok()
         {
             ed.marker.event = event;

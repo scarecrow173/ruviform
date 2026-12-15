@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { check, digest, natural, positive, records } from './native-common.mjs';
+import { check, digest, inputDeviceMatches, natural, positive, records } from './native-common.mjs';
 
 const plan = [
   [0x201, false, 0, 0], [0x202, false, 0, 0],
@@ -10,6 +10,9 @@ const plan = [
   [0x201, true, 3, 3], [0x200, true, 4, 3], [0x202, true, 5, 3],
   [0x100, true, 6, 1], [0x101, true, 6, 1],
 ];
+
+const injectedInput = (e,wm) => e?.hardware === false && e.input_origin === 'injected-sendinput' &&
+  e.origin_id === 2 && inputDeviceMatches(wm,e.device_type);
 
 const keys = ['identity', 'baseline', ...plan.map((_, i) => 'op-' + (i + 1)),
   'reopen', 'wasapi', 'function-end', 'cleanup'];
@@ -52,7 +55,7 @@ export function functional(rows, audio) {
     const m = rest[i];
     const t = token(m,id.host_pid);
     generation ??= m.wgc_generation;
-    check(m.operation === i+1 && m.hardware === true && m.wm === wm && m.relay === relay &&
+    check(m.operation === i+1 && injectedInput(m,wm) && m.wm === wm && m.relay === relay &&
       m.pid === base.pid && m.gui_session?.slot === base.session?.slot &&
       m.gui_session?.generation === base.session?.generation &&
       positive(m.wgc_generation) && m.wgc_generation === generation &&

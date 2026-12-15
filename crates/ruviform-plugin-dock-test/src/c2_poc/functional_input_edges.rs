@@ -1,10 +1,12 @@
-//! Operator-only C2 negative control. Captures only within two owned windows,
+//! SendInput-driven C2 negative control. Captures only within two owned windows,
 //! never routes an incomplete gesture and never registers a global hotkey.
 #![expect(unsafe_code)]
 use super::{
     DeviceArm, EndpointBounds, Event, Input, Live, Path, PluginHost, Recorder, Surface, TIME,
-    Token, Value, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, json, next,
+    Token, Value, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, inject_button,
+    inject_window_down, inject_window_key, inject_window_move, input_source, json, next,
     open_surface, qpc, read_child_rows, receipt, require, send, title, token_json, win32,
+    window_center,
 };
 use crate::c2_poc::Dock;
 use crate::dock_pointer::{self as pointer, Action, Geometry, Sample, Step};
@@ -28,7 +30,7 @@ struct Capture(u64, u64);
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        // Both handles are this operator trial's own UI-thread fixture windows.
+        // Both handles are this automated trial's own UI-thread fixture windows.
         if [self.0, self.1].contains(&captured()) {
             unsafe { ReleaseCapture() };
         }
@@ -42,7 +44,7 @@ fn press(surface: &mut Surface, msg: u32, after: i64) -> Result<Event, String> {
         if e.msg == msg && e.qpc > after {
             return Ok(e);
         }
-        require(e.msg == WM_MOUSEMOVE, "unexpected physical gesture edge")?;
+        require(e.msg == WM_MOUSEMOVE, "unexpected gesture edge")?;
     }
 }
 
@@ -89,18 +91,21 @@ impl Trial<'_> {
         title(
             self.s,
             if reserved {
-                "Host reservation active: tap D once on this Dock"
+                "Host reservation active: inject D once on this Dock"
             } else {
-                "Host reservation disabled: tap the SAME D once"
+                "Host reservation disabled: inject the SAME D once"
             },
         )?;
-        let down = press(self.s, WM_KEYDOWN, qpc()?)?;
+        let after = qpc()?;
+        inject_window_key(self.s.dock.hwnd(), 0x44, true)?;
+        let down = press(self.s, WM_KEYDOWN, after)?;
+        inject_window_key(self.s.dock.hwnd(), 0x44, false)?;
         let up = press(self.s, WM_KEYUP, down.qpc)?;
         require(
             [down, up].iter().all(|e| e.vk == 0x44)
                 && win32::foreground_window() == self.s.dock.hwnd()
                 && win32::get_focus() == self.s.dock.hwnd(),
-            "physical key not on the same Dock",
+            "injected key not on the same Dock",
         )?;
         if !reserved {
             send(self.host, self.live, down, None)?;
@@ -134,9 +139,13 @@ impl Trial<'_> {
             "Pass",
             Some("Attached"),
             json!({"reserved":reserved,"relay":!reserved,
-            "vk":0x44,"physical_pairs":1,"edges":[down.qpc,up.qpc],"foreground":self.s.dock.hwnd(),
+            "vk":0x44,"injected_pairs":1,"edges":[down.qpc,up.qpc],
+            "hardware":([down,up].map(|e| input_source(e).1)),
+            "input_origin":([down,up].map(|e| input_source(e).0)),
+            "origin_id":([down,up].map(|e| e.origin_id)),"device_type":([down,up].map(|e| e.device_type)),
+            "foreground":self.s.dock.hwnd(),
             "child_abi":if reserved {"none"} else {"IPlugView"},"visible":visible}),
-            "fixture-local reservation on the same physical C2 Dock; no global hotkey",
+            "fixture-local reservation on the same injected C2 Dock; no global hotkey",
         );
         Ok(())
     }
@@ -199,7 +208,7 @@ impl Trial<'_> {
             captured() == 0,
             "mouse already captured; release buttons and retry",
         )?;
-        self.s.dock.shared.manual.replace(Some(Input::default()));
+        self.s.dock.shared.input.replace(Some(Input::default()));
         let mark = self.mark()?;
         let geo = self.geometry()?;
         let r = self.s.frame.route.clone().ok_or("stale C2 route")?;
@@ -211,20 +220,28 @@ impl Trial<'_> {
         };
         let (prompt, next_prompt) = match name {
             "capture-loss" => (
-                "CAPTURE LOSS: left DOWN inside Dock, near right side",
-                "Keep holding and drag RIGHT into the right-hand test window; wait for RELEASE",
+                "CAPTURE LOSS: inject LEFT DOWN inside Dock, near right side",
+                "Inject drag RIGHT into the right-hand test window; hold",
             ),
             "outside-reject" => (
-                "OUTSIDE: left DOWN inside Dock, near right side",
-                "Keep holding and drag RIGHT into the right-hand test window; release there",
+                "OUTSIDE: inject LEFT DOWN inside Dock, near right side",
+                "Inject drag RIGHT into the right-hand test window; release there",
             ),
             _ => (
-                "INSIDE: left DOWN and HOLD near center",
-                "Keep inside Dock, drag right ≥32 px, and wait for RELEASE prompt",
+                "INSIDE: inject LEFT DOWN near center; hold",
+                "Inject drag right at least 32 px inside Dock; hold",
             ),
         };
         title(self.s, prompt)?;
-        let down = press(self.s, WM_LBUTTONDOWN, qpc()?)?;
+        let dock_rect = win32::client_rect(dock)?;
+        let start_at = if name == "inside-replay" {
+            (dock_rect.width() / 2, dock_rect.height() / 2)
+        } else {
+            (dock_rect.width() - 8, dock_rect.height() / 2)
+        };
+        let after = qpc()?;
+        inject_window_down(dock, start_at, win32::MouseButton::Left)?;
+        let down = press(self.s, WM_LBUTTONDOWN, after)?;
         require(
             !self.owned_point(down, aux)?,
             "initial drag edge not in Dock",
@@ -234,6 +251,12 @@ impl Trial<'_> {
         unsafe { SetCapture(dock as usize as _) };
         require(captured() == dock, "could not capture active Dock gesture")?;
         title(self.s, next_prompt)?;
+        if name == "inside-replay" {
+            inject_window_move(dock, (down.xy.0 + 48, down.xy.1))?;
+        } else {
+            let aux_center = window_center(aux)?;
+            inject_window_move(aux, aux_center)?;
+        }
         let end = Instant::now() + TIME;
         let movement = loop {
             let e = next(self.s, end)?;
@@ -250,7 +273,7 @@ impl Trial<'_> {
         let mut loss = None;
         let (up, release) = if name == "capture-loss" {
             // Ask Windows to transfer capture to an owned target while the
-            // physical button is held. WM_CAPTURECHANGED is emitted by OS, not posted.
+            // mouse button is held. WM_CAPTURECHANGED is emitted by OS, not posted.
             require(
                 captured() == dock,
                 "capture was lost before controlled transfer",
@@ -261,7 +284,7 @@ impl Trial<'_> {
                 .s
                 .dock
                 .shared
-                .manual
+                .input
                 .borrow()
                 .as_ref()
                 .and_then(|i| i.capture_loss)
@@ -275,16 +298,22 @@ impl Trial<'_> {
             drop(guard);
             title(
                 self.s,
-                "RELEASE inside the right-hand window, then click the Dock center once",
+                "Inject release inside the right-hand window, then click the Dock center once",
             )?;
-            self.s.dock.shared.manual.replace(Some(Input::default()));
-            let a = press(self.s, WM_LBUTTONDOWN, qpc()?)?;
+            inject_button(win32::MouseButton::Left, false)?;
+            self.s.dock.shared.input.replace(Some(Input::default()));
+            let center = window_center(dock)?;
+            let click_after = qpc()?;
+            inject_window_down(dock, center, win32::MouseButton::Left)?;
+            let a = press(self.s, WM_LBUTTONDOWN, click_after)?;
+            inject_button(win32::MouseButton::Left, false)?;
             let b = press(self.s, WM_LBUTTONUP, a.qpc)?;
             (Some(b.qpc), None)
         } else {
             if name == "inside-replay" {
-                title(self.s, "RELEASE inside the Dock")?;
+                title(self.s, "Inject release inside the Dock")?;
             }
+            inject_button(win32::MouseButton::Left, false)?;
             let up_edge = press(self.s, WM_LBUTTONUP, movement.qpc)?;
             require(
                 self.owned_point(up_edge, aux)? == (name == "outside-reject") && captured() == dock,
@@ -295,7 +324,7 @@ impl Trial<'_> {
             drop(guard);
             (Some(up_edge.qpc), Some(up_edge.xy))
         };
-        self.s.dock.shared.manual.take();
+        self.s.dock.shared.input.take();
         require(
             captured() == 0 && self.geometry()? == geo,
             "capture leaked or fixture geometry changed",
@@ -353,20 +382,22 @@ impl Trial<'_> {
                 confirmed.push(found);
             }
         }
+        let (input_origin, hardware) = input_source(down);
         self.rec.row_json(
             "VST3",
             name,
             "Required",
             "Pass",
             Some("Attached"),
-            json!({"dock":dock,"aux":aux,"editor":self.live.editor,"hardware":true,
+            json!({"dock":dock,"aux":aux,"editor":self.live.editor,"hardware":hardware,
+                "input_origin":input_origin,"origin_id":down.origin_id,"device_type":down.device_type,
                 "display_size":geo.display,"container_size":geo.container,
                 "editor_size":geo.editor,"editor_origin":geo.editor_origin,
                 "down":down.xy,"move":movement.xy,"release":release,
                 "qpc":[Some(down.qpc),Some(movement.qpc),up],"capture_loss":loss,
                 "capture_gone":true,"decision":expected,"forwarded":sent.len(),
                 "child_receipts":confirmed,"visible":visible}),
-            "bounded physical fixture gesture; no plugin-side cross-process capture implied",
+            "bounded injected fixture gesture; no plugin-side cross-process capture implied",
         );
         Ok(())
     }
@@ -384,7 +415,10 @@ pub(super) fn exercise(
         "input edges require the Floating-only VST3 fixture",
     )?;
     let mut surface = open_surface(live)?;
-    title(&surface, "Testing C2 input edges: wait for prompts")?;
+    title(
+        &surface,
+        "Testing C2 input edges: injected input in progress",
+    )?;
     let endpoint = host
         .prepare_endpoint(
             live.handle,
@@ -395,45 +429,51 @@ pub(super) fn exercise(
         )
         .map_err(|e| format!("same-instance endpoint: {e:?}"))?;
     let audio = DeviceArm::start_for_popups(endpoint, out.join("audio.jsonl"))?;
-    let did =
-        (|| {
-            let (token, _, display) = receipt(&mut surface, live, qpc()?, 0, 0)?;
-            let outer = win32::window_rect(surface.dock.hwnd())?;
-            let aux = Dock::create(outer.right, outer.top + 80, 230, 300)?;
-            surface.dock.shared.manual.replace(Some(Input::default()));
-            title(
-                &surface,
-                "Click Dock center once to begin (left test window)",
-            )?;
-            let down = press(&mut surface, WM_LBUTTONDOWN, qpc()?)?;
-            let up = press(&mut surface, WM_LBUTTONUP, down.qpc)?;
-            rec.row_json("VST3","input-edges-start","Required","Pass",Some("Attached"),
+    let did = (|| {
+        let (token, _, display) = receipt(&mut surface, live, qpc()?, 0, 0)?;
+        let outer = win32::window_rect(surface.dock.hwnd())?;
+        let aux = Dock::create(outer.right, outer.top + 80, 230, 300)?;
+        surface.dock.shared.input.replace(Some(Input::default()));
+        title(
+            &surface,
+            "Inject Dock center click once to begin (left test window)",
+        )?;
+        let center = window_center(surface.dock.hwnd())?;
+        let after = qpc()?;
+        inject_window_down(surface.dock.hwnd(), center, win32::MouseButton::Left)?;
+        let down = press(&mut surface, WM_LBUTTONDOWN, after)?;
+        inject_button(win32::MouseButton::Left, false)?;
+        let up = press(&mut surface, WM_LBUTTONUP, down.qpc)?;
+        rec.row_json("VST3","input-edges-start","Required","Pass",Some("Attached"),
             json!({"pid":live.pid,"editor":live.editor,"dock":surface.dock.hwnd(),"aux":aux.hwnd(),
                 "wgc":token_json(token),"display":display,"focus_pair_qpc":[down.qpc,up.qpc],
+                "hardware":([down,up].map(|e| input_source(e).1)),
+                "input_origin":([down,up].map(|e| input_source(e).0)),
+                "origin_id":([down,up].map(|e| e.origin_id)),"device_type":([down,up].map(|e| e.device_type)),
                 "route_generation":surface.frame.route.as_ref().map(Route::generation)}),
-            "same physical C2 Dock; adjacent window owned by this trial");
-            let mut t = Trial {
-                host,
-                live,
-                s: &mut surface,
-                rec,
-                audio: &audio,
-                raw: &out.join("child-input.jsonl"),
-                token,
-            };
-            t.keys(true)?;
-            t.keys(false)?;
-            t.drag(&aux, "outside-reject")?;
-            t.drag(&aux, "capture-loss")?;
-            t.drag(&aux, "inside-replay")?;
-            let hwnd = aux.hwnd();
-            drop(aux);
-            require(
-                !win32::is_window(hwnd) && captured() == 0,
-                "aux window/capture still alive",
-            )?;
-            Ok::<(), String>(())
-        })();
+            "same injected C2 Dock; adjacent window owned by this trial");
+        let mut t = Trial {
+            host,
+            live,
+            s: &mut surface,
+            rec,
+            audio: &audio,
+            raw: &out.join("child-input.jsonl"),
+            token,
+        };
+        t.keys(true)?;
+        t.keys(false)?;
+        t.drag(&aux, "outside-reject")?;
+        t.drag(&aux, "capture-loss")?;
+        t.drag(&aux, "inside-replay")?;
+        let hwnd = aux.hwnd();
+        drop(aux);
+        require(
+            !win32::is_window(hwnd) && captured() == 0,
+            "aux window/capture still alive",
+        )?;
+        Ok::<(), String>(())
+    })();
     audio.cancel();
     let samples = audio.stop();
     let closed = if surface.dock.hwnd() != 0 {

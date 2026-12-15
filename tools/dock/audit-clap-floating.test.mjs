@@ -16,8 +16,9 @@ function model() {
     native_dock_pass:false});
   add('floating-start',{...optics(0,1,100),container,editor,size:[704,512],handle});
   for (let i=1;i<=2;i++) {
-    const entry={event:i,hwnd:editor,pid,kind:3,root:container,foreground:container,hardware:true,
-      generation:1,msg:i===1?0x0201:0x0202,wp:i===1?1:0,lp:330+200*65536,qpc:(i+1)*100-10};
+    const entry={event:i,hwnd:editor,pid,kind:3,root:container,foreground:container,hardware:false,
+      origin_id:2,device_type:2,generation:1,msg:i===1?0x0201:0x0202,wp:i===1?1:0,
+      lp:330+200*65536,qpc:(i+1)*100-10};
     child.push({...entry});
     add(i===1?'floating-down':'floating-up',{...optics(i,1+i*20,(i+1)*100),child:entry,route:'floating-direct'});
   }
@@ -30,14 +31,19 @@ function model() {
   return {rows,child,audio,at:k=>rows.find(r=>r.sub===k).metrics};
 }
 
-test('real provenance shape binds separate Floating optics, physical events and callbacks, not Docked or xrun',()=>{
+test('real provenance shape binds separate Floating optics, injected events and callbacks, not Docked or xrun',()=>{
   const f=model();
   assert.deepEqual(floating(f.rows,f.child,f.audio),{verdict:'ClapDirectFloatingObserved',operations:2,
     callbacks:50,device_xrun:'NotRun',native_dock_pass:false});
 });
 for (const [why,edit] of Object.entries({
   'unowned foreground': f=>{f.child[0].foreground=99;f.at('floating-down').child.foreground=99;},
-  'injected pointer': f=>{f.child[1].hardware=false;f.at('floating-up').child.hardware=false;},
+  'physical pointer': f=>{for(const x of [f.child[1],f.at('floating-up').child]) {
+    x.hardware=true;x.origin_id=1;
+  }},
+  'PostMessage pointer has no OS origin': f=>{for(const x of [f.child[1],f.at('floating-up').child]) {
+    x.origin_id=0;x.device_type=0;
+  }},
   'foreign child root': f=>f.child[1].root++,
   'forwarded key or pointer':f=>f.at('floating-up').relay=true,
   'extra release': f=>f.child.push(f.child[1]),

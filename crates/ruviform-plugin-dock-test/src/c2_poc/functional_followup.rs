@@ -2,9 +2,9 @@
 //! stays live through close, reattach, changed state, resize and real input.
 use super::{
     super::{arm_fault, clean_matched, session_id_json},
-    Check, DeviceArm, EndpointBounds, Input, L1EditorOps, Live, Path, PluginHost, Recorder,
-    Surface, Token, WM_LBUTTONDOWN, WM_LBUTTONUP, json, open_floating_session, open_surface, qpc,
-    receipt, require, settle, state, state_hash, title, token_json, win32,
+    Check, DeviceArm, EndpointBounds, Input, L1EditorOps, Live, Path, PluginHost, PointerTarget,
+    Recorder, Surface, Token, WM_LBUTTONDOWN, WM_LBUTTONUP, json, open_floating_session,
+    open_surface, qpc, receipt, require, settle, state, state_hash, title, token_json, win32,
 };
 use ruviform_plugin_host::{HostCommand, HostReply};
 
@@ -129,7 +129,7 @@ fn trial(
     let final_state = state(host, handle)?;
     require(
         final_state == saved.saved,
-        "operator input changed the non-default state under test",
+        "injected input changed the non-default state under test",
     )?;
     let after_final_restore = restore(host, live, &saved.initial)?;
     rec.row_json(
@@ -141,7 +141,7 @@ fn trial(
         json!({"pid":live.pid,"after_click_sha256":state_hash(&final_state),
             "restored_initial_sha256":state_hash(&after_final_restore),
             "last_child_qpc":final_token.qpc,"qpc":qpc()?}),
-        "same L1 instance after real post-resize click",
+        "same L1 instance after injected post-resize click",
     );
     require(
         !audio.is_finished(),
@@ -157,16 +157,23 @@ fn click_after_resize(check: &mut Check<'_>) -> Result<Token, String> {
         .surface
         .dock
         .shared
-        .manual
+        .input
         .replace(Some(Input::default()));
     check.step(
-        "704x512: LEFT DOWN near right quarter and HOLD",
+        "704x512: inject LEFT DOWN near right quarter; hold",
         WM_LBUTTONDOWN,
         true,
         None,
+        PointerTarget::RightQuarter,
     )?;
-    check.step("704x512: RELEASE", WM_LBUTTONUP, true, None)?;
-    check.surface.dock.shared.manual.take();
+    check.step(
+        "704x512: inject LEFT release",
+        WM_LBUTTONUP,
+        true,
+        None,
+        PointerTarget::RightQuarter,
+    )?;
+    check.surface.dock.shared.input.take();
     Ok(check.token)
 }
 

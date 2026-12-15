@@ -44,7 +44,7 @@ type Completed = Result<(PluginEndpoint, Option<PluginEndpoint>, Value), String>
 #[derive(Clone, Copy)]
 enum Span {
     Comparison(u32),
-    PopupOperator,
+    PopupInput,
 }
 
 pub(super) struct DeviceArm {
@@ -92,13 +92,7 @@ impl DeviceArm {
         endpoint: PluginEndpoint,
         path: PathBuf,
     ) -> Result<Self, String> {
-        Self::start_with_pattern(
-            endpoint,
-            None,
-            Span::PopupOperator,
-            path,
-            Pattern::default(),
-        )
+        Self::start_with_pattern(endpoint, None, Span::PopupInput, path, Pattern::default())
     }
 
     fn start_with_pattern(
@@ -673,7 +667,6 @@ impl Session {
             }
             self.tick(legs, block, 0, None)?;
         }
-        ready.store(qpc()?, Ordering::Release);
         let mut epoch = None;
         let mut first = None;
         let mut submitted = 0;
@@ -683,6 +676,9 @@ impl Session {
             }
             let block = WARMUP + u32::try_from(seq).map_err(|_| "too many callbacks")?;
             *row = self.tick(legs, block, submitted, epoch)?;
+            if seq == 0 {
+                ready.store(qpc()?, Ordering::Release);
+            }
             *used += 1;
             epoch.get_or_insert(row.position);
             submitted += u64::from(self.frames);
@@ -719,7 +715,7 @@ fn collect(
     let (stream, mut info) = Session::open(pattern)?;
     let window = match span {
         Span::Comparison(seconds) => Window::new(seconds, stream.frames, stream.qpc_hz)?,
-        Span::PopupOperator => Window::for_popup_operator(stream.frames, stream.qpc_hz)?,
+        Span::PopupInput => Window::for_popup_input(stream.frames, stream.qpc_hz)?,
     };
     info["coverage"] = json!("frames+qpc-v1");
     let mut rows = vec![Row::default(); window.capacity];

@@ -18,20 +18,21 @@ function view(m,id,base,n) {
     d.observed_qpc>=seen.qpc, 'missing, stale or foreign direct-Floating stimulus on screen');
   return t;
 }
-function hardware(m,base,raw,index) {
+function injected(m,base,raw,index) {
   const r=m.event, expected=index===0?'0x0201':'0x0202';
   const e=raw.filter(x=>x.hwnd===base.editor && x.msg_id===expected);
-  check(e.length===1 && clean(e[0]) && allowedHardware(r,base,expected) &&
-    ['seq','hwnd','msg_id','qpc','foreground','root','wp','lp','hardware'].every(k=>e[0][k]===r[k]) &&
+  check(e.length===1 && clean(e[0]) && sendInputMouse(r,base,expected) &&
+    ['seq','hwnd','msg_id','qpc','foreground','root','wp','lp','hardware','origin_id','device_type'].every(k=>e[0][k]===r[k]) &&
     r.wp===(index===0?'0x00000001':'0x00000000') &&
     typeof r.lp==='string' && /^0x[0-9a-f]{8}$/.test(r.lp),
-  'unqualified hardware receipt in the Floating child');
+  'unqualified injected receipt in the Floating child');
   const xy=Number.parseInt(r.lp,16);
   check((xy&0xffff)<704 && xy>>>16<512, 'Floating coordinates outside the measured editor');
 }
-function allowedHardware(r,base,expected) {
+function sendInputMouse(r,base,expected) {
   return clean(r) && natural(r.seq) && r.hwnd===base.editor && r.msg_id===expected && positive(r.qpc) &&
-    r.foreground===base.container && r.root===base.container && r.hardware===true;
+    r.foreground===base.container && r.root===base.container && r.hardware===false &&
+    r.origin_id===2 && r.device_type===2;
 }
 
 export function auditFloating(rows,audio,raw) {
@@ -49,7 +50,7 @@ export function auditFloating(rows,audio,raw) {
   let previous=first, stamp=base.display.observed_qpc, seq=-1;
   for(const [i,op] of [down,up].entries()) {
     const t=view(op,id,base,i+1);
-    hardware(op,base,raw,i);
+    injected(op,base,raw,i);
     check(op.route==='floating-direct' && op.relay===false && t.generation===first.generation &&
       t.seq>previous.seq && t.qpc>=op.event.qpc && op.event.qpc>stamp && op.event.seq>seq,
     'retired attachment or unexpected relay');
@@ -73,7 +74,7 @@ export function auditFloating(rows,audio,raw) {
     end=r.end_qpc;
   }
   check(audio[0].start_qpc<first.qpc && end>=stamp,'audio does not cover the native click');
-  return {verdict:'Vst3FloatingControlsObserved',physical_edges:2,callbacks:audio.length,
+  return {verdict:'Vst3FloatingControlsObserved',injected_edges:2,callbacks:audio.length,
     device_xrun:'NotRun',native_dock_pass:false};
 }
 

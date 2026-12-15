@@ -20,10 +20,10 @@ impl Window {
         Self::build(seconds, period, hz)
     }
 
-    // A safety ceiling for hands-on native popup steps, not a measured minimum
-    // or time budget for any other lane. A successful operator cancels it.
+    // A safety ceiling for bounded native popup steps, not a measured minimum
+    // or time budget for any other lane. A completed automated trial cancels it.
     #[cfg(any(windows, test))]
-    pub(crate) fn for_popup_operator(period: u32, hz: u64) -> Result<Self, &'static str> {
+    pub(crate) fn for_popup_input(period: u32, hz: u64) -> Result<Self, &'static str> {
         Self::build(240, period, hz)
     }
 
@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn popup_ceiling_is_separate_from_comparison_windows() {
         assert!(Window::new(240, 256, 10_000_000).is_err());
-        let w = Window::for_popup_operator(256, 10_000_000).unwrap();
+        let w = Window::for_popup_input(256, 10_000_000).unwrap();
         assert_eq!(w.capacity, 45_188);
         assert!(!w.covered(11_520_000, 0, 2_399_999_999));
         assert!(w.covered(11_520_000, 0, 2_400_000_000));

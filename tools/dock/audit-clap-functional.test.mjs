@@ -35,7 +35,7 @@ function fixture() {
     }
     const stimulus={};
     if (wm!==null) {
-      Object.assign(stimulus,{hardware:true,relay:!name.startsWith('control-'),wm,vk,qpc:tick});
+      Object.assign(stimulus,{hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:wm>=512?2:1,relay:!name.startsWith('control-'),wm,vk,qpc:tick});
       if (wm>=512) {
         const x=name.startsWith('resized-')?671:(wm===512?95:22);
         Object.assign(stimulus,{client:[x,40],container_client:[x,40],editor_client:[x,40]});
@@ -75,10 +75,10 @@ function fixture() {
   return {rows,audio,child,at:name=>rows.find(r=>r.sub===name).metrics};
 }
 
-test('joined CLAP physical operations pass without xrun or product-adoption claims',()=>{
+test('joined CLAP injected operations pass without xrun or product-adoption claims',()=>{
   const {rows,audio,child}=fixture();
   assert.deepEqual(functional(rows,audio,child),{
-    verdict:'ClapFunctionalControlsObserved',hardware_operations:13,callbacks:500,device_xrun:'NotRun',native_dock_pass:false
+    verdict:'ClapFunctionalControlsObserved',injected_operations:13,callbacks:500,device_xrun:'NotRun',native_dock_pass:false
   });
 });
 
@@ -86,6 +86,8 @@ test('wrong ABI, untouched native state, stale frame and observer are rejected',
   for (const change of [
     f=>f.rows[1].case='VST3', f=>f.at('identity').fixture_id='test_editor',
     f=>f.at('key-up').stimulus.child_title='unrelated',
+    f=>f.at('drag-down').stimulus.device_type=1,
+    f=>f.at('key-down').stimulus.device_type=2,
     f=>f.at('drag-up').display.pid=12, f=>f.at('drag-up').display.token.qpc--,
     f=>f.at('reopen').stale_wgc=0,
     f=>f.at('resized-down').wgc_route=201,
@@ -97,10 +99,10 @@ test('wrong ABI, untouched native state, stale frame and observer are rejected',
   }
 });
 
-test('coordinates, unlogged physical input and cross-episode callbacks cannot pass',()=>{
+test('coordinates, physical input claims and cross-episode callbacks cannot pass',()=>{
   for (const change of [
     f=>f.child[1].lp=1, f=>f.child.splice(0,1), f=>f.child.push({...f.child[0]}),
-    f=>f.at('drag-down').stimulus.hardware=false, f=>f.at('resized-down').stimulus.editor_client[0]=638,
+    f=>f.at('drag-down').stimulus.hardware=true, f=>f.at('resized-down').stimulus.editor_client[0]=638,
     f=>f.at('cleanup').pid_gone=false, f=>f.at('wasapi').handle_generation=99, f=>f.at('teardown').endpoint_returned=false,
     f=>f.audio[2].legs[0].status='Missing',
     f=>f.audio[9].legs[0].output_block=9,

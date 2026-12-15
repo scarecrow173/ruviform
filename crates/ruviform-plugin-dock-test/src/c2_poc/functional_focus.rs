@@ -2,9 +2,10 @@
 #![expect(unsafe_code)]
 use super::{
     super::session_id_json, Check, DeviceArm, EndpointBounds, Event, Input, Live, Path, PluginHost,
-    Recorder, Surface, TIME, WINDOW_TITLE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    align_source, json, open_surface, qpc, receipt, refresh, require, settle, title, token_json,
-    win32,
+    PointerTarget, Recorder, Surface, TIME, WINDOW_TITLE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, align_source, inject_button, inject_window_down, inject_window_key, input_source,
+    json, open_surface, qpc, receipt, refresh, require, settle, title, token_json, win32,
+    window_center,
 };
 use crate::c2_poc::Dock;
 use ruviform_plugin_core::{GuiFocusTarget, GuiPopupKind};
@@ -28,11 +29,11 @@ fn wait_host(
             "host control closed",
         )?;
         {
-            let mut input = aux.shared.manual.borrow_mut();
+            let mut input = aux.shared.input.borrow_mut();
             let input = input.as_mut().ok_or("host control input not armed")?;
             require(
                 !input.rejected,
-                "wrong focus or non-hardware input into host control",
+                "wrong focus or input origin into host control",
             )?;
             if !input.queue.is_empty() {
                 let event = input.queue.remove(0);
@@ -55,7 +56,7 @@ fn wait_host(
 }
 
 fn host_focus(check: &mut Check<'_>, aux: &Dock) -> Result<(), String> {
-    let text = format!("{WINDOW_TITLE} HOST CONTROL - click here and tap D");
+    let text = format!("{WINDOW_TITLE} HOST CONTROL - injected click and D target");
     let text = text.encode_utf16().chain([0]).collect::<Vec<_>>();
     // SAFETY: this process owns the auxiliary fixture window. The pointer
     // references the live NUL-terminated caption for the synchronous call.
@@ -63,10 +64,16 @@ fn host_focus(check: &mut Check<'_>, aux: &Dock) -> Result<(), String> {
         unsafe { SetWindowTextW(aux.hwnd() as usize as _, text.as_ptr()) } != 0,
         "host control caption",
     )?;
-    title(check.surface, "Focus: click HOST CONTROL and tap D once")?;
-    aux.shared.manual.replace(Some(Input::default()));
+    title(
+        check.surface,
+        "Focus: inject click on HOST CONTROL and D once",
+    )?;
+    aux.shared.input.replace(Some(Input::default()));
+    let center = window_center(aux.hwnd())?;
     let begin = qpc()?;
+    inject_window_down(aux.hwnd(), center, win32::MouseButton::Left)?;
     let down = wait_host(aux, check.surface, WM_LBUTTONDOWN, begin)?;
+    inject_button(win32::MouseButton::Left, false)?;
     let up = wait_host(aux, check.surface, WM_LBUTTONUP, down.qpc + 1)?;
     check
         .host
@@ -75,7 +82,9 @@ fn host_focus(check: &mut Check<'_>, aux: &Dock) -> Result<(), String> {
             target: GuiFocusTarget::HostWindow,
         })
         .map_err(|e| format!("host focus intent: {e:?}"))?;
+    inject_window_key(aux.hwnd(), 0x44, true)?;
     let key = wait_host(aux, check.surface, WM_KEYDOWN, up.qpc + 1)?;
+    inject_window_key(aux.hwnd(), 0x44, false)?;
     let end = wait_host(aux, check.surface, WM_KEYUP, key.qpc + 1)?;
     require(
         win32::foreground_window() == aux.hwnd() && win32::get_focus() == aux.hwnd(),
@@ -97,11 +106,14 @@ fn host_focus(check: &mut Check<'_>, aux: &Dock) -> Result<(), String> {
         t.generation == check.token.generation && t.seq > check.token.seq && hint == check.hint,
         "host-only key changed the visible plugin event",
     )?;
+    let inputs = [down, up, key, end];
     check.rec.row_json("VST3","host-focus","Required","Pass",Some("Attached"),
         json!({"pid":check.live.pid,"foreground":win32::foreground_window(),"focus":win32::get_focus(),
-            "host_hwnd":aux.hwnd(),"hardware_qpc":[down.qpc,up.qpc,key.qpc,end.qpc],
+            "host_hwnd":aux.hwnd(),"input_qpc":(inputs.map(|e| e.qpc)),
+            "hardware":(inputs.map(|e| input_source(e).1)),"input_origin":(inputs.map(|e| input_source(e).0)),
+            "origin_id":(inputs.map(|e| e.origin_id)),"device_type":(inputs.map(|e| e.device_type)),
             "child_focus_off":true,"child_key_absent":true,"wgc":token_json(t),"display":seen}),
-        "real host-only focus and key observed; no child key relay");
+        "injected host-only focus and key observed; no child key relay");
     check.token = t;
     Ok(())
 }
@@ -120,7 +132,10 @@ fn popup(check: &mut Check<'_>) -> Result<(), String> {
         0,
     )?;
     align_source(check.surface, check.live)?;
-    title(check.surface, "Observing fixture popups; do not interact")?;
+    title(
+        check.surface,
+        "Observing fixture popups; injected input paused",
+    )?;
     let mut rows = Vec::new();
     for (kind, prefix, token) in [
         (GuiPopupKind::Dialog, "rvf-test-editor-popup-", "po:"),
@@ -205,10 +220,16 @@ fn popup(check: &mut Check<'_>) -> Result<(), String> {
         check.token.event,
         check.token.kind,
     )?;
-    check.rec.row_json("VST3","popup-controls","Required","Pass",Some("Attached"),
+    check.rec.row_json(
+        "VST3",
+        "popup-controls",
+        "Required",
+        "Pass",
+        Some("Attached"),
         json!({"pid":check.live.pid,"container":check.live.container,"editor":check.live.editor,
             "trigger":"explicit-fixture-command","popups":rows,"wgc":token_json(t),"display":seen}),
-        "real Dialog and ChildWindow lifetime; not a physical popup gesture or a modal/menu verdict");
+        "real Dialog and ChildWindow lifetime; not a native popup gesture or a modal/menu verdict",
+    );
     check.token = t;
     Ok(())
 }
@@ -223,15 +244,22 @@ fn trial(check: &mut Check<'_>) -> Result<(), String> {
         .surface
         .dock
         .shared
-        .manual
+        .input
         .replace(Some(Input::default()));
     check.step(
-        "Focus: left DOWN on Dock, wait for RELEASE",
+        "Focus: inject LEFT DOWN on Dock; hold",
         WM_LBUTTONDOWN,
         false,
         None,
+        PointerTarget::Center,
     )?;
-    check.step("Focus: RELEASE", WM_LBUTTONUP, false, None)?;
+    check.step(
+        "Focus: inject LEFT release",
+        WM_LBUTTONUP,
+        false,
+        None,
+        PointerTarget::Center,
+    )?;
     check
         .host
         .execute(HostCommand::SetGuiFocusTarget {
@@ -250,9 +278,21 @@ fn trial(check: &mut Check<'_>) -> Result<(), String> {
             && win32::window_text(check.live.editor).contains("f:1"),
         "editor focus intent missing on child thread",
     )?;
-    let d = check.step("Focus: tap D once on the Dock", WM_KEYDOWN, true, None)?;
-    check.step("Checking D release", WM_KEYUP, true, Some(d))?;
-    check.surface.dock.shared.manual.take();
+    let d = check.step(
+        "Focus: inject D key down on the Dock",
+        WM_KEYDOWN,
+        true,
+        None,
+        PointerTarget::Center,
+    )?;
+    check.step(
+        "Inject D key release",
+        WM_KEYUP,
+        true,
+        Some(d),
+        PointerTarget::Center,
+    )?;
+    check.surface.dock.shared.input.take();
     require(
         win32::window_text(check.live.editor).contains("kd:0064:0044:0000,ku:0064:0044:0000"),
         "D was not routed back after focus return",
@@ -260,7 +300,7 @@ fn trial(check: &mut Check<'_>) -> Result<(), String> {
     check.rec.row_json("VST3","dock-focus","Required","Pass",Some("Attached"),
         json!({"pid":check.live.pid,"dock":check.surface.dock.hwnd(),"editor":check.live.editor,
             "foreground":win32::foreground_window(),"child_focus":child.hwnd_focus,"aux_gone":true}),
-        "real physical focus returned to the Dock, then test wire focused the intended child editor");
+        "injected focus returned to the Dock, then test wire focused the intended child editor");
     popup(check)?;
     require(!check.audio.is_finished(), "audio worker exited early")?;
     settle(250);
@@ -279,7 +319,10 @@ pub(super) fn exercise(
         "focus controls require a Floating-only fixture",
     )?;
     let mut surface = open_surface(live)?;
-    title(&surface, "Focus and popup controls: wait for instructions")?;
+    title(
+        &surface,
+        "Focus and popup controls: injected input in progress",
+    )?;
     let endpoint = host
         .prepare_endpoint(
             live.handle,

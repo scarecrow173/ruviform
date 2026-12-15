@@ -1,4 +1,4 @@
-//! Bounded operator-driven test; no `SendInput`, hooks, reparent, or C4 budget.
+//! Bounded SendInput-driven test; no operator input, hooks, reparent, or C4 budget.
 #![expect(unsafe_code)]
 use super::{BLOCK_FRAMES_U32, EndpointBounds, L1EditorOps, PluginHost, open_floating_session};
 use super::{Live, Surface, device_audio::DeviceArm, require, state};
@@ -40,7 +40,8 @@ use std::os::windows::process::CommandExt;
 use windows_sys::Win32::UI::{
     HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
     Input::{
-        GetCurrentInputMessageSource, IMDT_KEYBOARD, IMDT_MOUSE, IMO_HARDWARE, INPUT_MESSAGE_SOURCE,
+        GetCurrentInputMessageSource, IMDT_KEYBOARD, IMDT_MOUSE, IMDT_UNAVAILABLE, IMO_HARDWARE,
+        IMO_INJECTED, IMO_SYSTEM, INPUT_MESSAGE_SOURCE,
     },
     WindowsAndMessaging::{
         SetWindowTextW, WM_CAPTURECHANGED, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
@@ -63,6 +64,8 @@ struct Event {
     qpc: i64,
     vk: u16,
     screen: Option<(i32, i32)>,
+    origin_id: i32,
+    device_type: i32,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -73,10 +76,23 @@ enum PopupInput {
     Hover,
 }
 
+#[derive(Clone, Copy)]
+struct Rejection {
+    msg: u32,
+    wp: usize,
+    reason: &'static str,
+    origin_id: i32,
+    device_type: i32,
+    foreground: u64,
+    hwnd: u64,
+    queue_len: usize,
+}
+
 #[derive(Default)]
 pub(in crate::c2_poc) struct Input {
     queue: Vec<Event>,
     rejected: bool,
+    rejection: Option<Rejection>,
     held: bool,
     popup_kind: PopupInput,
     capture_loss: Option<(u64, i64)>,
@@ -107,6 +123,16 @@ impl Input {
         }
         if msg == WM_KILLFOCUS && self.held {
             self.rejected = true;
+            self.rejection.get_or_insert(Rejection {
+                msg,
+                wp,
+                reason: "focus-lost-while-held",
+                origin_id: 0,
+                device_type: 0,
+                foreground: win32::foreground_window(),
+                hwnd,
+                queue_len: self.queue.len(),
+            });
         }
         let ty = match msg {
             WM_LBUTTONDOWN if wp == 1 => IMDT_MOUSE,
@@ -123,13 +149,41 @@ impl Input {
         let mut source = INPUT_MESSAGE_SOURCE::default();
         // SAFETY: This runs only from the fixture window's WndProc. Windows
         // supplies the source of the currently dispatched input message.
-        if unsafe { GetCurrentInputMessageSource(&raw mut source) } == 0
-            || source.originId != IMO_HARDWARE
-            || source.deviceType != ty
-            || win32::foreground_window() != hwnd
-            || self.queue.len() == 512
+        let queried = unsafe { GetCurrentInputMessageSource(&raw mut source) } != 0;
+        let foreground = win32::foreground_window();
+        // IMO_SYSTEM is kernel-injected companion input (e.g. the move
+        // Windows synthesizes around activation while a button is held);
+        // userland cannot forge it — PostMessage traffic never enters the
+        // input queue and stays IMO_UNAVAILABLE, hence still rejected.
+        // System-injected input carries no device, so IMDT_UNAVAILABLE is
+        // honest there (documented); the events record device_type 0.
+        let reason = if !queried {
+            Some("input-message-source-unavailable")
+        } else if !matches!(source.originId, IMO_HARDWARE | IMO_INJECTED | IMO_SYSTEM) {
+            Some("origin-not-os-input")
+        } else if source.deviceType != ty
+            && !(source.originId == IMO_SYSTEM && source.deviceType == IMDT_UNAVAILABLE)
         {
+            Some("device-type-mismatch")
+        } else if foreground != hwnd {
+            Some("not-foreground")
+        } else if self.queue.len() == 512 {
+            Some("queue-overflow")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
             self.rejected = true;
+            self.rejection.get_or_insert(Rejection {
+                msg,
+                wp,
+                reason,
+                origin_id: source.originId,
+                device_type: source.deviceType,
+                foreground,
+                hwnd,
+                queue_len: self.queue.len(),
+            });
             return;
         }
         if msg == WM_LBUTTONDOWN {
@@ -140,6 +194,16 @@ impl Input {
         }
         let Ok(qpc) = qpc() else {
             self.rejected = true;
+            self.rejection.get_or_insert(Rejection {
+                msg,
+                wp,
+                reason: "qpc-unavailable",
+                origin_id: source.originId,
+                device_type: source.deviceType,
+                foreground: win32::foreground_window(),
+                hwnd,
+                queue_len: self.queue.len(),
+            });
             return;
         };
         // The low/high words carry signed client coordinates.
@@ -152,11 +216,157 @@ impl Input {
             msg,
             qpc,
             vk: u16::try_from(wp).unwrap_or_default(),
+            origin_id: source.originId,
+            device_type: source.deviceType,
             xy: (
                 i32::from(i16::from_le_bytes([x0, x1])),
                 i32::from(i16::from_le_bytes([y0, y1])),
             ),
         });
+    }
+}
+
+fn input_source(event: Event) -> (&'static str, bool) {
+    if event.origin_id == IMO_HARDWARE {
+        ("hardware", true)
+    } else if event.origin_id == IMO_INJECTED {
+        ("injected-sendinput", false)
+    } else if event.origin_id == IMO_SYSTEM {
+        ("system", false)
+    } else {
+        ("unavailable", false)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PointerTarget {
+    Center,
+    LeftQuarter,
+    RightQuarter,
+    #[cfg(feature = "c5-clap")]
+    RightEdge,
+    RightOfPrevious(i32),
+}
+
+fn inject_key_edge(vk: u16, down: bool) -> Result<(), String> {
+    require(
+        win32::inject_key(vk, down) == 1,
+        "SendInput rejected the key injection",
+    )
+}
+
+fn inject_window_key(hwnd: u64, vk: u16, down: bool) -> Result<(), String> {
+    require(
+        win32::foreground_window() == hwnd,
+        "key injection target is not the foreground window",
+    )?;
+    inject_key_edge(vk, down)
+}
+
+fn inject_button(button: win32::MouseButton, down: bool) -> Result<(), String> {
+    require(
+        win32::inject_mouse_button(button, down) == 1,
+        "SendInput rejected the button injection",
+    )
+}
+
+fn move_to_window_client(hwnd: u64, xy: (i32, i32)) -> Result<(), String> {
+    let r = win32::client_screen_rect(hwnd)?;
+    let (x, y) = (r.left + xy.0, r.top + xy.1);
+    require(
+        win32::window_at_point(x, y).is_some_and(|hit| hit.0 == hwnd),
+        "injection target is occluded or foreign",
+    )?;
+    require(
+        win32::move_cursor_exact(x, y) == Some((x, y)),
+        "SendInput mouse move did not reach the measured target",
+    )
+}
+
+fn inject_window_move(hwnd: u64, xy: (i32, i32)) -> Result<(), String> {
+    move_to_window_client(hwnd, xy)
+}
+
+fn inject_window_down(hwnd: u64, xy: (i32, i32), button: win32::MouseButton) -> Result<(), String> {
+    move_to_window_client(hwnd, xy)?;
+    inject_button(button, true)
+}
+
+fn window_center(hwnd: u64) -> Result<(i32, i32), String> {
+    let r = win32::client_rect(hwnd)?;
+    Ok((r.width() / 2, r.height() / 2))
+}
+
+#[derive(Clone, Copy)]
+struct DockGeometry<'a> {
+    surface: &'a Surface,
+    container: u64,
+    editor: u64,
+    hint: (usize, usize),
+}
+
+fn editor_target(
+    geometry: DockGeometry<'_>,
+    target: PointerTarget,
+    previous: Option<Event>,
+) -> Result<(i32, i32), String> {
+    let DockGeometry {
+        surface,
+        container,
+        editor,
+        hint,
+    } = geometry;
+    if let PointerTarget::RightOfPrevious(px) = target {
+        let at = (
+            previous.ok_or("no drag origin")?.xy.0 + px,
+            previous.ok_or("no drag origin")?.xy.1,
+        );
+        point_for(surface, container, editor, at, hint)?;
+        return Ok(at);
+    }
+    let editor_rect = win32::client_rect(editor)?;
+    let (x, y) = match target {
+        PointerTarget::Center => (editor_rect.width() / 2, editor_rect.height() / 2),
+        PointerTarget::LeftQuarter => (editor_rect.width() / 4, editor_rect.height() / 2),
+        PointerTarget::RightQuarter => (editor_rect.width() * 3 / 4, editor_rect.height() / 2),
+        #[cfg(feature = "c5-clap")]
+        PointerTarget::RightEdge => (editor_rect.width() - 32, editor_rect.height() / 2),
+        PointerTarget::RightOfPrevious(_) => unreachable!(),
+    };
+    let hx = i32::try_from(hint.0).map_err(|_| "marker x")?;
+    let hy = i32::try_from(hint.1).map_err(|_| "marker y")?;
+    let at = (x + hx - 8, y + hy - 8);
+    point_for(surface, container, editor, at, hint)?;
+    Ok(at)
+}
+
+fn inject_dock_target(
+    geometry: DockGeometry<'_>,
+    msg: u32,
+    target: PointerTarget,
+    previous: Option<Event>,
+    vk: u16,
+) -> Result<(), String> {
+    let surface = geometry.surface;
+    match msg {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            let at = editor_target(geometry, target, previous)?;
+            let button = if msg == WM_LBUTTONDOWN {
+                win32::MouseButton::Left
+            } else {
+                win32::MouseButton::Right
+            };
+            inject_window_down(surface.dock.hwnd(), at, button)
+        }
+        WM_MOUSEMOVE => {
+            let at = editor_target(geometry, target, previous)?;
+            inject_window_move(surface.dock.hwnd(), at)
+        }
+        WM_LBUTTONUP => inject_button(win32::MouseButton::Left, false),
+        WM_RBUTTONUP => inject_button(win32::MouseButton::Right, false),
+        WM_KEYDOWN => inject_window_key(surface.dock.hwnd(), vk, true),
+        WM_KEYUP => inject_window_key(surface.dock.hwnd(), vk, false),
+        _ => Err("unsupported injection step".into()),
     }
 }
 
@@ -267,7 +477,7 @@ fn independent_with(
             &pid.to_string(),
         ])
         .args(extra)
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: never steal operator focus.
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: never steal foreground focus.
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -404,8 +614,17 @@ fn next(surface: &mut Surface, deadline: Instant) -> Result<Event, String> {
             win32::pump_messages() && surface.dock.hwnd() != 0,
             "dock closed",
         )?;
-        if let Some(input) = surface.dock.shared.manual.borrow_mut().as_mut() {
-            require(!input.rejected, "injected, out-of-focus or excessive input")?;
+        if let Some(input) = surface.dock.shared.input.borrow_mut().as_mut() {
+            if input.rejected {
+                let detail = input.rejection.map_or_else(String::new, |r| {
+                    format!(
+                        " ({}: msg=0x{:04x} wp=0x{:x} origin={} device={} foreground={} hwnd={} queue={})",
+                        r.reason, r.msg, r.wp, r.origin_id, r.device_type, r.foreground, r.hwnd,
+                        r.queue_len
+                    )
+                });
+                return Err(format!("injected, out-of-focus or excessive input{detail}"));
+            }
             if !input.queue.is_empty() {
                 return Ok(input.queue.remove(0));
             }
@@ -413,7 +632,7 @@ fn next(surface: &mut Surface, deadline: Instant) -> Result<Event, String> {
         refresh(surface)?;
         thread::sleep(Duration::from_millis(12));
     }
-    Err("operator step timed out".into())
+    Err("injected input step timed out".into())
 }
 
 fn point(
@@ -575,6 +794,7 @@ impl Check<'_> {
         msg: u32,
         relay: bool,
         previous: Option<Event>,
+        target: PointerTarget,
     ) -> Result<Event, String> {
         let child_mark = self.child_rows()?.len();
         title(self.surface, prompt)?;
@@ -583,6 +803,18 @@ impl Check<'_> {
         } else {
             qpc()?
         };
+        inject_dock_target(
+            DockGeometry {
+                surface: self.surface,
+                container: self.live.container,
+                editor: self.live.editor,
+                hint: self.hint,
+            },
+            msg,
+            target,
+            previous,
+            0x44,
+        )?;
         let deadline = Instant::now() + TIME;
         let event = loop {
             let event = next(self.surface, deadline)?;
@@ -594,7 +826,7 @@ impl Check<'_> {
             }
             require(
                 event.msg == WM_MOUSEMOVE && msg != WM_LBUTTONDOWN,
-                "unexpected or premature operator input",
+                "unexpected or premature injected input",
             )?;
         };
         require(
@@ -659,7 +891,7 @@ impl Check<'_> {
             } else {
                 require(
                     found.next().is_none(),
-                    "child received direct physical input with relay off",
+                    "child received direct window input with relay off",
                 )?;
                 Value::Null
             }
@@ -667,9 +899,11 @@ impl Check<'_> {
             Value::Null
         };
         self.op += 1;
+        let (input_origin, hardware) = input_source(event);
         self.rec.row_json("VST3", &format!("op-{}",self.op), "Required","Pass",Some("Attached"),
             json!({"operation":self.op,"pid":self.live.pid,"gui_session":super::session_id_json(self.live.id),
-                "hardware":true,"wm":msg,"received_qpc":event.qpc,"relay":relay,
+                "hardware":hardware,"input_origin":input_origin,"origin_id":event.origin_id,
+                "device_type":event.device_type,"wm":msg,"received_qpc":event.qpc,"relay":relay,
                 "client":xy.map(|_|event.xy),"container_client":xy,"child_pointer":observed,
                 "wgc_seq":self.surface.frame.seq,"wgc_generation":self.surface.frame.route.as_ref().map(crate::dock_routing::Route::generation),
                 "wgc":token_json(t),"display":seen}),prompt);
@@ -681,44 +915,78 @@ impl Check<'_> {
         self.surface
             .dock
             .shared
-            .manual
+            .input
             .replace(Some(Input::default()));
         self.step(
-            "Control: LEFT DOWN in center and HOLD",
+            "Control: inject LEFT DOWN in center; hold",
             WM_LBUTTONDOWN,
             false,
             None,
+            PointerTarget::Center,
         )?;
-        self.step("Control: RELEASE", WM_LBUTTONUP, false, None)?;
         self.step(
-            "Click: LEFT DOWN in center and HOLD",
-            WM_LBUTTONDOWN,
-            true,
+            "Control: inject LEFT release",
+            WM_LBUTTONUP,
+            false,
             None,
+            PointerTarget::Center,
         )?;
-        self.step("Click: RELEASE", WM_LBUTTONUP, true, None)?;
-        let from = self.step(
-            "Drag: LEFT DOWN at left quarter and HOLD",
+        self.step(
+            "Click: inject LEFT DOWN in center; hold",
             WM_LBUTTONDOWN,
             true,
             None,
+            PointerTarget::Center,
+        )?;
+        self.step(
+            "Click: inject LEFT release",
+            WM_LBUTTONUP,
+            true,
+            None,
+            PointerTarget::Center,
+        )?;
+        let from = self.step(
+            "Drag: inject LEFT DOWN at left quarter; hold",
+            WM_LBUTTONDOWN,
+            true,
+            None,
+            PointerTarget::LeftQuarter,
         )?;
         let to = self.step(
-            "Drag: MOVE right at least 32px; keep holding",
+            "Drag: inject MOVE right at least 32px; hold",
             WM_MOUSEMOVE,
             true,
             Some(from),
+            PointerTarget::RightOfPrevious(48),
         )?;
         require(to.xy.0.abs_diff(from.xy.0) >= 32, "drag too short")?;
-        self.step("Drag: RELEASE", WM_LBUTTONUP, true, None)?;
-        let key = self.step("Tap D once", WM_KEYDOWN, true, None)?;
-        self.step("Checking D release", WM_KEYUP, true, Some(key))?;
+        self.step(
+            "Drag: inject LEFT release",
+            WM_LBUTTONUP,
+            true,
+            None,
+            PointerTarget::Center,
+        )?;
+        let key = self.step(
+            "Inject D key down",
+            WM_KEYDOWN,
+            true,
+            None,
+            PointerTarget::Center,
+        )?;
+        self.step(
+            "Inject D key release",
+            WM_KEYUP,
+            true,
+            Some(key),
+            PointerTarget::Center,
+        )?;
         let title = win32::window_text(self.live.editor);
         require(
             title.contains("kd:0064:0044:0000,ku:0064:0044:0000"),
             "fixture did not see matched key down/up",
         )?;
-        self.surface.dock.shared.manual.take();
+        self.surface.dock.shared.input.take();
         Ok(())
     }
 }
@@ -774,7 +1042,7 @@ fn exercise(
         test.run()?;
         let prior = test.token;
 
-        title(&dock, "Reopening: do not interact")?;
+        title(&dock, "Reopening: injected input paused")?;
         let old = dock.frame.clone();
         let old_id = live.id;
         let saved = state(host, h)?;
@@ -923,16 +1191,16 @@ pub fn run() -> Result<(), String> {
         return popup::observe(host, root, sidecar, aux, op);
     }
     let [confirm, path] = args.as_slice() else {
-        return Err("usage: plugin-dock-functional (--manual-vst3 | --manual-vst3-reopen | --manual-vst3-focus | --manual-vst3-floating | --manual-vst3-native-popups | --manual-vst3-input-edges | --monitor-{dpi,move,plug,mixed}) NEW_OUTPUT_DIRECTORY".into());
+        return Err("usage: plugin-dock-functional (--sendinput-vst3 | --sendinput-vst3-reopen | --sendinput-vst3-focus | --sendinput-vst3-floating | --sendinput-vst3-native-popups | --sendinput-vst3-input-edges | --monitor-{dpi,move,plug,mixed}) NEW_OUTPUT_DIRECTORY".into());
     };
     let monitor = monitor::Case::parse(confirm);
-    let is_followup = confirm == "--manual-vst3-reopen";
-    let is_focus = confirm == "--manual-vst3-focus";
-    let is_floating = confirm == "--manual-vst3-floating";
-    let is_popup = confirm == "--manual-vst3-native-popups";
-    let is_input_edges = confirm == "--manual-vst3-input-edges";
+    let is_followup = confirm == "--sendinput-vst3-reopen";
+    let is_focus = confirm == "--sendinput-vst3-focus";
+    let is_floating = confirm == "--sendinput-vst3-floating";
+    let is_popup = confirm == "--sendinput-vst3-native-popups";
+    let is_input_edges = confirm == "--sendinput-vst3-input-edges";
     require(
-        (confirm == "--manual-vst3"
+        (confirm == "--sendinput-vst3"
             || is_followup
             || is_focus
             || is_floating
@@ -941,7 +1209,7 @@ pub fn run() -> Result<(), String> {
             || monitor.is_some())
             && !cfg!(debug_assertions)
             && cfg!(target_arch = "x86_64"),
-        "interactive release x64 fixture only",
+        "visible-desktop release x64 fixture only",
     )?;
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy();

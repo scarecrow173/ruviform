@@ -2,8 +2,10 @@
 #![expect(unsafe_code)]
 use super::{
     DeviceArm, EndpointBounds, Event, Input, Live, Path, PluginHost, PopupInput, Recorder, Surface,
-    Value, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, json, next,
+    Value, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, inject_button,
+    inject_window_down, inject_window_key, inject_window_move, input_source, json, next,
     open_surface, point, qpc, read_child_rows, receipt, refresh, require, title, token_json, win32,
+    window_center,
 };
 use ruviform_plugin_core::{GuiModifiers, GuiPointerButton, GuiPointerEvent, GuiPointerKind};
 use ruviform_plugin_host::HostCommand;
@@ -346,7 +348,7 @@ fn wait_row(
     Err(format!("fixture popup {seq} did not reach {phase}"))
 }
 
-fn physical(
+fn observed_input(
     surface: &mut Surface,
     msg: u32,
     after: i64,
@@ -367,8 +369,27 @@ fn physical(
         {
             return Ok(event);
         }
-        require(event.msg == WM_MOUSEMOVE, "unexpected physical popup input")?;
+        require(event.msg == WM_MOUSEMOVE, "unexpected injected popup input")?;
     }
+}
+
+fn click_fraction(
+    hwnd: u64,
+    x_num: i32,
+    x_den: i32,
+    y_num: i32,
+    y_den: i32,
+    button: win32::MouseButton,
+) -> Result<(), String> {
+    let rect = win32::client_rect(hwnd)?;
+    let at = (rect.width() * x_num / x_den, rect.height() * y_num / y_den);
+    inject_window_down(hwnd, at, button)?;
+    inject_button(button, false)
+}
+
+fn press_escape(hwnd: u64) -> Result<(), String> {
+    inject_window_key(hwnd, 0x1b, true)?;
+    inject_window_key(hwnd, 0x1b, false)
 }
 
 fn relay(
@@ -385,7 +406,7 @@ fn relay(
         WM_LBUTTONDOWN => (GuiPointerKind::ButtonDown(GuiPointerButton::Left), 1),
         WM_LBUTTONUP => (GuiPointerKind::ButtonUp(GuiPointerButton::Left), 0),
         WM_MOUSEMOVE => (GuiPointerKind::Move, 0),
-        _ => return Err("unexpected physical popup message".into()),
+        _ => return Err("unexpected injected popup message".into()),
     };
     let e = win32::client_screen_rect(live.editor)?;
     let child = win32::screen_to_client(live.container, e.left, e.top).ok_or("source offset")?;
@@ -401,8 +422,10 @@ fn relay(
         },
     })
     .map_err(|e| format!("popup fixture L1 relay: {e:?}"))?;
+    let (input_origin, hardware) = input_source(event);
     Ok(json!({
-        "hardware":true,"qpc":event.qpc,"wm":event.msg,
+        "hardware":hardware,"input_origin":input_origin,"origin_id":event.origin_id,
+        "device_type":event.device_type,"qpc":event.qpc,"wm":event.msg,
         "child_x":x,"child_y":y,"wp":format!("0x{wp:08x}"),
         "lp":format!("0x{:08x}",u32::from(x) | (u32::from(y) << 16))
     }))
@@ -437,36 +460,49 @@ impl Trial<'_> {
             // until the independent observation is not relayed.
             title(
                 self.surface,
-                "TOOLTIP: move to right quarter of Dock and stop",
+                "TOOLTIP: inject move to right quarter of Dock and stop",
             )?;
-            self.surface.dock.shared.manual.replace(Some(Input {
+            self.surface.dock.shared.input.replace(Some(Input {
                 popup_kind: PopupInput::Hover,
                 ..Default::default()
             }));
-            let event = physical(self.surface, WM_MOUSEMOVE, qpc()?, Some(true))?;
+            let dock_rect = win32::client_rect(self.surface.dock.hwnd())?;
+            let at = (dock_rect.width() * 3 / 4, dock_rect.height() / 2);
+            let after = qpc()?;
+            inject_window_move(self.surface.dock.hwnd(), at)?;
+            let event = observed_input(self.surface, WM_MOUSEMOVE, after, Some(true))?;
             opening.push(relay(self.host, self.live, self.surface, self.hint, event)?);
-            self.surface.dock.shared.manual.take();
+            self.surface.dock.shared.input.take();
         } else {
             let msg = if op == 1 { "RIGHT" } else { "LEFT" };
             title(
                 self.surface,
-                &format!("{seq}/5 {msg}-click Dock center once"),
+                &format!("{seq}/5 inject {msg} click on Dock center"),
             )?;
-            self.surface.dock.shared.manual.replace(Some(Input {
+            self.surface.dock.shared.input.replace(Some(Input {
                 popup_kind: PopupInput::Buttons,
                 ..Default::default()
             }));
-            let down = physical(
+            let center = window_center(self.surface.dock.hwnd())?;
+            let button = if op == 1 {
+                win32::MouseButton::Right
+            } else {
+                win32::MouseButton::Left
+            };
+            let after = qpc()?;
+            inject_window_down(self.surface.dock.hwnd(), center, button)?;
+            let down = observed_input(
                 self.surface,
                 if op == 1 {
                     WM_RBUTTONDOWN
                 } else {
                     WM_LBUTTONDOWN
                 },
-                qpc()?,
+                after,
                 None,
             )?;
-            let up = physical(
+            inject_button(button, false)?;
+            let up = observed_input(
                 self.surface,
                 if op == 1 { WM_RBUTTONUP } else { WM_LBUTTONUP },
                 down.qpc + 1,
@@ -478,7 +514,7 @@ impl Trial<'_> {
             )?;
             opening.push(relay(self.host, self.live, self.surface, self.hint, down)?);
             opening.push(relay(self.host, self.live, self.surface, self.hint, up)?);
-            self.surface.dock.shared.manual.take();
+            self.surface.dock.shared.input.take();
         }
         let ready = wait_row(self.surface, self.audio, &log, seq, "ready")?;
         let panel = ready["panel"].as_u64().ok_or("no sidecar window")?;
@@ -486,8 +522,11 @@ impl Trial<'_> {
         let combo_open = if op == 2 {
             title(
                 self.surface,
-                "Click the down-arrow in RIGHT-HAND ComboBox; wait before selecting",
+                "Inject click on the RIGHT-HAND ComboBox down-arrow; wait before selecting",
             )?;
+            let combo_rect = win32::client_rect(aux)?;
+            inject_window_down(aux, (combo_rect.width() - 12, 8), win32::MouseButton::Left)?;
+            inject_button(win32::MouseButton::Left, false)?;
             let open = wait_row(self.surface, self.audio, &log, seq, "open")?;
             require(
                 open["panel"] == panel && open["aux"] == aux,
@@ -518,18 +557,48 @@ impl Trial<'_> {
         super::settle(160);
         let seen = independent(self.surface, self.live, panel, aux, op)?;
         title(self.surface, terminal_prompt)?;
+        match (op, phase) {
+            (1, "commit") => click_fraction(
+                control(self.live.container, panel, aux, op)?.0,
+                1,
+                2,
+                1,
+                4,
+                win32::MouseButton::Left,
+            )?,
+            (1, "cancel") => press_escape(panel)?,
+            (2, "commit") => click_fraction(
+                control(self.live.container, panel, aux, op)?.0,
+                1,
+                2,
+                3,
+                4,
+                win32::MouseButton::Left,
+            )?,
+            (2, "cancel") => {
+                let list = control(self.live.container, panel, aux, op)?.0;
+                let rect = win32::client_rect(list)?;
+                inject_window_move(list, (rect.width() / 2, rect.height() / 4))?;
+                press_escape(panel)?;
+            }
+            _ => {}
+        }
         if op == 3 {
             require(
                 win32::foreground_window() == self.surface.dock.hwnd(),
                 "tooltip stole focus",
             )?;
-            self.surface.dock.shared.manual.replace(Some(Input {
+            self.surface.dock.shared.input.replace(Some(Input {
                 popup_kind: PopupInput::Hover,
                 ..Default::default()
             }));
-            let event = physical(self.surface, WM_MOUSEMOVE, qpc()?, Some(false))?;
+            let dock_rect = win32::client_rect(self.surface.dock.hwnd())?;
+            let at = (dock_rect.width() / 4, dock_rect.height() / 2);
+            let after = qpc()?;
+            inject_window_move(self.surface.dock.hwnd(), at)?;
+            let event = observed_input(self.surface, WM_MOUSEMOVE, after, Some(false))?;
             opening.push(relay(self.host, self.live, self.surface, self.hint, event)?);
-            self.surface.dock.shared.manual.take();
+            self.surface.dock.shared.input.take();
         }
         let terminal = wait_row(self.surface, self.audio, &log, seq, phase)?;
         let widget = seen["widget"]
@@ -576,24 +645,28 @@ impl Trial<'_> {
             previous = offset + 1;
             raw_receipts.push(row.clone());
         }
-        // Return focus by physical action with relay OFF; this cannot be
+        // Return focus by injected input with relay OFF; this cannot be
         // mistaken for production automatic focus restoration.
         title(
             self.surface,
-            "Return focus: LEFT click Dock center, do not touch the right side",
+            "Return focus: inject LEFT click on Dock center",
         )?;
         self.surface
             .dock
             .shared
-            .manual
+            .input
             .replace(Some(Input::default()));
-        let down = physical(self.surface, WM_LBUTTONDOWN, qpc()?, None)?;
-        let up = physical(self.surface, WM_LBUTTONUP, down.qpc + 1, None)?;
-        self.surface.dock.shared.manual.take();
+        let center = window_center(self.surface.dock.hwnd())?;
+        let after = qpc()?;
+        inject_window_down(self.surface.dock.hwnd(), center, win32::MouseButton::Left)?;
+        let down = observed_input(self.surface, WM_LBUTTONDOWN, after, None)?;
+        inject_button(win32::MouseButton::Left, false)?;
+        let up = observed_input(self.surface, WM_LBUTTONUP, down.qpc + 1, None)?;
+        self.surface.dock.shared.input.take();
         require(
             win32::foreground_window() == self.surface.dock.hwnd()
                 && win32::get_focus() == self.surface.dock.hwnd(),
-            "operator did not regain Dock focus",
+            "injected click did not regain Dock focus",
         )?;
         let expected_event = self.token.event + if op == 2 { 2 } else { 0 };
         let expected_kind = if op == 2 { 3 } else { self.token.kind };
@@ -618,12 +691,16 @@ impl Trial<'_> {
             Some("Attached"),
             json!({"op":op,"seq":seq,"ready":ready,"open":combo_open,"terminal":terminal,
                 "opening_and_hover_edges":opening,"raw_child":raw_receipts,"surface":seen,
-                "destroyed":true,"focus_return_hardware_qpc":[down.qpc,up.qpc],
+                "destroyed":true,"focus_return_input_qpc":[down.qpc,up.qpc],
+                "focus_return_hardware":([down,up].map(|e| input_source(e).1)),
+                "focus_return_input_origin":([down,up].map(|e| input_source(e).0)),
+                "focus_return_origin_id":([down,up].map(|e| e.origin_id)),
+                "focus_return_device_type":([down,up].map(|e| e.device_type)),
                 "foreground":self.surface.dock.hwnd(),"editor":self.live.editor,
                 "wgc":token_json(token),"display":display,
                 "route_generation":self.surface.frame.route.as_ref().map(crate::dock_routing::Route::generation),
                 "popup_composition":"NotRun",
-                "native_terminal_input":"operator-controlled-os-surface"}),
+                "native_terminal_input":"injected-os-surface"}),
             "native sidecar controls, not composited auxiliary input",
         );
         Ok(())
@@ -644,7 +721,7 @@ pub(super) fn exercise(
     let mut surface = open_surface(live)?;
     title(
         &surface,
-        "Native popup diagnostics: wait for operator prompts",
+        "Native popup diagnostics: injected input in progress",
     )?;
     let endpoint = host
         .prepare_endpoint(
@@ -667,7 +744,7 @@ pub(super) fn exercise(
             json!({"pid":live.pid,"root":live.container,"editor":live.editor,
                 "device_xrun":"NotRun","wgc":token_json(token),"display":display,
                 "route_generation":surface.frame.route.as_ref().map(crate::dock_routing::Route::generation)}),
-            "same L1 instance, separate physical native sidecar",
+            "same L1 instance, separate injected native sidecar",
         );
         let mut t = Trial {
             host,
@@ -684,35 +761,35 @@ pub(super) fn exercise(
             1,
             "commit",
             41,
-            "Click Commit A in RIGHT-HAND native context menu",
+            "Inject click on Commit A in RIGHT-HAND native context menu",
         )?;
         t.step(
             2,
             1,
             "cancel",
             41,
-            "Press Escape once to cancel RIGHT-HAND native context menu",
+            "Inject Escape once to cancel RIGHT-HAND native context menu",
         )?;
         t.step(
             3,
             2,
             "commit",
             1,
-            "Click Beta in RIGHT-HAND native dropdown",
+            "Inject click on Beta in RIGHT-HAND native dropdown",
         )?;
         t.step(
             4,
             2,
             "cancel",
             1,
-            "Hover Alpha without clicking, then press Escape to cancel",
+            "Inject hover over Alpha without clicking, then Escape to cancel",
         )?;
         t.step(
             5,
             3,
             "dismiss",
             0,
-            "Tooltip observed: move to LEFT quarter of Dock without clicking",
+            "Tooltip observed: inject move to LEFT quarter of Dock without clicking",
         )?;
         require(
             !audio.is_finished(),

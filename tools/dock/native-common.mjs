@@ -7,6 +7,13 @@ export const arms = ['closed', 'floating', 'composed', 'resize', 'keys', 'closed
 export const two = arm => ['closed2', 'floating2', 'pair'].includes(arm);
 export const positive = n => Number.isSafeInteger(n) && n > 0;
 export const natural = n => Number.isSafeInteger(n) && n >= 0;
+export const IMDT_KEYBOARD = 1;
+export const IMDT_MOUSE = 2;
+export const inputDeviceType = wm =>
+  wm === 0x100 || wm === 0x101 ? IMDT_KEYBOARD :
+  wm >= 0x200 && wm <= 0x20e ? IMDT_MOUSE : null;
+export const inputDeviceMatches = (wm,deviceType) =>
+  inputDeviceType(wm) !== null && deviceType === inputDeviceType(wm);
 export const named = s => typeof s === 'string' && s.trim().length > 0;
 export const digest = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 export function check(valid, why) {

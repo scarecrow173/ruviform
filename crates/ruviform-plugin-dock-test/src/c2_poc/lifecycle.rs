@@ -32,7 +32,7 @@
 #[path = "lifecycle_extra.rs"]
 pub(super) mod extra;
 #[cfg(all(feature = "c4-device", feature = "c5-clap"))]
-pub(super) use extra::functional::clap as interactive_clap;
+pub(super) use extra::functional::clap as sendinput_clap;
 #[cfg(feature = "c4-device")]
 pub use extra::functional::run as run_functional;
 #[cfg(feature = "c4-device")]

@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { check, digest, natural, positive, records } from './native-common.mjs';
+import { check, digest, inputDeviceMatches, natural, positive, records } from './native-common.mjs';
 
 const INIT = '5243453100000000ffffffff';
 const MARK = '5243453110325476efcdab89';
@@ -52,7 +52,7 @@ export function functional(rows, audio, child) {
   }
   const initial=token(base);
   check(initial.event===0 && typeof base.gui==='string' && base.gui.length>0, 'non-initial CLAP receipt');
-  let t=initial, e=base, childIndex=0, hardware=0, lastStamp=0;
+  let t=initial, e=base, childIndex=0, inputStamp=0, lastStamp=0;
   for (const [name,wm,relay,explicit,childMsg,vk] of editors) {
     const m=by[name], n=token(m);
     check(n.qpc>t.qpc && m.display.qpc>e.display.qpc, 'stale QPC '+name);
@@ -69,9 +69,10 @@ export function functional(rows, audio, child) {
         && m.wgc_seq>e.wgc_seq && n.seq>t.seq
         && n.event===t.event+Number(kind!==0) && n.kind===(kind || t.kind), 'old or wrong CLAP route '+name);
       if (wm!==null) {
-        check(s.hardware===true && s.relay===relay && s.wm===wm && s.vk===(vk ?? 0)
-          && positive(s.qpc) && s.qpc>hardware && s.qpc<=n.qpc, 'not a hardware operation '+name);
-        hardware=s.qpc;
+        check(s.hardware===false && s.input_origin==='injected-sendinput' && s.origin_id===2 &&
+          inputDeviceMatches(wm,s.device_type) && s.relay===relay && s.wm===wm && s.vk===(vk ?? 0)
+          && positive(s.qpc) && s.qpc>inputStamp && s.qpc<=n.qpc, 'not an injected operation '+name);
+        inputStamp=s.qpc;
         if (vk) {
           const key=vk===D ? '0064:0044:0000' : '0070:0050:0000';
           const wanted='kd:'+key+(wm===KU ? ',ku:'+key : '');
@@ -82,7 +83,7 @@ export function functional(rows, audio, child) {
         check(same(raw,m.child) && noPromotion(raw) && raw.pid===base.pid && raw.hwnd===m.editor
           && raw.generation===n.generation && raw.event===n.event && raw.kind===kind
           && raw.msg===(ptr(wm)?wm:childMsg) && positive(raw.qpc) && raw.qpc>lastStamp && raw.qpc<=n.qpc
-          && raw.qpc>=hardware, 'missing or mismatched raw child receipt '+name);
+          && raw.qpc>=inputStamp, 'missing or mismatched raw child receipt '+name);
         lastStamp=raw.qpc;
         ++childIndex;
       } else {
@@ -131,7 +132,7 @@ export function functional(rows, audio, child) {
     end=a.end_qpc;
   }
   check(audio[0].start_qpc<initial.qpc && end>=by.restore.display.qpc, 'CLAP audio does not bracket the UI');
-  return {verdict:'ClapFunctionalControlsObserved', hardware_operations:13, callbacks:audio.length,
+  return {verdict:'ClapFunctionalControlsObserved', injected_operations:13, callbacks:audio.length,
     device_xrun:'NotRun', native_dock_pass:false};
 }
 

@@ -970,10 +970,12 @@ mod win32 {
         // SAFETY: local outputs; this dedicated fixture owns the HWND and
         // observes the input source only during its own window notification.
         let (hardware, foreground, root) = unsafe {
-            let hardware = GetCurrentInputMessageSource(&raw mut source) != 0
-                && source.originId == IMO_HARDWARE
-                && source.deviceType == IMDT_MOUSE
-                && QueryPerformanceCounter(&raw mut ticks) != 0;
+            let queried = GetCurrentInputMessageSource(&raw mut source) != 0;
+            let hardware =
+                queried && source.originId == IMO_HARDWARE && source.deviceType == IMDT_MOUSE;
+            if QueryPerformanceCounter(&raw mut ticks) == 0 {
+                ticks = 0;
+            }
             (
                 hardware,
                 GetForegroundWindow() as usize,
@@ -981,7 +983,8 @@ mod win32 {
             )
         };
         format!(
-            ",\"hardware\":{hardware},\"qpc\":{ticks},\"foreground\":{foreground},\"root\":{root}"
+            ",\"hardware\":{hardware},\"origin_id\":{},\"device_type\":{},\"qpc\":{ticks},\"foreground\":{foreground},\"root\":{root}",
+            source.originId, source.deviceType
         )
     }
 

@@ -10,7 +10,7 @@ function fixture() {
   const token=(seq,event,qpc,generation=2,child=editor)=>({child,generation,seq,event,kind:event?3:0,qpc});
   const image=(t,dock=20)=>({pid,wgc:t,display:{pid:49,dock,source:'independent-screen-pixels',token:{...t},qpc:t.qpc+4}});
   const click=(i,qpc)=>row('op-'+i,{
-    ...image(token(i+2,i,qpc)),operation:i,hardware:true,relay:true,wm:0x200+i,
+    ...image(token(i+2,i,qpc)),operation:i,hardware:false,input_origin:'injected-sendinput',origin_id:2,device_type:2,relay:true,wm:0x200+i,
     received_qpc:qpc-4,gui_session:after,wgc_generation:3,wgc_seq:20+i,
     client:[531,183],container_client:[522,150],
     child_pointer:{seq:i+13,x:520,y:149,held:i===1},
@@ -49,6 +49,7 @@ for(const [name,mutation] of [
   ['different ROI token',r=>r[3].metrics.display.token.seq++],
   ['wrong raw coordinates',(_,__,c)=>c[0].lp='0x00000000'],
   ['synthetic input',r=>r[3].metrics.synthetic=true],
+  ['mouse input reported as keyboard',r=>r[3].metrics.device_type=1],
   ['duplicate raw event',(_,__,c)=>c.push(c[0])],
   ['stale editor raw event',(_,__,c)=>c[0].hwnd=76],
   ['wrong resize dimensions',r=>r[2].metrics.editor_size=[640,480]],

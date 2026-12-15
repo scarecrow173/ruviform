@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { check, digest, natural, positive, records } from './native-common.mjs';
+import { check, digest, inputDeviceMatches, inputDeviceType, natural, positive, records } from './native-common.mjs';
 
 const cases = [
   {op:1, cls:'#32768', before:0, outcome:'commit', value:41, edges:[0x204,0x205]},
@@ -62,7 +62,7 @@ export function auditNativePopups(manifest, popup, childInput, audio) {
     const row=tail[i], seq=i+1, seen=row.surface, next=display(row,host,child,dock,editor);
     check(row.op===op && row.seq===seq && row.editor===editor &&
       row.foreground===dock && row.route_generation===base.route_generation && row.destroyed===true && row.popup_composition==='NotRun' &&
-      row.native_terminal_input==='operator-controlled-os-surface' &&
+      row.native_terminal_input==='injected-os-surface' &&
       next.generation===first.generation && next.seq>prev.seq &&
       next.event===prev.event+(op===2?2:0) && next.kind===(op===2?3:prev.kind),
     'lost Dock route, teardown, observation limit or focus');
@@ -92,26 +92,35 @@ export function auditNativePopups(manifest, popup, childInput, audio) {
 
     const inputs=row.opening_and_hover_edges, receipts=row.raw_child;
     check(Array.isArray(inputs) && inputs.length===2 && Array.isArray(receipts) &&
-      receipts.length===2,'missing physical Dock/child edge pair');
+      receipts.length===2,'missing injected Dock/child edge pair');
     let when=lastDisplay;
     for (const [n,e] of inputs.entries()) {
       const r=receipts[n], wp=n===1||op===3?0:op===1?2:1;
-      check(real(e) && real(r) && e.hardware===true && e.wm===edges[n] &&
+      check(real(e) && real(r) && e.hardware===false && e.input_origin==='injected-sendinput' &&
+        e.origin_id===2 && inputDeviceMatches(edges[n],e.device_type) && e.wm===edges[n] &&
         positive(e.qpc) && e.qpc>when && natural(e.child_x) && natural(e.child_y) &&
         e.child_x<640 && e.child_y<480 && e.lp===hex(e.child_x+65536*e.child_y,8) &&
         e.wp===hex(wp,8) && natural(r.seq) && r.seq>childSeq && r.hwnd===editor &&
         r.msg_id===hex(e.wm,4) && r.lp===e.lp && r.wp===e.wp && positive(r.t_ms) &&
         real(raw.get(r.seq)) && same(r,raw.get(r.seq),rawKeys),
-      'non-hardware, stale or unmatched physical child edge');
+      'non-injected, stale or unmatched child edge');
       childSeq=r.seq;
       when=e.qpc;
     }
     check(op===3 ? (inputs[0].qpc<seen.observed_qpc && seen.observed_qpc<inputs[1].qpc &&
       inputs[0].child_x>=350 && inputs[1].child_x<=240):seen.observed_qpc>when,
-    'native visibility not between the required physical edges');
-    const q=row.focus_return_hardware_qpc;
+    'native visibility not between the required injected edges');
+    const q=row.focus_return_input_qpc;
     check(Array.isArray(q) && q.length===2 && q.every(positive) && q[0]>Math.max(when,seen.observed_qpc) &&
-      q[1]>q[0] && next.qpc>q[1] && next.qpc>prev.qpc,'stale or missing physical focus return');
+      q[1]>q[0] && Array.isArray(row.focus_return_hardware) && row.focus_return_hardware.length===2 &&
+      row.focus_return_hardware.every(x=>x===false) &&
+      Array.isArray(row.focus_return_input_origin) && row.focus_return_input_origin.length===2 &&
+      row.focus_return_input_origin.every(x=>x==='injected-sendinput') &&
+      Array.isArray(row.focus_return_origin_id) && row.focus_return_origin_id.length===2 &&
+      row.focus_return_origin_id.every(x=>x===2) &&
+      Array.isArray(row.focus_return_device_type) && row.focus_return_device_type.length===2 &&
+      row.focus_return_device_type.every(x=>x===inputDeviceType(0x201)) &&
+      next.qpc>q[1] && next.qpc>prev.qpc,'stale or missing injected focus return');
     lastDisplay=row.display.qpc; prev=next;
   }
   check(popupAt===popup.length,'surplus fixture evidence');

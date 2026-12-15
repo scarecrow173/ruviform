@@ -193,7 +193,7 @@ struct DockShared {
     queue: RefCell<Vec<input::PendingKey>>,
     pointer: RefCell<Option<Vec<crate::dock_pointer::Sample>>>,
     #[cfg(feature = "c4-device")]
-    manual: RefCell<Option<lifecycle::extra::functional::Input>>,
+    input: RefCell<Option<lifecycle::extra::functional::Input>>,
     stale_frames: Cell<usize>,
     stale_inputs: Cell<usize>,
 }
@@ -288,7 +288,7 @@ unsafe extern "system" fn dock_wndproc(
         return unsafe { win32::def_window_proc(hwnd, msg, wparam, lparam) };
     };
     #[cfg(feature = "c4-device")]
-    if let Some(input) = shared.manual.borrow_mut().as_mut() {
+    if let Some(input) = shared.input.borrow_mut().as_mut() {
         input.observe(hwnd as u64, msg, wparam, lparam);
     }
     input::observe_dock_input(hwnd as u64, msg, wparam, lparam);
@@ -538,7 +538,7 @@ impl Dock {
             queue: RefCell::new(Vec::new()),
             pointer: RefCell::new(None),
             #[cfg(feature = "c4-device")]
-            manual: RefCell::new(None),
+            input: RefCell::new(None),
             stale_frames: Cell::new(0),
             stale_inputs: Cell::new(0),
         });
