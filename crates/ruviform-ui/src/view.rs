@@ -15,9 +15,12 @@
 
 mod accessibility;
 mod edit;
+mod splitter;
 pub use crate::text_edit::TextAreaSpec;
 use crate::text_edit::TextDraft;
 pub use accessibility::{VisibleA11yId, VisibleA11yNode};
+pub(crate) use splitter::Resize;
+pub use splitter::{DockSplitterSpec, SPLITTER_RESIZE_ACTION, SplitterDrag};
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::{Display, Formatter};
@@ -756,6 +759,14 @@ pub enum ComponentSpec {
     Panel(PanelSpec),
     /// Horizontal or vertical weighted container.
     Split(SplitSpec),
+    /// Binary split with an explicitly enabled Dock resize action.
+    #[serde(rename = "dock_split")]
+    DockSplit {
+        /// Original layout and children, with no changes to literal construction.
+        split: SplitSpec,
+        /// Input binding supplied by the dock projection.
+        splitter: DockSplitterSpec,
+    },
     /// Tab strip + active child.
     Tabs(TabsSpec),
     /// Vertical/horizontal continuous fader.
@@ -804,7 +815,7 @@ impl ComponentSpec {
     pub fn key(&self) -> &ComponentKey {
         match self {
             Self::Panel(s) => &s.key,
-            Self::Split(s) => &s.key,
+            Self::Split(s) | Self::DockSplit { split: s, .. } => &s.key,
             Self::Tabs(s) => &s.key,
             Self::Fader(s) | Self::Seek(s) | Self::Knob(s) | Self::Toggle(s) => &s.key,
             Self::Waveform(s) => &s.key,
@@ -861,6 +872,7 @@ impl ComponentSpec {
         match self {
             Self::Panel(_) => "panel",
             Self::Split(_) => "split",
+            Self::DockSplit { .. } => "dock_split",
             Self::Tabs(_) => "tabs",
             Self::Fader(_) => "fader",
             Self::Seek(_) => "seek",
@@ -1083,6 +1095,7 @@ impl Mounted {
 fn action_binding_id(node: &ComponentSpec) -> Option<ControlId> {
     match node {
         ComponentSpec::Button(b) => Some(b.key.0.clone()),
+        ComponentSpec::DockSplit { split, .. } => Some(split.key.0.clone()),
         ComponentSpec::Input(i) => Some(i.key.0.clone()),
         ComponentSpec::TextArea(i) => Some(i.key.0.clone()),
         ComponentSpec::Table(t) if t.selection.is_some() => Some(t.key.0.clone()),
@@ -1281,6 +1294,8 @@ pub struct ViewHost {
     /// Host-wide sequence of discrete `Action` intents (Button, Table
     /// selection), monotonic like a control's element sequence.
     action_sequence: u64,
+    /// Supersedes pointer sessions on a new press or successful re-projection.
+    splitter_session: u64,
     /// Selection to restore when its command settles as `rejected` /
     /// `unsupported`: `command_id` → (table key, previously displayed row).
     /// Released by any terminal receipt, detach, and unmount.
@@ -1310,6 +1325,7 @@ impl ViewHost {
             projection_floors: HashMap::new(),
             ports: HashMap::new(),
             action_sequence: 0,
+            splitter_session: 0,
             selection_undo: HashMap::new(),
             events: VecDeque::new(),
         }
@@ -1393,7 +1409,7 @@ impl ViewHost {
                         walk(c, flat);
                     }
                 }
-                ComponentSpec::Split(p) => {
+                ComponentSpec::Split(p) | ComponentSpec::DockSplit { split: p, .. } => {
                     for c in &p.children {
                         walk(c, flat);
                     }
@@ -1728,13 +1744,18 @@ impl ViewHost {
         Ok(())
     }
 
-    /// Per-node structural checks: kind payload bounds and descriptor rules.
-    fn check_node(node: &ComponentSpec) -> Result<(), ViewError> {
-        Self::check_viz(node)?;
-        Self::check_command(node)?;
+    fn check_split(node: &ComponentSpec) -> Result<(), ViewError> {
         match node {
-            ComponentSpec::Tabs(t) => Self::check_tabs(t)?,
-            ComponentSpec::Split(s) if s.fraction(0).is_none() => {
+            ComponentSpec::DockSplit { split, splitter }
+                if split.children.len() != 2 || !splitter.valid() =>
+            {
+                return Err(ViewError::InvalidSpec {
+                    detail: format!("invalid splitter binding on {}", split.key),
+                });
+            }
+            ComponentSpec::Split(s) | ComponentSpec::DockSplit { split: s, .. }
+                if s.fraction(0).is_none() =>
+            {
                 return Err(ViewError::InvalidSpec {
                     detail: format!(
                         "split {} needs at least two children and a finite ratio strictly between zero and one",
@@ -1742,6 +1763,18 @@ impl ViewHost {
                     ),
                 });
             }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Per-node structural checks: kind payload bounds and descriptor rules.
+    fn check_node(node: &ComponentSpec) -> Result<(), ViewError> {
+        Self::check_viz(node)?;
+        Self::check_command(node)?;
+        Self::check_split(node)?;
+        match node {
+            ComponentSpec::Tabs(t) => Self::check_tabs(t)?,
             ComponentSpec::Toggle(c) => {
                 let d = &c.descriptor;
                 let binary = d.min.total_cmp(&0.0).is_eq()
@@ -2126,6 +2159,7 @@ impl ViewHost {
         }
         let flat = Self::validate_spec(&spec)?;
         self.check_text_projections(&flat)?;
+        self.advance_splitter_session();
         let mut ops = Vec::new();
         let next_keys: std::collections::HashSet<ComponentKey> =
             flat.iter().map(|(k, _)| (*k).clone()).collect();
@@ -2547,9 +2581,10 @@ impl ViewHost {
     pub fn input_enabled(&self, key: &ComponentKey) -> Option<bool> {
         let m = self.mounted.get(key)?;
         Some(match &m.spec {
-            ComponentSpec::Button(_) | ComponentSpec::Input(_) | ComponentSpec::NativeSlot(_) => {
-                true
-            }
+            ComponentSpec::Button(_)
+            | ComponentSpec::Input(_)
+            | ComponentSpec::NativeSlot(_)
+            | ComponentSpec::DockSplit { .. } => true,
             ComponentSpec::TextArea(t) => {
                 !self.text_detached && self.drafts.get(&t.key).is_some_and(TextDraft::editable)
             }
