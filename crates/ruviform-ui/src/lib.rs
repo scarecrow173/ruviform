@@ -79,9 +79,10 @@ pub use ipc::{
     parse_intent, valid_op,
 };
 pub use native_slot::{
-    LeaseInfo, LogicalRect, NativeSurfaceSlot, SlotCapabilities, SlotError, SlotEvent,
-    SlotGeometry, SlotHandoff, SlotLease, SlotMoveError, SlotSpec, SlotState, SlotVisibility,
-    Support, SurfaceSlotId, SurfaceSlotRegistry,
+    LeaseInfo, LeaseResourceResult, LeaseRetirement, LeaseRetirementOutcome, LeaseRetirementReport,
+    LogicalRect, NativeSurfaceSlot, SlotCapabilities, SlotError, SlotEvent, SlotGeometry,
+    SlotHandoff, SlotLease, SlotMoveError, SlotSpec, SlotState, SlotVisibility, Support,
+    SurfaceSlotId, SurfaceSlotRegistry,
 };
 pub use render::{NativeSurfaceHost, SurfaceId, SurfaceRegion};
 pub use runtime::UiRuntime;

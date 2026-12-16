@@ -517,3 +517,151 @@ mod handoff {
         }
     }
 }
+
+// ---------------------------------------------------------------------
+// Issue #1728 — two-phase lease retirement, generation-tagged cleanup.
+// ---------------------------------------------------------------------
+
+mod retirement {
+    use ruviform_ui::native_slot::{
+        LeaseRetirement, LeaseRetirementOutcome, SlotError, SlotEvent, SlotState,
+        SurfaceSlotRegistry,
+    };
+
+    use super::{spec, view};
+
+    #[test]
+    fn begin_retirement_revokes_immediately_and_slot_can_re_lease() {
+        let mut registry = SurfaceSlotRegistry::new();
+        let slot = registry.declare_slot(spec()).expect("declare");
+        let lease = registry.lease_parent(slot).expect("lease");
+        registry.drain_events();
+
+        let retirement = registry.begin_lease_retirement(lease).expect("begin");
+        assert_eq!(retirement.slot(), slot);
+        assert_eq!(retirement.lease(), lease);
+
+        // Logical revocation is immediate: the lease fails validation
+        // from this exact point, and the slot is `Declared` again.
+        assert_eq!(registry.validate_lease(lease), Err(SlotError::LeaseRevoked));
+        assert_eq!(registry.state(slot), Some(SlotState::Declared));
+        assert_eq!(registry.lease_retirement(lease), Some(retirement));
+
+        // Event order pins the contract: revoked first, then the
+        // retirement-start that carries the generation-checked handle.
+        let events = registry.drain_events();
+        let revoked = events
+            .iter()
+            .position(|e| matches!(e, SlotEvent::LeaseRevoked { slot: s } if *s == slot));
+        let started = events
+            .iter()
+            .position(|e| matches!(e, SlotEvent::LeaseRetirementStarted { retirement: r } if *r == retirement));
+        assert!(revoked.is_some() && started.is_some());
+        assert!(revoked.unwrap() < started.unwrap());
+
+        // A second begin on the same lease is a revoked lease, not a
+        // second retirement.
+        assert_eq!(
+            registry.begin_lease_retirement(lease),
+            Err(SlotError::LeaseRevoked)
+        );
+
+        // The slot accepts a new lease while the old retirement is
+        // still pending — the close/reopen race is safe by construction.
+        let lease2 = registry.lease_parent(slot).expect("re-lease");
+        assert_ne!(lease, lease2);
+        assert!(registry.validate_lease(lease2).is_ok());
+
+        // Completing the old retirement leaves the new lease untouched.
+        registry
+            .complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached)
+            .expect("complete");
+        assert!(registry.validate_lease(lease2).is_ok());
+        assert_eq!(registry.lease_retirement(lease), None);
+        assert_eq!(registry.state(slot), Some(SlotState::Leased));
+    }
+
+    #[test]
+    fn completion_requires_the_exact_handle() {
+        let mut registry = SurfaceSlotRegistry::new();
+        let slot = registry.declare_slot(spec()).expect("declare");
+        let lease = registry.lease_parent(slot).expect("lease");
+        let retirement = registry.begin_lease_retirement(lease).expect("begin");
+
+        // A forged handle — same slot/lease, wrong request id — is
+        // stale and completes nothing.
+        let forged = LeaseRetirement::new(slot, lease, retirement.request() + 1);
+        assert_eq!(
+            registry.complete_lease_retirement(forged, LeaseRetirementOutcome::Detached),
+            Err(SlotError::StaleRetirement)
+        );
+        assert_eq!(registry.lease_retirement(lease), Some(retirement));
+
+        // The exact handle completes exactly once, with the typed
+        // outcome recorded.
+        registry
+            .complete_lease_retirement(retirement, LeaseRetirementOutcome::Timeout)
+            .expect("complete");
+        assert!(
+            registry
+                .drain_events()
+                .contains(&SlotEvent::LeaseRetirementFinished {
+                    retirement,
+                    outcome: LeaseRetirementOutcome::Timeout,
+                })
+        );
+        assert_eq!(
+            registry.complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached),
+            Err(SlotError::StaleRetirement),
+            "a duplicate ACK is stale"
+        );
+    }
+
+    #[test]
+    fn retirement_survives_slot_recycling_without_aliasing() {
+        let mut registry = SurfaceSlotRegistry::new();
+        let slot = registry.declare_slot(spec()).expect("declare");
+        let lease1 = registry.lease_parent(slot).expect("lease");
+        let retirement1 = registry.begin_lease_retirement(lease1).expect("begin");
+
+        // Release the slot mid-retirement and re-declare: the index
+        // recycles under a bumped generation.
+        registry.release_slot(slot).expect("release");
+        assert_eq!(
+            registry.lease_retirement(lease1),
+            Some(retirement1),
+            "slot release must not lose the pending retirement"
+        );
+        let slot2 = registry.declare_slot(spec()).expect("re-declare");
+        assert_eq!(slot2.index(), slot.index());
+        assert_ne!(slot2.generation(), slot.generation());
+        let lease2 = registry.lease_parent(slot2).expect("lease2");
+
+        // The old generation's retirement still completes — but it
+        // names only the old lease; the new generation's lease stays
+        // live and valid throughout.
+        registry
+            .complete_lease_retirement(retirement1, LeaseRetirementOutcome::Detached)
+            .expect("complete old");
+        assert!(registry.validate_lease(lease2).is_ok());
+        assert_eq!(registry.state(slot2), Some(SlotState::Leased));
+        assert_eq!(registry.spec(slot2).expect("spec").view, view());
+    }
+
+    #[test]
+    fn begin_rejects_unknown_revoked_and_forged_leases() {
+        let mut registry = SurfaceSlotRegistry::new();
+        let slot = registry.declare_slot(spec()).expect("declare");
+        let lease = registry.lease_parent(slot).expect("lease");
+        registry.release_lease(lease).expect("release");
+
+        assert_eq!(
+            registry.begin_lease_retirement(lease),
+            Err(SlotError::LeaseRevoked)
+        );
+        // A never-minted sequence is a revoked-or-invalid token,
+        // never a retirement.
+        let forged = ruviform_ui::native_slot::SlotLease::encode_parts(slot.index(), 999);
+        assert!(registry.begin_lease_retirement(forged).is_err());
+    }
+}

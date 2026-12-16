@@ -362,3 +362,109 @@ fn dock_move_commit_reattaches_under_a_new_slot_and_revokes_the_old() {
         "the retired id is stale once its index is recycled for the target window"
     );
 }
+
+// ---------------------------------------------------------------------
+// Issue #1728 — two-phase retirement on the fake driver: the same
+// generation-checked port semantics the GPUI adapter implements.
+// ---------------------------------------------------------------------
+
+mod retirement {
+    use ruviform_ui::NativeSurfaceSlot;
+    use ruviform_ui::native_slot::{
+        LeaseResourceResult, LeaseRetirement, LeaseRetirementOutcome, SlotError, SlotEvent,
+        SlotState,
+    };
+
+    use super::attached;
+
+    #[test]
+    fn begin_detaches_child_logically_but_holds_the_resource() {
+        let (mut fake, slot, lease) = attached();
+        let retirement = fake.begin_lease_retirement(lease).expect("begin");
+
+        // Logical detachment is immediate — no child, no valid lease,
+        // slot leasable again — but the retirement resource is held.
+        assert_eq!(fake.child(slot), None);
+        assert_eq!(fake.attached_count(), 0);
+        assert_eq!(fake.retiring_count(), 1);
+        assert_eq!(fake.validate_lease(lease), Err(SlotError::LeaseRevoked));
+        assert_eq!(fake.state(slot), Some(SlotState::Declared));
+        assert_eq!(fake.lease_retirement(lease), Some(retirement));
+
+        let report = fake
+            .complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached)
+            .expect("complete");
+        assert_eq!(report.resource, LeaseResourceResult::Destroyed);
+        assert_eq!(fake.retiring_count(), 0);
+        assert!(
+            fake.drain_events()
+                .contains(&SlotEvent::LeaseRetirementFinished {
+                    retirement,
+                    outcome: LeaseRetirementOutcome::Detached,
+                })
+        );
+    }
+
+    #[test]
+    fn stale_or_duplicate_ack_never_completes() {
+        let (mut fake, slot, lease) = attached();
+        let retirement = fake.begin_lease_retirement(lease).expect("begin");
+
+        // Forged handle — same slot/lease, wrong request.
+        let forged = LeaseRetirement::new(slot, lease, retirement.request() + 7);
+        assert_eq!(
+            fake.complete_lease_retirement(forged, LeaseRetirementOutcome::Detached),
+            Err(SlotError::StaleRetirement)
+        );
+        assert_eq!(fake.retiring_count(), 1);
+
+        fake.complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached)
+            .expect("complete");
+        assert_eq!(
+            fake.complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached),
+            Err(SlotError::StaleRetirement),
+            "duplicate ACK is stale"
+        );
+    }
+
+    #[test]
+    fn close_reopen_on_same_slot_isolated_from_old_ack() {
+        let (mut fake, slot, lease1) = attached();
+        let retirement1 = fake.begin_lease_retirement(lease1).expect("begin");
+
+        // Rapid reopen: a fresh lease attaches while the old
+        // retirement is still pending.
+        let lease2 = fake.lease_parent(slot).expect("re-lease");
+        assert!(fake.child(slot).is_some());
+        assert!(fake.validate_lease(lease2).is_ok());
+
+        // The old ACK retires only its own resource — the new attach
+        // and its lease stay live.
+        fake.complete_lease_retirement(retirement1, LeaseRetirementOutcome::Detached)
+            .expect("complete old");
+        assert!(fake.validate_lease(lease2).is_ok());
+        assert!(fake.child(slot).is_some());
+        assert_eq!(fake.state(slot), Some(SlotState::Leased));
+    }
+
+    #[test]
+    fn lost_outcomes_report_abandoned_not_destroyed() {
+        let (mut fake, _slot, lease) = attached();
+        let retirement = fake.begin_lease_retirement(lease).expect("begin");
+        let report = fake
+            .complete_lease_retirement(retirement, LeaseRetirementOutcome::WindowLost)
+            .expect("complete");
+        assert_eq!(report.resource, LeaseResourceResult::Abandoned);
+    }
+
+    #[test]
+    fn retirement_survives_slot_release() {
+        let (mut fake, slot, lease) = attached();
+        let retirement = fake.begin_lease_retirement(lease).expect("begin");
+        fake.release_slot(slot).expect("release slot");
+        assert_eq!(fake.retiring_count(), 1);
+        fake.complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached)
+            .expect("complete after slot release");
+        assert_eq!(fake.retiring_count(), 0);
+    }
+}

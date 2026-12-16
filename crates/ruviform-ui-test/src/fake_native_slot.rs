@@ -29,9 +29,9 @@
 use std::collections::BTreeMap;
 
 use ruviform_ui::native_slot::{
-    LeaseInfo, LogicalRect, NativeSurfaceSlot, SlotCapabilities, SlotError, SlotEvent,
-    SlotGeometry, SlotLease, SlotSpec, SlotState, SlotVisibility, SurfaceSlotId,
-    SurfaceSlotRegistry,
+    LeaseInfo, LeaseResourceResult, LeaseRetirement, LeaseRetirementOutcome, LeaseRetirementReport,
+    LogicalRect, NativeSurfaceSlot, SlotCapabilities, SlotError, SlotEvent, SlotGeometry,
+    SlotLease, SlotSpec, SlotState, SlotVisibility, SurfaceSlotId, SurfaceSlotRegistry,
 };
 
 /// What the fake records for one attached native child — a snapshot of
@@ -71,6 +71,12 @@ pub struct FakeNativeSlot {
     latest: BTreeMap<u32, SurfaceSlotId>,
     applied: BTreeMap<u32, Applied>,
     attach_fault: Option<SlotError>,
+    /// In-flight two-phase retirements keyed by lease sequence — the
+    /// fake's mirror of the GPUI adapter's hidden-container ledger.
+    /// A fake has no clock, so it never auto-times-out: tests drive
+    /// completion explicitly and the real driver's deadline sweep is
+    /// verified on the GPUI side.
+    retiring: BTreeMap<u32, LeaseRetirement>,
 }
 
 impl FakeNativeSlot {
@@ -108,6 +114,19 @@ impl FakeNativeSlot {
     #[must_use]
     pub fn attached_count(&self) -> usize {
         self.applied.values().filter(|a| a.lease.is_some()).count()
+    }
+
+    /// Number of in-flight two-phase retirements — resources a real
+    /// driver would still be holding hidden, awaiting their ACK.
+    #[must_use]
+    pub fn retiring_count(&self) -> usize {
+        self.retiring.len()
+    }
+
+    /// The in-flight retirement handle of `lease`, if one is pending.
+    #[must_use]
+    pub fn lease_retirement(&self, lease: SlotLease) -> Option<LeaseRetirement> {
+        self.registry.lease_retirement(lease)
     }
 
     /// The current registry state of `slot`, if the id has a record.
@@ -253,6 +272,43 @@ impl NativeSurfaceSlot for FakeNativeSlot {
 
     fn validate_lease(&self, lease: SlotLease) -> Result<LeaseInfo, SlotError> {
         self.registry.validate_lease(lease)
+    }
+
+    fn begin_lease_retirement(&mut self, lease: SlotLease) -> Result<LeaseRetirement, SlotError> {
+        let retirement = self.registry.begin_lease_retirement(lease)?;
+        if let Some(applied) = self.applied.get_mut(&lease.index()) {
+            applied.lease = None;
+            applied.focused = false;
+        }
+        self.retiring.insert(lease.seq(), retirement);
+        Ok(retirement)
+    }
+
+    fn complete_lease_retirement(
+        &mut self,
+        retirement: LeaseRetirement,
+        outcome: LeaseRetirementOutcome,
+    ) -> Result<LeaseRetirementReport, SlotError> {
+        // Same strictness as the real adapter: the exact minted
+        // handle or `StaleRetirement` — a stale/duplicate ACK never
+        // completes anything.
+        if self.retiring.get(&retirement.lease().seq()) != Some(&retirement) {
+            return Err(SlotError::StaleRetirement);
+        }
+        self.registry
+            .complete_lease_retirement(retirement, outcome)?;
+        self.retiring.remove(&retirement.lease().seq());
+        let resource = match outcome {
+            LeaseRetirementOutcome::WindowLost | LeaseRetirementOutcome::ResourceLost => {
+                LeaseResourceResult::Abandoned
+            }
+            _ => LeaseResourceResult::Destroyed,
+        };
+        Ok(LeaseRetirementReport {
+            retirement,
+            outcome,
+            resource,
+        })
     }
 
     fn drain_events(&mut self) -> Vec<SlotEvent> {

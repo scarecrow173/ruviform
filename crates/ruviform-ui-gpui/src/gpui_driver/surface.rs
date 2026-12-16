@@ -20,11 +20,13 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use ruviform_ui::{
-    LeaseInfo, LogicalRect, NativeSurfaceSlot, SlotCapabilities, SlotError, SlotEvent,
-    SlotGeometry, SlotLease, SlotSpec, SlotState, SlotVisibility, Support, SurfaceSlotId,
-    SurfaceSlotRegistry, WindowId,
+    LeaseInfo, LeaseResourceResult, LeaseRetirement, LeaseRetirementOutcome, LeaseRetirementReport,
+    LogicalRect, NativeSurfaceSlot, SlotCapabilities, SlotError, SlotEvent, SlotGeometry,
+    SlotLease, SlotSpec, SlotState, SlotVisibility, Support, SurfaceSlotId, SurfaceSlotRegistry,
+    WindowId,
 };
 
 use super::{GpuiDriver, Inner};
@@ -208,6 +210,30 @@ struct Binding {
     z: i32,
 }
 
+/// Default deadline for a retirement ACK before forced cleanup —
+/// typed [`LeaseRetirementOutcome::Timeout`], never counted as a
+/// confirmed detach. Long enough for an in-process editor's close
+/// round-trip on the UI thread, short enough that a wedged plugin
+/// cannot pin a hidden container forever.
+pub const DEFAULT_RETIREMENT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// An in-flight two-phase retirement's OS resource — the hidden
+/// container waiting for its detach/close ACK (Issue #1728). Keyed
+/// by lease sequence, independent of the slot's binding: slot
+/// release, index recycling, and a newer generation's lease never
+/// touch it.
+struct RetiringContainer {
+    /// The exact handle a completing ACK must present.
+    retirement: LeaseRetirement,
+    /// Owner window — its death retires the container as
+    /// [`LeaseRetirementOutcome::WindowLost`].
+    window: WindowId,
+    /// The hidden OS container, alive until the ACK or timeout.
+    container: backend::Container,
+    /// When the retirement began — drives the timeout sweep.
+    started: Instant,
+}
+
 /// The GPUI [`NativeSurfaceSlot`] implementation — slot ledger plus
 /// real OS containers.
 ///
@@ -234,6 +260,14 @@ pub struct GpuiSurfaceAdapter {
     /// mirror the registry's `index_of` distinction (a stale id on an
     /// existing record is `StaleGeneration`, not `UnknownSlot`).
     released: BTreeSet<u32>,
+    /// In-flight two-phase retirements keyed by lease sequence —
+    /// hidden containers awaiting their generation-checked detach/close
+    /// ACK. Independent of `bindings`, so a re-declared slot's new
+    /// generation never aliases them.
+    retiring: BTreeMap<u32, RetiringContainer>,
+    /// Deadline after which a missing ACK completes as
+    /// [`LeaseRetirementOutcome::Timeout`] forced cleanup.
+    retirement_timeout: Duration,
 }
 
 impl GpuiSurfaceAdapter {
@@ -261,6 +295,8 @@ impl GpuiSurfaceAdapter {
             registry: SurfaceSlotRegistry::new(),
             bindings: BTreeMap::new(),
             released: BTreeSet::new(),
+            retiring: BTreeMap::new(),
+            retirement_timeout: DEFAULT_RETIREMENT_TIMEOUT,
         }
     }
 
@@ -321,6 +357,202 @@ impl GpuiSurfaceAdapter {
     pub fn drain_events(&mut self) -> Vec<SlotEvent> {
         self.sweep_dead();
         self.registry.drain_events()
+    }
+
+    /// Sets the deadline a retirement waits for its detach/close ACK
+    /// before forced cleanup completes it as
+    /// [`LeaseRetirementOutcome::Timeout`]. Test lanes use short
+    /// values; production keeps [`DEFAULT_RETIREMENT_TIMEOUT`].
+    ///
+    /// **RT contract:** non-RT only — UI-thread only.
+    pub fn set_lease_retirement_timeout(&mut self, timeout: Duration) {
+        self.retirement_timeout = timeout;
+    }
+
+    /// The configured retirement ACK deadline.
+    ///
+    /// **RT contract:** non-RT only — UI-thread only.
+    #[must_use]
+    pub fn lease_retirement_timeout(&self) -> Duration {
+        self.retirement_timeout
+    }
+
+    /// The in-flight retirement of `lease`, if one is pending — the
+    /// consumer's way to re-acquire the handle it must ACK after a
+    /// detach round-trip.
+    ///
+    /// **RT contract:** non-RT only — UI-thread only.
+    #[must_use]
+    pub fn lease_retirement(&self, lease: SlotLease) -> Option<LeaseRetirement> {
+        self.registry.lease_retirement(lease)
+    }
+
+    /// Begins two-phase retirement of `lease` (Issue #1728).
+    ///
+    /// The lease is logically revoked *now* — `validate_lease`/
+    /// `redeem` fail for it from this point, so no new operation can
+    /// reach the retiring surface — but the OS container is hidden and
+    /// kept alive in the retirement ledger, waiting for the consumer's
+    /// generation-checked ACK. The slot returns to `Declared` and may
+    /// immediately re-lease onto a fresh container: the new generation
+    /// is a different OS window the old retirement can never touch.
+    ///
+    /// # Errors
+    /// [`SlotError::Unsupported`] on OSes without a backend;
+    /// propagates the ledger's validation errors for a stale/revoked/
+    /// forged lease.
+    ///
+    /// **RT contract:** non-RT only — UI-thread only.
+    pub fn begin_lease_retirement(
+        &mut self,
+        lease: SlotLease,
+    ) -> Result<LeaseRetirement, SlotError> {
+        self.sweep_dead();
+        if !BACKEND_AVAILABLE {
+            return Err(SlotError::Unsupported);
+        }
+        let info = self.validate_lease(lease)?;
+        let index = info.slot.index();
+        // The binding must hold exactly this live lease and its
+        // container — a lease the ledger accepts but no live OS
+        // resource backs cannot retire in two phases.
+        match self.bindings.get(&index) {
+            Some(binding)
+                if binding.id == info.slot
+                    && binding.lease == Some(lease)
+                    && binding.container.is_some() => {}
+            Some(binding) if binding.id == info.slot => return Err(SlotError::Backend),
+            Some(_) => return Err(SlotError::StaleGeneration),
+            None => return Err(self.dead_slot_error(info.slot)),
+        }
+        // Logical revocation first — from here on the lease is dead
+        // for every operation. Nothing below this line can fail, so
+        // the registry mutation never strands without its resource.
+        let retirement = self.registry.begin_lease_retirement(lease)?;
+        if let Some(binding) = self.bindings.get_mut(&index) {
+            binding.lease = None;
+            if let Some(container) = binding.container.take() {
+                // Hidden while it waits: a retiring surface must never
+                // paint or accept input again, but it stays alive so
+                // the consumer's editor can finish detaching from it.
+                container.set_visible(false);
+                self.retiring.insert(
+                    lease.seq(),
+                    RetiringContainer {
+                        retirement,
+                        window: binding.window,
+                        container,
+                        started: Instant::now(),
+                    },
+                );
+            }
+        }
+        Ok(retirement)
+    }
+
+    /// Completes the retirement `retirement` with `outcome` —
+    /// generation-checked ACK processing (Issue #1728).
+    ///
+    /// Only the exact handle [`Self::begin_lease_retirement`] minted is
+    /// accepted: a stale, duplicate, or forged ACK is rejected before
+    /// any OS resource is touched, so an old generation's late or
+    /// duplicate close can never destroy a newer generation's
+    /// container. The physical disposition is reported honestly —
+    /// destroyed by the driver, already gone, or abandoned — and a
+    /// [`LeaseRetirementOutcome::Timeout`] sweep completion is never
+    /// evidence of a finished detach.
+    ///
+    /// # Errors
+    /// [`SlotError::StaleRetirement`] on any mismatch.
+    ///
+    /// **RT contract:** non-RT only — UI-thread only.
+    pub fn complete_lease_retirement(
+        &mut self,
+        retirement: LeaseRetirement,
+        outcome: LeaseRetirementOutcome,
+    ) -> Result<LeaseRetirementReport, SlotError> {
+        // The sweep runs first: a retirement already force-completed
+        // by timeout or owner death makes this ACK stale — the honest
+        // ordering answer.
+        self.sweep_dead();
+        self.finish_lease_retirement(retirement, outcome)
+    }
+
+    /// Validated completion core shared by the consumer ACK path and
+    /// the sweep's internal completions (timeout, window/resource
+    /// loss). The ledger entry is authoritative; the resource is
+    /// destroyed only after the generation check passes.
+    fn finish_lease_retirement(
+        &mut self,
+        retirement: LeaseRetirement,
+        outcome: LeaseRetirementOutcome,
+    ) -> Result<LeaseRetirementReport, SlotError> {
+        let seq = retirement.lease().seq();
+        // Both ledgers must agree exactly — the registry's logical
+        // record and the adapter's resource record. Any divergence is
+        // a stale answer, never a partial completion.
+        if self.registry.lease_retirement(retirement.lease()) != Some(retirement) {
+            return Err(SlotError::StaleRetirement);
+        }
+        if self.retiring.get(&seq).map(|r| r.retirement) != Some(retirement) {
+            return Err(SlotError::StaleRetirement);
+        }
+        let Some(entry) = self.retiring.remove(&seq) else {
+            return Err(SlotError::StaleRetirement);
+        };
+        if let Err(error) = self.registry.complete_lease_retirement(retirement, outcome) {
+            // Unreachable in practice — both checks passed above — but
+            // a refused ledger completion must never lose the OS
+            // resource: put it back so the timeout sweep can still
+            // force-clean it.
+            self.retiring.insert(seq, entry);
+            return Err(error);
+        }
+        let resource = match outcome {
+            // The owner window or the container itself is already
+            // gone at the OS level — never `DestroyWindow` a handle
+            // value the OS may have recycled to an innocent window.
+            LeaseRetirementOutcome::WindowLost | LeaseRetirementOutcome::ResourceLost => {
+                entry.container.abandon();
+                LeaseResourceResult::Abandoned
+            }
+            // Confirmed detach, timeout force-cleanup, and any future
+            // outcome: a still-live container is our own child window
+            // and is destroyed normally; an already-dead one is
+            // abandoned rather than double-destroyed.
+            _ => {
+                if entry.container.is_alive() {
+                    drop(entry.container);
+                    LeaseResourceResult::Destroyed
+                } else {
+                    entry.container.abandon();
+                    LeaseResourceResult::AlreadyGone
+                }
+            }
+        };
+        Ok(LeaseRetirementReport {
+            retirement,
+            outcome,
+            resource,
+        })
+    }
+
+    /// Force-completes retirements whose ACK deadline elapsed — the
+    /// timeout is a distinct typed outcome, never evidence of a
+    /// finished detach.
+    fn sweep_retirements(&mut self) {
+        let timeout = self.retirement_timeout;
+        let expired: Vec<LeaseRetirement> = self
+            .retiring
+            .values()
+            .filter(|r| r.started.elapsed() >= timeout)
+            .map(|r| r.retirement)
+            .collect();
+        for retirement in expired {
+            // Internal consistency makes this infallible; a failure
+            // would only mean the entry already completed.
+            let _ = self.finish_lease_retirement(retirement, LeaseRetirementOutcome::Timeout);
+        }
     }
 
     /// Marks `slot` busy (dock two-phase move) — refuses new leases
@@ -437,36 +669,39 @@ impl GpuiSurfaceAdapter {
             .and_then(|slot| slot.raw_parent)
     }
 
+    /// `true` when the slot/retirement owner window is already gone —
+    /// either recorded in the driver's `destroyed` ledger or provably
+    /// dead at the OS level. Only death is ever concluded; a live
+    /// answer is never trusted as liveness proof (HWND values
+    /// recycle).
+    fn owner_dead(&self, window: WindowId) -> bool {
+        let inner = self.inner.borrow();
+        // `retire` is the single terminal path every recorded
+        // teardown route reaches (`destroyed` is append-only —
+        // adapter death-detection depends on it never dropping
+        // entries for the driver's lifetime).
+        if inner.destroyed.contains(&window) {
+            return true;
+        }
+        // Pre-retire / unrecorded teardown (driver exit never
+        // runs `retire`): the captured OS parent being dead is
+        // proof the owner is gone — also the only signal for a
+        // declared-only binding with no container to probe.
+        inner
+            .windows
+            .get(&window)
+            .and_then(|slot| slot.raw_parent)
+            .is_some_and(|parent| !backend::os_window_alive(parent))
+    }
+
     /// Which OS fact behind `binding` is already gone, if any —
     /// distinguishes a dead *owner window* (the slot itself is
     /// finished) from a dead *container* (only the lease's OS
     /// surface is gone; the owner still lives and the slot may
     /// re-lease).
     fn binding_death(&self, binding: &Binding) -> Option<DeadKind> {
-        {
-            let inner = self.inner.borrow();
-            // `retire` is the single terminal path every recorded
-            // teardown route reaches (`destroyed` is append-only —
-            // adapter death-detection depends on it never dropping
-            // entries for the driver's lifetime).
-            if inner.destroyed.contains(&binding.window) {
-                return Some(DeadKind::Owner);
-            }
-            // Pre-retire / unrecorded teardown (driver exit never
-            // runs `retire`): the captured OS parent being dead is
-            // proof the owner is gone — also the only signal for a
-            // declared-only binding with no container to probe.
-            // `IsWindow == false` proves death; `true` is never
-            // trusted as liveness (HWND values recycle), so this
-            // only ever detects.
-            if inner
-                .windows
-                .get(&binding.window)
-                .and_then(|slot| slot.raw_parent)
-                .is_some_and(|parent| !backend::os_window_alive(parent))
-            {
-                return Some(DeadKind::Owner);
-            }
+        if self.owner_dead(binding.window) {
+            return Some(DeadKind::Owner);
         }
         binding
             .container
@@ -536,6 +771,32 @@ impl GpuiSurfaceAdapter {
                 }
             }
         }
+        // In-flight retirements die with their OS facts too: a dead
+        // owner means the OS already destroyed the child container
+        // (`WindowLost` — abandon, never double-destroy); a dead
+        // container on a live owner means external destruction
+        // (`ResourceLost`). Both complete the retirement honestly so
+        // no ACK is ever awaited for a resource that no longer exists.
+        let lost: Vec<(LeaseRetirement, LeaseRetirementOutcome)> = self
+            .retiring
+            .values()
+            .filter_map(|entry| {
+                if self.owner_dead(entry.window) {
+                    Some((entry.retirement, LeaseRetirementOutcome::WindowLost))
+                } else if !entry.container.is_alive() {
+                    Some((entry.retirement, LeaseRetirementOutcome::ResourceLost))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (retirement, outcome) in lost {
+            let _ = self.finish_lease_retirement(retirement, outcome);
+        }
+        // Finally the ACK deadline: a retirement nobody answered
+        // force-cleans as `Timeout` — a distinct typed outcome, never
+        // counted as a confirmed detach.
+        self.sweep_retirements();
     }
 }
 
@@ -556,6 +817,15 @@ impl Drop for GpuiSurfaceAdapter {
                 && let Some(container) = binding.container.take()
             {
                 container.abandon();
+            }
+        }
+        // In-flight retirements: a still-live container is our own
+        // child window and drops into a normal `DestroyWindow`; a dead
+        // one is abandoned — its handle value may name a recycled
+        // foreign window.
+        for entry in std::mem::take(&mut self.retiring).into_values() {
+            if !entry.container.is_alive() {
+                entry.container.abandon();
             }
         }
     }
@@ -818,6 +1088,18 @@ impl NativeSurfaceSlot for GpuiSurfaceAdapter {
         Ok(info)
     }
 
+    fn begin_lease_retirement(&mut self, lease: SlotLease) -> Result<LeaseRetirement, SlotError> {
+        GpuiSurfaceAdapter::begin_lease_retirement(self, lease)
+    }
+
+    fn complete_lease_retirement(
+        &mut self,
+        retirement: LeaseRetirement,
+        outcome: LeaseRetirementOutcome,
+    ) -> Result<LeaseRetirementReport, SlotError> {
+        GpuiSurfaceAdapter::complete_lease_retirement(self, retirement, outcome)
+    }
+
     fn drain_events(&mut self) -> Vec<SlotEvent> {
         GpuiSurfaceAdapter::drain_events(self)
     }
@@ -936,6 +1218,31 @@ impl SharedSurface {
         self.read()?.redeem(payload)
     }
 
+    /// [`NativeSurfaceSlot::begin_lease_retirement`]
+    pub fn begin_lease_retirement(&self, lease: SlotLease) -> Result<LeaseRetirement, SlotError> {
+        self.ops()?.begin_lease_retirement(lease)
+    }
+
+    /// [`NativeSurfaceSlot::complete_lease_retirement`]
+    pub fn complete_lease_retirement(
+        &self,
+        retirement: LeaseRetirement,
+        outcome: LeaseRetirementOutcome,
+    ) -> Result<LeaseRetirementReport, SlotError> {
+        self.ops()?.complete_lease_retirement(retirement, outcome)
+    }
+
+    /// [`GpuiSurfaceAdapter::lease_retirement`]
+    pub fn lease_retirement(&self, lease: SlotLease) -> Result<Option<LeaseRetirement>, SlotError> {
+        Ok(self.read()?.lease_retirement(lease))
+    }
+
+    /// [`GpuiSurfaceAdapter::set_lease_retirement_timeout`]
+    pub fn set_lease_retirement_timeout(&self, timeout: Duration) -> Result<(), SlotError> {
+        self.ops()?.set_lease_retirement_timeout(timeout);
+        Ok(())
+    }
+
     /// [`GpuiSurfaceAdapter::mark_busy`]
     pub fn mark_busy(&self, slot: SurfaceSlotId) -> Result<(), SlotError> {
         self.ops()?.mark_busy(slot)
@@ -1027,6 +1334,18 @@ impl NativeSurfaceSlot for SharedSurface {
 
     fn validate_lease(&self, lease: SlotLease) -> Result<LeaseInfo, SlotError> {
         SharedSurface::validate_lease(self, lease)
+    }
+
+    fn begin_lease_retirement(&mut self, lease: SlotLease) -> Result<LeaseRetirement, SlotError> {
+        SharedSurface::begin_lease_retirement(self, lease)
+    }
+
+    fn complete_lease_retirement(
+        &mut self,
+        retirement: LeaseRetirement,
+        outcome: LeaseRetirementOutcome,
+    ) -> Result<LeaseRetirementReport, SlotError> {
+        SharedSurface::complete_lease_retirement(self, retirement, outcome)
     }
 
     fn drain_events(&mut self) -> Vec<SlotEvent> {
@@ -1454,10 +1773,12 @@ mod tests {
         GetClassNameW, WS_DISABLED, WS_POPUP,
     };
 
+    use std::time::Duration;
+
     use ruviform_ui::{
-        LogicalRect, NativeSurfaceSlot, SlotCapabilities, SlotError, SlotEvent, SlotGeometry,
-        SlotSpec, SlotState, SlotVisibility, Support, ViewInstanceId, WindowDriver, WindowId,
-        WindowSpec,
+        LeaseResourceResult, LeaseRetirement, LeaseRetirementOutcome, LogicalRect,
+        NativeSurfaceSlot, SlotCapabilities, SlotError, SlotEvent, SlotGeometry, SlotSpec,
+        SlotState, SlotVisibility, Support, ViewInstanceId, WindowDriver, WindowId, WindowSpec,
     };
 
     use super::backend::{self, Container};
@@ -2146,6 +2467,220 @@ mod tests {
         assert_eq!(
             surface.set_visibility(slot, SlotVisibility::Hidden),
             Err(SlotError::Released)
+        );
+    }
+
+    // Issue #1728 core negative control: after `begin_lease_retirement`
+    // the lease is logically dead — validate/redeem/release all refuse
+    // — but the OS container is still alive (hidden), because the
+    // consumer's editor has not finished detaching. Only the exact
+    // generation-checked ACK destroys it; a duplicate ACK is stale.
+    #[test]
+    fn retirement_keeps_container_alive_until_matching_ack() {
+        let parent = TestParent::new();
+        let (driver, window) = driver_window(&parent);
+        let mut adapter = GpuiSurfaceAdapter::new(&driver);
+        let slot = adapter
+            .declare_slot(spec(window, rect(0.0, 0.0, 64.0, 64.0)))
+            .unwrap();
+        let lease = adapter.lease_parent(slot).unwrap();
+        let token = adapter.container_token(slot).unwrap();
+        adapter.drain_events();
+
+        let retirement = adapter.begin_lease_retirement(lease).unwrap();
+
+        // Logical revocation is immediate — every new operation
+        // against the retiring surface is rejected from this point.
+        assert_eq!(adapter.validate_lease(lease), Err(SlotError::LeaseRevoked));
+        assert_eq!(adapter.redeem(lease.raw()), Err(SlotError::LeaseRevoked));
+        assert_eq!(adapter.release_lease(lease), Err(SlotError::LeaseRevoked));
+        assert_eq!(adapter.state(slot), Some(SlotState::Declared));
+        assert_eq!(adapter.container_token(slot), None);
+        // …but the OS resource must NOT be destroyed before the
+        // detach completes — the negative control this issue exists
+        // for. (`alive` only ever proves death; here the destroy has
+        // simply not happened yet, so the later assertions decide.)
+        assert!(alive(token), "container destroyed before detach ACK");
+
+        let events = adapter.drain_events();
+        assert!(
+            events.contains(&SlotEvent::LeaseRetirementStarted { retirement }),
+            "retirement start recorded: {events:?}"
+        );
+
+        // A forged handle — right slot/lease, wrong request id — is
+        // stale and destroys nothing.
+        let forged = LeaseRetirement::new(retirement.slot(), lease, retirement.request() + 1);
+        assert_eq!(
+            adapter.complete_lease_retirement(forged, LeaseRetirementOutcome::Detached),
+            Err(SlotError::StaleRetirement)
+        );
+        assert!(alive(token), "forged ACK must not destroy the container");
+
+        // The exact ACK completes it: the driver destroys the
+        // container and reports the physical disposition honestly.
+        let report = adapter
+            .complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached)
+            .unwrap();
+        assert_eq!(report.resource, LeaseResourceResult::Destroyed);
+        assert!(!alive(token), "container destroyed exactly at the ACK");
+
+        // A duplicate ACK is stale — nothing left to complete.
+        assert_eq!(
+            adapter.complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached),
+            Err(SlotError::StaleRetirement)
+        );
+        let events = adapter.drain_events();
+        assert!(events.contains(&SlotEvent::LeaseRetirementFinished {
+            retirement,
+            outcome: LeaseRetirementOutcome::Detached,
+        }));
+    }
+
+    // Issue #1728 cross-generation hazard: a retirement in flight
+    // must never alias a newer generation. The slot is released and
+    // recycled under a bumped generation, leased again onto a fresh
+    // container — and the old generation's ACK still destroys only
+    // its own container, never the new attach's.
+    #[test]
+    fn stale_generation_ack_cannot_destroy_new_lease_container() {
+        let parent = TestParent::new();
+        let (driver, window) = driver_window(&parent);
+        let mut adapter = GpuiSurfaceAdapter::new(&driver);
+        let slot = adapter
+            .declare_slot(spec(window, rect(0.0, 0.0, 64.0, 64.0)))
+            .unwrap();
+        let lease1 = adapter.lease_parent(slot).unwrap();
+        let token1 = adapter.container_token(slot).unwrap();
+        let retirement1 = adapter.begin_lease_retirement(lease1).unwrap();
+
+        // Legacy slot release while the retirement is pending, then
+        // re-declare: the index recycles under a bumped generation.
+        adapter.release_slot(slot).unwrap();
+        assert!(alive(token1), "retiring container survives slot release");
+        let slot2 = adapter
+            .declare_slot(spec(window, rect(0.0, 0.0, 64.0, 64.0)))
+            .unwrap();
+        assert_eq!(slot2.index(), slot.index());
+        assert_ne!(slot2.generation(), slot.generation());
+        let lease2 = adapter.lease_parent(slot2).unwrap();
+        let token2 = adapter.container_token(slot2).unwrap();
+        assert_ne!(token1, token2);
+
+        // The old generation's ACK completes only its own retirement.
+        let report = adapter
+            .complete_lease_retirement(retirement1, LeaseRetirementOutcome::Detached)
+            .unwrap();
+        assert_eq!(report.resource, LeaseResourceResult::Destroyed);
+        assert!(!alive(token1), "old container retires");
+        assert!(alive(token2), "new generation's container untouched");
+        assert!(adapter.validate_lease(lease2).is_ok());
+        assert_eq!(adapter.redeem(lease2.raw()), Ok(token2));
+    }
+
+    // Issue #1728 rapid close/reopen on the *same* slot: the slot is
+    // leasable again the moment retirement begins (logical revoke),
+    // and the new lease parents a fresh container while the old one
+    // still waits for its ACK — neither container can destroy the
+    // other.
+    #[test]
+    fn re_lease_while_retirement_pending_isolates_both_containers() {
+        let parent = TestParent::new();
+        let (driver, window) = driver_window(&parent);
+        let mut adapter = GpuiSurfaceAdapter::new(&driver);
+        let slot = adapter
+            .declare_slot(spec(window, rect(0.0, 0.0, 64.0, 64.0)))
+            .unwrap();
+        let lease1 = adapter.lease_parent(slot).unwrap();
+        let token1 = adapter.container_token(slot).unwrap();
+        let retirement1 = adapter.begin_lease_retirement(lease1).unwrap();
+
+        // Immediate re-lease — the close/reopen race this issue
+        // targets. The new lease is a different sequence and parents
+        // a different OS container.
+        let lease2 = adapter.lease_parent(slot).unwrap();
+        assert_ne!(lease1, lease2);
+        let token2 = adapter.container_token(slot).unwrap();
+        assert_ne!(token1, token2);
+        assert!(alive(token1), "old container still hidden-alive");
+        assert!(alive(token2));
+
+        // Late ACK for the old lease — retires only its own surface.
+        adapter
+            .complete_lease_retirement(retirement1, LeaseRetirementOutcome::Detached)
+            .unwrap();
+        assert!(!alive(token1));
+        assert!(alive(token2), "new attach survives the old ACK");
+        assert!(adapter.validate_lease(lease2).is_ok());
+    }
+
+    // Issue #1728 timeout discipline: a retirement nobody ACKs is
+    // force-cleaned as `Timeout` — a distinct typed outcome that is
+    // never evidence of a completed detach. The late ACK afterwards
+    // is stale.
+    #[test]
+    fn missing_ack_times_out_as_forced_cleanup() {
+        let parent = TestParent::new();
+        let (driver, window) = driver_window(&parent);
+        let mut adapter = GpuiSurfaceAdapter::new(&driver);
+        adapter.set_lease_retirement_timeout(Duration::ZERO);
+        let slot = adapter
+            .declare_slot(spec(window, rect(0.0, 0.0, 64.0, 64.0)))
+            .unwrap();
+        let lease = adapter.lease_parent(slot).unwrap();
+        let token = adapter.container_token(slot).unwrap();
+        let retirement = adapter.begin_lease_retirement(lease).unwrap();
+
+        // The first polling sweep after begin already force-completes
+        // it — the zero deadline is expired the moment it is minted.
+        let events = adapter.drain_events();
+        assert!(
+            events.contains(&SlotEvent::LeaseRetirementFinished {
+                retirement,
+                outcome: LeaseRetirementOutcome::Timeout,
+            }),
+            "timeout outcome recorded: {events:?}"
+        );
+        assert!(!alive(token), "timeout force-destroys the hidden container");
+        assert_eq!(
+            adapter.complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached),
+            Err(SlotError::StaleRetirement),
+            "the late ACK is stale after timeout"
+        );
+    }
+
+    // Issue #1728 owner death mid-retirement: the OS destroys the
+    // child container with its owner, so the sweep completes the
+    // retirement as `WindowLost` and abandons the handle — never a
+    // double-destroy of a possibly recycled HWND.
+    #[test]
+    fn owner_death_mid_retirement_completes_as_window_lost() {
+        let parent = TestParent::new();
+        let (driver, window) = driver_window(&parent);
+        let mut adapter = GpuiSurfaceAdapter::new(&driver);
+        let slot = adapter
+            .declare_slot(spec(window, rect(0.0, 0.0, 64.0, 64.0)))
+            .unwrap();
+        let lease = adapter.lease_parent(slot).unwrap();
+        let token = adapter.container_token(slot).unwrap();
+        let retirement = adapter.begin_lease_retirement(lease).unwrap();
+        adapter.drain_events();
+
+        drop(parent); // OS kills the container with its owner.
+        assert!(!alive(token));
+        let events = adapter.drain_events();
+        assert!(
+            events.contains(&SlotEvent::LeaseRetirementFinished {
+                retirement,
+                outcome: LeaseRetirementOutcome::WindowLost,
+            }),
+            "window-lost outcome recorded: {events:?}"
+        );
+        // The slot itself converges to its terminal release as before.
+        assert!(events.contains(&SlotEvent::Destroyed { slot }));
+        assert_eq!(
+            adapter.complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached),
+            Err(SlotError::StaleRetirement)
         );
     }
 }
