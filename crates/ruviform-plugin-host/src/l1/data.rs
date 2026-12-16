@@ -1581,6 +1581,11 @@ const SCRATCH_CAP: usize = if shm::TRANSPORT_LEN > shm::EVENT_WIRE_SIZE {
 /// wait-free, no-alloc, bounded.
 #[derive(Clone, Debug)]
 pub(crate) struct RtLegCounters {
+    /// Blocks whose doorbell was accepted into the submit channel —
+    /// paired with `dropped_submits`, this is the host-side audio
+    /// callback activity oracle the non-RT monitor reads. It is not
+    /// proof the child rendered anything.
+    pub(crate) submitted_blocks: Counter,
     /// Blocks whose submit was dropped — a still-busy slot or a full
     /// submit channel (`try_push` failure); at most +1 per block
     /// because a busy slot never reaches `try_push`. The aggregate
@@ -1617,12 +1622,14 @@ impl RtLegCounters {
     /// cells).
     #[cfg(test)]
     pub(crate) fn fresh() -> Self {
+        let (submitted_blocks, _) = ruviform_observability::counter();
         let (dropped_submits, _) = ruviform_observability::counter();
         let (dropped_submits_slot_busy, _) = ruviform_observability::counter();
         let (dropped_submits_chan_full, _) = ruviform_observability::counter();
         let (passthrough_submits, _) = ruviform_observability::counter();
         let (results_failed_observed, _) = ruviform_observability::counter();
         Self {
+            submitted_blocks,
             dropped_submits,
             dropped_submits_slot_busy,
             dropped_submits_chan_full,
@@ -2366,6 +2373,7 @@ impl RtLeg {
                 })
                 .is_ok()
             {
+                self.counters.submitted_blocks.increment();
                 self.last_pushed[slot] = Some(seq);
                 self.submit_dims[slot] = (block_data.frames, block_data.channels);
                 false

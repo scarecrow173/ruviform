@@ -59,8 +59,9 @@ use ruviform_plugin_core::wire::{self, shm};
 use ruviform_plugin_core::{
     Event, EventKind, HostError, Lifecycle, LifecycleEvent, ParamEvent, ParamFlags, ParamId,
     ParamInfoOwned, ParamQuantization, ParamValue, ParameterGenerationTracker, ParameterScanResult,
-    PluginDescriptor, PrepareError, ProcessResult, ProcessStatus, StateCaptureIssuer,
-    StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance, stable_state_capture_boundary,
+    PluginDescriptor, PluginProvenance, PrepareError, ProcessResult, ProcessStatus,
+    StateCaptureIssuer, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
+    stable_state_capture_boundary,
 };
 use shared_memory::{Shmem, ShmemConf};
 
@@ -103,6 +104,15 @@ struct Flags {
     crash_exit_code: i32,
     /// Stop answering commands after message N.
     hang_after_msgs: Option<u64>,
+    /// Whether to advertise GUI capability. This only makes the wire
+    /// GUI marshal/pump path answerable; no real window is created.
+    gui_capable: bool,
+    /// Independent UI-pump wedge: GUI verbs stop answering while
+    /// command IPC and block dispatch continue normally.
+    hang_gui: bool,
+    /// Service time spent before answering a probe. The reply still
+    /// arrives, separating slow/CPU delay from no response.
+    probe_delay_ms: u64,
     /// Answer `BlockIn` doorbells with a flagged `Err` `Reply`
     /// after the Nth doorbell (doorbell-only counter).
     reject_blocks_after_msgs: Option<u64>,
@@ -183,6 +193,9 @@ fn parse_flags() -> Flags {
         crash_after_msgs: None,
         crash_exit_code: 3,
         hang_after_msgs: None,
+        gui_capable: false,
+        hang_gui: false,
+        probe_delay_ms: 0,
         reject_blocks_after_msgs: None,
         stop_reading_after_msgs: None,
         leave_heir_after_msgs: None,
@@ -223,6 +236,12 @@ fn parse_flags() -> Flags {
             flags.leave_heir_after_msgs = value.parse().ok();
         } else if arg == "--spawn-heir" {
             flags.spawn_heir = true;
+        } else if arg == "--gui-capable" {
+            flags.gui_capable = true;
+        } else if arg == "--hang-gui" {
+            flags.hang_gui = true;
+        } else if let Some(value) = arg.strip_prefix("--probe-delay-ms=") {
+            flags.probe_delay_ms = value.parse().unwrap_or(0);
         } else if let Some(value) = arg.strip_prefix("--sleep-ms=") {
             flags.sleep_ms = value.parse().ok();
         } else if let Some(value) = arg.strip_prefix("--hello-version=") {
@@ -447,6 +466,9 @@ impl WorkerEntry {
             wire::Command::GetParameterSnapshot => Ok(wire::Reply::ParameterSnapshot {
                 status: self.parameter_tracker.status().clone(),
             }),
+            wire::Command::QueryProvenance => Ok(wire::Reply::Provenance {
+                provenance: Box::new(PluginProvenance::unsupported()),
+            }),
             wire::Command::DrainOutputReports => {
                 // Wire v4: answer at most `WIRE_MAX_EVENTS` oldest-
                 // first — the remainder stays queued for the next
@@ -476,6 +498,7 @@ impl WorkerEntry {
                 self.state.clone_from(bytes);
                 Ok(wire::Reply::Ok)
             }
+            wire::Command::SetGuiVisibility { .. } if flags.gui_capable => Ok(wire::Reply::Ok),
             // `ReenumerateParameters` joins the wildcard deliberately:
             // this fixture is static-only, so explicit refresh is
             // `Unsupported`. GUI and the video verbs are unsupported for
@@ -960,7 +983,12 @@ fn main() -> ExitCode {
         &wire::Message::Hello {
             version: flags.hello_version,
             capabilities: wire::WIRE_CAPABILITY_STATE_CAPTURE
-                | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT,
+                | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+                | if flags.gui_capable {
+                    wire::WIRE_CAPABILITY_GUI_FLOATING
+                } else {
+                    0
+                },
         },
         &mut Vec::new(),
     )
@@ -974,6 +1002,10 @@ fn main() -> ExitCode {
     // segment exists before the first `CreateInstance` arrives).
     let mut instances: HashMap<u32, WorkerEntry> = HashMap::new();
     let mut received: u64 = 0;
+    // Runner-level scans seen by this child. The handshake scan stays
+    // immediate; later scans are the monitor's command-IPC probes and
+    // may carry the controlled service delay.
+    let mut scans_seen: u64 = 0;
     // Doorbells parsed so far — the `--reject-blocks-after-msgs`
     // counter (deliberately separate from `received`, which counts
     // every parent→child message).
@@ -1016,7 +1048,20 @@ fn main() -> ExitCode {
         let hung = flags.hang_after_msgs.is_some_and(|limit| received > limit);
         match message {
             wire::Message::Command { seq, instance, cmd } => {
-                if !hung {
+                let gui_hung =
+                    flags.hang_gui && matches!(cmd, wire::Command::SetGuiVisibility { .. });
+                if !hung && !gui_hung {
+                    let delayed_scan = if matches!(cmd, wire::Command::Scan) {
+                        scans_seen += 1;
+                        scans_seen > 1
+                    } else {
+                        false
+                    };
+                    if flags.probe_delay_ms > 0
+                        && (matches!(cmd, wire::Command::QueryProvenance) || delayed_scan)
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(flags.probe_delay_ms));
+                    }
                     let result = dispatch(&mut instances, instance, &cmd, &flags);
                     if wire::write_message(
                         &mut stdout,

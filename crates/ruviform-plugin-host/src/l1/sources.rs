@@ -471,6 +471,8 @@ mod tests {
     /// clones out of `InstShared::audio_counter_readers`, one writer
     /// kept per cell so a test can push observable increments.
     fn fresh_readers() -> (AudioCounterReaders, [ruviform_observability::Counter; 6]) {
+        let (_submitted_w, submitted_r) = counter();
+        let (_completed_w, completed_r) = counter();
         let (dropped_w, dropped_r) = counter();
         let (slot_busy_w, slot_busy_r) = counter();
         let (chan_full_w, chan_full_r) = counter();
@@ -479,6 +481,8 @@ mod tests {
         let (results_dropped_w, results_dropped_r) = counter();
         (
             AudioCounterReaders {
+                submitted_blocks: submitted_r,
+                completed_blocks: completed_r,
                 dropped_submits: dropped_r,
                 dropped_submits_slot_busy: slot_busy_r,
                 dropped_submits_chan_full: chan_full_r,

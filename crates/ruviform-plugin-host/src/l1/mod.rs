@@ -314,11 +314,21 @@ enum Terminal {
     Clean,
 }
 
+/// Waiter reply-provenance values stored in [`Waiter::outcome`].
+/// The channel payload stays the historical `Result<Reply,
+/// HostError>`; the side cell exists so a non-blocking probe can tell
+/// a child-processed `Err` reply from host-side convergence after
+/// both wake the same receiver.
+const WAITER_PENDING: u8 = 0;
+const WAITER_ANSWERED: u8 = 1;
+const WAITER_CONVERGED: u8 = 2;
+
 /// One pending command: the envelope `instance` the request was
 /// stamped with (the reply's `instance` must echo it — a mismatch is
 /// an attribution failure, child-scope `Failed` per the Issue #117
-/// demux table) and the unbounded channel the reader sends the
-/// child's reply (or the converger sends `Err(Ipc)`) onto. The
+/// demux table), the unbounded channel the reader sends the child's
+/// reply (or the converger sends `Err(Ipc)`) onto, and the
+/// provenance cell those senders publish before waking it. The
 /// `instance` stamp is also what `converge_instance` drains by —
 /// per-instance failure granularity on pending commands.
 struct Waiter {
@@ -327,6 +337,92 @@ struct Waiter {
     /// `Scan`, the instance handle for everything else).
     instance: u32,
     tx: mpsc::Sender<Result<wire::Reply, HostError>>,
+    /// `WAITER_*` provenance, written before the one-shot channel
+    /// send so a probe can never observe a wake without its cause.
+    outcome: Arc<AtomicU8>,
+}
+
+impl Waiter {
+    /// A pending waiter with no observed outcome yet.
+    fn new(instance: u32, tx: mpsc::Sender<Result<wire::Reply, HostError>>) -> Self {
+        Self {
+            instance,
+            tx,
+            outcome: Arc::new(AtomicU8::new(WAITER_PENDING)),
+        }
+    }
+}
+
+/// Wakes one waiter because the host converged its execution context
+/// before a child-processed reply arrived.
+fn converge_waiter(waiter: Waiter) {
+    let Waiter { tx, outcome, .. } = waiter;
+    outcome.store(WAITER_CONVERGED, Ordering::Release);
+    let _ = tx.send(Err(HostError::Ipc));
+}
+
+/// A non-blocking wire request whose reply correlation stays
+/// registered until a reply or convergence arrives. Dropping the
+/// receiver never removes the waiter: removing it would make a late
+/// reply indistinguishable from a protocol violation, so correlation
+/// deliberately outlives a caller that stopped listening.
+pub(crate) struct PendingWireReply {
+    /// The command sequence this reply correlation occupies.
+    seq: u64,
+    /// The stamped instance envelope this request expects back.
+    instance: u32,
+    rx: Mutex<mpsc::Receiver<Result<wire::Reply, HostError>>>,
+    outcome: Arc<AtomicU8>,
+}
+
+impl PendingWireReply {
+    /// The instance envelope this pending reply is attributed to.
+    #[allow(dead_code)]
+    pub(crate) fn instance(&self) -> u32 {
+        self.instance
+    }
+
+    /// Polls with reply provenance preserved — the liveness-monitor
+    /// surface needs to distinguish a child-processed rejection from
+    /// host-side transport convergence. The outcome cell is
+    /// monotonic, so repeated polls keep reporting the terminal
+    /// outcome after the one-shot channel item was consumed.
+    /// Consumes the correlated reply when it is already present.
+    /// Unlike [`Self::poll_outcome`], this preserves the reply payload
+    /// for bounded teardown sequencing; it is not monotonic and is
+    /// meant for a consumer that returns immediately on `Some`.
+    pub(crate) fn try_recv_reply_once(&self) -> Option<Result<wire::Reply, HostError>> {
+        match lock_mutex(&self.rx).try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(HostError::Ipc)),
+        }
+    }
+
+    pub(crate) fn poll_outcome(&self) -> PendingWireReplyOutcome {
+        if matches!(
+            lock_mutex(&self.rx).try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ) {
+            return PendingWireReplyOutcome::Pending;
+        }
+        match self.outcome.load(Ordering::Acquire) {
+            WAITER_ANSWERED => PendingWireReplyOutcome::Answered,
+            _ => PendingWireReplyOutcome::Converged,
+        }
+    }
+}
+
+/// Non-blocking provenance-preserving state of one wire request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PendingWireReplyOutcome {
+    /// No reply or convergence has arrived.
+    Pending,
+    /// The child emitted the correlated reply. Even a defined
+    /// rejection is proof the child processed the probe.
+    Answered,
+    /// Host-side convergence ended the wait without a child reply.
+    Converged,
 }
 
 /// Whether the single `Failed` notification has been sent — the
@@ -398,6 +494,12 @@ struct SegmentInfo {
 /// shares the cells; `read` is a `Relaxed` load.
 #[derive(Clone, Debug)]
 pub(crate) struct AudioCounterReaders {
+    /// `RtLeg::process` doorbells accepted into the submit channel.
+    pub(crate) submitted_blocks: CounterReader,
+    /// Reader-observed block completions, including flagged
+    /// rejection completions. This is the child audio-service
+    /// liveness oracle; substituted/pass-through output is not.
+    pub(crate) completed_blocks: CounterReader,
     /// `RtLeg::process` submit drops (busy slot / full channel) —
     /// the aggregate of the two cause counters below (Issue #895).
     pub(crate) dropped_submits: CounterReader,
@@ -415,7 +517,7 @@ pub(crate) struct AudioCounterReaders {
     pub(crate) results_dropped: CounterReader,
 }
 
-/// The six observability counter pairs an `InstKind::Audio` entry
+/// The eight observability counter pairs an `InstKind::Audio` entry
 /// owns (Issue #121 — the `ruviform-observability` crate's first
 /// real consumer; Issue #895 added the two submit-drop cause
 /// counters). The field lives inside the `Audio` arm so a
@@ -427,8 +529,11 @@ pub(crate) struct AudioCounterReaders {
 /// re-minted instance builds fresh pairs starting at zero.
 #[derive(Debug)]
 pub(crate) struct AudioCounters {
-    /// The five leg-side writers — cloned into `RtLeg`.
+    /// The six leg-side writers — cloned into `RtLeg`.
     pub(crate) leg: data::RtLegCounters,
+    /// Reader-side block-completion observations — written in
+    /// `complete_doorbell` before the completion payload is classified.
+    pub(crate) completed_blocks: Counter,
     /// Reader-side `push_result` `try_push` failures — written from
     /// [`InstShared::push_result`] under the `inner` lock.
     pub(crate) results_dropped: Counter,
@@ -439,6 +544,8 @@ pub(crate) struct AudioCounters {
 impl AudioCounters {
     /// Fresh pairs — **non-RT** (allocates the shared cells).
     pub(crate) fn new() -> Self {
+        let (submitted_blocks, submitted_r) = ruviform_observability::counter();
+        let (completed_blocks, completed_r) = ruviform_observability::counter();
         let (dropped_submits, dropped_r) = ruviform_observability::counter();
         let (dropped_submits_slot_busy, slot_busy_r) = ruviform_observability::counter();
         let (dropped_submits_chan_full, chan_full_r) = ruviform_observability::counter();
@@ -447,14 +554,18 @@ impl AudioCounters {
         let (results_dropped, dropped_results_r) = ruviform_observability::counter();
         Self {
             leg: data::RtLegCounters {
+                submitted_blocks,
                 dropped_submits,
                 dropped_submits_slot_busy,
                 dropped_submits_chan_full,
                 passthrough_submits,
                 results_failed_observed,
             },
+            completed_blocks,
             results_dropped,
             readers: AudioCounterReaders {
+                submitted_blocks: submitted_r,
+                completed_blocks: completed_r,
                 dropped_submits: dropped_r,
                 dropped_submits_slot_busy: slot_busy_r,
                 dropped_submits_chan_full: chan_full_r,
@@ -765,6 +876,19 @@ impl Shared {
             inst.push_result(el);
         }
     }
+
+    /// Counts one child-originated block completion for the audio
+    /// liveness oracle. The increment is independent of whether the
+    /// completion later transposes successfully: even a rejection
+    /// proves the child answered that doorbell.
+    fn note_block_completion(&self, instance: u32) {
+        let inner = self.lock();
+        if let Some(inst) = inner.instances.get(&instance)
+            && let InstKind::Audio { counters, .. } = &inst.kind
+        {
+            counters.completed_blocks.increment();
+        }
+    }
 }
 
 /// Poison-tolerant `Mutex::lock` — same convention as
@@ -1013,7 +1137,7 @@ fn converge_child(shared: &Shared, exit: Option<ChildExit>, cause: FailureCause)
         // lock, and keeping them inside the critical section
         // makes "exactly once" trivially atomic.
         for (_, waiter) in inner.waiters.drain() {
-            let _ = waiter.tx.send(Err(HostError::Ipc));
+            converge_waiter(waiter);
         }
         // Free every in-flight doorbell with a synthesized
         // `mark_failed` so live legs drain their alternation
@@ -1086,7 +1210,7 @@ fn converge_instance(shared: &Shared, instance: u32, cause: FailureCause) {
         .collect();
     for seq in seqs {
         if let Some(waiter) = inner.waiters.remove(&seq) {
-            let _ = waiter.tx.send(Err(HostError::Ipc));
+            converge_waiter(waiter);
         }
     }
     // This instance's doorbells — the same `mark_failed` release
@@ -1168,6 +1292,7 @@ fn demux(inner: &mut Inner, msg: &wire::Message) -> Demux {
                 match inner.waiters.remove(seq) {
                     Some(waiter) => {
                         if waiter.instance == *instance {
+                            waiter.outcome.store(WAITER_ANSWERED, Ordering::Release);
                             Demux::Deliver {
                                 tx: waiter.tx,
                                 result: result.clone(),
@@ -1177,7 +1302,7 @@ fn demux(inner: &mut Inner, msg: &wire::Message) -> Demux {
                             // itself is broken: unattributable,
                             // child-scope. The doomed caller still
                             // wakes now rather than at timeout.
-                            let _ = waiter.tx.send(Err(HostError::Ipc));
+                            converge_waiter(waiter);
                             Demux::Child
                         }
                     }
@@ -1312,6 +1437,7 @@ fn complete_doorbell(
     seq: u64,
     result: Option<ProcessResult>,
 ) -> Verdict {
+    shared.note_block_completion(instance);
     let Some(result) = result else {
         // Flagged-`Reply` rejection — `mark_failed`, no shm work.
         shared.push_result(instance, data::mark_failed(seq));
@@ -1884,7 +2010,7 @@ fn driver_command(
     if reject {
         let waiter = shared.lock().waiters.remove(&seq);
         if let Some(waiter) = waiter {
-            let _ = waiter.tx.send(Err(HostError::Ipc));
+            converge_waiter(waiter);
         }
         return true;
     }
@@ -2780,24 +2906,23 @@ impl L1Child {
         self.request_timed(instance, cmd, self.command_timeout)
     }
 
-    /// [`L1Child::request`] with an explicit reply wait — the
-    /// timeout-generalized request for verbs whose bound is not
-    /// `command_timeout`: the pre-mint handshake verbs
-    /// (`Scan`/`CreateInstance`/`CreateVideoInstance`) pass
-    /// `spawn_timeout`, the video `Render` window passes
-    /// `render_timeout`. Timeout behavior is identical: waiter
-    /// removal, child-scope `converge_child`,
-    /// `Err(HostError::Ipc)`.
+    /// Starts one wire request without waiting for its reply. The
+    /// instance/terminal gates are identical to [`L1Child::request`];
+    /// the waiter stays registered until the reply or a convergence
+    /// arrives, even if the caller drops the returned receiver, so a
+    /// late reply remains correlated instead of becoming a false
+    /// protocol violation.
     ///
-    /// **RT contract:** non-RT only — waits at most `timeout`.
-    pub(crate) fn request_timed(
+    /// **RT contract:** non-RT only.
+    pub(crate) fn begin_request(
         &self,
         instance: u32,
         cmd: wire::Command,
-        timeout: Duration,
-    ) -> Result<wire::Reply, HostError> {
+    ) -> Result<PendingWireReply, HostError> {
         let seq = self.shared.next_cmd_seq.fetch_add(1, Ordering::Relaxed);
         let (tx, reply_rx) = mpsc::channel();
+        let waiter = Waiter::new(instance, tx);
+        let outcome = Arc::clone(&waiter.outcome);
         {
             let mut inner = self.shared.lock();
             match inner.terminal {
@@ -2826,7 +2951,7 @@ impl L1Child {
                     None => return Err(HostError::Ipc),
                 }
             }
-            inner.waiters.insert(seq, Waiter { instance, tx });
+            inner.waiters.insert(seq, waiter);
         }
         let sent = {
             let driver_tx = lock_mutex(&self.driver_tx);
@@ -2840,7 +2965,33 @@ impl L1Child {
             self.shared.lock().waiters.remove(&seq);
             return Err(HostError::Ipc);
         }
-        match reply_rx.recv_timeout(timeout) {
+        Ok(PendingWireReply {
+            seq,
+            instance,
+            rx: Mutex::new(reply_rx),
+            outcome,
+        })
+    }
+
+    /// [`L1Child::request`] with an explicit reply wait — the
+    /// timeout-generalized request for verbs whose bound is not
+    /// `command_timeout`: the pre-mint handshake verbs
+    /// (`Scan`/`CreateInstance`/`CreateVideoInstance`) pass
+    /// `spawn_timeout`, the video `Render` window passes
+    /// `render_timeout`. Timeout behavior is identical: waiter
+    /// removal, child-scope `converge_child`,
+    /// `Err(HostError::Ipc)`.
+    ///
+    /// **RT contract:** non-RT only — waits at most `timeout`.
+    pub(crate) fn request_timed(
+        &self,
+        instance: u32,
+        cmd: wire::Command,
+        timeout: Duration,
+    ) -> Result<wire::Reply, HostError> {
+        let pending = self.begin_request(instance, cmd)?;
+        let seq = pending.seq;
+        match lock_mutex(&pending.rx).recv_timeout(timeout) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.shared.lock().waiters.remove(&seq);
@@ -3168,6 +3319,87 @@ impl L1Instance {
         self.child.negotiated_capabilities()
     }
 
+    /// The live-instance/terminal preflight every wire-bound command
+    /// shares — synchronous requests and non-blocking probes must
+    /// not diverge here.
+    fn validate_wire_target(&self) -> Result<(), HostError> {
+        let inner = self.shared.lock();
+        match inner.terminal {
+            Some(Terminal::Failed) => return Err(HostError::Failed),
+            Some(Terminal::Clean) => return Err(HostError::Ipc),
+            None => {}
+        }
+        if inner.shutdown_initiated {
+            return Err(HostError::Ipc);
+        }
+        match inner.instances.get(&self.instance) {
+            Some(inst) if inst.mirror.is_failed() => Err(HostError::Failed),
+            Some(inst) if inst.live() => Ok(()),
+            _ => Err(HostError::Ipc),
+        }
+    }
+
+    /// The negotiated-mechanism gates every wire-bound command
+    /// shares. These are mechanism advertisements, not plugin-level
+    /// support verdicts: a child that answers `Unsupported` still
+    /// proves it processed the command.
+    fn validate_wire_mechanism(&self, cmd: &wire::Command) -> Result<(), HostError> {
+        if gui_family(cmd) {
+            let negotiated = self.shared.negotiated_capabilities.load(Ordering::Acquire);
+            let required = gui_required_capabilities(cmd);
+            if negotiated & required == 0 {
+                return Err(HostError::Unsupported);
+            }
+        }
+        if state_capture_family(cmd)
+            && self.shared.negotiated_capabilities.load(Ordering::Acquire)
+                & wire::WIRE_CAPABILITY_STATE_CAPTURE
+                == 0
+        {
+            return Err(HostError::Unsupported);
+        }
+        if parameter_snapshot_family(cmd)
+            && self.shared.negotiated_capabilities.load(Ordering::Acquire)
+                & wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+                == 0
+        {
+            return Err(HostError::Unsupported);
+        }
+        Ok(())
+    }
+
+    /// Starts one already-selected probe command without waiting for
+    /// its reply. The command is instance-scoped and passes the same
+    /// liveness/capability preflight as `execute`; transport timeout
+    /// policy belongs to the caller that polls the returned probe.
+    ///
+    /// **RT contract:** non-RT only.
+    pub(crate) fn begin_wire_probe(
+        &self,
+        cmd: wire::Command,
+    ) -> Result<PendingWireReply, HostError> {
+        self.validate_wire_target()?;
+        self.validate_wire_mechanism(&cmd)?;
+        self.child.begin_request(self.instance, cmd)
+    }
+
+    /// Starts one runner-scoped probe command while still preflighting
+    /// this instance's liveness. `Scan` is the only non-destructive
+    /// runner-level verb: its wire envelope must be
+    /// `WIRE_INSTANCE_NONE`, which lets it bypass the export runner's
+    /// correct instance-ordering hold behind an in-flight UI/control
+    /// marshal and therefore measure the command serve loop itself.
+    ///
+    /// **RT contract:** non-RT only.
+    pub(crate) fn begin_runner_probe(
+        &self,
+        cmd: wire::Command,
+    ) -> Result<PendingWireReply, HostError> {
+        self.validate_wire_target()?;
+        self.validate_wire_mechanism(&cmd)?;
+        self.child.begin_request(wire::WIRE_INSTANCE_NONE, cmd)
+    }
+
     /// Sends one wire command and waits for its reply — the
     /// command/reply parity surface for the L0 command set.
     ///
@@ -3190,63 +3422,8 @@ impl L1Instance {
         // re-sends `pending_arm` and drains the arm
         // `DropCollector` before any command work.
         self.drain_endpoint_channels();
-        {
-            let inner = self.shared.lock();
-            match inner.terminal {
-                Some(Terminal::Failed) => return Err(HostError::Failed),
-                Some(Terminal::Clean) => return Err(HostError::Ipc),
-                None => {}
-            }
-            if inner.shutdown_initiated {
-                return Err(HostError::Ipc);
-            }
-            // Instance-scope rejections — a `Failed` entry is
-            // `Err(Failed)` (granular: siblings still answer);
-            // `Destroying`/removed entries are `Err(Ipc)`.
-            // `Creating` is unreachable here — the entry flips
-            // `Live` inside `create_instance` before the facade
-            // exists.
-            match inner.instances.get(&self.instance) {
-                Some(inst) if inst.mirror.is_failed() => return Err(HostError::Failed),
-                Some(inst) if inst.live() => {}
-                _ => return Err(HostError::Ipc),
-            }
-        }
-        // The negotiated-capability gate (wire v6, mode-split at
-        // wire v15): each GUI verb requires the capability bits
-        // `gui_required_capabilities` assigns it. An unadvertised
-        // child gets the defined `Err(Unsupported)` before the
-        // command reaches the wire.
-        if gui_family(&cmd) {
-            let negotiated = self.shared.negotiated_capabilities.load(Ordering::Acquire);
-            let required = gui_required_capabilities(&cmd);
-            if negotiated & required == 0 {
-                return Err(HostError::Unsupported);
-            }
-        }
-        // Wire v11: the capture-agreement family has its own negotiated
-        // bit. An unadvertised child (including the production runner in
-        // this foundation slice) is the defined `Unsupported` layer, never
-        // an implicit coordinated capture.
-        if state_capture_family(&cmd)
-            && self.shared.negotiated_capabilities.load(Ordering::Acquire)
-                & wire::WIRE_CAPABILITY_STATE_CAPTURE
-                == 0
-        {
-            return Err(HostError::Unsupported);
-        }
-        // Wire v13: parameter snapshot query/refresh is likewise a
-        // negotiated mechanism family. The bit says the child implements
-        // the verbs, not that a particular plugin supports dynamic scans;
-        // static-only instances still answer refresh `Unsupported` from
-        // their own registry semantics.
-        if parameter_snapshot_family(&cmd)
-            && self.shared.negotiated_capabilities.load(Ordering::Acquire)
-                & wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
-                == 0
-        {
-            return Err(HostError::Unsupported);
-        }
+        self.validate_wire_target()?;
+        self.validate_wire_mechanism(&cmd)?;
         match &cmd {
             wire::Command::Activate { config } if config.max_frames() > wire::WIRE_MAX_FRAMES => {
                 return Err(HostError::Prepare(PrepareError::UnsupportedConfig));
@@ -3482,6 +3659,18 @@ impl L1Instance {
     /// **RT contract:** non-RT only — bounded by `command_timeout`
     /// of shutdown grace plus the kill guarantee.
     pub(crate) fn destroy(&mut self) {
+        self.destroy_impl(true);
+    }
+
+    /// Local teardown finalization after `DestroyInstance` already
+    /// reached the wire through the monitor's non-blocking bounded
+    /// path. Skipping the duplicate wire request keeps a proven
+    /// acknowledgement from being re-paired with a second command.
+    pub(crate) fn destroy_after_wire_ack(&mut self) {
+        self.destroy_impl(false);
+    }
+
+    fn destroy_impl(&mut self, send_wire_destroy: bool) {
         // Teardown drains like every non-RT `&mut` entry point —
         // bounded `try_*` ops only, never a wait on endpoint
         // liveness. A live endpoint's leg simply lands in the
@@ -3504,7 +3693,7 @@ impl L1Instance {
             // request is skipped there. `request` also no-ops to
             // `Err(Ipc)` on a `test_fixture` (no driver channel)
             // — harmless.
-            if !child_terminal {
+            if send_wire_destroy && !child_terminal {
                 let _ = self.request(wire::Command::DestroyInstance);
             }
             // `DestroyInstance`-reply-granular removal — run here
@@ -5101,11 +5290,7 @@ mod tests {
     fn demux_delivers_waiter_correlated_reply() {
         let fixture = DemuxFixture::live(1, LifecycleState::Processing);
         let (tx, rx) = mpsc::channel();
-        fixture
-            .shared
-            .lock()
-            .waiters
-            .insert(7, Waiter { instance: 0, tx });
+        fixture.shared.lock().waiters.insert(7, Waiter::new(0, tx));
         let verdict = demux_execute(
             &fixture.shared,
             &wire::Message::Reply {
@@ -5127,11 +5312,7 @@ mod tests {
     fn demux_reply_instance_mismatch_is_child_scope() {
         let fixture = DemuxFixture::live(2, LifecycleState::Processing);
         let (tx, rx) = mpsc::channel();
-        fixture
-            .shared
-            .lock()
-            .waiters
-            .insert(7, Waiter { instance: 0, tx });
+        fixture.shared.lock().waiters.insert(7, Waiter::new(0, tx));
         let verdict = demux_execute(
             &fixture.shared,
             &wire::Message::Reply {
@@ -5233,11 +5414,7 @@ mod tests {
         // the proof nothing leaks across.
         fixture.shared.lock().block_in_flight.insert((1, seq));
         let (tx, _rx) = mpsc::channel();
-        fixture
-            .shared
-            .lock()
-            .waiters
-            .insert(3, Waiter { instance: 1, tx });
+        fixture.shared.lock().waiters.insert(3, Waiter::new(1, tx));
         let verdict = demux_execute(
             &fixture.shared,
             &wire::Message::BlockDone {
@@ -5387,20 +5564,8 @@ mod tests {
             fixture.result_rxs.insert(7, result_rx);
             // Two waiters — one live instance, one mid-create —
             // and doorbells.
-            inner.waiters.insert(
-                3,
-                Waiter {
-                    instance: 0,
-                    tx: tx0,
-                },
-            );
-            inner.waiters.insert(
-                4,
-                Waiter {
-                    instance: 7,
-                    tx: tx1,
-                },
-            );
+            inner.waiters.insert(3, Waiter::new(0, tx0));
+            inner.waiters.insert(4, Waiter::new(7, tx1));
             inner.block_in_flight.insert((0, data::BLOCK_SEQ_FLAG | 5));
             inner.block_in_flight.insert((1, data::BLOCK_SEQ_FLAG | 6));
         }
@@ -5645,11 +5810,7 @@ mod tests {
     fn demux_delivers_per_command_error_rejection() {
         let fixture = DemuxFixture::live(1, LifecycleState::Processing);
         let (tx, rx) = mpsc::channel();
-        fixture
-            .shared
-            .lock()
-            .waiters
-            .insert(7, Waiter { instance: 0, tx });
+        fixture.shared.lock().waiters.insert(7, Waiter::new(0, tx));
         let verdict = demux_execute(
             &fixture.shared,
             &wire::Message::Reply {
@@ -5698,11 +5859,7 @@ mod tests {
         let fixture = DemuxFixture::live(1, LifecycleState::Processing);
         fixture.shared.lock().instances.get_mut(&0).unwrap().phase = InstPhase::Creating;
         let (tx, rx) = mpsc::channel();
-        fixture
-            .shared
-            .lock()
-            .waiters
-            .insert(7, Waiter { instance: 0, tx });
+        fixture.shared.lock().waiters.insert(7, Waiter::new(0, tx));
         let verdict = demux_execute(
             &fixture.shared,
             &wire::Message::Reply {
@@ -5864,20 +6021,8 @@ mod tests {
         let (tx1, rx1) = mpsc::channel();
         {
             let mut inner = fixture.shared.lock();
-            inner.waiters.insert(
-                3,
-                Waiter {
-                    instance: 0,
-                    tx: tx0,
-                },
-            );
-            inner.waiters.insert(
-                4,
-                Waiter {
-                    instance: 1,
-                    tx: tx1,
-                },
-            );
+            inner.waiters.insert(3, Waiter::new(0, tx0));
+            inner.waiters.insert(4, Waiter::new(1, tx1));
             inner.block_in_flight.insert((0, data::BLOCK_SEQ_FLAG | 5));
             inner.block_in_flight.insert((1, data::BLOCK_SEQ_FLAG | 6));
         }
@@ -6088,11 +6233,7 @@ mod tests {
         // A queued command for the now-`Destroying` entry is
         // rejected: the waiter wakes `Err(Ipc)`, no doomed frame.
         let (tx, rx) = mpsc::channel();
-        fixture
-            .shared
-            .lock()
-            .waiters
-            .insert(2, Waiter { instance: 0, tx });
+        fixture.shared.lock().waiters.insert(2, Waiter::new(0, tx));
         assert!(driver_command(
             &fixture.shared,
             &mut sink,
@@ -6131,11 +6272,7 @@ mod tests {
         // `shutting_down` rejects every command — the wire takes
         // nothing after `Shutdown` is initiated.
         let (tx, rx) = mpsc::channel();
-        fixture
-            .shared
-            .lock()
-            .waiters
-            .insert(4, Waiter { instance: 1, tx });
+        fixture.shared.lock().waiters.insert(4, Waiter::new(1, tx));
         assert!(driver_command(
             &fixture.shared,
             &mut sink,
@@ -6151,11 +6288,7 @@ mod tests {
         // A converged child rejects even `DestroyInstance`.
         fixture.shared.lock().terminal = Some(Terminal::Failed);
         let (tx, rx) = mpsc::channel();
-        fixture
-            .shared
-            .lock()
-            .waiters
-            .insert(5, Waiter { instance: 1, tx });
+        fixture.shared.lock().waiters.insert(5, Waiter::new(1, tx));
         assert!(driver_command(
             &fixture.shared,
             &mut sink,
