@@ -5575,10 +5575,7 @@ impl B2Lane {
                     "completion {canonical_id} was never recorded within the bounded checkpoint"
                 ));
             }
-            if let Some(completion) = self
-                .dispatcher
-                .recv_completion(Duration::from_millis(50))
-            {
+            if let Some(completion) = self.dispatcher.recv_completion(Duration::from_millis(50)) {
                 self.note_completion(&completion);
             }
         }
