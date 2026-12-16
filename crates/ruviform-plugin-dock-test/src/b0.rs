@@ -1,0 +1,4891 @@
+//! RF#1726 B0 isolated direct-attach `PoC`.
+//!
+//! This module is the test-only comparison lane for a scoped exception to
+//! the production cross-process parentage ban. It measures three explicit
+//! arms against the same `test_editor` logical instance contract:
+//!
+//! - `a0-l0-dock`: the existing in-process L0 dock arm;
+//! - `d-l1-floating`: the production independent L1 floating arm;
+//! - `b0-l1-direct`: the B0 test-only runner's direct standard embedded
+//!   attach beneath the real GPUI dock `NativeSlot` container.
+//!
+//! The production runner and production capability contract are not
+//! modified. Evidence is JSONL and deliberately separates the requirement
+//! verdict from the runtime observation; a hang propagation or a refusal
+//! is data, never a silent skip. All OS input rows record their injection
+//! provenance. Nothing in this module is a production API.
+
+#![cfg(windows)]
+#![expect(unsafe_code)]
+#![expect(clippy::cast_possible_truncation)]
+#![expect(clippy::cast_precision_loss)]
+#![expect(clippy::cast_sign_loss)]
+#![expect(clippy::too_many_lines)]
+
+use std::collections::VecDeque;
+use std::env;
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
+use ruviform_plugin_clap::host::ClapLibrary;
+use ruviform_plugin_core::wire;
+use ruviform_plugin_core::{
+    Event as PluginEvent, EventKind, EventList, HostInput, HostOutput, LifecycleState, ParamEvent,
+    ParamId, ParamValue, PluginDescriptor, PluginFactory, ProcessConfig,
+};
+use ruviform_plugin_host::{
+    AttachMode, AudioCounterSnapshot, EditorOpError, EditorSessionError, EditorSessionOps,
+    EditorSize, EndpointBounds, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
+    GuiPopupKind, HostCommand, HostError, HostNotification, HostReply, InProcessEditorOps,
+    InProcessHost, L1EditorOps, OutOfProcessIsolation, OutOfProcessSpec, ParentLease,
+    ParentSlotLease, PluginEditorSessionId, PluginEditorSessions, PluginEndpoint, PluginHandle,
+    PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
+    ProcessOutcomeUnobservability,
+};
+use ruviform_plugin_vst3::host::Vst3Library;
+use ruviform_ui::dock::ViewInstanceId;
+use ruviform_ui::native_slot::{
+    LogicalRect, SlotCapabilities, SlotGeometry, SlotLease, SlotSpec, SlotVisibility, Support,
+    SurfaceSlotId,
+};
+use ruviform_ui::view::{AttachEpochAllocator, ComponentKey, ViewHost};
+use ruviform_ui::{LogicalPosition, WindowId, WindowSpec};
+use ruviform_ui_gpui::{RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount};
+use ruviform_ui_test::scenario::plugin_dock::{
+    PLUGIN_DOCK_SLOT_KEY, PluginArtifactEvidence, plugin_dock_view_spec,
+};
+use ruviform_ui_test::{SemanticGuiTest, try_settle_until};
+use serde_json::{Value, json};
+
+use crate::artifact;
+use crate::c2_poc::win32;
+use crate::ospix::{self, PixelCapture};
+
+/// Evidence schema version. Consumers must compare the whole string.
+pub const SCHEMA: &str = "rf1726-b0/v1";
+/// VST3 editor child class.
+const VST3_EDITOR_CLASS: &str = "RuviformTestEditor";
+/// CLAP editor child class.
+const CLAP_EDITOR_CLASS: &str = "RuviformClapTestEditor";
+/// Production VST3 fixture runner executable stem.
+const PRODUCTION_VST3_RUNNER_STEM: &str = "ruviform-plugin-test-vst3-l1-runner";
+/// Production CLAP fixture runner executable stem.
+const PRODUCTION_CLAP_RUNNER_STEM: &str = "ruviform-plugin-test-clap-l1-runner";
+/// The explicit B0 test-only runner executable stem.
+const B0_RUNNER_STEM: &str = "plugin-dock-b0-l1-runner";
+/// Shared fixture fault parameter id.
+const FAULT_PARAM: ParamId = ParamId(0);
+/// Audio block used by the lane. Small enough to bound one wedged call.
+const BLOCK_FRAMES: usize = 128;
+const BLOCK_FRAMES_U32: u32 = 128;
+/// Fixture normalized fault values.
+const FAULT_HANG: f64 = 0.375;
+const FAULT_ABORT: f64 = 0.125;
+/// Synthetic input key (`A` / `VK_A`).
+const KEY_A: i16 = 0x41;
+/// VST3-only editor-UI-thread wedge trigger (`X` / `VK_X`).
+const KEY_X: i16 = 0x58;
+/// Bounded post-mutation settle used by GUI observations.
+const GUI_SETTLE: Duration = Duration::from_millis(250);
+/// Bounded wait for editor-child creation/destruction.
+const WINDOW_WAIT: Duration = Duration::from_millis(2500);
+/// Observer sample cadence.
+const OBSERVER_CADENCE: Duration = Duration::from_millis(50);
+/// Observer probe timeout. A healthy window normally answers in single ms.
+const OBSERVER_PROBE_TIMEOUT_MS: u32 = 100;
+
+/// Which fixture ABI a row exercises.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Abi {
+    /// VST3 `ruviform_plugin_test_vst3`.
+    Vst3,
+    /// CLAP `ruviform_plugin_test_clap`.
+    Clap,
+}
+
+impl Abi {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Vst3 => "vst3",
+            Self::Clap => "clap",
+        }
+    }
+
+    fn lib_name(self) -> String {
+        match self {
+            Self::Vst3 => artifact::fixture_lib_name(),
+            Self::Clap => artifact::fixture_lib_name_clap(),
+        }
+    }
+
+    fn path_env(self) -> &'static str {
+        match self {
+            Self::Vst3 => artifact::PLUGIN_PATH_ENV,
+            Self::Clap => artifact::PLUGIN_PATH_ENV_CLAP,
+        }
+    }
+
+    fn editor_class(self) -> &'static str {
+        match self {
+            Self::Vst3 => VST3_EDITOR_CLASS,
+            Self::Clap => CLAP_EDITOR_CLASS,
+        }
+    }
+
+    fn production_runner_file(self) -> String {
+        let stem = match self {
+            Self::Vst3 => PRODUCTION_VST3_RUNNER_STEM,
+            Self::Clap => PRODUCTION_CLAP_RUNNER_STEM,
+        };
+        format!("{stem}{}", env::consts::EXE_SUFFIX)
+    }
+
+    fn color_name(self) -> &'static str {
+        match self {
+            Self::Vst3 => "green",
+            Self::Clap => "blue",
+        }
+    }
+
+    fn color_predicate(self) -> fn(u8, u8, u8) -> bool {
+        match self {
+            Self::Vst3 => |r, g, b| g >= 160 && r <= 96 && b <= 96,
+            Self::Clap => |r, g, b| b >= 160 && r <= 96 && g <= 96,
+        }
+    }
+}
+
+/// One measured topology arm.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arm {
+    /// Existing L0 in-process docked control.
+    A0,
+    /// Existing independent L1 floating control.
+    Floating,
+    /// Test-only direct cross-process embedded attach.
+    B0,
+}
+
+impl Arm {
+    fn name(self) -> &'static str {
+        match self {
+            Self::A0 => "a0-l0-dock",
+            Self::Floating => "d-l1-floating",
+            Self::B0 => "b0-l1-direct",
+        }
+    }
+
+    fn mode(self) -> AttachMode {
+        match self {
+            Self::A0 | Self::B0 => AttachMode::Docked,
+            Self::Floating => AttachMode::Floating,
+        }
+    }
+}
+
+/// CLI options for the orchestrator. Defaults measure everything.
+#[expect(clippy::struct_excessive_bools)]
+pub struct Options {
+    /// JSONL output path.
+    pub out: PathBuf,
+    /// Run normal-operation arms.
+    pub normal: bool,
+    /// Run fault-injection arms.
+    pub faults: bool,
+    /// Run boundary/negative controls.
+    pub controls: bool,
+    /// Run only process/wire controls and exit before opening the real GPUI window.
+    pub controls_only: bool,
+    /// ABIs to measure.
+    pub abis: Vec<Abi>,
+    /// Arms to measure.
+    pub arms: Vec<Arm>,
+    /// Whether real OS mouse/key injection is allowed. It still only
+    /// runs inside this explicit lane and is always provenance-tagged.
+    pub physical_input: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            out: PathBuf::from("evidence/rf1726/b0-poc.jsonl"),
+            normal: true,
+            faults: true,
+            controls: true,
+            controls_only: false,
+            abis: vec![Abi::Vst3, Abi::Clap],
+            arms: vec![Arm::A0, Arm::Floating, Arm::B0],
+            physical_input: false,
+        }
+    }
+}
+
+impl Options {
+    /// Parses `--out`, `--only`, `--format`, `--arm`, and the physical-input
+    /// toggles. Unknown switches are errors rather than silently narrowing
+    /// the required matrix. Physical OS input is opt-in; wire input is
+    /// always measured and labeled separately.
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut options = Self::default();
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--out" => {
+                    i += 1;
+                    options.out = args
+                        .get(i)
+                        .ok_or_else(|| "--out requires a path".to_string())?
+                        .into();
+                }
+                "--only" => {
+                    i += 1;
+                    let value = args
+                        .get(i)
+                        .ok_or_else(|| "--only requires normal|faults|controls".to_string())?;
+                    options.normal = false;
+                    options.faults = false;
+                    options.controls = false;
+                    for part in value.split(',') {
+                        match part {
+                            "normal" => options.normal = true,
+                            "faults" => options.faults = true,
+                            "controls" => options.controls = true,
+                            other => return Err(format!("unknown --only arm {other}")),
+                        }
+                    }
+                }
+                "--format" => {
+                    i += 1;
+                    let value = args
+                        .get(i)
+                        .ok_or_else(|| "--format requires vst3|clap|all".to_string())?;
+                    options.abis = match value.as_str() {
+                        "vst3" => vec![Abi::Vst3],
+                        "clap" => vec![Abi::Clap],
+                        "all" => vec![Abi::Vst3, Abi::Clap],
+                        other => return Err(format!("unknown --format {other}")),
+                    };
+                }
+                "--arm" => {
+                    i += 1;
+                    let value = args
+                        .get(i)
+                        .ok_or_else(|| "--arm requires a0|floating|b0|all".to_string())?;
+                    options.arms = match value.as_str() {
+                        "a0" => vec![Arm::A0],
+                        "floating" | "d" => vec![Arm::Floating],
+                        "b0" => vec![Arm::B0],
+                        "all" => vec![Arm::A0, Arm::Floating, Arm::B0],
+                        other => return Err(format!("unknown --arm {other}")),
+                    };
+                }
+                "--physical-input" => options.physical_input = true,
+                "--no-physical-input" => options.physical_input = false,
+                "--controls-only" => {
+                    options.normal = false;
+                    options.faults = false;
+                    options.controls = true;
+                    options.controls_only = true;
+                }
+                other => return Err(format!("unknown argument {other}")),
+            }
+            i += 1;
+        }
+        Ok(options)
+    }
+}
+
+/// JSONL recorder. Every row is complete even when a step errors.
+struct Recorder {
+    out: BufWriter<File>,
+    pass: u32,
+    fail: u32,
+    unsupported: u32,
+    not_run: u32,
+}
+
+impl Recorder {
+    fn create(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create evidence dir {}: {e}", parent.display()))?;
+        }
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("create evidence {}: {e}", path.display()))?;
+        Ok(Self {
+            out: BufWriter::new(file),
+            pass: 0,
+            fail: 0,
+            unsupported: 0,
+            not_run: 0,
+        })
+    }
+
+    fn row(&mut self, case: &str, verdict: &str, mut value: Value) {
+        match verdict {
+            "Pass" => self.pass += 1,
+            "Fail" => self.fail += 1,
+            "Unsupported" => self.unsupported += 1,
+            "NotRun" => self.not_run += 1,
+            _ => {}
+        }
+        if let Some(object) = value.as_object_mut() {
+            object.insert("schema".into(), json!(SCHEMA));
+            object.insert("case".into(), json!(case));
+            object.insert("verification_verdict".into(), json!(verdict));
+            object.insert("recorded_unix_ms".into(), json!(unix_ms()));
+        } else {
+            value = json!({
+                "schema": SCHEMA,
+                "case": case,
+                "verification_verdict": verdict,
+                "recorded_unix_ms": unix_ms(),
+                "payload": value,
+            });
+        }
+        let line = serde_json::to_string(&value).unwrap_or_else(|_| {
+            "{\"schema\":\"rf1726-b0/v1\",\"serialization\":\"failed\"}".into()
+        });
+        let _ = self.out.write_all(line.as_bytes());
+        let _ = self.out.write_all(b"\n");
+        let _ = self.out.flush();
+    }
+
+    fn finish(mut self) -> (u32, u32, u32, u32) {
+        let counts = (self.pass, self.fail, self.unsupported, self.not_run);
+        self.row(
+            "run-summary",
+            "Info",
+            json!({
+                "pass_rows": counts.0,
+                "fail_rows": counts.1,
+                "unsupported_rows": counts.2,
+                "not_run_rows": counts.3,
+            }),
+        );
+        let _ = self.out.flush();
+        counts
+    }
+}
+
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+fn settle(ms: u64) {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    loop {
+        let _ = win32::pump_messages();
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        thread::sleep((deadline - now).min(Duration::from_millis(10)));
+    }
+}
+
+/// Dynamic fixture library, kept alive for the whole GUI session.
+enum FixtureLibrary {
+    /// VST3 host bridge.
+    Vst3(Vst3Library),
+    /// CLAP host bridge.
+    Clap(ClapLibrary),
+}
+
+impl FixtureLibrary {
+    fn descriptors(&self) -> &[PluginDescriptor] {
+        match self {
+            Self::Vst3(library) => library.descriptors(),
+            Self::Clap(library) => library.descriptors(),
+        }
+    }
+
+    fn register_l0(&self, host: &mut InProcessHost) {
+        match self {
+            Self::Vst3(library) => {
+                for factory in library.factories() {
+                    host.register_factory(Box::new(factory) as Box<dyn PluginFactory>);
+                }
+            }
+            Self::Clap(library) => {
+                for factory in library.factories() {
+                    host.register_factory(Box::new(factory) as Box<dyn PluginFactory>);
+                }
+            }
+        }
+    }
+
+    fn register_composite_l0(&self, host: &mut PluginHost) {
+        match self {
+            Self::Vst3(library) => {
+                for factory in library.factories() {
+                    host.register_factory(Box::new(factory) as Box<dyn PluginFactory>);
+                }
+            }
+            Self::Clap(library) => {
+                for factory in library.factories() {
+                    host.register_factory(Box::new(factory) as Box<dyn PluginFactory>);
+                }
+            }
+        }
+    }
+}
+
+/// Resolved artifact plus scanned editor descriptor.
+struct Fixture {
+    library: FixtureLibrary,
+    evidence: PluginArtifactEvidence,
+    descriptor: PluginDescriptor,
+}
+
+fn load_fixture(abi: Abi) -> Result<Fixture, String> {
+    let explicit = env::var_os(abi.path_env()).map(PathBuf::from);
+    let path = artifact::resolve_artifact_named(explicit.as_deref(), &abi.lib_name())?;
+    let sha256 =
+        artifact::sha256_hex(&path).map_err(|e| format!("hash fixture {}: {e}", path.display()))?;
+    let library = match abi {
+        Abi::Vst3 => FixtureLibrary::Vst3(
+            Vst3Library::load(&path).map_err(|e| format!("load {}: {e}", path.display()))?,
+        ),
+        Abi::Clap => FixtureLibrary::Clap(
+            ClapLibrary::load(&path).map_err(|e| format!("load {}: {e}", path.display()))?,
+        ),
+    };
+    let descriptor = library
+        .descriptors()
+        .iter()
+        .find(|descriptor| descriptor.name == "test_editor")
+        .copied()
+        .ok_or_else(|| format!("{} has no test_editor descriptor", path.display()))?;
+    let evidence = PluginArtifactEvidence {
+        path: path.display().to_string(),
+        sha256,
+        plugin_id: descriptor.id.to_string(),
+        name: descriptor.name.to_string(),
+        vendor: descriptor.vendor.to_string(),
+        version: descriptor.version.to_string(),
+    };
+    Ok(Fixture {
+        library,
+        evidence,
+        descriptor,
+    })
+}
+
+fn runner_path(stem: &str) -> Result<PathBuf, String> {
+    let exe = env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| "current executable has no parent directory".to_string())?;
+    let path = dir.join(format!("{stem}{}", env::consts::EXE_SUFFIX));
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!("runner executable missing: {}", path.display()))
+    }
+}
+
+fn executable_evidence(path: &Path) -> Value {
+    let sha256 = artifact::sha256_hex(path).ok();
+    let len = std::fs::metadata(path).ok().map(|meta| meta.len());
+    json!({
+        "path": path.display().to_string(),
+        "sha256": sha256,
+        "len": len,
+    })
+}
+
+fn runner_evidence(stem: &str) -> Value {
+    match runner_path(stem) {
+        Ok(path) => executable_evidence(&path),
+        Err(error) => json!({"error": error}),
+    }
+}
+
+fn with_spawn_env<T>(
+    vars: &[(&str, String)],
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let previous: Vec<Option<String>> = vars.iter().map(|(key, _)| env::var(key).ok()).collect();
+    for (key, value) in vars {
+        // SAFETY: this lane serializes child spawns on the caller thread;
+        // the mutation window covers only that synchronous spawn.
+        unsafe { env::set_var(key, value) };
+    }
+    let result = f();
+    for ((key, _), previous) in vars.iter().zip(previous) {
+        // SAFETY: same serialized mutation window as the set above.
+        unsafe {
+            if let Some(value) = previous {
+                env::set_var(key, value);
+            } else {
+                env::remove_var(key);
+            }
+        }
+    }
+    result
+}
+
+trait AudioHost {
+    fn execute(&mut self, command: HostCommand) -> Result<HostReply, HostError>;
+    fn process(
+        &mut self,
+        handle: PluginHandle,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        events: EventList<'_>,
+    ) -> Result<ruviform_plugin_core::ProcessResult, HostError>;
+}
+
+impl AudioHost for InProcessHost {
+    fn execute(&mut self, command: HostCommand) -> Result<HostReply, HostError> {
+        Self::execute(self, command)
+    }
+
+    fn process(
+        &mut self,
+        handle: PluginHandle,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        events: EventList<'_>,
+    ) -> Result<ruviform_plugin_core::ProcessResult, HostError> {
+        Self::process(self, handle, inputs, outputs, events, None)
+    }
+}
+
+impl AudioHost for PluginHost {
+    fn execute(&mut self, command: HostCommand) -> Result<HostReply, HostError> {
+        Self::execute(self, command)
+    }
+
+    fn process(
+        &mut self,
+        handle: PluginHandle,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        events: EventList<'_>,
+    ) -> Result<ruviform_plugin_core::ProcessResult, HostError> {
+        Self::process(self, handle, inputs, outputs, events, None)
+    }
+}
+
+enum Backend {
+    /// Existing L0 control surface.
+    L0(InProcessHost),
+    /// L1 child route — production-floating or the explicit B0 runner.
+    L1(Box<PluginHost>),
+}
+
+impl Backend {
+    fn execute(&mut self, command: HostCommand) -> Result<HostReply, HostError> {
+        match self {
+            Self::L0(host) => host.execute(command),
+            Self::L1(host) => host.execute(command),
+        }
+    }
+
+    fn lifecycle(&self, handle: PluginHandle) -> Option<LifecycleState> {
+        match self {
+            Self::L0(host) => host.lifecycle_state(handle),
+            Self::L1(host) => host.lifecycle_state(handle),
+        }
+    }
+
+    fn negotiated_gui_capabilities(&self, handle: PluginHandle) -> Option<Result<u32, HostError>> {
+        match self {
+            Self::L0(_) => None,
+            Self::L1(host) => Some(host.negotiated_gui_capabilities(handle)),
+        }
+    }
+
+    fn as_audio(&mut self) -> &mut dyn AudioHost {
+        match self {
+            Self::L0(host) => host,
+            Self::L1(host) => host.as_mut(),
+        }
+    }
+
+    fn kill_child(&mut self, handle: PluginHandle) -> Result<(), HostError> {
+        match self {
+            Self::L0(_) => Err(HostError::Unsupported),
+            Self::L1(host) => host.kill_child(handle),
+        }
+    }
+}
+
+struct Instance {
+    handle: PluginHandle,
+    child_pid: Option<u32>,
+}
+
+fn instantiate(
+    backend: &mut Backend,
+    fixture: &Fixture,
+    runner_name: Option<&str>,
+    spawn_env: &[(&str, String)],
+) -> Result<Instance, String> {
+    with_spawn_env(spawn_env, || {
+        let before = if let Some(name) = runner_name {
+            win32::fixture_runners_named(name)?
+        } else {
+            Vec::new()
+        };
+        let reply = backend
+            .execute(HostCommand::Instantiate {
+                plugin_id: fixture.descriptor.id.to_string(),
+            })
+            .map_err(|e| format!("Instantiate: {e}"))?;
+        let HostReply::Instantiated { handle } = reply else {
+            return Err(format!("Instantiate replied {reply:?}"));
+        };
+        let child_pid = if let Some(name) = runner_name {
+            let after = win32::fixture_runners_named(name)?;
+            let mut new: Vec<u32> = after
+                .into_iter()
+                .filter(|pid| !before.contains(pid))
+                .collect();
+            if new.len() == 1 { new.pop() } else { None }
+        } else {
+            None
+        };
+        Ok(Instance { handle, child_pid })
+    })
+}
+
+fn drive_to_processing(host: &mut dyn AudioHost, handle: PluginHandle) -> Result<(), String> {
+    let rate = SampleRate::new(48_000).map_err(|e| format!("sample rate: {e}"))?;
+    let config =
+        ProcessConfig::new(rate, 1, BLOCK_FRAMES_U32).map_err(|e| format!("ProcessConfig: {e}"))?;
+    for command in [
+        HostCommand::Initialize { handle },
+        HostCommand::Activate { handle, config },
+        HostCommand::StartProcessing { handle },
+    ] {
+        host.execute(command)
+            .map_err(|e| format!("lifecycle command: {e}"))?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct AudioSample {
+    exact: bool,
+    elapsed_ms: f64,
+    error: Option<String>,
+}
+
+fn audio_block(
+    host: &mut dyn AudioHost,
+    handle: PluginHandle,
+    events: EventList<'_>,
+) -> AudioSample {
+    let left = [0.5_f32; BLOCK_FRAMES];
+    let right = [-0.25_f32; BLOCK_FRAMES];
+    let input_channels = [&left[..], &right[..]];
+    let input_view = PlanarBufferView::new(&input_channels[..]).expect("stereo input view");
+    let inputs = [HostInput(&input_view)];
+    let mut out_left = [0.0_f32; BLOCK_FRAMES];
+    let mut out_right = [0.0_f32; BLOCK_FRAMES];
+    let mut output_channels = [&mut out_left[..], &mut out_right[..]];
+    let mut output_view =
+        PlanarBufferViewMut::new(&mut output_channels).expect("stereo output view");
+    let mut outputs = [HostOutput(&mut output_view)];
+    let start = Instant::now();
+    let result = host.process(handle, &inputs, &mut outputs, events);
+    let elapsed = start.elapsed();
+    let exact = result.is_ok()
+        && out_left
+            .iter()
+            .zip(left.iter())
+            .all(|(out, input)| out.to_bits() == input.to_bits())
+        && out_right
+            .iter()
+            .zip(right.iter())
+            .all(|(out, input)| out.to_bits() == input.to_bits());
+    AudioSample {
+        exact,
+        elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+        error: result.err().map(|e| format!("{e}")),
+    }
+}
+
+fn empty_events() -> EventList<'static> {
+    EventList::empty(BLOCK_FRAMES_U32)
+}
+
+fn audio_series(host: &mut dyn AudioHost, handle: PluginHandle, blocks: u32) -> Value {
+    let mut exact = 0_u32;
+    let mut errors = Vec::<String>::new();
+    let mut max_ms = 0.0_f64;
+    for _ in 0..blocks {
+        let sample = audio_block(host, handle, empty_events());
+        exact += u32::from(sample.exact);
+        max_ms = max_ms.max(sample.elapsed_ms);
+        if let Some(error) = sample.error {
+            errors.push(error);
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    json!({
+        "blocks": blocks,
+        "exact_pass_through_blocks": exact,
+        "max_call_ms": max_ms,
+        "errors": errors,
+    })
+}
+
+fn endpoint_audio_series(host: &mut PluginHost, handle: PluginHandle, blocks: u32) -> Value {
+    let bounds = EndpointBounds {
+        max_frames: BLOCK_FRAMES_U32,
+        channels: 2,
+    };
+    let mut endpoint = match host.prepare_endpoint(handle, bounds) {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            return json!({
+                "blocks": blocks,
+                "measurement_model": "L1 RT endpoint proof requested but endpoint preparation failed",
+                "prepare_error": format!("{error}"),
+                "observed_exact_pass_through_blocks": 0,
+                "errors": [format!("prepare_endpoint: {error}")],
+            });
+        }
+    };
+    // Drain the endpoint queue's initial lookahead before the measured rows.
+    for seq in 1..=4 {
+        let _ = endpoint_block(&mut endpoint, empty_events(), seq);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut exact = 0_u32;
+    let mut observed = 0_u32;
+    let mut observed_exact = 0_u32;
+    let mut errors = Vec::<String>::new();
+    let mut max_ms = 0.0_f64;
+    let mut provenance_counts = serde_json::Map::new();
+    for seq in 5..u64::from(blocks) + 5 {
+        let sample = endpoint_block(&mut endpoint, empty_events(), seq);
+        exact += u32::from(sample.exact);
+        observed += u32::from(sample.observed);
+        observed_exact += u32::from(sample.exact && sample.observed);
+        max_ms = max_ms.max(sample.elapsed_ms);
+        let provenance_count = provenance_counts
+            .get(&sample.provenance)
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            + 1;
+        provenance_counts.insert(sample.provenance, Value::from(provenance_count));
+        if let Some(error) = sample.error {
+            errors.push(error);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(endpoint);
+    // Dropping the endpoint only enqueues the audio-leg return. One harmless
+    // non-mutating control command makes the host drain that queue before the
+    // GUI/state evidence and final teardown reuse the control plane.
+    let drain_probe = host.execute(HostCommand::SaveState { handle });
+    json!({
+        "blocks": blocks,
+        "measurement_model": "L1 RT endpoint proof: exact input bit identity is counted only when ProcessOutcomeProvenance::Observed proves the block was rendered by the child; fallback/substituted output is never counted as pass-through evidence",
+        "exact_pass_through_blocks": exact,
+        "observed_blocks": observed,
+        "observed_exact_pass_through_blocks": observed_exact,
+        "provenance_counts": provenance_counts,
+        "max_call_ms": max_ms,
+        "errors": errors,
+        "endpoint_drop_leg_return_drained_by": format!("{drain_probe:?}"),
+    })
+}
+
+fn fault_event(normalized: f64) -> PluginEvent {
+    PluginEvent::new(
+        0,
+        EventKind::ParamValue(ParamEvent {
+            param_id: FAULT_PARAM,
+            value: ParamValue::new(normalized).expect("fixed normalized fault value"),
+        }),
+    )
+}
+
+// ---------------------------------------------------------------------
+// RT-endpoint measurement pumps
+// ---------------------------------------------------------------------
+
+/// One endpoint-side audio observation. `observed` is provenance, not
+/// bit equality: only `ProcessOutcomeProvenance::Observed` licenses the
+/// output as a real child render. `output_submit_dropped` belongs to the
+/// output block this call resolved (`seq - lookahead_blocks`), never to
+/// the input block submitted by this same call.
+#[derive(Clone, Debug)]
+struct PumpSample {
+    seq: u64,
+    fault: Option<f64>,
+    exact: bool,
+    observed: bool,
+    output_submit_dropped: bool,
+    outcome_provenance: Option<ProcessOutcomeProvenance>,
+    provenance: String,
+    error: Option<String>,
+    elapsed_ms: f64,
+}
+
+enum PumpCommand {
+    ArmFault(f64),
+    PermitFaultAttempt,
+    Stop,
+}
+
+#[derive(Debug)]
+enum PumpEvent {
+    FaultAttemptReady {
+        seq: u64,
+        value: f64,
+    },
+    FaultAttemptCompleted {
+        seq: u64,
+        value: f64,
+        submission_path_reached: bool,
+    },
+}
+
+struct PumpHandle {
+    command: mpsc::Sender<PumpCommand>,
+    events: mpsc::Receiver<PumpEvent>,
+    done: mpsc::Receiver<()>,
+    samples: Arc<Mutex<VecDeque<PumpSample>>>,
+    seq: Arc<AtomicU64>,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl PumpHandle {
+    fn mark(&self) -> u64 {
+        self.seq.load(Ordering::Acquire)
+    }
+
+    fn arm_fault(&self, normalized: f64) {
+        let _ = self.command.send(PumpCommand::ArmFault(normalized));
+    }
+
+    fn permit_fault_attempt(&self) {
+        let _ = self.command.send(PumpCommand::PermitFaultAttempt);
+    }
+
+    fn recv_event(&self, timeout: Duration) -> Result<PumpEvent, String> {
+        self.events
+            .recv_timeout(timeout)
+            .map_err(|e| format!("fault pump handshake: {e}"))
+    }
+
+    fn all_samples(&self) -> Vec<PumpSample> {
+        self.samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    fn snapshot_since(&self, mark: u64, carryover: u64) -> (Vec<PumpSample>, Vec<PumpSample>) {
+        let samples = self
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before: Vec<PumpSample> = samples
+            .iter()
+            .filter(|sample| sample.seq <= mark)
+            .cloned()
+            .collect();
+        let after: Vec<PumpSample> = samples
+            .iter()
+            .filter(|sample| sample.seq > mark.saturating_add(carryover))
+            .cloned()
+            .collect();
+        (before, after)
+    }
+
+    fn stop(mut self) -> bool {
+        let _ = self.command.send(PumpCommand::Stop);
+        if self.done.recv_timeout(Duration::from_secs(2)).is_err() {
+            return false;
+        }
+        if let Some(join) = self.join.take() {
+            join.join().is_ok()
+        } else {
+            false
+        }
+    }
+}
+
+fn endpoint_block(endpoint: &mut PluginEndpoint, events: EventList<'_>, seq: u64) -> PumpSample {
+    let left = [0.5_f32; BLOCK_FRAMES];
+    let right = [-0.25_f32; BLOCK_FRAMES];
+    let input_channels = [&left[..], &right[..]];
+    let input_view = PlanarBufferView::new(&input_channels[..]).expect("stereo input view");
+    let inputs = [HostInput(&input_view)];
+    let mut out_left = [0.0_f32; BLOCK_FRAMES];
+    let mut out_right = [0.0_f32; BLOCK_FRAMES];
+    let mut output_channels = [&mut out_left[..], &mut out_right[..]];
+    let mut output_view =
+        PlanarBufferViewMut::new(&mut output_channels).expect("stereo output view");
+    let mut outputs = [HostOutput(&mut output_view)];
+    let start = Instant::now();
+    let result = endpoint.process_with_provenance(&inputs, &mut outputs, events, None);
+    let elapsed = start.elapsed();
+    match result {
+        Ok(outcome) => {
+            let exact = out_left
+                .iter()
+                .zip(left.iter())
+                .all(|(out, input)| out.to_bits() == input.to_bits())
+                && out_right
+                    .iter()
+                    .zip(right.iter())
+                    .all(|(out, input)| out.to_bits() == input.to_bits());
+            PumpSample {
+                seq,
+                fault: None,
+                exact,
+                observed: matches!(outcome.provenance, ProcessOutcomeProvenance::Observed),
+                output_submit_dropped: matches!(
+                    outcome.provenance,
+                    ProcessOutcomeProvenance::Substituted(
+                        ProcessOutcomeSubstitution::SubmitDropped
+                    )
+                ),
+                outcome_provenance: Some(outcome.provenance),
+                provenance: format!("{:?}", outcome.provenance),
+                error: None,
+                elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+            }
+        }
+        Err(error) => PumpSample {
+            seq,
+            fault: None,
+            exact: false,
+            observed: false,
+            output_submit_dropped: false,
+            outcome_provenance: None,
+            provenance: "host-error".into(),
+            error: Some(format!("{error}")),
+            elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+        },
+    }
+}
+
+fn pump_endpoint_block(endpoint: &mut PluginEndpoint, seq: u64, fault: Option<f64>) -> PumpSample {
+    let mut sample = if let Some(value) = fault {
+        let events = [fault_event(value)];
+        let list = EventList::new(&events, BLOCK_FRAMES_U32).expect("fixed fault event list");
+        endpoint_block(endpoint, list, seq)
+    } else {
+        endpoint_block(endpoint, empty_events(), seq)
+    };
+    sample.fault = fault;
+    sample
+}
+
+/// Whether the endpoint call entered the block-submission path. The
+/// lifecycle `Failed` arm returns before staging the current block, so a
+/// zero dropped-submit counter delta there is absence of submission, not
+/// delivery. Any other non-error outcome passes the lifecycle gate and
+/// reaches the submit gate; the counter delta then decides dropped vs
+/// delivered.
+fn submission_path_reached(sample: &PumpSample) -> bool {
+    sample.error.is_none()
+        && !matches!(
+            sample.outcome_provenance,
+            Some(ProcessOutcomeProvenance::Substituted(
+                ProcessOutcomeSubstitution::FailedConvergence
+            ))
+        )
+}
+
+fn push_pump_sample(samples: &Arc<Mutex<VecDeque<PumpSample>>>, sample: PumpSample) {
+    let mut guard = samples
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.push_back(sample);
+    while guard.len() > 4096 {
+        guard.pop_front();
+    }
+}
+
+fn start_pump(mut endpoint: PluginEndpoint) -> PumpHandle {
+    let (tx, rx) = mpsc::channel::<PumpCommand>();
+    let (event_tx, event_rx) = mpsc::channel::<PumpEvent>();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let samples = Arc::new(Mutex::new(VecDeque::new()));
+    let seq = Arc::new(AtomicU64::new(0));
+    let thread_samples = Arc::clone(&samples);
+    let thread_seq = Arc::clone(&seq);
+    let join = thread::Builder::new()
+        .name("rf1726-audio-pump".into())
+        .spawn(move || {
+            let mut next = 0_u64;
+            let mut requested_fault: Option<f64> = None;
+            let mut announced_fault: Option<(u64, f64)> = None;
+            let mut fault_permitted = false;
+            loop {
+                while let Ok(command) = rx.try_recv() {
+                    match command {
+                        PumpCommand::ArmFault(value) => {
+                            requested_fault = Some(value);
+                            announced_fault = None;
+                            fault_permitted = false;
+                        }
+                        PumpCommand::PermitFaultAttempt => fault_permitted = true,
+                        PumpCommand::Stop => {
+                            let _ = done_tx.send(());
+                            return;
+                        }
+                    }
+                }
+
+                if let Some(value) = requested_fault {
+                    let attempt_seq = next + 1;
+                    if announced_fault != Some((attempt_seq, value)) {
+                        let _ = event_tx.send(PumpEvent::FaultAttemptReady {
+                            seq: attempt_seq,
+                            value,
+                        });
+                        announced_fault = Some((attempt_seq, value));
+                    }
+                    if !fault_permitted {
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    next = attempt_seq;
+                    thread_seq.store(next, Ordering::Release);
+                    let sample = pump_endpoint_block(&mut endpoint, next, Some(value));
+                    let reached = submission_path_reached(&sample);
+                    push_pump_sample(&thread_samples, sample);
+                    let _ = event_tx.send(PumpEvent::FaultAttemptCompleted {
+                        seq: next,
+                        value,
+                        submission_path_reached: reached,
+                    });
+                    requested_fault = None;
+                    announced_fault = None;
+                    fault_permitted = false;
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+
+                next += 1;
+                thread_seq.store(next, Ordering::Release);
+                let sample = pump_endpoint_block(&mut endpoint, next, None);
+                push_pump_sample(&thread_samples, sample);
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+    let Ok(join) = join else {
+        return PumpHandle {
+            command: tx,
+            events: event_rx,
+            done: done_rx,
+            samples,
+            seq,
+            join: None,
+        };
+    };
+    PumpHandle {
+        command: tx,
+        events: event_rx,
+        done: done_rx,
+        samples,
+        seq,
+        join: Some(join),
+    }
+}
+
+/// One authoritative fault submission attempt. `counter_dropped` is the
+/// synchronous host counter delta measured around exactly this block;
+/// `horizon_dropped` is the later output-horizon corroboration at
+/// `seq + lookahead_blocks` when that output is still evaluable.
+#[derive(Clone, Debug)]
+struct FaultSubmissionEvidence {
+    seq: u64,
+    value: f64,
+    submission_path_reached: bool,
+    counter_dropped: bool,
+    delivered: bool,
+    counter_before: u64,
+    counter_after: u64,
+    evaluation_seq: u64,
+    horizon_dropped: Option<bool>,
+}
+
+/// Classifies what the output-horizon provenance can prove about the
+/// submission whose output is being resolved. `SubmitDropped` is the only
+/// positive drop proof. Observed and the result-resolution unobservable
+/// rows prove that the leg did not drop that submission; lifecycle early
+/// exits, warmup, host errors, and unknown future rows prove nothing.
+fn horizon_submission_dropped(provenance: Option<ProcessOutcomeProvenance>) -> Option<bool> {
+    match provenance {
+        Some(ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)) => {
+            Some(true)
+        }
+        Some(
+            ProcessOutcomeProvenance::Observed
+            | ProcessOutcomeProvenance::Unobservable(
+                ProcessOutcomeUnobservability::Missing
+                | ProcessOutcomeUnobservability::Rejected
+                | ProcessOutcomeUnobservability::Mismatch,
+            ),
+        ) => Some(false),
+        _ => None,
+    }
+}
+
+/// Evaluates the submission made at `submission_seq` from the output block
+/// exactly `lookahead_blocks` later. Reading the fault-carrying sample
+/// itself would inspect the older output block `submission_seq - lookahead`.
+fn evaluate_fault_submission_horizon(
+    samples: &[PumpSample],
+    submission_seq: u64,
+    lookahead_blocks: u64,
+) -> Option<bool> {
+    let evaluation_seq = submission_seq.checked_add(lookahead_blocks)?;
+    samples
+        .iter()
+        .find(|sample| sample.seq == evaluation_seq)
+        .and_then(|sample| horizon_submission_dropped(sample.outcome_provenance))
+}
+
+/// Infers the attached pipeline's lookahead from the initial warmup prefix
+/// observed by this pump. This avoids treating endpoint latency frames as a
+/// public lookahead contract: the warmup count is the horizon behavior the
+/// evidence evaluator actually needs, and it remains correct if activation
+/// frame capacity differs from the endpoint bound.
+fn infer_lookahead_blocks(samples: &[PumpSample]) -> Option<u64> {
+    if samples.first()?.seq != 1 {
+        return None;
+    }
+    let warmup = samples
+        .iter()
+        .take_while(|sample| {
+            matches!(
+                sample.outcome_provenance,
+                Some(ProcessOutcomeProvenance::Substituted(
+                    ProcessOutcomeSubstitution::LatencyWarmup
+                ))
+            )
+        })
+        .count();
+    if warmup == 0 || samples.get(warmup).is_none() {
+        return None;
+    }
+    u64::try_from(warmup).ok()
+}
+
+fn counter_drop(before: AudioCounterSnapshot, after: AudioCounterSnapshot) -> Result<bool, String> {
+    let delta = after.dropped_submits.saturating_sub(before.dropped_submits);
+    match delta {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(format!(
+            "fault submit counter delta must be 0 or 1 around one paused block, got {delta}"
+        )),
+    }
+}
+
+fn fault_counter_snapshot(
+    host: &PluginHost,
+    handle: PluginHandle,
+) -> Result<AudioCounterSnapshot, String> {
+    host.audio_counters(handle)
+        .ok_or_else(|| "affected L1 audio counters unavailable".to_string())
+}
+
+/// Injects one fault under a paused pump handshake. The pump announces the
+/// exact next seq before the block, the control thread snapshots the host's
+/// synchronous dropped-submit counter, permits exactly one block, and then
+/// snapshots the counter again. Because no other block of this instance can
+/// run during the handshake, a delta of zero or one is attributable to that
+/// seq itself rather than to the lookahead-delayed output block.
+fn controlled_fault_submissions(
+    host: &PluginHost,
+    handle: PluginHandle,
+    pump: &PumpHandle,
+    normalized: f64,
+    lookahead_blocks: u64,
+) -> Result<Vec<FaultSubmissionEvidence>, String> {
+    const RETRY_LIMIT: usize = 8;
+    const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(750);
+
+    let mut submissions = Vec::new();
+    for _ in 0..RETRY_LIMIT {
+        pump.arm_fault(normalized);
+        let ready = pump.recv_event(HANDSHAKE_TIMEOUT)?;
+        let (seq, value) = match ready {
+            PumpEvent::FaultAttemptReady { seq, value } => (seq, value),
+            other @ PumpEvent::FaultAttemptCompleted { .. } => {
+                return Err(format!(
+                    "fault pump expected attempt readiness, got {other:?}"
+                ));
+            }
+        };
+        if value.to_bits() != normalized.to_bits() {
+            return Err(format!(
+                "fault pump announced value {value}, expected {normalized}"
+            ));
+        }
+        let before = fault_counter_snapshot(host, handle)?;
+        pump.permit_fault_attempt();
+        let completed = pump.recv_event(HANDSHAKE_TIMEOUT)?;
+        let (completed_seq, completed_value, submission_path_reached) = match completed {
+            PumpEvent::FaultAttemptCompleted {
+                seq: completed_seq,
+                value: completed_value,
+                submission_path_reached,
+            } => (completed_seq, completed_value, submission_path_reached),
+            other @ PumpEvent::FaultAttemptReady { .. } => {
+                return Err(format!(
+                    "fault pump completion did not match attempt {seq}: {other:?}"
+                ));
+            }
+        };
+        if completed_seq != seq || completed_value.to_bits() != normalized.to_bits() {
+            return Err(format!(
+                "fault pump completion seq/value {completed_seq}/{completed_value} did not match attempt {seq}/{normalized}"
+            ));
+        }
+        let after = fault_counter_snapshot(host, handle)?;
+        let counter_dropped = counter_drop(before, after)?;
+        let delivered = submission_path_reached && !counter_dropped;
+        submissions.push(FaultSubmissionEvidence {
+            seq,
+            value,
+            submission_path_reached,
+            counter_dropped,
+            delivered,
+            counter_before: before.dropped_submits,
+            counter_after: after.dropped_submits,
+            evaluation_seq: seq + lookahead_blocks,
+            horizon_dropped: None,
+        });
+        if delivered || !submission_path_reached {
+            break;
+        }
+        // A dropped doorbell normally means the strict-alternation slot is
+        // still occupied. Give the child one ordinary pump cadence to drain
+        // it before the next one-block handshake instead of hammering the
+        // producer-side drop gate.
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(submissions)
+}
+
+fn fault_submission_json(submission: &FaultSubmissionEvidence) -> Value {
+    json!({
+        "seq": submission.seq,
+        "value": submission.value,
+        "submission_path_reached": submission.submission_path_reached,
+        "counter_dropped": submission.counter_dropped,
+        "delivered": submission.delivered,
+        "counter_before": submission.counter_before,
+        "counter_after": submission.counter_after,
+        "evaluation_seq": submission.evaluation_seq,
+        "horizon_dropped": submission.horizon_dropped,
+    })
+}
+
+fn fault_horizon_consistent(submission: &FaultSubmissionEvidence) -> bool {
+    match submission.horizon_dropped {
+        None => true,
+        Some(horizon_dropped) => horizon_dropped == submission.counter_dropped,
+    }
+}
+
+fn append_json_line(file: &mut BufWriter<File>, value: &Value) -> Result<(), String> {
+    writeln!(file, "{value}").map_err(|e| format!("append pump evidence: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("flush pump evidence: {e}"))
+}
+
+fn append_a0_sample(
+    file: &mut BufWriter<File>,
+    path_label: &str,
+    seq: u64,
+    sample: &AudioSample,
+    trigger_active: bool,
+) -> Result<(), String> {
+    append_json_line(
+        file,
+        &json!({
+            "schema": "rf1726-b0-a0-pump/v1",
+            "event": "sample",
+            "path": path_label,
+            "seq": seq,
+            "exact": sample.exact,
+            "observed": sample.error.is_none(),
+            "provenance": if sample.error.is_none() {
+                "direct in-process Host::process returned Ok; L0 has no substituted endpoint provenance"
+            } else {
+                "direct in-process Host::process returned an error; no render output is claimed"
+            },
+            "error": &sample.error,
+            "elapsed_ms": sample.elapsed_ms,
+            "trigger_active": trigger_active,
+            "t_unix_ms": unix_ms(),
+        }),
+    )
+}
+
+fn append_a0_fault_submit(
+    file: &mut BufWriter<File>,
+    path_label: &str,
+    seq: u64,
+    normalized: f64,
+) -> Result<(), String> {
+    append_json_line(
+        file,
+        &json!({
+            "schema": "rf1726-b0-a0-pump/v1",
+            "event": "fault-submit",
+            "path": path_label,
+            "seq": seq,
+            "normalized_fault": normalized,
+            "trigger_active": true,
+            "t_unix_ms": unix_ms(),
+            "provenance": "pre-submit marker written before the direct in-process process call; absence of a following sample row means the call did not return",
+        }),
+    )
+}
+
+struct A0SiblingPump {
+    init: mpsc::Receiver<Result<(), String>>,
+    stop: mpsc::Sender<()>,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl A0SiblingPump {
+    fn wait_ready(&self, timeout: Duration) -> Result<(), String> {
+        match self.init.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(_) => Err("sibling pump did not report initialization before its deadline".into()),
+        }
+    }
+
+    fn stop(mut self) -> bool {
+        let _ = self.stop.send(());
+        self.join.take().is_some_and(|join| join.join().is_ok())
+    }
+}
+
+/// Starts the independent sibling audio lane for the disposable A0 host.
+/// The fixture's ABI bridges deliberately do not offer `create_sendable`,
+/// so one instance cannot be shared across audio/UI/control threads. The
+/// sibling therefore owns its own host and instance entirely on this
+/// dedicated thread; no unsafe Send wrapper and no logical-instance sharing
+/// is invented.
+fn start_a0_sibling_pump(
+    abi: Abi,
+    path: &Path,
+    trigger_path: &Path,
+) -> Result<A0SiblingPump, String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create pump evidence dir {}: {e}", parent.display()))?;
+    }
+    let file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("create pump evidence {}: {e}", path.display()))?;
+    let (init_tx, init_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let trigger_path = trigger_path.to_path_buf();
+    let path_label = path.display().to_string();
+    let join = thread::Builder::new()
+        .name("rf1726-a0-sibling-audio".into())
+        .spawn(move || {
+            let initialized = (|| -> Result<(Fixture, InProcessHost, PluginHandle), String> {
+                let fixture = load_fixture(abi)?;
+                let mut host = InProcessHost::new();
+                fixture.library.register_l0(&mut host);
+                let handle = match host.execute(HostCommand::Instantiate {
+                    plugin_id: fixture.descriptor.id.to_string(),
+                }) {
+                    Ok(HostReply::Instantiated { handle }) => handle,
+                    other => return Err(format!("sibling Instantiate: {other:?}")),
+                };
+                drive_to_processing(&mut host, handle)?;
+                Ok((fixture, host, handle))
+            })();
+            let Ok((_fixture, mut host, handle)) = initialized else {
+                let error = initialized
+                    .err()
+                    .unwrap_or_else(|| "unknown sibling initialization failure".into());
+                let _ = init_tx.send(Err(error));
+                return;
+            };
+            let _ = init_tx.send(Ok(()));
+            let mut file = BufWriter::new(file);
+            let mut seq = 0_u64;
+            loop {
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+                seq += 1;
+                let sample = audio_block(&mut host, handle, empty_events());
+                if append_a0_sample(&mut file, &path_label, seq, &sample, trigger_path.exists())
+                    .is_err()
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            let _ = host.execute(HostCommand::StopProcessing { handle });
+            let _ = host.execute(HostCommand::Deactivate { handle });
+            let _ = host.execute(HostCommand::Destroy { handle });
+            let _ = file.flush();
+        });
+    let Ok(join) = join else {
+        return Err("spawn rf1726-a0-sibling-audio thread failed".into());
+    };
+    Ok(A0SiblingPump {
+        init: init_rx,
+        stop: stop_tx,
+        join: Some(join),
+    })
+}
+
+fn summarize_samples(samples: &[PumpSample]) -> Value {
+    let total = samples.len();
+    let observed_exact = samples.iter().filter(|s| s.observed && s.exact).count();
+    let observed = samples.iter().filter(|s| s.observed).count();
+    let exact = samples.iter().filter(|s| s.exact).count();
+    let errors = samples.iter().filter(|s| s.error.is_some()).count();
+    let fault_submits = samples.iter().filter(|s| s.fault.is_some()).count();
+    let output_submit_dropped = samples.iter().filter(|s| s.output_submit_dropped).count();
+    let first_fault_seq = samples.iter().find_map(|s| s.fault.map(|_| s.seq));
+    let max_ms = samples.iter().fold(0.0_f64, |max, s| max.max(s.elapsed_ms));
+    let mut provenance = std::collections::BTreeMap::<String, u32>::new();
+    for sample in samples {
+        *provenance.entry(sample.provenance.clone()).or_default() += 1;
+    }
+    json!({
+        "samples": total,
+        "observed_samples": observed,
+        "exact_samples": exact,
+        "observed_exact_samples": observed_exact,
+        "host_error_samples": errors,
+        "fault_submits": fault_submits,
+        "output_submit_dropped_samples": output_submit_dropped,
+        "first_fault_seq": first_fault_seq,
+        "max_call_ms": max_ms,
+        "provenance": provenance,
+        "last": samples.last().map(|s| json!({
+            "seq": s.seq,
+            "fault": s.fault,
+            "exact": s.exact,
+            "observed": s.observed,
+            "provenance": s.provenance,
+            "error": s.error,
+            "elapsed_ms": s.elapsed_ms,
+        })),
+    })
+}
+
+fn encode_vst3_fault_blob(plain_or_normalized: f64) -> Vec<u8> {
+    const FNV_OFFSET: u32 = 0x811C_9DC5;
+    const FNV_PRIME: u32 = 0x0100_0193;
+    let mut blob = Vec::with_capacity(20);
+    blob.extend_from_slice(b"RFFD");
+    blob.extend_from_slice(&1_u32.to_le_bytes());
+    blob.extend_from_slice(&plain_or_normalized.to_bits().to_le_bytes());
+    let mut hash = FNV_OFFSET;
+    for byte in &blob {
+        hash = (hash ^ u32::from(*byte)).wrapping_mul(FNV_PRIME);
+    }
+    blob.extend_from_slice(&hash.to_le_bytes());
+    blob
+}
+
+fn encode_vst3_inert_state(plain: f64) -> Vec<u8> {
+    // The VST3 host bridge frames `[u32 comp_len][component][u32 ctrl_len][controller]`.
+    // The fixture's component payload is plain `Fault` domain while its
+    // controller payload is normalized domain (`plain / 9.0` for the
+    // declared `[0, 9]` range). Keep the payload inert (`plain < 1.0`)
+    // while making the post-restore save byte-exactly reproducible.
+    let component = encode_vst3_fault_blob(plain);
+    let controller = encode_vst3_fault_blob(plain / 9.0);
+    let mut frame = Vec::with_capacity(component.len() + controller.len() + 8);
+    frame.extend_from_slice(&(component.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&component);
+    frame.extend_from_slice(&(controller.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&controller);
+    frame
+}
+
+fn encode_clap_bookmark(value: u32) -> Vec<u8> {
+    let mut blob = Vec::with_capacity(12);
+    blob.extend_from_slice(b"RCE1");
+    blob.extend_from_slice(&value.to_le_bytes());
+    blob.extend_from_slice(&(!value).to_le_bytes());
+    blob
+}
+
+fn state_proof(host: &mut dyn AudioHost, handle: PluginHandle, abi: Abi) -> Value {
+    let first = host.execute(HostCommand::SaveState { handle });
+    let restore_bytes = match abi {
+        Abi::Vst3 => encode_vst3_inert_state(0.5),
+        Abi::Clap => encode_clap_bookmark(0x00B0_1726),
+    };
+    let restore = host.execute(HostCommand::RestoreState {
+        handle,
+        bytes: restore_bytes.clone(),
+    });
+    let second = host.execute(HostCommand::SaveState { handle });
+    let identical = matches!(&second, Ok(HostReply::State { bytes }) if *bytes == restore_bytes);
+    json!({
+        "initial_save": first.as_ref().map_or_else(|e| json!({"ok": false, "error": format!("{e}")}), |reply| match reply {
+            HostReply::State { bytes } => json!({"ok": true, "len": bytes.len(), "hex_prefix": hex_prefix(bytes)}),
+            other => json!({"ok": true, "unexpected_reply": format!("{other:?}")}),
+        }),
+        "restore_len": restore_bytes.len(),
+        "restore_result": restore.as_ref().map_or_else(|e| json!({"ok": false, "error": format!("{e}")}), |_| json!({"ok": true})),
+        "post_restore_save": second.as_ref().map_or_else(|e| json!({"ok": false, "error": format!("{e}")}), |reply| match reply {
+            HostReply::State { bytes } => json!({"ok": true, "len": bytes.len(), "hex_prefix": hex_prefix(bytes)}),
+            other => json!({"ok": true, "unexpected_reply": format!("{other:?}")}),
+        }),
+        "post_restore_save_equals_restored_bytes": identical,
+    })
+}
+
+fn status<T, E>(result: Result<&T, &E>) -> &'static str {
+    if result.is_ok() { "ok" } else { "error" }
+}
+
+fn hex_prefix(bytes: &[u8]) -> String {
+    bytes[..bytes.len().min(24)]
+        .iter()
+        .fold(String::new(), |mut out, b| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+}
+
+fn real_slot_spec(window: WindowId, view: ViewInstanceId) -> SlotSpec {
+    SlotSpec {
+        window,
+        view,
+        geometry: SlotGeometry {
+            rect: LogicalRect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            },
+            scale_factor: 1.0,
+        },
+        visibility: SlotVisibility::Hidden,
+        capabilities: SlotCapabilities {
+            attach_parent: Support::Supported,
+            hide_show: Support::Supported,
+            focus: Support::Supported,
+            clip: Support::Supported,
+            z_order: Support::Supported,
+            ..SlotCapabilities::default()
+        },
+    }
+}
+
+fn slot_projected(gui: &RealOsGuiTest, slot: SurfaceSlotId) -> bool {
+    gui.native_slot_spec(slot)
+        .ok()
+        .flatten()
+        .is_some_and(|spec| {
+            matches!(spec.visibility, SlotVisibility::Visible)
+                && spec.geometry.rect.width > 0.0
+                && spec.geometry.rect.height > 0.0
+        })
+}
+
+struct NativeLease {
+    slot: SurfaceSlotId,
+    lease: SlotLease,
+    session: ParentSlotLease,
+    container: u64,
+}
+
+fn lease_native_slot(
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    view: ViewInstanceId,
+) -> Result<NativeLease, String> {
+    let key = ComponentKey(PLUGIN_DOCK_SLOT_KEY.to_string());
+    let slot = gui
+        .declare_native_slot(real_slot_spec(window, view))
+        .map_err(|e| format!("declare_native_slot: {e}"))?;
+    if let Err(error) = gui.bind_native_slot(window, key.clone(), slot) {
+        let _ = gui.release_native_slot(slot);
+        return Err(format!("bind_native_slot: {error}"));
+    }
+    let projected = match try_settle_until(gui, |g| Ok(slot_projected(g, slot)), 120) {
+        Ok(projected) => projected,
+        Err(error) => {
+            let _ = gui.unbind_native_slot(window, key.clone());
+            let _ = gui.release_native_slot(slot);
+            return Err(format!("project_geometry: {error}"));
+        }
+    };
+    if !projected {
+        let _ = gui.unbind_native_slot(window, key.clone());
+        let _ = gui.release_native_slot(slot);
+        return Err("project_geometry: slot never became visible with non-empty geometry".into());
+    }
+    let lease = match gui.lease_native_slot(slot) {
+        Ok(lease) => lease,
+        Err(error) => {
+            let _ = gui.unbind_native_slot(window, key.clone());
+            let _ = gui.release_native_slot(slot);
+            return Err(format!("lease_native_slot: {error}"));
+        }
+    };
+    let token = match gui.redeem_native_lease(lease.raw()) {
+        Ok(token) => token,
+        Err(error) => {
+            let _ = gui.unbind_native_slot(window, key.clone());
+            let _ = gui.release_native_lease(lease);
+            let _ = gui.release_native_slot(slot);
+            return Err(format!("redeem_native_lease: {error}"));
+        }
+    };
+    Ok(NativeLease {
+        slot,
+        lease,
+        session: ParentSlotLease::new(lease.raw()),
+        container: token,
+    })
+}
+
+fn release_native_slot(gui: &RealOsGuiTest, window: WindowId, lease: &NativeLease) -> Value {
+    let key = ComponentKey(PLUGIN_DOCK_SLOT_KEY.to_string());
+    let unbind = gui.unbind_native_slot(window, key);
+    let release_lease = gui.release_native_lease(lease.lease);
+    let release_slot = gui.release_native_slot(lease.slot);
+    json!({
+        "unbind_native_slot": status(unbind.as_ref()),
+        "unbind_error": unbind.err().map(|e| e.to_string()),
+        "release_native_lease": status(release_lease.as_ref()),
+        "release_lease_error": release_lease.err().map(|e| e.to_string()),
+        "release_native_slot": status(release_slot.as_ref()),
+        "release_slot_error": release_slot.err().map(|e| e.to_string()),
+    })
+}
+
+fn class_is(hwnd: u64, class: &str) -> bool {
+    let needle: Vec<u16> = class.encode_utf16().collect();
+    win32::class_name_eq(hwnd, &needle)
+}
+
+fn direct_parent(hwnd: u64) -> u64 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetParent;
+    // SAFETY: query-only Win32 call; the handle is opaque and may be dead.
+    unsafe { GetParent(hwnd as windows_sys::Win32::Foundation::HWND) as u64 }
+}
+
+fn owner_handle(hwnd: u64) -> u64 {
+    win32::window_long(hwnd, -8) as u64
+}
+
+fn window_thread(hwnd: u64) -> u32 {
+    win32::window_thread_id(hwnd)
+}
+
+fn dpi_awareness(pid: u32) -> Value {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::HiDpi::GetProcessDpiAwareness;
+    if pid == 0 {
+        return Value::Null;
+    }
+    // SAFETY: query-only process handle, closed on every path.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return json!({"error": "OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) failed"});
+        }
+        let mut awareness = 0;
+        let status = GetProcessDpiAwareness(process, &raw mut awareness);
+        let _ = CloseHandle(process);
+        if status == 0 {
+            json!({"error": "GetProcessDpiAwareness failed"})
+        } else {
+            json!(match awareness {
+                0 => "unaware",
+                1 => "system",
+                2 => "per-monitor",
+                other => return json!({"unknown": other}),
+            })
+        }
+    }
+}
+
+fn process_alive(pid: u32) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: query-only process handle, closed on every path.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Some(false);
+        }
+        let mut code = 0_u32;
+        let ok = GetExitCodeProcess(process, &raw mut code);
+        let _ = CloseHandle(process);
+        (ok != 0).then_some(code == STILL_ACTIVE as u32)
+    }
+}
+
+fn hwnd_facts(hwnd: u64) -> Value {
+    let rect = win32::window_rect(hwnd).ok();
+    let client = win32::client_rect(hwnd).ok();
+    let pid = win32::window_pid(hwnd);
+    let tid = window_thread(hwnd);
+    json!({
+        "hwnd": hwnd,
+        "alive": win32::is_window(hwnd),
+        "visible": win32::is_visible(hwnd),
+        "pid": pid,
+        "tid": tid,
+        "process_dpi_awareness": dpi_awareness(pid),
+        "window_dpi": win32::dpi_for_window(hwnd),
+        "parent": direct_parent(hwnd),
+        "owner": owner_handle(hwnd),
+        "root": win32::root_ancestor(hwnd),
+        "rect": rect.map(|r| json!({"left": r.left, "top": r.top, "width": r.width(), "height": r.height()})),
+        "client_rect": client.map(|r| json!({"left": r.left, "top": r.top, "width": r.width(), "height": r.height()})),
+        "title": win32::window_text(hwnd),
+    })
+}
+
+fn find_editor_child(
+    parent: u64,
+    class: &str,
+    expected_pid: Option<u32>,
+    require_same_pid: bool,
+) -> Option<u64> {
+    if parent == 0 {
+        return None;
+    }
+    win32::enum_children(parent).into_iter().find(|&child| {
+        class_is(child, class)
+            && direct_parent(child) == parent
+            && expected_pid.is_none_or(|pid| win32::window_pid(child) == pid)
+            && (!require_same_pid || win32::window_pid(child) == win32::window_pid(parent))
+    })
+}
+
+fn wait_editor_child(
+    parent: u64,
+    class: &str,
+    expected_pid: Option<u32>,
+    require_same_pid: bool,
+) -> Option<u64> {
+    let deadline = Instant::now() + WINDOW_WAIT;
+    loop {
+        if let Some(child) = find_editor_child(parent, class, expected_pid, require_same_pid) {
+            return Some(child);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        settle(40);
+    }
+}
+
+fn wait_window_gone(hwnd: u64) -> bool {
+    let deadline = Instant::now() + WINDOW_WAIT;
+    while Instant::now() < deadline {
+        if !win32::is_window(hwnd) {
+            return true;
+        }
+        settle(40);
+    }
+    !win32::is_window(hwnd)
+}
+
+fn capture_editor_color(hwnd: u64, abi: Abi) -> Value {
+    let rect = match ospix::window_screen_rect(hwnd) {
+        Ok(rect) => rect,
+        Err(error) => return json!({"ok": false, "error": error}),
+    };
+    let print_window = ospix::capture_print_window(hwnd).ok();
+    let print_fraction = print_window
+        .as_ref()
+        .map(|capture| color_fraction(capture, abi.color_predicate()));
+    let screen = match ospix::capture_screen_rect(rect) {
+        Ok(capture) => capture,
+        Err(error) => {
+            return json!({
+                "ok": false,
+                "error": error,
+                "rect": {"left": rect.left, "top": rect.top, "width": rect.width, "height": rect.height},
+                "print_window_diagnostic_fraction": print_fraction,
+                "capture_provenance": "screen-composited pixels are the verdict oracle; PrintWindow own-raster is diagnostic only and never substitutes for them",
+            });
+        }
+    };
+    let fraction = color_fraction(&screen, abi.color_predicate());
+    json!({
+        "ok": true,
+        "backend": screen.backend,
+        "capture_provenance": "BitBlt screen-DC screen-composited pixels at the editor rect; PrintWindow own-raster is diagnostic only",
+        "rect": {"left": rect.left, "top": rect.top, "width": rect.width, "height": rect.height},
+        "color": abi.color_name(),
+        "fraction": fraction,
+        "threshold": 0.5,
+        "pass": fraction >= 0.5,
+        "print_window_diagnostic_fraction": print_fraction,
+    })
+}
+
+fn color_fraction(capture: &PixelCapture, predicate: impl Fn(u8, u8, u8) -> bool) -> f64 {
+    if capture.width == 0 || capture.height == 0 {
+        return 0.0;
+    }
+    let mut matched = 0_u64;
+    let mut total = 0_u64;
+    for px in capture.rgba.as_chunks::<4>().0 {
+        total += 1;
+        if predicate(px[0], px[1], px[2]) {
+            matched += 1;
+        }
+    }
+    matched as f64 / total as f64
+}
+
+fn editor_size(width: f64, height: f64) -> EditorSize {
+    EditorSize { width, height }
+}
+
+fn key_a(direction: GuiKeyDirection) -> GuiKeyEvent {
+    GuiKeyEvent {
+        direction,
+        key: 'a',
+        key_code: KEY_A,
+        modifiers: GuiModifiers::NONE,
+    }
+}
+
+fn key_x(direction: GuiKeyDirection) -> GuiKeyEvent {
+    GuiKeyEvent {
+        direction,
+        key: 'x',
+        key_code: KEY_X,
+        modifiers: GuiModifiers::NONE,
+    }
+}
+
+fn capture_editor_color_observed(hwnd: u64, abi: Abi) -> Value {
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    let mut attempts = 0_u32;
+    loop {
+        attempts += 1;
+        let mut capture = capture_editor_color(hwnd, abi);
+        let pass = capture["pass"].as_bool() == Some(true);
+        capture["capture_attempts"] = json!(attempts);
+        capture["capture_retry_oracle"] = json!(
+            "the recorded row is the final screen-composited capture; earlier attempts are timing diagnostics only and never substitute own-raster output for the display oracle"
+        );
+        if pass || Instant::now() >= deadline {
+            return capture;
+        }
+        settle(100);
+    }
+}
+
+fn physical_input_probe(editor: u64, abi: Abi, input_log: &Path) -> Value {
+    if abi != Abi::Vst3 {
+        return json!({
+            "attempted": false,
+            "verdict": "Unsupported",
+            "reason": "the CLAP fixture has no independent raw Win32 input recorder; wire-injected key evidence remains separate",
+            "provenance": "not injected",
+        });
+    }
+    let before_log = std::fs::read_to_string(input_log).unwrap_or_default();
+    let rect = match ospix::window_screen_rect(editor) {
+        Ok(rect) => rect,
+        Err(error) => {
+            return json!({"attempted": false, "verdict": "NotRun", "reason": error, "provenance": "not injected"});
+        }
+    };
+    if rect.width < 8 || rect.height < 8 {
+        return json!({"attempted": false, "verdict": "NotRun", "reason": "editor rect too small", "provenance": "not injected"});
+    }
+    let x = rect.left + (rect.width / 2).cast_signed();
+    let y = rect.top + (rect.height / 2).cast_signed();
+    let before_cursor = win32::cursor_pos();
+    let move_result = win32::move_cursor_exact(x, y);
+    let down_count = win32::inject_mouse_button(win32::MouseButton::Left, true);
+    let up_count = win32::inject_mouse_button(win32::MouseButton::Left, false);
+    settle(80);
+    let key_down_count = win32::inject_key(KEY_A as u16, true);
+    let key_up_count = win32::inject_key(KEY_A as u16, false);
+    settle(180);
+    let after_cursor = win32::cursor_pos();
+    let log = std::fs::read_to_string(input_log).unwrap_or_default();
+    let editor_marker = format!("\"hwnd\":{editor}");
+    let new_records: Vec<&str> = log
+        .lines()
+        .filter(|line| !before_log.lines().any(|old| old == *line) && line.contains(&editor_marker))
+        .collect();
+    let mouse = new_records
+        .iter()
+        .any(|line| line.contains("WM_LBUTTONDOWN"))
+        && new_records.iter().any(|line| line.contains("WM_LBUTTONUP"));
+    let key = new_records.iter().any(|line| line.contains("WM_KEYDOWN"))
+        && new_records.iter().any(|line| line.contains("WM_KEYUP"));
+    json!({
+        "attempted": true,
+        "verdict": if mouse && key { "Pass" } else { "Fail" },
+        "provenance": "win32 SendInput absolute mouse move + left click + VK_A key down/up, injected by the orchestrator process; no physical input required",
+        "target": {"x": x, "y": y, "rect": {"left": rect.left, "top": rect.top, "width": rect.width, "height": rect.height}},
+        "cursor_before": before_cursor,
+        "cursor_after": after_cursor,
+        "move_result": move_result,
+        "sendinput_counts": {"mouse_down": down_count, "mouse_up": up_count, "key_down": key_down_count, "key_up": key_up_count},
+        "raw_records_for_editor": new_records.len(),
+        "mouse_down_up_observed": mouse,
+        "key_down_up_observed": key,
+    })
+}
+
+fn error_is_unsupported<T>(result: &Result<T, EditorSessionError>) -> bool {
+    matches!(
+        result,
+        Err(EditorSessionError::Ops(EditorOpError::Unsupported))
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+fn exercise_editor<O: EditorSessionOps>(
+    sessions: &mut PluginEditorSessions,
+    ops: &mut O,
+    handle: PluginHandle,
+    lease: ParentSlotLease,
+    mode: AttachMode,
+    abi: Abi,
+    arm: Arm,
+    container_hwnd: u64,
+    host_root: u64,
+    expected_child_pid: Option<u32>,
+    input_log: &Path,
+    physical_input: bool,
+) -> Value {
+    let Some(session_id) = sessions.begin_session(handle).ok() else {
+        return json!({"open": {"ok": false, "error": "begin_session failed"}});
+    };
+    let mut out = json!({});
+    let mut open_unsupported = false;
+    let mut open_ok = false;
+    let editor: u64;
+    out["host_slot_container_before_open"] = hwnd_facts(container_hwnd);
+    if let Some(session) = sessions.session_mut(session_id) {
+        let open = session.open(ops, &lease, editor_size(320.0, 240.0), mode);
+        open_unsupported = error_is_unsupported(&open);
+        open_ok = open.is_ok();
+        out["open"] = match &open {
+            Ok(capabilities) => json!({"ok": true, "capabilities": format!("{capabilities:?}")}),
+            Err(error) => json!({"ok": false, "error": format!("{error:?}")}),
+        };
+    }
+    if open_ok {
+        if let Some(session) = sessions.session_mut(session_id) {
+            let show = session.set_visibility(ops, true);
+            out["visibility_initial_show"] = json!({
+                "api": status(show.as_ref()),
+                "error": show.err().map(|e| format!("{e:?}")),
+                "provenance": "explicit host-wire SetGuiVisibility(true) after open; production floating containers are born hidden",
+            });
+        }
+        settle(GUI_SETTLE.as_millis() as u64);
+        let class = abi.editor_class();
+        let (parent, require_same_pid) = match arm {
+            Arm::A0 => (container_hwnd, true),
+            Arm::B0 => (container_hwnd, false),
+            Arm::Floating => {
+                let container = expected_child_pid.and_then(win32::container).unwrap_or(0);
+                (container, true)
+            }
+        };
+        editor =
+            wait_editor_child(parent, class, expected_child_pid, require_same_pid).unwrap_or(0);
+        out["window_discovery"] = json!({
+            "parent": parent,
+            "parent_facts": if parent == 0 { Value::Null } else { hwnd_facts(parent) },
+            "editor_hwnd": editor,
+            "editor_facts": if editor == 0 { Value::Null } else { hwnd_facts(editor) },
+            "expected_child_pid": expected_child_pid,
+            "host_process_id": std::process::id(),
+            "host_root": host_root,
+        });
+        if editor != 0 {
+            let facts_pid = win32::window_pid(editor);
+            let parent_expectation = direct_parent(editor) == parent;
+            let cross_process = expected_child_pid.is_some_and(|pid| pid != std::process::id());
+            out["topology_checks"] = json!({
+                "direct_parent_matches_attach_parent": parent_expectation,
+                "editor_pid_matches_child_runner": expected_child_pid.is_none_or(|pid| facts_pid == pid),
+                "editor_pid_matches_host_process": facts_pid == std::process::id(),
+                "editor_root_matches_host_root": win32::root_ancestor(editor) == host_root,
+                "cross_process_editor": cross_process,
+                "editor_pid": facts_pid,
+                "parent_pid": win32::window_pid(parent),
+            });
+            out["display"] = capture_editor_color_observed(editor, abi);
+        }
+
+        if let Some(session) = sessions.session_mut(session_id) {
+            let normalize = session.set_size(ops, editor_size(320.0, 240.0));
+            out["resize_normalize"] = json!({
+                "api": status(normalize.as_ref()),
+                "error": normalize.err().map(|e| format!("{e:?}")),
+                "purpose": "first establish the smaller reference size so the following independent rect observation measures growth rather than the host dock's initial layout size",
+            });
+        }
+        settle(GUI_SETTLE.as_millis() as u64);
+        let before = (editor != 0)
+            .then(|| win32::window_rect(editor).ok())
+            .flatten();
+        if let Some(session) = sessions.session_mut(session_id) {
+            let resize = session.set_size(ops, editor_size(384.0, 288.0));
+            out["resize"] = json!({
+                "api": status(resize.as_ref()),
+                "error": resize.err().map(|e| format!("{e:?}")),
+            });
+        }
+        settle(GUI_SETTLE.as_millis() as u64);
+        if editor != 0 {
+            let after = win32::window_rect(editor).ok();
+            let before_size = before.map(|r| (r.width(), r.height()));
+            let after_size = after.map(|r| (r.width(), r.height()));
+            let observed_resize = match (before_size, after_size) {
+                (Some((bw, bh)), Some((aw, ah))) => aw > bw && ah > bh,
+                _ => false,
+            };
+            out["resize"]["observation"] = json!({
+                "before": before_size.map(|(width, height)| json!({"width": width, "height": height})),
+                "after": after_size.map(|(width, height)| json!({"width": width, "height": height})),
+                "observed_editor_rect_grew": observed_resize,
+                "oracle": "independent Win32 window rect before/after the editor-ops resize; exact logical-to-device scaling is recorded rather than assumed",
+            });
+        }
+        if let Some(session) = sessions.session_mut(session_id) {
+            let down = session.send_key(ops, key_a(GuiKeyDirection::Down));
+            let up = session.send_key(ops, key_a(GuiKeyDirection::Up));
+            out["wire_input"] = json!({
+                "provenance": "host-wire SendGuiKey synthetic editor-ops verb; not an OS input queue claim",
+                "down": status(down.as_ref()),
+                "up": status(up.as_ref()),
+                "down_error": down.err().map(|e| format!("{e:?}")),
+                "up_error": up.err().map(|e| format!("{e:?}")),
+            });
+        }
+        settle(GUI_SETTLE.as_millis() as u64);
+        if editor != 0 {
+            let title = win32::window_text(editor);
+            out["wire_input"]["observed_title"] = json!(title);
+            out["wire_input"]["fixture_tokens_observed"] =
+                json!(title.contains("kd:") && title.contains("ku:"));
+            if physical_input {
+                out["physical_input"] = physical_input_probe(editor, abi, input_log);
+            } else {
+                out["physical_input"] = json!({"attempted": false, "verdict": "NotRun", "reason": "disabled by --no-physical-input", "provenance": "not injected"});
+            }
+        }
+        if let Some(session) = sessions.session_mut(session_id) {
+            let close = session.close(ops);
+            out["close"] = json!({
+                "api": status(close.as_ref()),
+                "error": close.err().map(|e| format!("{e:?}")),
+            });
+        }
+        if editor != 0 {
+            out["close"]["editor_destroyed"] = json!(wait_window_gone(editor));
+            out["close"]["post_close_facts"] = hwnd_facts(editor);
+        }
+    }
+    let end = sessions.end_session(session_id);
+    out["session_end"] = json!({"ok": end.is_ok(), "error": end.err().map(|e| format!("{e:?}"))});
+    out["open_unsupported"] = json!(open_unsupported);
+    out
+}
+
+fn normal_pass(metrics: &Value, arm: Arm, abi: Abi) -> (bool, Option<&'static str>) {
+    if metrics["open_unsupported"].as_bool() == Some(true) {
+        return (false, Some("unsupported"));
+    }
+    if metrics["open"]["ok"].as_bool() != Some(true) {
+        return (false, None);
+    }
+    if metrics["window_discovery"]["editor_facts"]["alive"].as_bool() != Some(true)
+        || metrics["window_discovery"]["editor_facts"]["visible"].as_bool() != Some(true)
+    {
+        return (false, None);
+    }
+    if metrics["topology_checks"]["direct_parent_matches_attach_parent"].as_bool() != Some(true)
+        || metrics["topology_checks"]["editor_pid_matches_child_runner"].as_bool() != Some(true)
+    {
+        return (false, None);
+    }
+    if arm == Arm::B0 && metrics["topology_checks"]["cross_process_editor"].as_bool() != Some(true)
+    {
+        return (false, None);
+    }
+    if arm == Arm::A0
+        && metrics["topology_checks"]["editor_pid_matches_host_process"].as_bool() != Some(true)
+    {
+        return (false, None);
+    }
+    if arm != Arm::Floating
+        && metrics["topology_checks"]["editor_root_matches_host_root"].as_bool() != Some(true)
+    {
+        return (false, None);
+    }
+    if metrics["display"]["pass"].as_bool() != Some(true)
+        || metrics["resize"]["api"].as_str() != Some("ok")
+        || metrics["resize"]["observation"]["observed_editor_rect_grew"].as_bool() != Some(true)
+        || metrics["wire_input"]["fixture_tokens_observed"].as_bool() != Some(true)
+        || metrics["close"]["editor_destroyed"].as_bool() != Some(true)
+    {
+        return (false, None);
+    }
+    if abi == Abi::Vst3
+        && metrics["physical_input"]["attempted"].as_bool() == Some(true)
+        && metrics["physical_input"]["verdict"].as_str() == Some("Fail")
+    {
+        return (false, None);
+    }
+    (true, None)
+}
+
+#[expect(clippy::too_many_arguments)]
+fn run_editor_arm(
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    view: ViewInstanceId,
+    abi: Abi,
+    arm: Arm,
+    fixture: &Fixture,
+    input_log: &Path,
+    physical_input: bool,
+    spawn_env: &[(&str, String)],
+) -> (Value, InstanceCleanup) {
+    let native_lease = match lease_native_slot(gui, window, view) {
+        Ok(native_lease) => native_lease,
+        Err(error) => {
+            return (
+                json!({"lease": {"ok": false, "error": error}}),
+                InstanceCleanup::default(),
+            );
+        }
+    };
+    let parent_slot_lease = native_lease.session;
+    let container_hwnd = native_lease.container;
+    let host_root = win32::root_ancestor(container_hwnd);
+    let mut backend = match arm {
+        Arm::A0 => {
+            let mut host = InProcessHost::new();
+            fixture.library.register_l0(&mut host);
+            Backend::L0(host)
+        }
+        Arm::Floating | Arm::B0 => {
+            let stem = if arm == Arm::B0 {
+                B0_RUNNER_STEM
+            } else {
+                match abi {
+                    Abi::Vst3 => PRODUCTION_VST3_RUNNER_STEM,
+                    Abi::Clap => PRODUCTION_CLAP_RUNNER_STEM,
+                }
+            };
+            let program = match runner_path(stem) {
+                Ok(path) => path,
+                Err(error) => {
+                    let release = release_native_slot(gui, window, &native_lease);
+                    return (
+                        json!({"runner": {"ok": false, "error": error}, "lease_release": release}),
+                        InstanceCleanup::default(),
+                    );
+                }
+            };
+            let mut spec = OutOfProcessSpec::new(fixture.descriptor, program.into_os_string());
+            spec.isolation = OutOfProcessIsolation::Dedicated;
+            spec.command_timeout = Duration::from_millis(500);
+            let mut host = PluginHost::new();
+            if let Err(error) = host.register_out_of_process(spec) {
+                let release = release_native_slot(gui, window, &native_lease);
+                return (
+                    json!({"runner": {"ok": false, "error": format!("register_out_of_process: {error}")}, "lease_release": release}),
+                    InstanceCleanup::default(),
+                );
+            }
+            Backend::L1(Box::new(host))
+        }
+    };
+    let runner_name = match arm {
+        Arm::A0 => None,
+        Arm::Floating => Some(abi.production_runner_file()),
+        Arm::B0 => Some(format!("{B0_RUNNER_STEM}{}", env::consts::EXE_SUFFIX)),
+    };
+    let mut env_vars = spawn_env.to_vec();
+    if arm == Arm::B0 {
+        env_vars.push(("RVF_B0_PLUGIN_ABI", abi.name().to_string()));
+    }
+    let instance = match instantiate(&mut backend, fixture, runner_name.as_deref(), &env_vars) {
+        Ok(instance) => instance,
+        Err(error) => {
+            let release = release_native_slot(gui, window, &native_lease);
+            return (
+                json!({"instantiate": {"ok": false, "error": error}, "lease_release": release}),
+                InstanceCleanup::default(),
+            );
+        }
+    };
+    let mut prep = json!({});
+    if let Err(error) = drive_to_processing(backend.as_audio(), instance.handle) {
+        prep["drive_to_processing"] = json!({"ok": false, "error": error});
+    } else {
+        prep["drive_to_processing"] = json!({"ok": true});
+        // Drain the L1 lookahead substitution before measuring real output.
+        for _ in 0..4 {
+            let _ = audio_block(backend.as_audio(), instance.handle, empty_events());
+        }
+        prep["audio_normal"] = match &mut backend {
+            Backend::L0(host) => audio_series(host, instance.handle, 8),
+            Backend::L1(host) => endpoint_audio_series(host, instance.handle, 8),
+        };
+        prep["state"] = state_proof(backend.as_audio(), instance.handle, abi);
+    }
+    let negotiated_gui_capabilities =
+        backend
+            .negotiated_gui_capabilities(instance.handle)
+            .map(|result| match result {
+                Ok(bits) => json!({
+                    "bits": bits,
+                    "hex": format!("0x{bits:x}"),
+                    "gui_floating": bits & wire::WIRE_CAPABILITY_GUI_FLOATING != 0,
+                    "gui_docked": bits & wire::WIRE_CAPABILITY_GUI_DOCKED != 0,
+                }),
+                Err(error) => json!({"error": format!("{error}")}),
+            });
+    prep["instance"] = json!({
+        "handle": format!("{:?}", instance.handle),
+        "child_pid": instance.child_pid,
+        "lifecycle": backend.lifecycle(instance.handle).map(|s| format!("{s:?}")),
+        "negotiated_gui_capabilities": negotiated_gui_capabilities,
+    });
+
+    let editor = {
+        match &mut backend {
+            Backend::L0(host) => {
+                let gui_ref: &RealOsGuiTest = gui;
+                let mut ops = InProcessEditorOps::with_redeemer(
+                    host,
+                    instance.handle,
+                    Box::new(move |session_lease| {
+                        gui_ref
+                            .redeem_native_lease(session_lease.raw())
+                            .map(|token| {
+                                ParentLease::new(SlotLease::new(session_lease.raw()).seq(), token)
+                            })
+                            .map_err(|_| EditorOpError::LeaseRejected)
+                    }),
+                );
+                let mut sessions = PluginEditorSessions::new();
+                exercise_editor(
+                    &mut sessions,
+                    &mut ops,
+                    instance.handle,
+                    parent_slot_lease,
+                    arm.mode(),
+                    abi,
+                    arm,
+                    container_hwnd,
+                    host_root,
+                    instance.child_pid,
+                    input_log,
+                    physical_input,
+                )
+            }
+            Backend::L1(host) => {
+                let mut sessions = PluginEditorSessions::new();
+                if arm == Arm::Floating {
+                    let mut ops = L1EditorOps::new(host, instance.handle);
+                    exercise_editor(
+                        &mut sessions,
+                        &mut ops,
+                        instance.handle,
+                        parent_slot_lease,
+                        arm.mode(),
+                        abi,
+                        arm,
+                        container_hwnd,
+                        host_root,
+                        instance.child_pid,
+                        input_log,
+                        physical_input,
+                    )
+                } else {
+                    let gui_ref: &RealOsGuiTest = gui;
+                    let mut ops = L1EditorOps::with_redeemer(
+                        host,
+                        instance.handle,
+                        Box::new(move |session_lease| {
+                            gui_ref
+                                .redeem_native_lease(session_lease.raw())
+                                .map(|token| {
+                                    ParentLease::new(
+                                        SlotLease::new(session_lease.raw()).seq(),
+                                        token,
+                                    )
+                                })
+                                .map_err(|_| EditorOpError::LeaseRejected)
+                        }),
+                    );
+                    exercise_editor(
+                        &mut sessions,
+                        &mut ops,
+                        instance.handle,
+                        parent_slot_lease,
+                        arm.mode(),
+                        abi,
+                        arm,
+                        container_hwnd,
+                        host_root,
+                        instance.child_pid,
+                        input_log,
+                        physical_input,
+                    )
+                }
+            }
+        }
+    };
+
+    let cleanup = teardown_backend(&mut backend, instance.handle);
+    let release = release_native_slot(gui, window, &native_lease);
+    let mut combined = json!({
+        "lease": {
+            "ok": true,
+            "raw": parent_slot_lease.raw(),
+            "slot_index": (parent_slot_lease.raw() >> 32) as u32,
+            "sequence": (parent_slot_lease.raw() & 0xffff_ffff) as u32,
+            "container_hwnd": container_hwnd,
+            "container_facts": hwnd_facts(container_hwnd),
+            "host_root": host_root,
+            "host_root_facts": hwnd_facts(host_root),
+        },
+        "preparation": prep,
+        "editor": editor,
+        "cleanup": cleanup,
+        "lease_release": release,
+    });
+    combined["artifact"] = json!(fixture.evidence);
+    (
+        combined,
+        InstanceCleanup {
+            _backend: Some(backend),
+            _handle: Some(instance.handle),
+        },
+    )
+}
+
+#[derive(Default)]
+struct InstanceCleanup {
+    _backend: Option<Backend>,
+    _handle: Option<PluginHandle>,
+}
+
+fn teardown_backend(backend: &mut Backend, handle: PluginHandle) -> Value {
+    let close = backend.execute(HostCommand::CloseGui { handle });
+    let stop = backend.execute(HostCommand::StopProcessing { handle });
+    let deactivate = backend.execute(HostCommand::Deactivate { handle });
+    let mut destroy = backend.execute(HostCommand::Destroy { handle });
+    let mut kill_used = false;
+    if destroy.is_err() {
+        kill_used = backend.kill_child(handle).is_ok();
+        settle(200);
+        destroy = backend.execute(HostCommand::Destroy { handle });
+    }
+    settle(100);
+    json!({
+        "close_gui": status(close.as_ref()),
+        "stop_processing": status(stop.as_ref()),
+        "deactivate": status(deactivate.as_ref()),
+        "destroy": status(destroy.as_ref()),
+        "destroy_error": destroy.err().map(|e| format!("{e}")),
+        "external_safe_kill_used": kill_used,
+        "slot_freed": backend.lifecycle(handle).is_none(),
+    })
+}
+
+fn real_window_mounts(title: &str) -> Result<Vec<RealWindowMount>, String> {
+    let view = ViewInstanceId::new(1726).expect("non-zero view id");
+    let mut epochs = AttachEpochAllocator::new();
+    let mut host_view = ViewHost::new(view, epochs.mint());
+    host_view
+        .mount(plugin_dock_view_spec())
+        .map_err(|e| format!("mount plugin dock view spec: {e}"))?;
+    host_view.drain_events();
+    Ok(vec![RealWindowMount {
+        window: WindowSpec {
+            title: title.into(),
+            position: Some(LogicalPosition::new(320, 80)),
+            ..WindowSpec::default()
+        },
+        view: ViewMount {
+            host: host_view,
+            theme: None,
+        },
+    }])
+}
+
+/// Runs the orchestrated lane inside one real GPUI main window.
+///
+/// # Panics
+/// Panics only if the fixed non-zero test view id or fixed fixture event
+/// constructors are violated by upstream type changes.
+pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
+    if !cfg!(windows) {
+        return Err("rf1726 B0 PoC is Windows-only".into());
+    }
+    let mut recorder = Recorder::create(&options.out)?;
+    let orchestrator = env::current_exe()
+        .ok()
+        .map(|path| executable_evidence(&path));
+    recorder.row(
+        "run-start",
+        "Info",
+        json!({
+            "git_sha": env::var("RUVIFORM_GIT_SHA").unwrap_or_else(|_| "unknown".into()),
+            "external_supervision": env::var("RF1726_EXTERNAL_SUPERVISION")
+                .unwrap_or_else(|_| "not declared".into()),
+            "os": env::consts::OS,
+            "arch": env::consts::ARCH,
+            "physical_input_enabled": options.physical_input,
+            "input_injection_provenance": "wire SendGuiKey rows are host-wire synthetic; physical rows are win32 SendInput injected by this orchestrator; observer probes are SendMessageTimeoutW(WM_NULL) query probes",
+            "orchestrator_executable": orchestrator,
+            "runner_executables": {
+                "production_vst3": runner_evidence(PRODUCTION_VST3_RUNNER_STEM),
+                "production_clap": runner_evidence(PRODUCTION_CLAP_RUNNER_STEM),
+                "b0_test_only": runner_evidence(B0_RUNNER_STEM),
+            },
+        }),
+    );
+
+    let input_log = options
+        .out
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("vst3-input-os-messages.jsonl");
+    if input_log.exists() {
+        return Err(format!(
+            "input log {} already exists; choose a fresh evidence output directory",
+            input_log.display()
+        ));
+    }
+    // The VST3 fixture resolves this path once per process. One lane-wide
+    // file is intentional: records carry their HWND, so per-instance rows
+    // filter the same independent OS-message journal without synchronizing
+    // with the plugin. CLAP ignores the variable.
+    // SAFETY: set once before any fixture instance is created; the lane
+    // never mutates it afterwards.
+    unsafe { env::set_var("RVF_TEST_EDITOR_INPUT_LOG", &input_log) };
+
+    let fixtures = options
+        .abis
+        .iter()
+        .map(|abi| (*abi, load_fixture(*abi)))
+        .collect::<Vec<_>>();
+    for (abi, fixture) in &fixtures {
+        match fixture {
+            Ok(fixture) => recorder.row(
+                "artifact",
+                "Info",
+                json!({"abi": abi.name(), "artifact": fixture.evidence, "descriptor": format!("{:?}", fixture.descriptor)}),
+            ),
+            Err(error) => recorder.row(
+                "artifact",
+                "NotRun",
+                json!({"abi": abi.name(), "runtime_outcome": error}),
+            ),
+        }
+    }
+
+    if options.controls {
+        run_controls(&mut recorder, &fixtures);
+    }
+    if options.controls_only {
+        return Ok(recorder.finish());
+    }
+    if options.faults {
+        recorder.row(
+            "fault-context-coverage",
+            "Info",
+            json!({
+                "covered": [
+                    "steady-state editor key handling stop (VST3 fixture hook)",
+                    "focus/resize/visibility/popup command delivery after that VST3 UI stop on L1 arms",
+                    "steady-state audio-process hang and abort on every arm",
+                    "affected/sibling audio, host UI responsiveness, failure detection, external termination, cleanup, and replacement-instance recovery",
+                ],
+                "not_directly_time_injected": [
+                    "a stop beginning inside the synchronous attach call",
+                    "a stop beginning inside focus/activation/resize/popup/close delivery itself",
+                    "a synchronous host notification callback stop",
+                ],
+                "measurement_limitations": [
+                    "A0/L0 fixture instances are non-Send Plain slots and have no endpoint; affected audio is direct synchronous in-process Host::process evidence, so cessation of file-flushed samples is measured but continuation on an independent audio callback thread is not claimed",
+                ],
+                "boundary": "the fixture has no deterministic hook that parks those exact callback entry points without changing production code; those ranges remain unconfirmed rather than being claimed",
+            }),
+        );
+    }
+
+    let mounts = real_window_mounts("rf1726 B0 isolated PoC")?;
+
+    let mut run_error = None;
+    let outcome = RealOsGuiTest::run(mounts, RealWindowOptions::default(), |gui| {
+        let Some(window) = gui.windows().into_iter().next() else {
+            run_error = Some("real-window session mounted no window".to_string());
+            return;
+        };
+        let view = ViewInstanceId::new(1726).expect("non-zero view id");
+        if options.normal {
+            for (abi, fixture) in &fixtures {
+                let Ok(fixture) = fixture else {
+                    continue;
+                };
+                for arm in &options.arms {
+                    let case = format!("normal-{}-{}", abi.name(), arm.name());
+                    let spawn_env = vec![];
+                    let (metrics, cleanup) = run_editor_arm(
+                        gui,
+                        window,
+                        view,
+                        *abi,
+                        *arm,
+                        fixture,
+                        &input_log,
+                        options.physical_input,
+                        &spawn_env,
+                    );
+                    drop(cleanup);
+                    let editor = &metrics["editor"];
+                    let prep = &metrics["preparation"];
+                    let (editor_pass, unsupported) = normal_pass(editor, *arm, *abi);
+                    let audio_pass = if *arm == Arm::A0 {
+                        prep["audio_normal"]["exact_pass_through_blocks"].as_u64() == Some(8)
+                    } else {
+                        prep["audio_normal"]["observed_exact_pass_through_blocks"]
+                            .as_u64()
+                            .is_some_and(|count| count > 0)
+                            && prep["audio_normal"]["errors"]
+                                .as_array()
+                                .is_some_and(Vec::is_empty)
+                    };
+                    let state_pass = prep["state"]["post_restore_save_equals_restored_bytes"]
+                        .as_bool()
+                        == Some(true);
+                    let verdict = if unsupported.is_some() {
+                        "Unsupported"
+                    } else if editor_pass
+                        && audio_pass
+                        && state_pass
+                        && metrics["cleanup"]["slot_freed"].as_bool() == Some(true)
+                        && native_slot_release_ok(&metrics["lease_release"])
+                    {
+                        "Pass"
+                    } else {
+                        "Fail"
+                    };
+                    recorder.row(
+                        &case,
+                        verdict,
+                        json!({
+                            "abi": abi.name(),
+                            "arm": arm.name(),
+                            "requirement": "same logical test_editor instance; standard ABI attach; independent pixel/window/state/audio evidence",
+                            "metrics": metrics,
+                            "audio_pass": audio_pass,
+                            "state_pass": state_pass,
+                        }),
+                    );
+                }
+            }
+        }
+        if options.faults {
+            for (abi, fixture) in &fixtures {
+                let Ok(fixture) = fixture else {
+                    continue;
+                };
+                for arm in options.arms.iter().copied() {
+                    if arm == Arm::A0 {
+                        run_a0_fault_matrix(&mut recorder, *abi, fixture, &input_log);
+                    } else {
+                        run_fault_matrix(
+                            &mut recorder,
+                            gui,
+                            window,
+                            view,
+                            *abi,
+                            arm,
+                            fixture,
+                            &input_log,
+                        );
+                    }
+                }
+            }
+        }
+    });
+    if let Err(error) = outcome {
+        recorder.row(
+            "real-window-session",
+            "NotRun",
+            json!({"runtime_outcome": error.to_string()}),
+        );
+    }
+    if let Some(error) = run_error {
+        recorder.row(
+            "real-window-session",
+            "NotRun",
+            json!({"runtime_outcome": error}),
+        );
+    }
+    Ok(recorder.finish())
+}
+
+fn write_json_file(path: &Path, value: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create evidence dir {}: {e}", parent.display()))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("invalid evidence file name {}", path.display()))?;
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let write_result = (|| {
+        let mut file = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+        writeln!(file, "{value}").map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        file.flush()
+            .map_err(|e| format!("flush {}: {e}", tmp.display()))?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+            .map_err(|e| format!("rename {} to {}: {e}", tmp.display(), path.display()))
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_result
+}
+
+/// Best-effort owner for an experimental helper process. Dropping the
+/// guard never leaves an unbounded wedged desktop process behind.
+struct ChildGuard {
+    child: Child,
+}
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self { child }
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn wait_child_exit(
+    child: &mut Child,
+    timeout: Duration,
+) -> Result<Option<std::process::ExitStatus>, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {}
+            Err(error) => return Err(format!("try_wait: {error}")),
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        settle(30);
+    }
+}
+
+fn wait_a0_ready(child: &mut Child, path: &Path, timeout: Duration) -> Result<Value, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if path.is_file() {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("read ready file {}: {e}", path.display()))?;
+            let line = text
+                .lines()
+                .next()
+                .ok_or_else(|| format!("ready file {} is empty", path.display()))?;
+            return serde_json::from_str(line)
+                .map_err(|e| format!("parse ready file {}: {e}", path.display()));
+        }
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| format!("helper try_wait before ready: {e}"))?
+        {
+            return Err(format!(
+                "helper exited before ready: success={} code={:?}",
+                status.success(),
+                status.code()
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err("helper did not write its ready file before the bounded deadline".into());
+        }
+        settle(40);
+    }
+}
+
+fn a0_paths(input_log: &Path, case: &str, suffix: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let base = input_log
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(
+            "{case}-{}-{}{suffix}",
+            std::process::id(),
+            unix_ms()
+        ));
+    (
+        base.with_extension("ready.json"),
+        base.with_extension("trigger"),
+        base.with_extension("affected-audio.jsonl"),
+        base.with_extension("sibling-audio.jsonl"),
+    )
+}
+
+fn spawn_a0_helper(
+    abi: Abi,
+    kind: Option<FaultKind>,
+    ready: &Path,
+    trigger: &Path,
+    affected_audio: &Path,
+    sibling_audio: &Path,
+) -> Result<Child, String> {
+    let exe = env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let kind = kind.map_or("none", FaultKind::name);
+    Command::new(exe)
+        .arg("--a0-fault-helper")
+        .arg("--abi")
+        .arg(abi.name())
+        .arg("--kind")
+        .arg(kind)
+        .arg("--ready")
+        .arg(ready)
+        .arg("--trigger")
+        .arg(trigger)
+        .arg("--affected-audio")
+        .arg(affected_audio)
+        .arg("--sibling-audio")
+        .arg(sibling_audio)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("spawn A0 helper: {e}"))
+}
+
+fn summarize_a0_pump_file(path: &Path) -> Value {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return json!({"ok": false, "error": "pump evidence missing or unreadable", "path": path.display().to_string()});
+    };
+    let mut samples = 0_u32;
+    let mut pre_trigger_samples = 0_u32;
+    let mut post_trigger_samples = 0_u32;
+    let mut post_trigger_observed_exact = 0_u32;
+    let mut post_trigger_observed = 0_u32;
+    let mut errors = 0_u32;
+    let mut fault_submits = 0_u32;
+    let mut first_fault_submit_seq = None::<u64>;
+    let mut samples_after_first_fault_submit = 0_u32;
+    let mut last_seq = 0_u64;
+    for line in text.lines() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match row["event"].as_str() {
+            Some("fault-submit") => {
+                fault_submits += 1;
+                let seq = row["seq"].as_u64().unwrap_or(0);
+                first_fault_submit_seq.get_or_insert(seq);
+            }
+            Some("sample") => {
+                samples += 1;
+                let seq = row["seq"].as_u64().unwrap_or(0);
+                last_seq = last_seq.max(seq);
+                if row["trigger_active"].as_bool() == Some(true) {
+                    post_trigger_samples += 1;
+                    post_trigger_observed += u32::from(row["observed"].as_bool() == Some(true));
+                    post_trigger_observed_exact += u32::from(
+                        row["observed"].as_bool() == Some(true)
+                            && row["exact"].as_bool() == Some(true),
+                    );
+                } else {
+                    pre_trigger_samples += 1;
+                }
+                errors += u32::from(row["error"].is_string());
+                if first_fault_submit_seq.is_some_and(|submit| seq >= submit) {
+                    samples_after_first_fault_submit += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    json!({
+        "ok": samples > 0 || fault_submits > 0,
+        "path": path.display().to_string(),
+        "samples": samples,
+        "pre_trigger_samples": pre_trigger_samples,
+        "post_trigger_samples": post_trigger_samples,
+        "post_trigger_observed_samples": post_trigger_observed,
+        "post_trigger_observed_exact_samples": post_trigger_observed_exact,
+        "host_error_samples": errors,
+        "fault_submits": fault_submits,
+        "first_fault_submit_seq": first_fault_submit_seq,
+        "samples_after_first_fault_submit": samples_after_first_fault_submit,
+        "last_seq": last_seq,
+    })
+}
+
+fn native_slot_release_ok(release: &Value) -> bool {
+    release["unbind_native_slot"].as_str() == Some("ok")
+        && release["release_native_lease"].as_str() == Some("ok")
+        && release["release_native_slot"].as_str() == Some("ok")
+}
+
+fn a0_recovery_done_ok(done: &Value) -> bool {
+    done["event"].as_str() == Some("done")
+        && done["sibling_pump_joined"].as_bool() == Some(true)
+        && done["affected_file_flush_ok"].as_bool() == Some(true)
+        && done["close_ok"].as_bool() == Some(true)
+        && done["stop_processing_ok"].as_bool() == Some(true)
+        && done["deactivate_ok"].as_bool() == Some(true)
+        && done["destroy_affected_ok"].as_bool() == Some(true)
+        && native_slot_release_ok(&done["lease_release"])
+}
+
+fn run_a0_recovery_probe(abi: Abi, input_log: &Path, case: &str) -> Value {
+    let probe_case = format!("{case}-recovery");
+    let (ready, trigger, affected, sibling) = a0_paths(input_log, &probe_case, "");
+    let outcome = (|| -> Result<Value, String> {
+        let child = spawn_a0_helper(abi, None, &ready, &trigger, &affected, &sibling)?;
+        let mut guard = ChildGuard::new(child);
+        let ready_json = wait_a0_ready(&mut guard.child, &ready, Duration::from_secs(15))?;
+        if ready_json["ok"].as_bool() != Some(true) {
+            return Err(format!("recovery helper not ready: {ready_json}"));
+        }
+        write_json_file(&trigger, &json!({"event":"trigger","t_unix_ms":unix_ms()}))?;
+        let status =
+            wait_child_exit(&mut guard.child, Duration::from_secs(12))?.ok_or_else(|| {
+                "recovery helper did not exit within the bounded deadline".to_string()
+            })?;
+        let done_path = ready.with_extension("done.json");
+        let done = done_path
+            .is_file()
+            .then(|| std::fs::read_to_string(&done_path).ok())
+            .flatten();
+        let done_json = done
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let done_cleanup_ok = done_json.as_ref().is_some_and(a0_recovery_done_ok);
+        Ok(json!({
+            "ready": ready_json,
+            "exit_success": status.success(),
+            "exit_code": status.code(),
+            "done_path": done_path.display().to_string(),
+            "done_written": done.is_some(),
+            "done": done_json,
+            "done_cleanup_ok": done_cleanup_ok,
+            "affected_audio": summarize_a0_pump_file(&affected),
+            "sibling_audio": summarize_a0_pump_file(&sibling),
+        }))
+    })();
+    match outcome {
+        Ok(mut value) => {
+            value["success"] = json!(
+                value["exit_success"].as_bool() == Some(true)
+                    && value["done_cleanup_ok"].as_bool() == Some(true)
+            );
+            value
+        }
+        Err(error) => json!({"success": false, "error": error}),
+    }
+}
+
+fn run_a0_fault_case(
+    recorder: &mut Recorder,
+    abi: Abi,
+    fixture: &Fixture,
+    input_log: &Path,
+    kind: FaultKind,
+) {
+    let case = format!("fault-{}-{}-{}", kind.name(), abi.name(), Arm::A0.name());
+    let (ready, trigger, affected_audio, sibling_audio) = a0_paths(input_log, &case, "");
+    let mut verdict = "Fail";
+    let metrics = (|| -> Result<Value, String> {
+        let child = spawn_a0_helper(
+            abi,
+            Some(kind),
+            &ready,
+            &trigger,
+            &affected_audio,
+            &sibling_audio,
+        )?;
+        let child_id = child.id();
+        let mut guard = ChildGuard::new(child);
+        let ready_json = wait_a0_ready(&mut guard.child, &ready, Duration::from_secs(20))?;
+        if ready_json["ok"].as_bool() != Some(true) {
+            return Err(format!("A0 helper did not become ready: {ready_json}"));
+        }
+        if ready_json["pid"].as_u64() != Some(u64::from(child_id)) {
+            return Err(format!(
+                "A0 helper pid mismatch: ready={:?} spawn={child_id}",
+                ready_json["pid"]
+            ));
+        }
+        let root = ready_json["host_root"]
+            .as_u64()
+            .filter(|hwnd| *hwnd != 0)
+            .ok_or_else(|| "ready file carries no host_root HWND".to_string())?;
+        let editor = ready_json["editor_hwnd"].as_u64().unwrap_or(0);
+        let observer_path = ready.with_extension("observer.jsonl");
+        let mut observer = spawn_observer(
+            &observer_path,
+            root,
+            editor,
+            Some(child_id),
+            Duration::from_millis(2800),
+        )?;
+        write_json_file(&trigger, &json!({"event":"trigger","t_unix_ms":unix_ms()}))?;
+        let observer_status = observer.wait().is_ok_and(|status| status.success());
+        let observer_summary = summarize_observer_file(&observer_path);
+        let pre_external = guard
+            .child
+            .try_wait()
+            .map_err(|e| format!("try_wait after measurement: {e}"))?;
+        let external_kill = if pre_external.is_some() {
+            json!({"needed": false})
+        } else {
+            let kill = guard.child.kill();
+            let wait = guard.child.wait();
+            json!({
+                "needed": true,
+                "kill": status(kill.as_ref()),
+                "kill_error": kill.err().map(|e| e.to_string()),
+                "wait": status(wait.as_ref()),
+                "wait_error": wait.err().map(|e| e.to_string()),
+                "provenance": "orchestrator-owned Child::kill of the explicit disposable A0 helper process; bounded external safe termination",
+            })
+        };
+        let affected = summarize_a0_pump_file(&affected_audio);
+        let sibling = summarize_a0_pump_file(&sibling_audio);
+        let callback_path = ready.with_extension("callback-returned.json");
+        let callback_returned = callback_path.is_file();
+        let callback_text = if callback_returned {
+            std::fs::read_to_string(&callback_path).ok()
+        } else {
+            None
+        };
+        let fault_observed = match kind {
+            FaultKind::UiStop => pre_external.is_none() && !callback_returned,
+            FaultKind::ProcessHang => {
+                pre_external.is_none()
+                    && affected["fault_submits"].as_u64() == Some(1)
+                    && affected["samples_after_first_fault_submit"].as_u64() == Some(0)
+            }
+            FaultKind::ProcessAbort => {
+                pre_external.is_some()
+                    && affected["fault_submits"].as_u64() == Some(1)
+                    && affected["samples_after_first_fault_submit"].as_u64() == Some(0)
+            }
+        };
+        let recovery = run_a0_recovery_probe(abi, input_log, &case);
+        let evidence_complete = observer_summary["ok"].as_bool() == Some(true)
+            && affected["pre_trigger_samples"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+            && sibling["pre_trigger_samples"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+            && recovery["success"].as_bool() == Some(true);
+        if fault_observed && evidence_complete {
+            verdict = "Pass";
+        }
+        Ok(json!({
+            "artifact": fixture.evidence,
+            "helper": {
+                "pid": child_id,
+                "ready": ready_json,
+                "process_status_before_external_termination": pre_external.map(|status| json!({
+                    "success": status.success(),
+                    "code": status.code(),
+                })),
+                "external_safe_termination": external_kill,
+                "callback_returned_path": callback_path.display().to_string(),
+                "callback_returned": callback_returned,
+                "callback_returned_payload": callback_text,
+                "fault_reached_measured_site": fault_observed,
+            },
+            "trigger": {
+                "kind": kind.name(),
+                "path": trigger.display().to_string(),
+                "provenance": match kind {
+                    FaultKind::UiStop => "wire SendGuiKey VK_X inside the disposable same-process A0 host; no physical input",
+                    FaultKind::ProcessHang | FaultKind::ProcessAbort => "shared fixture fault parameter through the affected direct in-process Host::process call; pre-submit file marker",
+                },
+            },
+            "host_ui": {
+                "observer": observer_summary,
+                "observer_process_success": observer_status,
+                "probe_provenance": "independent observer process using SendMessageTimeoutW(WM_NULL); query-only window/process reads",
+            },
+            "operations_during_ui_stop": if kind == FaultKind::UiStop {
+                json!({
+                    "attempted": false,
+                    "reason": "the wedged in-process SendGuiKey call is itself the same-process control-plane call; no further editor operation can be issued through that wedged host object, which is recorded as propagation evidence rather than hidden",
+                })
+            } else {
+                Value::Null
+            },
+            "audio": {
+                "measurement_model": "file-flushed direct in-process Host::process samples written before any wedge/abort can destroy the helper; L0 has no endpoint provenance, so only returned renders are claimed",
+                "affected": affected,
+                "sibling": sibling,
+            },
+            "recovery": recovery,
+        }))
+    })();
+    match metrics {
+        Ok(metrics) => recorder.row(
+            &case,
+            verdict,
+            json!({
+                "abi": abi.name(),
+                "arm": Arm::A0.name(),
+                "requirement": "same-process L0 fault injection measured without endangering the supervising orchestrator; host UI, affected/sibling audio, termination and replacement-host recovery are independent rows",
+                "metrics": metrics,
+            }),
+        ),
+        Err(error) => recorder.row(
+            &case,
+            "Fail",
+            json!({
+                "abi": abi.name(),
+                "arm": Arm::A0.name(),
+                "requirement": "same-process L0 fault injection measured in a disposable helper host",
+                "runtime_outcome": error,
+            }),
+        ),
+    }
+}
+
+fn run_a0_fault_matrix(recorder: &mut Recorder, abi: Abi, fixture: &Fixture, input_log: &Path) {
+    if abi == Abi::Vst3 {
+        run_a0_fault_case(recorder, abi, fixture, input_log, FaultKind::UiStop);
+    } else {
+        recorder.row(
+            &format!("fault-ui-stop-{}-{}", abi.name(), Arm::A0.name()),
+            "Unsupported",
+            json!({
+                "abi": abi.name(),
+                "arm": Arm::A0.name(),
+                "requirement": "editor/UI-thread stop injection",
+                "runtime_outcome": "the CLAP fixture has no editor-keydown wedge hook; process-stop cases remain measured separately",
+            }),
+        );
+    }
+    run_a0_fault_case(recorder, abi, fixture, input_log, FaultKind::ProcessHang);
+    run_a0_fault_case(recorder, abi, fixture, input_log, FaultKind::ProcessAbort);
+}
+
+fn run_controls(recorder: &mut Recorder, fixtures: &[(Abi, Result<Fixture, String>)]) {
+    let selftest = observer_self_test();
+    recorder.row(
+        "observer-negative-control",
+        if selftest["pass"].as_bool() == Some(true) { "Pass" } else { "Fail" },
+        json!({
+            "requirement": "the observation system must detect both responsive and wedged message pumps",
+            "metrics": selftest,
+            "probe_provenance": "SendMessageTimeoutW(WM_NULL), test-created offscreen windows",
+        }),
+    );
+    for (abi, fixture) in fixtures {
+        let Ok(fixture) = fixture else { continue };
+        let control = production_docked_refusal(*abi, fixture);
+        recorder.row(
+            &format!("production-runner-docked-refusal-{}", abi.name()),
+            if control["unsupported"].as_bool() == Some(true) { "Pass" } else { "Fail" },
+            json!({
+                "abi": abi.name(),
+                "requirement": "production L1 runner must keep GUI_DOCKED unadvertised/refused; only the explicit test runner implements B0",
+                "metrics": control,
+            }),
+        );
+        let b0_control = b0_docked_dispatch_probe(*abi, fixture);
+        recorder.row(
+            &format!("b0-runner-docked-dispatch-{}", abi.name()),
+            if b0_control["dispatch_proven"].as_bool() == Some(true) { "Pass" } else { "Fail" },
+            json!({
+                "abi": abi.name(),
+                "requirement": "the explicit B0 test-only runner must advertise GUI_DOCKED and receive the docked open verb; a zeroHWND parent is the pre-plugin InvalidValue probe so host-gate Unsupported and copied-runner dispatch are distinguishable",
+                "metrics": b0_control,
+            }),
+        );
+        let evidence_control = production_fixture_audio_state_probe(*abi, fixture);
+        recorder.row(
+            &format!("production-fixture-audio-state-{}", abi.name()),
+            if evidence_control["pass"].as_bool() == Some(true) { "Pass" } else { "Fail" },
+            json!({
+                "abi": abi.name(),
+                "requirement": "the fixture runner used by the measurement must provide inert editor state plus at least one provenance-observed exact pass-through RT endpoint block before any window evidence is trusted",
+                "metrics": evidence_control,
+            }),
+        );
+        let fault_submit_control = controlled_fault_submission_probe(*abi, fixture);
+        recorder.row(
+            &format!("controlled-fault-submission-{}", abi.name()),
+            if fault_submit_control["pass"].as_bool() == Some(true) {
+                "Pass"
+            } else {
+                "Fail"
+            },
+            json!({
+                "abi": abi.name(),
+                "requirement": "fault-submit delivery must be attributed to the exact submission seq, with output-horizon corroboration at seq+lookahead rather than the fault-carrying call's older output block",
+                "metrics": fault_submit_control,
+            }),
+        );
+    }
+}
+
+fn production_docked_refusal(abi: Abi, fixture: &Fixture) -> Value {
+    let runner = match runner_path(match abi {
+        Abi::Vst3 => PRODUCTION_VST3_RUNNER_STEM,
+        Abi::Clap => PRODUCTION_CLAP_RUNNER_STEM,
+    }) {
+        Ok(path) => path,
+        Err(error) => return json!({"unsupported": false, "error": error}),
+    };
+    let mut spec = OutOfProcessSpec::new(fixture.descriptor, runner.into_os_string());
+    spec.isolation = OutOfProcessIsolation::Dedicated;
+    spec.command_timeout = Duration::from_millis(500);
+    let mut host = PluginHost::new();
+    if let Err(error) = host.register_out_of_process(spec) {
+        return json!({"unsupported": false, "error": format!("register_out_of_process: {error}")});
+    }
+    let before = match win32::fixture_runners_named(&abi.production_runner_file()) {
+        Ok(pids) => pids,
+        Err(error) => return json!({"unsupported": false, "error": error}),
+    };
+    let handle = match host.execute(HostCommand::Instantiate {
+        plugin_id: fixture.descriptor.id.to_string(),
+    }) {
+        Ok(HostReply::Instantiated { handle }) => handle,
+        other => return json!({"unsupported": false, "error": format!("instantiate: {other:?}")}),
+    };
+    let after = win32::fixture_runners_named(&abi.production_runner_file()).unwrap_or_default();
+    let child_pid: Vec<u32> = after
+        .into_iter()
+        .filter(|pid| !before.contains(pid))
+        .collect();
+    let capabilities = host.negotiated_gui_capabilities(handle).unwrap_or(0);
+    let docked_reply = host.execute(HostCommand::OpenGuiWithMode {
+        handle,
+        mode: wire::OpenGuiMode::Docked,
+        parent: ParentLease::new(0, 1),
+        size: ruviform_plugin_core::GuiSize {
+            width: 320.0,
+            height: 240.0,
+        },
+    });
+    let unsupported = capabilities & wire::WIRE_CAPABILITY_GUI_DOCKED == 0
+        && matches!(docked_reply, Err(HostError::Unsupported));
+    let cleanup = teardown_backend(&mut Backend::L1(Box::new(host)), handle);
+    json!({
+        "unsupported": unsupported,
+        "negotiated_capabilities": format!("0x{capabilities:08x}"),
+        "docked_reply": format!("{docked_reply:?}"),
+        "child_pid": child_pid,
+        "cleanup": cleanup,
+    })
+}
+
+fn production_fixture_audio_state_probe(abi: Abi, fixture: &Fixture) -> Value {
+    let (mut host, runner_file) = match make_l1_host(Arm::Floating, abi, fixture) {
+        Ok(host) => host,
+        Err(error) => return json!({"pass": false, "error": error}),
+    };
+    let instance = match instantiate_l1(&mut host, fixture, &runner_file, &[]) {
+        Ok(instance) => instance,
+        Err(error) => return json!({"pass": false, "error": error}),
+    };
+    let drive = drive_to_processing(&mut host, instance.handle);
+    if let Err(error) = drive {
+        let cleanup = destroy_l1_instance(&mut host, instance.handle);
+        return json!({"pass": false, "drive_error": error, "cleanup": cleanup});
+    }
+    for _ in 0..4 {
+        let _ = audio_block(&mut host, instance.handle, empty_events());
+    }
+    let audio = endpoint_audio_series(&mut host, instance.handle, 8);
+    let state = state_proof(&mut host, instance.handle, abi);
+    let cleanup = destroy_l1_instance(&mut host, instance.handle);
+    let audio_pass = audio["observed_exact_pass_through_blocks"]
+        .as_u64()
+        .is_some_and(|count| count > 0)
+        && audio["errors"].as_array().is_some_and(Vec::is_empty);
+    let state_pass = state["post_restore_save_equals_restored_bytes"].as_bool() == Some(true);
+    json!({
+        "pass": audio_pass && state_pass && cleanup["slot_freed"].as_bool() == Some(true),
+        "audio_pass": audio_pass,
+        "state_pass": state_pass,
+        "audio": audio,
+        "state": state,
+        "child_pid": instance.child_pid,
+        "cleanup": cleanup,
+    })
+}
+
+fn controlled_fault_submission_probe(abi: Abi, fixture: &Fixture) -> Value {
+    let (mut host, runner_file) = match make_l1_host(Arm::Floating, abi, fixture) {
+        Ok(host) => host,
+        Err(error) => return json!({"pass": false, "error": error}),
+    };
+    let instance = match instantiate_l1(&mut host, fixture, &runner_file, &[]) {
+        Ok(instance) => instance,
+        Err(error) => return json!({"pass": false, "error": error}),
+    };
+    if let Err(error) = drive_to_processing(&mut host, instance.handle) {
+        let cleanup = destroy_l1_instance(&mut host, instance.handle);
+        return json!({"pass": false, "drive_error": error, "cleanup": cleanup});
+    }
+    let bounds = EndpointBounds {
+        max_frames: BLOCK_FRAMES_U32,
+        channels: 2,
+    };
+    let endpoint = match host.prepare_endpoint(instance.handle, bounds) {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            let cleanup = destroy_l1_instance(&mut host, instance.handle);
+            return json!({"pass": false, "endpoint_error": format!("{error}"), "cleanup": cleanup});
+        }
+    };
+
+    let pump = start_pump(endpoint);
+    settle(120);
+    let initial_samples = pump.all_samples();
+    let lookahead = infer_lookahead_blocks(&initial_samples);
+    let mut submission_result = match lookahead {
+        Some(lookahead_blocks) => {
+            controlled_fault_submissions(&host, instance.handle, &pump, 0.0, lookahead_blocks)
+        }
+        None => Err("initial latency-warmup prefix was incomplete".to_string()),
+    };
+    settle(40);
+    if let (Some(lookahead_blocks), Ok(submissions)) = (lookahead, submission_result.as_mut()) {
+        let samples = pump.all_samples();
+        for submission in submissions {
+            submission.horizon_dropped =
+                evaluate_fault_submission_horizon(&samples, submission.seq, lookahead_blocks);
+        }
+    }
+    let pump_joined = pump.stop();
+    let cleanup = destroy_l1_instance(&mut host, instance.handle);
+    let pass = lookahead == Some(2)
+        && submission_result.as_ref().is_ok_and(|submissions| {
+            submissions
+                .iter()
+                .filter(|submission| submission.delivered)
+                .count()
+                == 1
+                && submissions.iter().all(|submission| {
+                    submission.submission_path_reached
+                        && submission.counter_dropped != submission.delivered
+                        && submission.horizon_dropped == Some(submission.counter_dropped)
+                        && fault_horizon_consistent(submission)
+                        && submission.evaluation_seq == submission.seq + 2
+                })
+        })
+        && pump_joined
+        && cleanup["slot_freed"].as_bool() == Some(true);
+    json!({
+        "pass": pass,
+        "lookahead": lookahead,
+        "submissions": submission_result.as_ref().ok().map(|submissions| {
+            submissions.iter().map(fault_submission_json).collect::<Vec<_>>()
+        }),
+        "submission_error": submission_result.as_ref().err().cloned(),
+        "pump_joined": pump_joined,
+        "cleanup": cleanup,
+        "meaning": "neutral parameter event; proves exact-seq counter attribution, retry bookkeeping shape, and seq+lookahead corroboration without triggering a process fault",
+    })
+}
+
+fn b0_docked_dispatch_probe(abi: Abi, fixture: &Fixture) -> Value {
+    let (mut host, runner_file) = match make_l1_host(Arm::B0, abi, fixture) {
+        Ok(host) => host,
+        Err(error) => return json!({"dispatch_proven": false, "error": error}),
+    };
+    let env = vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())];
+    let instance = match instantiate_l1(&mut host, fixture, &runner_file, &env) {
+        Ok(instance) => instance,
+        Err(error) => return json!({"dispatch_proven": false, "error": error}),
+    };
+    let capabilities = host
+        .negotiated_gui_capabilities(instance.handle)
+        .unwrap_or(0);
+    // A zero HWND is rejected by the copied B0 runner before any plugin GUI
+    // API negotiation. `InvalidValue` therefore proves the host capability
+    // gate passed and the docked open verb reached the B0 copy; `Unsupported`
+    // here cannot be a plugin attachment result.
+    let docked_reply = host.execute(HostCommand::OpenGuiWithMode {
+        handle: instance.handle,
+        mode: wire::OpenGuiMode::Docked,
+        parent: ParentLease::new(0, 0),
+        size: ruviform_plugin_core::GuiSize {
+            width: 320.0,
+            height: 240.0,
+        },
+    });
+    let dispatch_proven = capabilities & wire::WIRE_CAPABILITY_GUI_DOCKED != 0
+        && matches!(docked_reply, Err(HostError::InvalidValue));
+    let cleanup = destroy_l1_instance(&mut host, instance.handle);
+    json!({
+        "dispatch_proven": dispatch_proven,
+        "negotiated_capabilities": format!("0x{capabilities:08x}"),
+        "negotiated_capability_bits": capabilities,
+        "gui_docked_advertised": capabilities & wire::WIRE_CAPABILITY_GUI_DOCKED != 0,
+        "zero_parent_docked_reply": format!("{docked_reply:?}"),
+        "child_pid": instance.child_pid,
+        "cleanup": cleanup,
+    })
+}
+
+fn observer_self_test() -> Value {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let responsive_stop = Arc::clone(&stop);
+    let responsive = thread::spawn(move || {
+        let window = unsafe {
+            win32::DockWindow::create(
+                "RvfB0ObserverResponsive",
+                "rf1726 observer responsive control",
+                -32000,
+                -32000,
+                32,
+                32,
+                win32::def_window_proc,
+            )
+        };
+        match window {
+            Ok(window) => {
+                let _ = tx.send(window.hwnd);
+                while !responsive_stop.load(Ordering::Relaxed) {
+                    win32::pump_messages();
+                    thread::sleep(Duration::from_millis(2));
+                }
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(
+                        window.hwnd as windows_sys::Win32::Foundation::HWND,
+                    );
+                }
+            }
+            Err(_) => {
+                let _ = tx.send(0);
+            }
+        }
+    });
+    let responsive_hwnd = rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0);
+    let (wedged_tx, wedged_rx) = mpsc::channel();
+    let wedged_stop = Arc::clone(&stop);
+    let wedged = thread::spawn(move || {
+        let window = unsafe {
+            win32::DockWindow::create(
+                "RvfB0ObserverWedged",
+                "rf1726 observer wedged control",
+                -32000,
+                -32000,
+                32,
+                32,
+                win32::def_window_proc,
+            )
+        };
+        match window {
+            Ok(window) => {
+                let _ = wedged_tx.send(window.hwnd);
+                // Deliberately starve this owning thread's message pump for
+                // the measurement window. The probe must time out even
+                // though the thread remains alive; once the control ends the
+                // same owner thread destroys the window and exits cleanly.
+                while !wedged_stop.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(
+                        window.hwnd as windows_sys::Win32::Foundation::HWND,
+                    );
+                }
+            }
+            Err(_) => {
+                let _ = wedged_tx.send(0);
+            }
+        }
+    });
+    let wedged_hwnd = wedged_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0);
+    let responsive_probe = win32::dispatch_probe(responsive_hwnd, OBSERVER_PROBE_TIMEOUT_MS);
+    let wedged_probe = win32::dispatch_probe(wedged_hwnd, OBSERVER_PROBE_TIMEOUT_MS);
+    stop.store(true, Ordering::Relaxed);
+    let _ = responsive.join();
+    let _ = wedged.join();
+    let pass = responsive_probe.is_ok() && wedged_probe.is_err();
+    json!({
+        "pass": pass,
+        "responsive_hwnd": responsive_hwnd,
+        "wedged_hwnd": wedged_hwnd,
+        "responsive_probe": responsive_probe.as_ref().map(|d| d.as_secs_f64() * 1000.0).map_err(Clone::clone),
+        "wedged_probe": wedged_probe.as_ref().map(|d| d.as_secs_f64() * 1000.0).map_err(Clone::clone),
+    })
+}
+
+#[expect(clippy::too_many_arguments)]
+fn run_fault_matrix(
+    recorder: &mut Recorder,
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    view: ViewInstanceId,
+    abi: Abi,
+    arm: Arm,
+    fixture: &Fixture,
+    input_log: &Path,
+) {
+    // The UI-stop fixture hook is implemented only by the VST3 editor.
+    if abi == Abi::Vst3 {
+        run_fault_case(
+            recorder,
+            gui,
+            window,
+            view,
+            abi,
+            arm,
+            fixture,
+            input_log,
+            FaultKind::UiStop,
+        );
+    } else {
+        recorder.row(
+            &format!("fault-ui-stop-{}-{}", abi.name(), arm.name()),
+            "Unsupported",
+            json!({
+                "abi": abi.name(),
+                "arm": arm.name(),
+                "requirement": "editor/UI-thread stop injection",
+                "runtime_outcome": "the CLAP fixture has no editor-keydown wedge hook; process-stop cases remain measured separately",
+            }),
+        );
+    }
+    run_fault_case(
+        recorder,
+        gui,
+        window,
+        view,
+        abi,
+        arm,
+        fixture,
+        input_log,
+        FaultKind::ProcessHang,
+    );
+    run_fault_case(
+        recorder,
+        gui,
+        window,
+        view,
+        abi,
+        arm,
+        fixture,
+        input_log,
+        FaultKind::ProcessAbort,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FaultKind {
+    UiStop,
+    ProcessHang,
+    ProcessAbort,
+}
+
+impl FaultKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::UiStop => "ui-stop",
+            Self::ProcessHang => "process-hang",
+            Self::ProcessAbort => "process-abort",
+        }
+    }
+}
+
+fn make_l1_host(arm: Arm, abi: Abi, fixture: &Fixture) -> Result<(PluginHost, String), String> {
+    let stem = if arm == Arm::B0 {
+        B0_RUNNER_STEM
+    } else {
+        match abi {
+            Abi::Vst3 => PRODUCTION_VST3_RUNNER_STEM,
+            Abi::Clap => PRODUCTION_CLAP_RUNNER_STEM,
+        }
+    };
+    let program = runner_path(stem)?;
+    let mut spec = OutOfProcessSpec::new(fixture.descriptor, program.into_os_string());
+    spec.isolation = OutOfProcessIsolation::Dedicated;
+    spec.command_timeout = Duration::from_millis(500);
+    let mut host = PluginHost::new();
+    host.register_out_of_process(spec)
+        .map_err(|e| format!("register_out_of_process: {e}"))?;
+    Ok((host, format!("{stem}{}", env::consts::EXE_SUFFIX)))
+}
+
+fn instantiate_l1(
+    host: &mut PluginHost,
+    fixture: &Fixture,
+    runner_file: &str,
+    spawn_env: &[(&str, String)],
+) -> Result<Instance, String> {
+    with_spawn_env(spawn_env, || {
+        let before = win32::fixture_runners_named(runner_file)?;
+        let reply = host
+            .execute(HostCommand::Instantiate {
+                plugin_id: fixture.descriptor.id.to_string(),
+            })
+            .map_err(|e| format!("Instantiate: {e}"))?;
+        let HostReply::Instantiated { handle } = reply else {
+            return Err(format!("Instantiate replied {reply:?}"));
+        };
+        let after = win32::fixture_runners_named(runner_file)?;
+        let mut new: Vec<u32> = after
+            .into_iter()
+            .filter(|pid| !before.contains(pid))
+            .collect();
+        let child_pid = if new.len() == 1 { new.pop() } else { None };
+        Ok(Instance { handle, child_pid })
+    })
+}
+
+struct OpenL1Session {
+    sessions: PluginEditorSessions,
+    session_id: PluginEditorSessionId,
+    editor: u64,
+    metrics: Value,
+}
+
+#[expect(clippy::too_many_arguments)]
+fn open_l1_session(
+    host: &mut PluginHost,
+    gui: &RealOsGuiTest,
+    handle: PluginHandle,
+    lease: ParentSlotLease,
+    arm: Arm,
+    abi: Abi,
+    child_pid: Option<u32>,
+    container_hwnd: u64,
+    host_root: u64,
+) -> Result<OpenL1Session, String> {
+    let mut sessions = PluginEditorSessions::new();
+    let session_id = sessions
+        .begin_session(handle)
+        .map_err(|e| format!("begin_session: {e}"))?;
+    let open = {
+        let mut ops = if arm == Arm::B0 {
+            L1EditorOps::with_redeemer(
+                host,
+                handle,
+                Box::new(move |session_lease| {
+                    gui.redeem_native_lease(session_lease.raw())
+                        .map(|token| {
+                            ParentLease::new(SlotLease::new(session_lease.raw()).seq(), token)
+                        })
+                        .map_err(|_| EditorOpError::LeaseRejected)
+                }),
+            )
+        } else {
+            L1EditorOps::new(host, handle)
+        };
+        sessions
+            .session_mut(session_id)
+            .ok_or_else(|| "editor session vanished before open".to_string())?
+            .open(&mut ops, &lease, editor_size(320.0, 240.0), arm.mode())
+    };
+    if let Err(error) = open {
+        return Err(format!("session.open: {error:?}"));
+    }
+    let visibility_initial_show = sessions.session_mut(session_id).map(|session| {
+        let mut ops = L1EditorOps::new(host, handle);
+        session.set_visibility(&mut ops, true)
+    });
+    settle(GUI_SETTLE.as_millis() as u64);
+    let class = abi.editor_class();
+    let (parent, require_same_pid) = match arm {
+        Arm::B0 => (container_hwnd, false),
+        Arm::Floating => (child_pid.and_then(win32::container).unwrap_or(0), true),
+        Arm::A0 => (container_hwnd, true),
+    };
+    let editor = wait_editor_child(parent, class, child_pid, require_same_pid).unwrap_or(0);
+    if editor == 0 {
+        return Err(format!(
+            "editor child {class} not found below parent {parent:#x}"
+        ));
+    }
+    let metrics = json!({
+        "open": {"ok": true},
+        "visibility_initial_show": visibility_initial_show.map(|result| status(result.as_ref())),
+        "parent": parent,
+        "parent_facts": hwnd_facts(parent),
+        "editor_hwnd": editor,
+        "editor_facts": hwnd_facts(editor),
+        "topology_checks": {
+            "direct_parent_matches_attach_parent": direct_parent(editor) == parent,
+            "editor_pid_matches_child_runner": child_pid.is_none_or(|pid| win32::window_pid(editor) == pid),
+            "cross_process_editor": child_pid.is_some_and(|pid| pid != std::process::id()),
+        },
+        "display": capture_editor_color_observed(editor, abi),
+        "host_root": host_root,
+    });
+    Ok(OpenL1Session {
+        sessions,
+        session_id,
+        editor,
+        metrics,
+    })
+}
+
+fn close_l1_session(
+    host: &mut PluginHost,
+    sessions: &mut PluginEditorSessions,
+    session_id: PluginEditorSessionId,
+    handle: PluginHandle,
+) -> Value {
+    let close = sessions.session_mut(session_id).map(|session| {
+        let mut ops = L1EditorOps::new(host, session.instance());
+        session.close(&mut ops)
+    });
+    let end = sessions.end_session(session_id);
+    let _ = handle;
+    json!({
+        "close": close.map(|result| status(result.as_ref())),
+        "end_session": status(end.as_ref()),
+        "end_error": end.err().map(|e| format!("{e:?}")),
+    })
+}
+
+fn editor_op_probe_evidence(result: Result<(), EditorSessionError>, start: Instant) -> Value {
+    json!({
+        "api": status(result.as_ref()),
+        "error": result.err().map(|e| format!("{e:?}")),
+        "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+/// Issues the editor-operation family while the editor UI thread is
+/// already wedged. These rows do not claim the fault began inside the
+/// operation; they measure whether focus/resize/visibility/popup verbs
+/// remain independently answerable once the editor message plane is
+/// stopped, which is the propagation question #1726 asks.
+fn probe_editor_ops_during_ui_stop(
+    host: &mut PluginHost,
+    opened: &mut OpenL1Session,
+    handle: PluginHandle,
+) -> Value {
+    let mut out = json!({
+        "provenance": "host-wire editor-ops commands after the UI-stop trigger; each elapsed time includes the bounded command timeout when the child cannot answer",
+        "fault_phase": "post-ui-stop operation delivery",
+    });
+    {
+        let mut ops = L1EditorOps::new(host, handle);
+        if let Some(session) = opened.sessions.session_mut(opened.session_id) {
+            let start = Instant::now();
+            let resize = session.set_size(&mut ops, editor_size(384.0, 288.0));
+            out["resize"] = editor_op_probe_evidence(resize, start);
+
+            let start = Instant::now();
+            let hide = session.set_visibility(&mut ops, false);
+            out["visibility_hide"] = editor_op_probe_evidence(hide, start);
+
+            let start = Instant::now();
+            let show = session.set_visibility(&mut ops, true);
+            out["visibility_show"] = editor_op_probe_evidence(show, start);
+
+            let start = Instant::now();
+            let focus = session.set_focus(&mut ops, true);
+            out["focus"] = editor_op_probe_evidence(focus, start);
+
+            let start = Instant::now();
+            let focus_target = session.set_focus_target(&mut ops, GuiFocusTarget::Editor);
+            out["focus_target_editor"] = editor_op_probe_evidence(focus_target, start);
+
+            let start = Instant::now();
+            let popup_open = session.set_popup(&mut ops, GuiPopupKind::ChildWindow, true);
+            out["popup_child_open"] = editor_op_probe_evidence(popup_open, start);
+
+            let start = Instant::now();
+            let popup_close = session.set_popup(&mut ops, GuiPopupKind::ChildWindow, false);
+            out["popup_child_close"] = editor_op_probe_evidence(popup_close, start);
+        } else {
+            out["error"] = json!("editor session missing before post-stop operation probes");
+        }
+    }
+    out
+}
+
+fn wait_failed_l1(host: &mut PluginHost, handle: PluginHandle, timeout: Duration) -> Value {
+    let deadline = Instant::now() + timeout;
+    let mut notifications = Vec::new();
+    loop {
+        while let Some(notification) = host.try_recv_notification() {
+            if let HostNotification::InstanceFailed {
+                handle: failed,
+                exit,
+                cause,
+                ..
+            } = notification
+            {
+                notifications.push(json!({
+                    "handle": format!("{failed:?}"),
+                    "target": failed == handle,
+                    "exit": format!("{exit:?}"),
+                    "cause": format!("{cause:?}"),
+                }));
+                if failed == handle {
+                    return json!({"failed": true, "notifications": notifications});
+                }
+            }
+        }
+        if matches!(host.lifecycle_state(handle), Some(LifecycleState::Failed)) {
+            return json!({"failed": true, "notifications": notifications, "lifecycle": "Failed"});
+        }
+        if Instant::now() >= deadline {
+            return json!({
+                "failed": false,
+                "notifications": notifications,
+                "lifecycle": host.lifecycle_state(handle).map(|s| format!("{s:?}")),
+            });
+        }
+        settle(30);
+    }
+}
+
+fn destroy_l1_instance(host: &mut PluginHost, handle: PluginHandle) -> Value {
+    let stop = host.execute(HostCommand::StopProcessing { handle });
+    let deactivate = host.execute(HostCommand::Deactivate { handle });
+    let destroy = host.execute(HostCommand::Destroy { handle });
+    json!({
+        "stop_processing": status(stop.as_ref()),
+        "deactivate": status(deactivate.as_ref()),
+        "destroy": status(destroy.as_ref()),
+        "destroy_error": destroy.err().map(|e| format!("{e}")),
+        "slot_freed": host.lifecycle_state(handle).is_none(),
+    })
+}
+
+fn summarize_observer_file(path: &Path) -> Value {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return json!({"ok": false, "error": "observer evidence file missing or unreadable", "path": path.display().to_string()});
+    };
+    let mut samples = 0_u32;
+    let mut root_failures = 0_u32;
+    let mut editor_failures = 0_u32;
+    let mut child_dead = 0_u32;
+    let mut max_root_ms = 0.0_f64;
+    for line in text.lines() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if row["event"].as_str() != Some("sample") {
+            continue;
+        }
+        samples += 1;
+        if row["root"]["probe_error"].is_string() || row["root"]["alive"].as_bool() != Some(true) {
+            root_failures += 1;
+        }
+        if row["editor"]["probe_error"].is_string()
+            || row["editor"]["alive"].as_bool() != Some(true)
+        {
+            editor_failures += 1;
+        }
+        if row["child_pid_alive"].as_bool() == Some(false) {
+            child_dead += 1;
+        }
+        max_root_ms = max_root_ms.max(row["root"]["probe_ms"].as_f64().unwrap_or(0.0));
+    }
+    json!({
+        "ok": samples > 0,
+        "path": path.display().to_string(),
+        "samples": samples,
+        "root_probe_failure_samples": root_failures,
+        "editor_probe_failure_or_gone_samples": editor_failures,
+        "child_dead_samples": child_dead,
+        "max_root_probe_ms": max_root_ms,
+        "host_ui_responsive_throughout": samples > 0 && root_failures == 0,
+    })
+}
+
+#[expect(clippy::too_many_arguments)]
+fn run_fault_case(
+    recorder: &mut Recorder,
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    view: ViewInstanceId,
+    abi: Abi,
+    arm: Arm,
+    fixture: &Fixture,
+    input_log: &Path,
+    kind: FaultKind,
+) {
+    let case = format!("fault-{}-{}-{}", kind.name(), abi.name(), arm.name());
+    let mut verdict = "Fail";
+    let native_lease = match lease_native_slot(gui, window, view) {
+        Ok(native_lease) => native_lease,
+        Err(error) => {
+            recorder.row(
+                &case,
+                "Fail",
+                json!({
+                    "abi": abi.name(),
+                    "arm": arm.name(),
+                    "requirement": "host UI responsiveness, affected audio, sibling audio, crash/hang/recovery measured independently",
+                    "runtime_outcome": error,
+                }),
+            );
+            return;
+        }
+    };
+    let parent_slot_lease = native_lease.session;
+    let container_hwnd = native_lease.container;
+    let host_root = win32::root_ancestor(container_hwnd);
+    let mut metrics = (|| -> Result<Value, String> {
+        let (mut host, runner_file) = make_l1_host(arm, abi, fixture)?;
+        let affected_env: Vec<(&str, String)> = match kind {
+            FaultKind::UiStop => {
+                vec![("RVF_TEST_EDITOR_HANG_ON_KEYDOWN", format!("0x{KEY_X:02x}"))]
+            }
+            _ => vec![],
+        };
+        let mut affected_env = affected_env;
+        if arm == Arm::B0 {
+            affected_env.push(("RVF_B0_PLUGIN_ABI", abi.name().to_string()));
+        }
+        let affected = instantiate_l1(&mut host, fixture, &runner_file, &affected_env)?;
+        let sibling_env: Vec<(&str, String)> = if arm == Arm::B0 {
+            vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())]
+        } else {
+            vec![]
+        };
+        let sibling = instantiate_l1(&mut host, fixture, &runner_file, &sibling_env)?;
+        drive_to_processing(&mut host, affected.handle)?;
+        drive_to_processing(&mut host, sibling.handle)?;
+        // Do not pre-drain the L1 ring through the in-place host surface here:
+        // the detached endpoint leg keeps that block counter, and the pump's
+        // observed initial warmup prefix is how the harness establishes the
+        // actual lookahead horizon before injecting a fault. The pump's own
+        // 400 ms settle below is the audio warmup for this measurement.
+        let mut opened = open_l1_session(
+            &mut host,
+            gui,
+            affected.handle,
+            parent_slot_lease,
+            arm,
+            abi,
+            affected.child_pid,
+            container_hwnd,
+            host_root,
+        )?;
+        let bounds = EndpointBounds {
+            max_frames: BLOCK_FRAMES_U32,
+            channels: 2,
+        };
+        let affected_endpoint = host
+            .prepare_endpoint(affected.handle, bounds)
+            .map_err(|e| format!("prepare affected endpoint: {e}"))?;
+        let sibling_endpoint = host
+            .prepare_endpoint(sibling.handle, bounds)
+            .map_err(|e| format!("prepare sibling endpoint: {e}"))?;
+        let affected_pump = start_pump(affected_endpoint);
+        let sibling_pump = start_pump(sibling_endpoint);
+        settle(400);
+        let observer_path = input_log
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(format!("observer-{case}.jsonl"));
+        let mut observer = spawn_observer(
+            &observer_path,
+            host_root,
+            opened.editor,
+            affected.child_pid,
+            if kind == FaultKind::UiStop {
+                Duration::from_millis(6500)
+            } else {
+                Duration::from_millis(2800)
+            },
+        )?;
+        let affected_lookahead_blocks = infer_lookahead_blocks(&affected_pump.all_samples())
+            .ok_or("affected pump did not expose a complete initial latency-warmup prefix")?;
+        let affected_mark = affected_pump.mark();
+        let sibling_mark = sibling_pump.mark();
+        let trigger_start = Instant::now();
+        let (trigger, mut affected_fault_submissions) = match kind {
+            FaultKind::UiStop => {
+                let result = opened
+                    .sessions
+                    .session_mut(opened.session_id)
+                    .map(|session| {
+                        let mut ops = L1EditorOps::new(&mut host, affected.handle);
+                        session.send_key(&mut ops, key_x(GuiKeyDirection::Down))
+                    });
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "wire SendGuiKey VK_X to the VST3 editor; the fixture's editor thread enters its explicit wedge hook",
+                        "provenance": "host-wire synthetic key; no physical input",
+                        "api": result.map(|r| status(r.as_ref())),
+                    }),
+                    Vec::new(),
+                )
+            }
+            FaultKind::ProcessHang => {
+                let submissions = controlled_fault_submissions(
+                    &host,
+                    affected.handle,
+                    &affected_pump,
+                    FAULT_HANG,
+                    affected_lookahead_blocks,
+                )?;
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "shared fixture fault parameter plain 3.375 through one RT audio event",
+                        "provenance": "endpoint-submitted synthetic ParamValue event",
+                    }),
+                    submissions,
+                )
+            }
+            FaultKind::ProcessAbort => {
+                let submissions = controlled_fault_submissions(
+                    &host,
+                    affected.handle,
+                    &affected_pump,
+                    FAULT_ABORT,
+                    affected_lookahead_blocks,
+                )?;
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "shared fixture fault parameter plain 1.125 through one RT audio event",
+                        "provenance": "endpoint-submitted synthetic ParamValue event",
+                    }),
+                    submissions,
+                )
+            }
+        };
+        let operations_during_ui_stop = if kind == FaultKind::UiStop {
+            probe_editor_ops_during_ui_stop(&mut host, &mut opened, affected.handle)
+        } else {
+            Value::Null
+        };
+        settle(1350);
+        let trigger_elapsed_ms = trigger_start.elapsed().as_secs_f64() * 1000.0;
+        let affected_samples = affected_pump.all_samples();
+        for submission in &mut affected_fault_submissions {
+            submission.horizon_dropped = evaluate_fault_submission_horizon(
+                &affected_samples,
+                submission.seq,
+                affected_lookahead_blocks,
+            );
+        }
+        let (affected_before, affected_after) = affected_pump.snapshot_since(affected_mark, 4);
+        let (sibling_before, sibling_after) = sibling_pump.snapshot_since(sibling_mark, 4);
+        let affected_pump_joined = affected_pump.stop();
+        let sibling_pump_joined = sibling_pump.stop();
+        let observer_status = observer.wait().is_ok_and(|status| status.success());
+        let observer_summary = summarize_observer_file(&observer_path);
+
+        let pre_kill_lifecycle = host
+            .lifecycle_state(affected.handle)
+            .map(|s| format!("{s:?}"));
+        let failed_before_external =
+            wait_failed_l1(&mut host, affected.handle, Duration::from_millis(250));
+        let external_kill = if failed_before_external["failed"].as_bool() == Some(true) {
+            json!({"needed": false})
+        } else {
+            let result = host.kill_child(affected.handle);
+            json!({
+                "needed": true,
+                "api": status(result.as_ref()),
+                "error": result.err().map(|e| format!("{e}")),
+                "provenance": "host-owned safe child termination; no OS force-kill helper",
+            })
+        };
+        let failure = wait_failed_l1(&mut host, affected.handle, Duration::from_secs(3));
+        let editor_gone = wait_window_gone(opened.editor);
+        let close = close_l1_session(
+            &mut host,
+            &mut opened.sessions,
+            opened.session_id,
+            affected.handle,
+        );
+        let affected_destroy = destroy_l1_instance(&mut host, affected.handle);
+        let sibling_destroy = destroy_l1_instance(&mut host, sibling.handle);
+
+        let recovery_instance = instantiate_l1(&mut host, fixture, &runner_file, &sibling_env);
+        let recovery = match recovery_instance {
+            Ok(recovered) => {
+                let drive = drive_to_processing(&mut host, recovered.handle);
+                if drive.is_ok() {
+                    for _ in 0..4 {
+                        let _ = audio_block(&mut host, recovered.handle, empty_events());
+                    }
+                    let audio = endpoint_audio_series(&mut host, recovered.handle, 8);
+                    let audio_observed_exact_blocks =
+                        audio["observed_exact_pass_through_blocks"].clone();
+                    let destroy = destroy_l1_instance(&mut host, recovered.handle);
+                    json!({
+                        "instantiated": true,
+                        "child_pid": recovered.child_pid,
+                        "drive": "ok",
+                        "audio": audio,
+                        "audio_exact_blocks": audio_observed_exact_blocks,
+                        "audio_exact_blocks_meaning": "observed_exact_pass_through_blocks under the RT endpoint provenance model",
+                        "destroy": destroy,
+                    })
+                } else {
+                    json!({"instantiated": true, "child_pid": recovered.child_pid, "drive_error": drive.err()})
+                }
+            }
+            Err(error) => json!({"instantiated": false, "error": error}),
+        };
+        let distinct_dedicated_children = match (affected.child_pid, sibling.child_pid) {
+            (Some(affected_pid), Some(sibling_pid)) => affected_pid != sibling_pid,
+            _ => false,
+        };
+        let dropped_fault_submissions = affected_fault_submissions
+            .iter()
+            .filter(|submission| submission.counter_dropped)
+            .count();
+        let delivered_fault_submissions = affected_fault_submissions
+            .iter()
+            .filter(|submission| submission.delivered)
+            .count();
+        let fault_horizon_consistent = affected_fault_submissions
+            .iter()
+            .all(fault_horizon_consistent);
+        let fault_submit_complete = match kind {
+            FaultKind::UiStop => true,
+            FaultKind::ProcessHang => {
+                delivered_fault_submissions == 1
+                    && affected_fault_submissions.iter().any(|submission| {
+                        submission.delivered && submission.value.to_bits() == FAULT_HANG.to_bits()
+                    })
+                    && fault_horizon_consistent
+            }
+            FaultKind::ProcessAbort => {
+                delivered_fault_submissions == 1
+                    && affected_fault_submissions.iter().any(|submission| {
+                        submission.delivered && submission.value.to_bits() == FAULT_ABORT.to_bits()
+                    })
+                    && fault_horizon_consistent
+            }
+        };
+        let abort_exited_without_external_kill =
+            kind != FaultKind::ProcessAbort || external_kill["needed"].as_bool() == Some(false);
+        let first_delivered_fault_seq = affected_fault_submissions
+            .iter()
+            .find_map(|submission| submission.delivered.then_some(submission.seq));
+        let observed_after_delivered_fault_grace =
+            first_delivered_fault_seq.map_or(usize::MAX, |fault_seq| {
+                affected_after
+                    .iter()
+                    .filter(|sample| sample.seq > fault_seq.saturating_add(8) && sample.observed)
+                    .count()
+            });
+        let process_hang_audio_ceased = kind != FaultKind::ProcessHang
+            || (first_delivered_fault_seq.is_some() && observed_after_delivered_fault_grace == 0);
+        let evidence_complete = observer_summary["ok"].as_bool() == Some(true)
+            && distinct_dedicated_children
+            && fault_submit_complete
+            && abort_exited_without_external_kill
+            && process_hang_audio_ceased
+            && !affected_after.is_empty()
+            && !sibling_after.is_empty()
+            && failure["failed"].as_bool() == Some(true)
+            && recovery["audio_exact_blocks"]
+                .as_u64()
+                .is_some_and(|count| count > 0)
+            && recovery["audio"]["errors"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+            && sibling_destroy["slot_freed"].as_bool() == Some(true);
+        if evidence_complete {
+            verdict = "Pass";
+        }
+        Ok(json!({
+            "lease": {
+                "raw": parent_slot_lease.raw(),
+                "slot_index": (parent_slot_lease.raw() >> 32) as u32,
+                "sequence": (parent_slot_lease.raw() & 0xffff_ffff) as u32,
+                "container_hwnd": container_hwnd,
+                "container_facts": hwnd_facts(container_hwnd),
+                "host_root": host_root,
+                "host_root_facts": hwnd_facts(host_root),
+            },
+            "artifact": fixture.evidence,
+            "instances": {
+                "affected": {"handle": format!("{:?}", affected.handle), "child_pid": affected.child_pid},
+                "sibling": {"handle": format!("{:?}", sibling.handle), "child_pid": sibling.child_pid},
+                "distinct_dedicated_children": distinct_dedicated_children,
+            },
+            "attach": opened.metrics,
+            "trigger": trigger,
+            "operations_during_ui_stop": operations_during_ui_stop,
+            "trigger_elapsed_ms": trigger_elapsed_ms,
+            "audio": {
+                "measurement_model": "independent RT endpoint pump threads; exact input bit identity plus ProcessOutcomeProvenance separate real child renders from bounded fallback output; fault delivery is measured by a paused one-block dropped-submit counter handshake and corroborated at seq+lookahead",
+                "affected_before": summarize_samples(&affected_before),
+                "affected_after": summarize_samples(&affected_after),
+                "affected_fault_submissions": affected_fault_submissions
+                    .iter()
+                    .map(fault_submission_json)
+                    .collect::<Vec<_>>(),
+                "affected_fault_submit_dropped_attempts": dropped_fault_submissions,
+                "affected_fault_delivered_submissions": delivered_fault_submissions,
+                "affected_fault_horizon_consistent": fault_horizon_consistent,
+                "affected_fault_submit_complete": fault_submit_complete,
+                "process_abort_exited_without_external_kill": abort_exited_without_external_kill,
+                "first_delivered_fault_seq": first_delivered_fault_seq,
+                "observed_after_delivered_fault_grace": observed_after_delivered_fault_grace,
+                "process_hang_audio_ceased": process_hang_audio_ceased,
+                "sibling_before": summarize_samples(&sibling_before),
+                "sibling_after": summarize_samples(&sibling_after),
+                "affected_pump_joined": affected_pump_joined,
+                "sibling_pump_joined": sibling_pump_joined,
+                "affected_lookahead_blocks": affected_lookahead_blocks,
+                "lookahead_carryover_blocks_excluded": 4,
+            },
+            "host_ui": {
+                "observer": observer_summary,
+                "observer_process_success": observer_status,
+                "probe_provenance": "independent observer process using SendMessageTimeoutW(WM_NULL); query-only window/process reads",
+            },
+            "failure": {
+                "pre_kill_lifecycle": pre_kill_lifecycle,
+                "before_external_kill": failed_before_external,
+                "external_safe_kill": external_kill,
+                "failed_wait": failure,
+                "editor_window_destroyed_after_failure": editor_gone,
+            },
+            "cleanup": {
+                "close": close,
+                "affected_destroy": affected_destroy,
+                "sibling_destroy": sibling_destroy,
+                "lease_release": Value::Null,
+            },
+            "recovery": recovery,
+        }))
+    })();
+    let lease_release = release_native_slot(gui, window, &native_lease);
+    if !native_slot_release_ok(&lease_release) {
+        verdict = "Fail";
+    }
+    if let Ok(metrics) = metrics.as_mut() {
+        metrics["cleanup"]["lease_release"] = lease_release.clone();
+    }
+
+    match metrics {
+        Ok(metrics) => recorder.row(
+            &case,
+            verdict,
+            json!({
+                "abi": abi.name(),
+                "arm": arm.name(),
+                "requirement": "host UI responsiveness, affected audio, sibling audio, crash/hang/recovery measured independently; hang propagation is valid data",
+                "metrics": metrics,
+                "lease_cleanup": lease_release,
+            }),
+        ),
+        Err(error) => recorder.row(
+            &case,
+            "Fail",
+            json!({
+                "abi": abi.name(),
+                "arm": arm.name(),
+                "requirement": "host UI responsiveness, affected audio, sibling audio, crash/hang/recovery measured independently",
+                "runtime_outcome": error,
+                "lease_cleanup": lease_release,
+            }),
+        ),
+    }
+}
+
+struct A0HelperOptions {
+    abi: Abi,
+    kind: Option<FaultKind>,
+    ready: PathBuf,
+    trigger: PathBuf,
+    affected_audio: PathBuf,
+    sibling_audio: PathBuf,
+}
+
+fn parse_a0_helper_options(args: &[String]) -> Result<A0HelperOptions, String> {
+    let mut abi = None;
+    let mut kind = None;
+    let mut ready = None;
+    let mut trigger = None;
+    let mut affected_audio = None;
+    let mut sibling_audio = None;
+    let mut i = 0;
+    while i < args.len() {
+        let value = |i: usize| args.get(i + 1).cloned();
+        match args[i].as_str() {
+            "--abi" => {
+                let value = value(i).ok_or("--abi requires vst3|clap")?;
+                abi = Some(match value.as_str() {
+                    "vst3" => Abi::Vst3,
+                    "clap" => Abi::Clap,
+                    other => return Err(format!("unknown --abi {other}")),
+                });
+                i += 1;
+            }
+            "--kind" => {
+                let value =
+                    value(i).ok_or("--kind requires ui-stop|process-hang|process-abort|none")?;
+                kind = Some(match value.as_str() {
+                    "ui-stop" => Some(FaultKind::UiStop),
+                    "process-hang" => Some(FaultKind::ProcessHang),
+                    "process-abort" => Some(FaultKind::ProcessAbort),
+                    "none" => None,
+                    other => return Err(format!("unknown --kind {other}")),
+                });
+                i += 1;
+            }
+            "--ready" => {
+                ready = value(i).map(PathBuf::from);
+                i += 1;
+            }
+            "--trigger" => {
+                trigger = value(i).map(PathBuf::from);
+                i += 1;
+            }
+            "--affected-audio" => {
+                affected_audio = value(i).map(PathBuf::from);
+                i += 1;
+            }
+            "--sibling-audio" => {
+                sibling_audio = value(i).map(PathBuf::from);
+                i += 1;
+            }
+            other => return Err(format!("unknown A0 helper argument {other}")),
+        }
+        i += 1;
+    }
+    Ok(A0HelperOptions {
+        abi: abi.ok_or("A0 helper requires --abi")?,
+        kind: kind.ok_or("A0 helper requires --kind")?,
+        ready: ready.ok_or("A0 helper requires --ready")?,
+        trigger: trigger.ok_or("A0 helper requires --trigger")?,
+        affected_audio: affected_audio.ok_or("A0 helper requires --affected-audio")?,
+        sibling_audio: sibling_audio.ok_or("A0 helper requires --sibling-audio")?,
+    })
+}
+
+fn instantiate_composite_l0(
+    host: &mut PluginHost,
+    fixture: &Fixture,
+) -> Result<PluginHandle, String> {
+    match host.execute(HostCommand::Instantiate {
+        plugin_id: fixture.descriptor.id.to_string(),
+    }) {
+        Ok(HostReply::Instantiated { handle }) => Ok(handle),
+        other => Err(format!("Instantiate: {other:?}")),
+    }
+}
+
+fn open_a0_docked_gui(
+    host: &mut PluginHost,
+    gui: &RealOsGuiTest,
+    handle: PluginHandle,
+    lease: SlotLease,
+) -> Result<(), String> {
+    let token = gui
+        .redeem_native_lease(lease.raw())
+        .map_err(|e| format!("redeem_native_lease: {e}"))?;
+    let parent = ParentLease::new(SlotLease::new(lease.raw()).seq(), token);
+    match host.execute(HostCommand::OpenGuiWithMode {
+        handle,
+        mode: wire::OpenGuiMode::Docked,
+        parent,
+        size: ruviform_plugin_core::GuiSize {
+            width: 320.0,
+            height: 240.0,
+        },
+    }) {
+        Ok(HostReply::Opened { .. }) => Ok(()),
+        other => Err(format!("OpenGuiWithMode(Docked): {other:?}")),
+    }
+}
+
+fn wait_a0_trigger_pumping_audio(
+    path: &Path,
+    timeout: Duration,
+    host: &mut PluginHost,
+    affected: PluginHandle,
+    file: &mut BufWriter<File>,
+    path_label: &str,
+    mut seq: u64,
+) -> Result<u64, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let active_before = path.exists();
+        let sample = audio_block(host, affected, empty_events());
+        let active_after = path.exists();
+        seq += 1;
+        append_a0_sample(
+            file,
+            path_label,
+            seq,
+            &sample,
+            active_before || active_after,
+        )?;
+        if active_before || active_after {
+            return Ok(seq);
+        }
+        if Instant::now() >= deadline {
+            return Err("trigger file did not appear before the bounded deadline".into());
+        }
+        let _ = win32::pump_messages();
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn a0_helper_body(
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    view: ViewInstanceId,
+    fixture: &Fixture,
+    options: &A0HelperOptions,
+) -> Result<(), String> {
+    let native_lease = lease_native_slot(gui, window, view)?;
+    let container_hwnd = native_lease.container;
+    let host_root = win32::root_ancestor(container_hwnd);
+    let mut host = PluginHost::new();
+    fixture.library.register_composite_l0(&mut host);
+    let affected = instantiate_composite_l0(&mut host, fixture)?;
+    drive_to_processing(&mut host, affected)?;
+
+    if let Some(parent) = options.affected_audio.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create pump evidence dir {}: {e}", parent.display()))?;
+    }
+    let affected_file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&options.affected_audio)
+        .map_err(|e| {
+            format!(
+                "create pump evidence {}: {e}",
+                options.affected_audio.display()
+            )
+        })?;
+    let mut affected_file = BufWriter::new(affected_file);
+    let affected_label = options.affected_audio.display().to_string();
+    let mut affected_seq = 0_u64;
+    for _ in 0..8 {
+        affected_seq += 1;
+        let sample = audio_block(&mut host, affected, empty_events());
+        append_a0_sample(
+            &mut affected_file,
+            &affected_label,
+            affected_seq,
+            &sample,
+            false,
+        )?;
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    open_a0_docked_gui(&mut host, gui, affected, native_lease.lease)?;
+    settle(GUI_SETTLE.as_millis() as u64);
+    let pid = std::process::id();
+    let editor =
+        wait_editor_child(container_hwnd, options.abi.editor_class(), Some(pid), true).unwrap_or(0);
+    if editor == 0 {
+        return Err("A0 helper editor child was not observed below the leased container".into());
+    }
+
+    let sibling_pump =
+        start_a0_sibling_pump(options.abi, &options.sibling_audio, &options.trigger)?;
+    sibling_pump.wait_ready(Duration::from_secs(10))?;
+    settle(400);
+    write_json_file(
+        &options.ready,
+        &json!({
+            "schema": "rf1726-b0-a0-helper/v1",
+            "ok": true,
+            "pid": pid,
+            "kind": options.kind.map_or("none", FaultKind::name),
+            "abi": options.abi.name(),
+            "host_root": host_root,
+            "host_root_facts": hwnd_facts(host_root),
+            "container_hwnd": container_hwnd,
+            "container_facts": hwnd_facts(container_hwnd),
+            "editor_hwnd": editor,
+            "editor_facts": hwnd_facts(editor),
+            "lease_raw": native_lease.lease.raw(),
+            "lease_slot_index": (native_lease.lease.raw() >> 32) as u32,
+            "lease_sequence": (native_lease.lease.raw() & 0xffff_ffff) as u32,
+            "affected_handle": format!("{affected:?}"),
+            "sibling_instance": "independent host/instance owned by the dedicated sibling audio thread",
+            "artifact_sha256": fixture.evidence.sha256,
+        }),
+    )?;
+    affected_seq = wait_a0_trigger_pumping_audio(
+        &options.trigger,
+        Duration::from_secs(8),
+        &mut host,
+        affected,
+        &mut affected_file,
+        &affected_label,
+        affected_seq,
+    )?;
+    match options.kind {
+        Some(FaultKind::UiStop) => {
+            let result = host.execute(HostCommand::SendGuiKey {
+                handle: affected,
+                event: key_x(GuiKeyDirection::Down),
+            });
+            let _ = write_json_file(
+                &options.ready.with_extension("callback-returned.json"),
+                &json!({
+                    "schema": "rf1726-b0-a0-helper/v1",
+                    "event": "ui-stop-callback-returned",
+                    "result": format!("{result:?}"),
+                    "meaning": "the wedge hook did not wedge this callback; the injection measurement is invalid",
+                }),
+            );
+            loop {
+                thread::sleep(Duration::from_millis(250));
+            }
+        }
+        Some(FaultKind::ProcessHang | FaultKind::ProcessAbort) => {
+            let normalized = if options.kind == Some(FaultKind::ProcessHang) {
+                FAULT_HANG
+            } else {
+                FAULT_ABORT
+            };
+            affected_seq += 1;
+            append_a0_fault_submit(
+                &mut affected_file,
+                &affected_label,
+                affected_seq,
+                normalized,
+            )?;
+            let events = [fault_event(normalized)];
+            let list = EventList::new(&events, BLOCK_FRAMES_U32).expect("fixed fault event list");
+            let sample = audio_block(&mut host, affected, list);
+            append_a0_sample(
+                &mut affected_file,
+                &affected_label,
+                affected_seq,
+                &sample,
+                true,
+            )?;
+            let _ = write_json_file(
+                &options.ready.with_extension("process-call-returned.json"),
+                &json!({
+                    "schema": "rf1726-b0-a0-helper/v1",
+                    "event": "process-fault-call-returned",
+                    "meaning": "the fixture process fault did not hang or abort; the injection measurement is invalid",
+                }),
+            );
+            loop {
+                thread::sleep(Duration::from_millis(250));
+            }
+        }
+        None => {
+            settle(500);
+            let sibling_joined = sibling_pump.stop();
+            let close = host.execute(HostCommand::CloseGui { handle: affected });
+            let stop_processing = host.execute(HostCommand::StopProcessing { handle: affected });
+            let deactivate = host.execute(HostCommand::Deactivate { handle: affected });
+            let destroy_affected = host.execute(HostCommand::Destroy { handle: affected });
+            let release = release_native_slot(gui, window, &native_lease);
+            let affected_flush = affected_file.flush().map_err(|e| e.to_string());
+            write_json_file(
+                &options.ready.with_extension("done.json"),
+                &json!({
+                    "schema": "rf1726-b0-a0-helper/v1",
+                    "event": "done",
+                    "sibling_pump_joined": sibling_joined,
+                    "affected_rows_written": affected_seq,
+                    "affected_file_flush_ok": affected_flush.is_ok(),
+                    "affected_file_flush_error": affected_flush.err(),
+                    "close": format!("{close:?}"),
+                    "close_ok": matches!(&close, Ok(HostReply::Ok)),
+                    "stop_processing": format!("{stop_processing:?}"),
+                    "stop_processing_ok": matches!(&stop_processing, Ok(HostReply::Ok)),
+                    "deactivate": format!("{deactivate:?}"),
+                    "deactivate_ok": matches!(&deactivate, Ok(HostReply::Ok)),
+                    "destroy_affected": format!("{destroy_affected:?}"),
+                    "destroy_affected_ok": matches!(&destroy_affected, Ok(HostReply::Ok)),
+                    "lease_release": release,
+                }),
+            )?;
+            Ok(())
+        }
+    }
+}
+
+/// Disposable same-process A0 fault helper entry point. The parent
+/// orchestrator owns and externally terminates this process for wedge/hang
+/// cases; it is not a user interface.
+///
+/// # Panics
+/// Panics only if the fixed non-zero test view id is violated by upstream
+/// type changes.
+pub fn a0_fault_helper_main(args: &[String]) -> Result<(), String> {
+    let options = parse_a0_helper_options(args)?;
+    if options.kind == Some(FaultKind::UiStop) {
+        // SAFETY: set before the fixture is loaded or any instance is
+        // created in this disposable helper process.
+        unsafe { env::set_var("RVF_TEST_EDITOR_HANG_ON_KEYDOWN", format!("0x{KEY_X:02x}")) };
+    }
+    let fixture = load_fixture(options.abi)?;
+    let mounts = real_window_mounts("rf1726 A0 disposable fault host")?;
+    let mut body_error = None::<String>;
+    let outcome = RealOsGuiTest::run(mounts, RealWindowOptions::default(), |gui| {
+        let Some(window) = gui.windows().into_iter().next() else {
+            body_error = Some("A0 helper mounted no real window".into());
+            return;
+        };
+        let view = ViewInstanceId::new(1726).expect("non-zero view id");
+        if let Err(error) = a0_helper_body(gui, window, view, &fixture, &options) {
+            let body_message = error.clone();
+            if options.ready.exists() {
+                let _ = write_json_file(
+                    &options.ready.with_extension("setup-error.json"),
+                    &json!({
+                        "schema": "rf1726-b0-a0-helper/v1",
+                        "event": "post-ready-error",
+                        "error": &error,
+                    }),
+                );
+            } else {
+                let _ = write_json_file(
+                    &options.ready,
+                    &json!({
+                        "schema": "rf1726-b0-a0-helper/v1",
+                        "ok": false,
+                        "pid": std::process::id(),
+                        "error": &error,
+                    }),
+                );
+            }
+            body_error = Some(body_message);
+        }
+    });
+    if let Err(error) = outcome {
+        return Err(format!("A0 helper real-window session: {error}"));
+    }
+    if let Some(error) = body_error {
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Observer mode entry point. Arguments are machine-generated by the
+/// orchestrator; no user-facing contract.
+pub fn observer_main(args: &[String]) -> Result<(), String> {
+    let mut root = 0_u64;
+    let mut editor = 0_u64;
+    let mut child_pid = 0_u32;
+    let mut duration = Duration::from_secs(4);
+    let mut out: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let value = |i: usize| args.get(i + 1).cloned();
+        match args[i].as_str() {
+            "--root" => {
+                root = value(i)
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--root requires u64")?;
+                i += 1;
+            }
+            "--editor" => {
+                editor = value(i)
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--editor requires u64")?;
+                i += 1;
+            }
+            "--child-pid" => {
+                child_pid = value(i)
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--child-pid requires u32")?;
+                i += 1;
+            }
+            "--duration-ms" => {
+                duration = Duration::from_millis(
+                    value(i)
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("--duration-ms requires u64")?,
+                );
+                i += 1;
+            }
+            "--out" => {
+                out = value(i).map(PathBuf::from);
+                i += 1;
+            }
+            other => return Err(format!("unknown observer argument {other}")),
+        }
+        i += 1;
+    }
+    let out = out.ok_or("observer requires --out")?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("observer mkdir: {e}"))?;
+    }
+    let mut file = BufWriter::new(
+        File::create(&out).map_err(|e| format!("observer create {}: {e}", out.display()))?,
+    );
+    writeln!(file, "{}", json!({
+        "schema": "rf1726-b0-observer/v1",
+        "event": "start",
+        "root": root,
+        "editor": editor,
+        "child_pid": child_pid,
+        "probe_provenance": "independent observer process; SendMessageTimeoutW(WM_NULL) plus query-only process/window reads",
+        "recorded_unix_ms": unix_ms(),
+    })).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        let root_probe = win32::dispatch_probe(root, OBSERVER_PROBE_TIMEOUT_MS);
+        let editor_probe = if editor == 0 {
+            Err("no editor hwnd".to_string())
+        } else {
+            win32::dispatch_probe(editor, OBSERVER_PROBE_TIMEOUT_MS)
+        };
+        writeln!(file, "{}", json!({
+            "schema": "rf1726-b0-observer/v1",
+            "event": "sample",
+            "t_unix_ms": unix_ms(),
+            "root": {"alive": win32::is_window(root), "probe_ms": root_probe.as_ref().ok().map(|d| d.as_secs_f64()*1000.0), "probe_error": root_probe.err()},
+            "editor": {"alive": editor != 0 && win32::is_window(editor), "probe_ms": editor_probe.as_ref().ok().map(|d| d.as_secs_f64()*1000.0), "probe_error": editor_probe.err()},
+            "child_pid_alive": process_alive(child_pid),
+        })).map_err(|e| e.to_string())?;
+        let _ = file.flush();
+        thread::sleep(OBSERVER_CADENCE);
+    }
+    writeln!(
+        file,
+        "{}",
+        json!({"schema":"rf1726-b0-observer/v1", "event":"end", "t_unix_ms": unix_ms()})
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn spawn_observer(
+    out: &Path,
+    root: u64,
+    editor: u64,
+    child_pid: Option<u32>,
+    duration: Duration,
+) -> Result<Child, String> {
+    let exe = env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let mut command = Command::new(exe);
+    command
+        .arg("--observer")
+        .arg("--root")
+        .arg(root.to_string())
+        .arg("--editor")
+        .arg(editor.to_string())
+        .arg("--child-pid")
+        .arg(child_pid.unwrap_or(0).to_string())
+        .arg("--duration-ms")
+        .arg(duration.as_millis().to_string())
+        .arg("--out")
+        .arg(out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command.spawn().map_err(|e| format!("spawn observer: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn horizon_sample(seq: u64, provenance: ProcessOutcomeProvenance) -> PumpSample {
+        PumpSample {
+            seq,
+            fault: None,
+            exact: false,
+            observed: matches!(provenance, ProcessOutcomeProvenance::Observed),
+            output_submit_dropped: matches!(
+                provenance,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
+            ),
+            outcome_provenance: Some(provenance),
+            provenance: format!("{provenance:?}"),
+            error: None,
+            elapsed_ms: 0.0,
+        }
+    }
+
+    #[test]
+    fn fault_submission_horizon_uses_submission_seq_plus_lookahead() {
+        let samples = vec![
+            horizon_sample(10, ProcessOutcomeProvenance::Observed),
+            horizon_sample(11, ProcessOutcomeProvenance::Observed),
+            horizon_sample(
+                12,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            ),
+        ];
+
+        assert_eq!(
+            evaluate_fault_submission_horizon(&samples, 10, 2),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn fault_submission_horizon_does_not_use_intermediate_or_late_blocks() {
+        let samples = vec![
+            horizon_sample(
+                11,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            ),
+            horizon_sample(12, ProcessOutcomeProvenance::Observed),
+            horizon_sample(
+                13,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            ),
+        ];
+
+        assert_eq!(
+            evaluate_fault_submission_horizon(&samples, 10, 2),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn dropped_then_resent_fault_submissions_have_independent_horizons() {
+        let samples = vec![
+            // The fault-carrying call at seq 10 is itself observing output
+            // for seq 8; that non-drop must not clear the first attempt.
+            horizon_sample(10, ProcessOutcomeProvenance::Observed),
+            horizon_sample(
+                12,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            ),
+            // The resent fault at seq 13 can itself observe a drop for
+            // seq 11; that still says nothing about the resubmission.
+            horizon_sample(
+                13,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            ),
+            horizon_sample(15, ProcessOutcomeProvenance::Observed),
+        ];
+
+        assert_eq!(
+            evaluate_fault_submission_horizon(&samples, 10, 2),
+            Some(true)
+        );
+        assert_eq!(
+            evaluate_fault_submission_horizon(&samples, 13, 2),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn fault_submission_horizon_distinguishes_delivery_from_unevaluable_output() {
+        let missing = vec![horizon_sample(
+            12,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing),
+        )];
+        assert_eq!(
+            evaluate_fault_submission_horizon(&missing, 10, 2),
+            Some(false)
+        );
+
+        let failed = vec![horizon_sample(
+            12,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::FailedConvergence),
+        )];
+        assert_eq!(evaluate_fault_submission_horizon(&failed, 10, 2), None);
+    }
+
+    #[test]
+    fn lookahead_is_inferred_from_initial_warmup_prefix() {
+        let samples = vec![
+            horizon_sample(
+                1,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup),
+            ),
+            horizon_sample(
+                2,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup),
+            ),
+            horizon_sample(3, ProcessOutcomeProvenance::Observed),
+        ];
+        assert_eq!(infer_lookahead_blocks(&samples), Some(2));
+
+        let without_initial_seq = vec![horizon_sample(
+            10,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup),
+        )];
+        assert_eq!(infer_lookahead_blocks(&without_initial_seq), None);
+    }
+
+    #[test]
+    fn fault_submit_counter_delta_is_exactly_attributable() {
+        let mut before = AudioCounterSnapshot::default();
+        before.dropped_submits = 7;
+        let mut unchanged = before;
+        assert_eq!(counter_drop(before, unchanged), Ok(false));
+        unchanged.dropped_submits += 1;
+        assert_eq!(counter_drop(before, unchanged), Ok(true));
+        unchanged.dropped_submits += 1;
+        assert!(counter_drop(before, unchanged).is_err());
+    }
+}
