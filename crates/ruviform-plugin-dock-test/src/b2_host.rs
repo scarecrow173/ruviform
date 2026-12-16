@@ -36,10 +36,11 @@ use std::time::{Duration, Instant};
 
 use ruviform_plugin_core::PluginDescriptor;
 use ruviform_plugin_host::{
-    AttachMode, EditorOpError, EditorSize, GuiFocusTarget, GuiKeyEvent, GuiPopupKind, HostCommand,
-    HostError, HostNotification, HostReply, L1EditorOps, OutOfProcessIsolation, OutOfProcessSpec,
-    ParentLease, ParentSlotLease, PluginEditorSessionId, PluginEditorSessions, PluginEndpoint,
-    PluginHandle, PluginHost,
+    AttachMode, EditorOpError, EditorSize, GuiFocusTarget, GuiKeyEvent, GuiPopupKind, HealthStatus,
+    HostCommand, HostError, HostNotification, HostReply, L1EditorOps, MonitoredCommandError,
+    OperationGate, OutOfProcessIsolation, OutOfProcessSpec, ParentLease, ParentSlotLease,
+    PluginEditorSessionId, PluginEditorSessions, PluginEndpoint, PluginHandle, PluginHost,
+    ResponsivenessPolicy, RestartPolicy, RestartRecipe, SupervisedId, SupervisionEvent, Supervisor,
 };
 use ruviform_ui::native_slot::SlotLease;
 use serde_json::{Value, json};
@@ -55,6 +56,8 @@ pub(crate) struct B2BackendConfig {
     pub program: OsString,
     /// Bounded wire-command timeout inside the host.
     pub command_timeout: Duration,
+    /// ABI selector the B0 test runner requires in its child environment.
+    pub abi: &'static str,
 }
 
 /// Instantiation evidence carried back to the orchestrator.
@@ -194,6 +197,46 @@ pub(crate) enum B2Op {
         /// Bounded wait budget in milliseconds.
         timeout_ms: u64,
     },
+    /// B3: register one instance with the independent supervisor and its
+    /// pre-failure checkpoint. The supervisor lives on this same worker
+    /// thread, so `poll` remains the host notification drain owner.
+    B3Watch {
+        /// Instance handle to watch.
+        handle: PluginHandle,
+        /// Bounded restart policy.
+        restart_policy: RestartPolicy,
+        /// Recovery replay declaration.
+        recipe: RestartRecipe,
+        /// Independent responsiveness policy.
+        policy: Box<ResponsivenessPolicy>,
+        /// Bounded post-detection detach/retirement window.
+        detach_window: Duration,
+        /// Pre-failure `SaveState` bytes.
+        checkpoint: Vec<u8>,
+    },
+    /// B3: retire the logical watch before deliberate teardown so an
+    /// intentional destroy cannot be mistaken for an unexpected death.
+    B3Unwatch {
+        /// Stable supervised entry.
+        id: SupervisedId,
+    },
+    /// B3: execute one instance command through the supervisor operation
+    /// gate instead of bypassing it through `PluginHost::execute`.
+    B3MonitoredHost {
+        /// Stable supervised entry.
+        id: SupervisedId,
+        /// Instance command to admit or reject.
+        command: HostCommand,
+    },
+    /// B3: drive caller-owned supervisor polls inside the non-RT worker.
+    B3Drive {
+        /// Stable supervised entry.
+        id: SupervisedId,
+        /// Maximum drive wall-clock budget in milliseconds.
+        budget_ms: u64,
+        /// Return as soon as the operation gate becomes restricted.
+        stop_on_restricted: bool,
+    },
     /// One raw Win32 dangerous-family operation through the adapter.
     Win32(Win32DangerousOp),
     /// Disposable-window selftest of the whole dangerous family,
@@ -276,6 +319,34 @@ pub(crate) enum B2Output {
     AudioCounters(Option<ruviform_plugin_host::AudioCounterSnapshot>),
     /// Failure-wait outcome in the `wait_failed_l1` evidence shape.
     WaitFailed(Value),
+    /// B3 supervised-watch outcome.
+    B3Watch(Result<SupervisedId, String>),
+    /// B3 watch-removal outcome: the live or lingering handle now owned by the caller.
+    B3Unwatch(Option<PluginHandle>),
+    /// B3 operation-gated host-command outcome.
+    B3MonitoredHost(Result<HostReply, MonitoredCommandError>),
+    /// B3 supervisor-drive evidence.
+    B3Drive(B3DriveReport),
+}
+
+/// Worker-side evidence from one bounded B3 supervision drive.
+pub(crate) struct B3DriveReport {
+    /// Events drained by `Supervisor::poll` in drive order.
+    pub events: Vec<SupervisionEvent>,
+    /// Number of poll ticks executed.
+    pub polls: u32,
+    /// Wall-clock drive duration.
+    pub elapsed_ms: f64,
+    /// Final operation gate.
+    pub gate: Option<OperationGate>,
+    /// Final typed health status.
+    pub health: Option<HealthStatus>,
+    /// Final current handle for the logical entry.
+    pub current_handle: Option<PluginHandle>,
+    /// The drive stopped because the restricted gate appeared.
+    pub stopped_on_restricted: bool,
+    /// The drive stopped because a finite recovery outcome appeared.
+    pub stopped_on_terminal: bool,
 }
 
 fn handle_key(handle: PluginHandle) -> u64 {
@@ -301,7 +372,11 @@ impl Coalesce for B2Op {
             | Self::NegotiatedGuiCapabilities { .. }
             | Self::KillChild { .. }
             | Self::AudioCounters { .. }
-            | Self::WaitFailed { .. } => 10,
+            | Self::WaitFailed { .. }
+            | Self::B3Watch { .. }
+            | Self::B3Unwatch { .. }
+            | Self::B3MonitoredHost { .. }
+            | Self::B3Drive { .. } => 10,
             Self::EditorOpen { .. }
             | Self::EditorVisibility { .. }
             | Self::EditorResize { .. }
@@ -324,12 +399,15 @@ pub(crate) struct B2HostBackend {
     registration_error: Option<String>,
     sessions: PluginEditorSessions,
     sessions_by_handle: BTreeMap<(u32, u16), PluginEditorSessionId>,
+    supervisor: Option<Supervisor>,
+    abi: &'static str,
 }
 
 impl B2HostBackend {
     /// Builds the backend. Runs inside the dispatcher thread — the host
     /// object graph is born there.
     pub(crate) fn new(config: B2BackendConfig) -> Self {
+        let abi = config.abi;
         let mut host = PluginHost::new();
         let mut spec = OutOfProcessSpec::new(config.descriptor, config.program);
         spec.isolation = OutOfProcessIsolation::Dedicated;
@@ -343,6 +421,8 @@ impl B2HostBackend {
             registration_error,
             sessions: PluginEditorSessions::new(),
             sessions_by_handle: BTreeMap::new(),
+            supervisor: None,
+            abi,
         }
     }
 
@@ -551,6 +631,141 @@ impl B2HostBackend {
             }
         }
         result
+    }
+
+    fn b3_watch(
+        &mut self,
+        handle: PluginHandle,
+        restart_policy: RestartPolicy,
+        recipe: RestartRecipe,
+        policy: ResponsivenessPolicy,
+        detach_window: Duration,
+        checkpoint: Vec<u8>,
+    ) -> Result<SupervisedId, String> {
+        self.registered()?;
+        if self.supervisor.is_none() {
+            self.supervisor = Some(
+                Supervisor::new(restart_policy)
+                    .map_err(|error| format!("Supervisor::new: {error}"))?,
+            );
+        }
+        let supervisor = self
+            .supervisor
+            .as_mut()
+            .expect("supervisor initialized above");
+        let id = supervisor
+            .watch_with_monitor_and_detach_window(
+                &mut self.host,
+                handle,
+                recipe,
+                policy,
+                detach_window,
+            )
+            .map_err(|error| format!("watch_with_monitor_and_detach_window: {error}"))?;
+        supervisor
+            .set_checkpoint(id, checkpoint)
+            .map_err(|error| format!("set_checkpoint: {error}"))?;
+        Ok(id)
+    }
+
+    fn b3_unwatch(&mut self, id: SupervisedId) -> Option<PluginHandle> {
+        self.supervisor
+            .as_mut()
+            .and_then(|supervisor| supervisor.unwatch(id))
+    }
+
+    fn b3_monitored_host(
+        &mut self,
+        id: SupervisedId,
+        command: HostCommand,
+    ) -> Result<HostReply, MonitoredCommandError> {
+        let Some(supervisor) = self.supervisor.as_mut() else {
+            return Err(MonitoredCommandError::NotWatched);
+        };
+        supervisor.execute_monitored(&mut self.host, id, command)
+    }
+
+    fn b3_drive(
+        &mut self,
+        id: SupervisedId,
+        budget_ms: u64,
+        stop_on_restricted: bool,
+    ) -> B3DriveReport {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(budget_ms);
+        let mut events = Vec::new();
+        let mut polls = 0_u32;
+        let mut stopped_on_restricted = false;
+        let mut stopped_on_terminal = false;
+        loop {
+            let terminal = if let Some(supervisor) = self.supervisor.as_mut() {
+                polls += 1;
+                // Restart replay spawns the same B0 runner synchronously inside
+                // `poll`. Scope the test runner's ABI selector to this worker
+                // thread exactly as instantiation does; fault-injection variables
+                // intentionally stay absent so a reminted instance starts clean.
+                let key = "RVF_B0_PLUGIN_ABI";
+                let previous = env::var(key).ok();
+                unsafe { env::set_var(key, self.abi) };
+                let batch = supervisor.poll(&mut self.host, Instant::now());
+                unsafe {
+                    if let Some(value) = previous {
+                        env::set_var(key, value);
+                    } else {
+                        env::remove_var(key);
+                    }
+                }
+                let terminal = batch.iter().any(|event| {
+                    matches!(
+                        event,
+                        SupervisionEvent::Restarted { .. }
+                            | SupervisionEvent::GaveUp { .. }
+                            | SupervisionEvent::RecoveryFailed { .. }
+                    )
+                });
+                events.extend(batch);
+                terminal
+            } else {
+                false
+            };
+            let restricted = self
+                .supervisor
+                .as_ref()
+                .and_then(|supervisor| supervisor.operation_gate(id))
+                == Some(OperationGate::Restricted);
+            if stop_on_restricted && restricted {
+                stopped_on_restricted = true;
+                break;
+            }
+            if terminal {
+                stopped_on_terminal = true;
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let (gate, health, current_handle) =
+            self.supervisor
+                .as_ref()
+                .map_or((None, None, None), |supervisor| {
+                    (
+                        supervisor.operation_gate(id),
+                        supervisor.health_status(id),
+                        supervisor.current_handle(id),
+                    )
+                });
+        B3DriveReport {
+            events,
+            polls,
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            gate,
+            health,
+            current_handle,
+            stopped_on_restricted,
+            stopped_on_terminal,
+        }
     }
 
     fn wait_failed(&mut self, handle: PluginHandle, timeout_ms: u64) -> Value {
@@ -824,6 +1039,30 @@ impl Execute<B2Op> for B2HostBackend {
             B2Op::WaitFailed { handle, timeout_ms } => {
                 B2Output::WaitFailed(self.wait_failed(handle, timeout_ms))
             }
+            B2Op::B3Watch {
+                handle,
+                restart_policy,
+                recipe,
+                policy,
+                detach_window,
+                checkpoint,
+            } => B2Output::B3Watch(self.b3_watch(
+                handle,
+                restart_policy,
+                recipe,
+                *policy,
+                detach_window,
+                checkpoint,
+            )),
+            B2Op::B3Unwatch { id } => B2Output::B3Unwatch(self.b3_unwatch(id)),
+            B2Op::B3MonitoredHost { id, command } => {
+                B2Output::B3MonitoredHost(self.b3_monitored_host(id, command))
+            }
+            B2Op::B3Drive {
+                id,
+                budget_ms,
+                stop_on_restricted,
+            } => B2Output::B3Drive(self.b3_drive(id, budget_ms, stop_on_restricted)),
             B2Op::Win32(op) => B2Output::Win32(win32_op_evidence(&op)),
             B2Op::Win32AdapterSelfTest => B2Output::Win32(win32_adapter_selftest()),
         }

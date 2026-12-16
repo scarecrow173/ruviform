@@ -51,15 +51,26 @@ impl TestEditorProcessor {
 }
 
 impl PluginProcessor for TestEditorProcessor {
-    /// Activation hook — resets the armed value to the parameter
-    /// default (the delegated [`TestFaultProcessor::prepare`] law).
+    /// Activation hook — delegates the fault law's reset. In the
+    /// `c3-fixture` build it then restores only an inert prior value:
+    /// `test_editor` uses in-band inert values as its state-mutation
+    /// oracle, so they must survive activation; every fault-arming value
+    /// still resets to the default. Ordinary fixture builds keep the
+    /// unconditional reset.
     /// Non-RT (may allocate; this implementation does not need to).
     fn prepare(
         &mut self,
         config: &ProcessConfig,
         context: &mut ProcessContext,
     ) -> Result<(), PrepareError> {
-        self.0.prepare(config, context)
+        #[cfg(feature = "c3-fixture")]
+        let prior = self.0.shared().armed();
+        self.0.prepare(config, context)?;
+        #[cfg(feature = "c3-fixture")]
+        if (0.0..1.0).contains(&prior) {
+            self.0.shared().store_armed(prior);
+        }
+        Ok(())
     }
 
     /// Runs one block through the delegated [`TestFaultProcessor`]
@@ -94,7 +105,8 @@ pub(crate) type TestEditorComponent = TestComponent<TestEditorProcessor>;
 
 /// C3.12 needs a state change observable across GUI generations. Reuse
 /// the existing processor cell and codec, but admit *only* inert values:
-/// loading saved editor state must never arm an audio fault.
+/// loading saved editor state must never arm an audio fault. Activation
+/// preserves those inert values through [`TestEditorProcessor::prepare`].
 #[cfg(feature = "c3-fixture")]
 struct EditorState(std::sync::Arc<crate::fault::SharedFault>);
 
@@ -137,7 +149,7 @@ impl TestComponent<TestEditorProcessor> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut};
+    use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
     use ruviform_plugin_core::{Event, EventKind, ParamEvent, ParamId, ParamValue, ProcessStatus};
 
     #[cfg(feature = "c3-fixture")]
@@ -151,6 +163,21 @@ mod tests {
         }
         assert!(!state.set_component_state(&valid[..19]));
         assert_eq!(state.component_state_blob(), Some(valid.to_vec()));
+    }
+
+    #[cfg(feature = "c3-fixture")]
+    #[test]
+    fn activation_preserves_only_inert_editor_state() {
+        let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 128).unwrap();
+        for (prior, expected) in [(0.5, 0.5), (1.0, 0.0), (3.375, 0.0)] {
+            let mut processor = TestEditorProcessor::new();
+            processor.0.shared().store_armed(prior);
+            let mut context = ProcessContext::new();
+            processor
+                .prepare(&config, &mut context)
+                .expect("fixture preparation succeeds");
+            assert_eq!(processor.0.shared().armed(), expected);
+        }
     }
 
     /// One `Fault` `ParamValue` event at frame offset 0 — the same
