@@ -4,6 +4,8 @@
 
 #[path = "live_observer/clock.rs"]
 mod clock;
+#[path = "live_observer/view_update.rs"]
+mod view_update;
 
 use ruviform_ui::{
     Axis, DockNode, DockProjection, DockTree, DockView, DockWorkspace, LogicalRect, ViewInstanceId,

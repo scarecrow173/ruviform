@@ -47,6 +47,8 @@ mod gpui_driver {
     mod dock_commit;
     mod fixed_theme;
     pub use fixed_theme::FixedThemeTarget;
+    mod view_update;
+    pub use view_update::{ViewMountPin, ViewUpdateError};
     pub(crate) mod dock_drag;
     /// Consumer observation seam (Issue #429) — `gpui-test` only.
     #[cfg(feature = "gpui-test")]
@@ -617,6 +619,8 @@ mod gpui_driver {
         /// observes the outcome through the projected slot state. A
         /// window opened without a mounted view (`create_window`) accepts
         /// the call and ignores the update.
+        /// Use [`Self::queue_view_update`] when the caller needs the
+        /// outcome of applying a spec to the current mount.
         ///
         /// # Errors
         /// [`UiError::Host`] when `window` is unknown or destroyed.
@@ -1926,7 +1930,10 @@ pub use gpui_driver::surface::{GpuiSurfaceAdapter, SharedSurface};
 #[cfg(feature = "uitest")]
 pub use gpui_driver::windowed_io::{UiSide, WindowedIo};
 #[cfg(feature = "gpui")]
-pub use gpui_driver::{AppearanceThemes, FixedThemeTarget, GpuiDriver, IntentSink, ViewMount};
+pub use gpui_driver::{
+    AppearanceThemes, FixedThemeTarget, GpuiDriver, IntentSink, ViewMount, ViewMountPin,
+    ViewUpdateError,
+};
 
 /// Issue #1245 painted-component oracle shared by the renderer and the
 /// public driver surface. The module is private so GPUI types never leak;
