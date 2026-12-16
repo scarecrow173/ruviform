@@ -7,8 +7,8 @@ Ruviform メディア基盤のプラグインホスト層: ホストアプリケ
 
 - 境界: 呼び出し側は plain data — `HostCommand`/`HostReply`/`HostError` と
   不透明 `PluginHandle` — のみを見る。非 RT 操作（スキャン・インスタンス化・
-  `LifecycleEvent` 駆動のライフサイクル動詞・状態保存/復元・GUI open/close）は
-  全てこの一面を通る。
+  `LifecycleEvent` 駆動のライフサイクル動詞・状態保存/復元・GUI open/close）
+  は `PluginHost` 経由。既知 ID の登録を伴わない明示 artifact の列挙は別経路。
 - `PluginHost` は 2 バックエンドを単一 `PluginHandle` 空間の後ろに統合する
   コンポジット: `register_factory` が `plugin_id` を L0 に、
   `register_out_of_process(OutOfProcessSpec)` が L1 に登録時点で claim し、
@@ -121,8 +121,12 @@ frame-indexed PCM v1 の L1 RT leg は host-owned ring observation の producer�
   SAFETY コメントに封じ込め、公開 API・feature 名に露出しない。
   規格固有・binding クレートの型はここに現れない —
   `ruviform-plugin-clap` / `-vst3` が `Plugin`/`PluginFactory` へ適合する。
-- `l1` モジュールは `pub(crate)` — L1 の spawn/handshake・データ面・通知は
-  `PluginHost` 経由でのみ到達可能。
+- `l1` モジュールは `pub(crate)`。インスタンス用のデータ面・通知は
+  `PluginHost` 経由でのみ到達可能。未登録のクラスを列挙する
+  `scan_artifact_once` は非 RT・非 UI worker 専用の opt-in 入口。
+  信頼済み runner と選択した一つのモジュールを指定し、
+  取得したメタデータはロードの権限にならない。別プロセスで実行するが、
+  ファイルシステム／ネットワークの権限サンドボックスではない。
 
 ## RT 契約
 

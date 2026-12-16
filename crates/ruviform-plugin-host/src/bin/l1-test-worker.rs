@@ -920,12 +920,19 @@ fn spawn_heir(flags: &Flags) {
     let _ = heir.spawn();
 }
 
+#[path = "fixtures/scan_only.rs"]
+mod scan_fixture;
+
 // The scripted fixture `main` runs past the pedantic line limit —
 // the multi-line `wire::write_message` call sites pushed it over.
 // Splitting the dispatch is out of this change's causal scope, so
 // the allow stays local with its reason recorded.
 #[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if ruviform_plugin_core::scan_artifact::requests_scan_only(&args) {
+        return scan_fixture::run(args);
+    }
     let flags = parse_flags();
     if let Some(n) = flags.stderr_bytes {
         // Startup stderr — emitted before `Hello` so the host drain

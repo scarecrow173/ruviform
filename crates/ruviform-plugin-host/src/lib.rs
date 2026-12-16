@@ -219,6 +219,7 @@ pub use endpoint::{
     ProcessOutcomeProvenance, ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
 };
 pub use host::{BusReport, InProcessHost, ReportDrain};
+pub use l1::artifact_scan::{ArtifactScanError, ArtifactScanReport, scan_artifact_once};
 pub use l1::diag::{DiagRegistry, DiagnosticQuery, DiagnosticRecord, SpawnPhase, StderrSnapshot};
 pub use plugin::{
     ErasedPlugin, HostInput, HostOutput, Plugin, PluginFactory, erase, erase_sendable,
