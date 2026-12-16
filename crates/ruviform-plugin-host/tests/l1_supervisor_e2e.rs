@@ -2009,15 +2009,23 @@ fn monitored_bundled_impact_is_explicit() {
     );
     assert_eq!(host.lifecycle_state(sibling), Some(LifecycleState::Failed));
     let (_, new, ..) = restarted(&events, id).unwrap();
-    // Stop the fixture loop before waiting for the sibling's exactly-once
-    // notification: the replacement inherits the same wedge argv and would
-    // otherwise recover repeatedly while the drain is being observed.
+    // The reaped-status fan-out can make the sibling's exactly-once
+    // notification land in the same drain that confirmed the target's
+    // death. Accept that already-observed evidence; otherwise stop the
+    // fixture loop and wait for the drain here. The replacement inherits
+    // the same wedge argv and would otherwise recover repeatedly.
+    let mut sibling_events = events.clone();
+    let sibling_already_surfaced = unsupervised_failures(&events)
+        .iter()
+        .any(|(handle, ..)| *handle == sibling);
     assert_eq!(sup.unwatch(id), Some(new));
-    let sibling_events = poll_monitor_until_event(&mut sup, &mut host, |evs| {
-        unsupervised_failures(evs)
-            .iter()
-            .any(|(handle, ..)| *handle == sibling)
-    });
+    if !sibling_already_surfaced {
+        sibling_events.extend(poll_monitor_until_event(&mut sup, &mut host, |evs| {
+            unsupervised_failures(evs)
+                .iter()
+                .any(|(handle, ..)| *handle == sibling)
+        }));
+    }
     assert!(
         unsupervised_failures(&sibling_events)
             .iter()

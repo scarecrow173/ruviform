@@ -4260,9 +4260,10 @@ impl L1Instance {
 
     /// Pops the queued `Failed` notification — `Some` exactly once
     /// per convergence, `None` on clean teardown or before failure.
-    /// The payload pairs the observed [`ChildExit`] (status-unknown
-    /// fields stay `None` until the reap supplies them) with the
-    /// first-observed [`FailureCause`].
+    /// The payload pairs the observed [`ChildExit`] with the
+    /// first-observed [`FailureCause`]. Both status fields are `None`
+    /// only when registry removal had to flush the notification before
+    /// the driver's reap supplied one.
     ///
     /// **RT contract:** non-RT only — `try_recv`, never blocks.
     pub(crate) fn try_recv_notification(&self) -> Option<FailedNotice> {
@@ -4496,6 +4497,14 @@ impl L1Child {
             }),
             FailureCause::ExitObserved,
         );
+    }
+
+    /// Stamps a `Terminal::Failed` convergence before any exit status
+    /// exists — the EOF/protocol window in which the instance mirrors
+    /// are already terminal but per-instance notifications remain
+    /// `Pending` until a later reaped status arrives.
+    pub(crate) fn test_converge_without_exit(&self) {
+        converge_child(&self.shared, None, FailureCause::Transport);
     }
 
     /// Marks the fixture mid-`Shutdown` — the pool's

@@ -477,11 +477,13 @@ pub enum RestoreOutcome {
 /// fields stay additive for downstream matchers.
 ///
 /// A watched `InstanceFailed`'s `exit` is consumed but not echoed —
-/// the supervisor never branches on `ChildExit` (every supervised
-/// failure is a recovery candidate; the value is also ambiguous —
-/// see the design doc), so no variant carries it. The raw
-/// notification survives verbatim only on the `Unsupervised`
-/// pass-through — an intentional asymmetry.
+/// ordinary supervised failures never branch on `ChildExit` (every
+/// supervised failure is a recovery candidate; the value is also
+/// ambiguous — see the design doc), while a monitor-owned forced
+/// intervention uses an observed status only as internal death
+/// confirmation. No variant carries it. The raw notification survives
+/// verbatim only on the `Unsupervised` pass-through — an intentional
+/// asymmetry.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum SupervisionEvent {
@@ -546,7 +548,7 @@ pub enum SupervisionEvent {
     },
     /// Graceful teardown could not retire the instance, so a
     /// process-wide forced kill was requested. This is only a request;
-    /// death is reported separately after runner-terminal confirmation.
+    /// death is reported separately after a reaped-exit notification.
     #[non_exhaustive]
     ForcedTerminationRequested {
         /// The entry's stable logical key.
@@ -737,6 +739,11 @@ struct MonitorIntervention {
     state_preservation: StatePreservation,
     /// When the forced kill was requested.
     since: Instant,
+    /// The instance's one-shot failure notification carrying a reaped
+    /// exit status has arrived. Terminal convergence alone does not
+    /// set this: EOF/protocol classification can precede the driver's
+    /// process-status observation.
+    death_confirmed: bool,
 }
 
 /// Transition key for health events — deliberately drops durations so
@@ -1074,8 +1081,11 @@ fn evaluate_forced_intervention(
     if monitor.intervention.is_none() {
         return false;
     }
-    let terminal = host.runner_terminal(handle).unwrap_or(false);
-    if terminal {
+    let death_confirmed = monitor
+        .intervention
+        .as_ref()
+        .is_some_and(|intervention| intervention.death_confirmed);
+    if death_confirmed {
         let destroyed = matches!(
             host.execute(HostCommand::Destroy { handle }),
             Ok(_) | Err(HostError::InvalidHandle)
@@ -1192,6 +1202,7 @@ fn begin_monitor_recovery(
             impact: kill_impact,
             state_preservation,
             since: now,
+            death_confirmed: false,
         });
         events.push(SupervisionEvent::ForcedTerminationRequested {
             id,
@@ -1943,9 +1954,9 @@ impl Supervisor {
         }
 
         // A forced intervention never advances on the kill request
-        // alone. Only the child-scope terminal observation — the same
-        // convergence whose notification is backed by the driver's
-        // reaped exit — permits `Destroy`/generation revocation.
+        // or terminal convergence alone. Only the notification whose
+        // payload carries the driver's reaped exit status permits
+        // `Destroy`/generation revocation.
         if evaluate_forced_intervention(host, entry, id, now, events) {
             return;
         }
@@ -2141,11 +2152,11 @@ impl Supervisor {
         // while `InstanceFailed` stays the sole variant — a future
         // variant makes the `else` live and must pass through as
         // `Unsupervised`, not break the build.
-        // `exit` is destructured away deliberately — watched failures
-        // never branch on `ChildExit` (design decision; the raw
-        // notification reaches the caller only via `Unsupervised`).
+        // Ordinary watched failures never branch on `ChildExit`; the
+        // monitor-owned path uses it because only a reaped status is
+        // death confirmation. A status-unknown flush is not.
         #[allow(irrefutable_let_patterns)]
-        let HostNotification::InstanceFailed { handle, .. } = notification else {
+        let HostNotification::InstanceFailed { handle, exit, .. } = notification else {
             return Some(SupervisionEvent::Unsupervised { notification });
         };
         let Some((id, kind)) = self.find_watched(handle) else {
@@ -2154,8 +2165,8 @@ impl Supervisor {
             return Some(SupervisionEvent::Unsupervised { notification });
         };
         // A monitor-initiated forced termination owns this death:
-        // its entry must keep the slot valid until the monitor phase
-        // can query runner-terminal evidence and emit
+        // its entry must keep the slot valid until this notification's
+        // reaped-status evidence lets the monitor phase emit
         // `TerminationConfirmed`. Ordinary crashes keep the existing
         // immediate best-effort slot release.
         let monitor_owned = kind == MatchKind::Current
@@ -2181,6 +2192,14 @@ impl Supervisor {
                     return None; // unreachable — `Current` implies `Live`
                 };
                 if monitor_owned {
+                    if (exit.code.is_some() || exit.signal.is_some())
+                        && let Some(intervention) = entry
+                            .monitor
+                            .as_mut()
+                            .and_then(|monitor| monitor.intervention.as_mut())
+                    {
+                        intervention.death_confirmed = true;
+                    }
                     return None;
                 }
                 // Episode reset runs BEFORE the give-up check — a
@@ -2424,6 +2443,7 @@ mod tests {
     use static_assertions::{assert_impl_all, assert_not_impl_any};
 
     use super::*;
+    use crate::l1::{L1Child, L1Instance};
     use crate::{ChildExit, ErasedPlugin, Plugin, PluginFactory, erase};
 
     // `Send`/`Sync` witnesses (test-spec §型・語彙 witness): the
@@ -3557,11 +3577,91 @@ mod tests {
         // whose unwind verbs (`Deactivate`/`Destroy`) carry no
         // fallible plugin hook on L0. That corner is L1 E2E territory.
     }
+
+    /// Regression for the terminal-before-reap window: `Terminal::Failed`
+    /// alone must not revoke the generation, even when the forced kill was
+    /// already requested. Only the one-shot notification carrying a reaped
+    /// status may confirm death; a status-unknown flush cannot.
+    #[test]
+    fn monitor_terminal_without_reaped_exit_waits_for_death_notification() {
+        let child = L1Child::test_fixture(0);
+        let instance =
+            L1Instance::test_fixture_on(&child, 0, LifecycleState::Processing, Some(512));
+        let mut host = PluginHost::new();
+        let handle = host.mint_l1_fixture_for_test(instance);
+        let mut sup = supervisor();
+        let start = Instant::now();
+        let mut monitor = MonitorState::new(ResponsivenessPolicy {
+            termination_timeout: Duration::from_secs(60),
+            ..ResponsivenessPolicy::default()
+        });
+        monitor.intervention = Some(MonitorIntervention {
+            fault: FaultAttribution::CommandIpc,
+            impact: RunnerSharing::Dedicated,
+            state_preservation: StatePreservation::NoCheckpoint,
+            since: start,
+            death_confirmed: false,
+        });
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(monitor);
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+
+        // Terminal convergence is already visible, but no exit status has
+        // been reaped: no confirmation, no destroy, no recovery failure.
+        child.test_converge_without_exit();
+        assert!(child.is_terminal());
+        let events = sup.poll(&mut host, start + Duration::from_millis(1));
+        assert!(
+            events.is_empty(),
+            "terminal convergence alone must not start recovery: {events:?}"
+        );
+        assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Failed));
+
+        // The remove-instance backstop can flush a notification before the
+        // status is known. It is delivery of failure state, not process-death
+        // evidence, so it must not confirm either.
+        assert!(
+            sup.handle_notification(
+                &mut host,
+                start + Duration::from_millis(2),
+                HostNotification::InstanceFailed {
+                    handle,
+                    exit: ChildExit::default(),
+                    cause: FailureCause::Transport,
+                },
+            )
+            .is_none()
+        );
+        let events = sup.poll(&mut host, start + Duration::from_millis(3));
+        assert!(
+            events.is_empty(),
+            "a status-unknown flush must not start recovery: {events:?}"
+        );
+        assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Failed));
+
+        // Supplying the reaped status completes the pending notification;
+        // the next poll may destroy the dead instance and only then emit
+        // `process_death_confirmed: true`.
+        child.test_converge();
+        let events = sup.poll(&mut host, start + Duration::from_millis(4));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SupervisionEvent::TerminationConfirmed {
+                id: hit,
+                process_death_confirmed: true,
+                method: TerminationMethod::ForcedRunnerKill,
+                ..
+            } if *hit == id
+        )));
+        assert_eq!(host.lifecycle_state(handle), None);
+    }
+
     /// Forced-death confirmation is a bounded backstop, not a kill
-    /// request: when no runner-terminal observation arrives inside the
-    /// policy deadline the intervention fails closed and is surfaced as
+    /// request: when no reaped-exit notification arrives inside the policy
+    /// deadline the intervention fails closed and is surfaced as
     /// `RecoveryFailed` instead of revoking the generation or waiting
-    /// forever. The L0 host can never become runner-terminal, which makes
+    /// forever. The L0 host can never produce that notification, which makes
     /// it a deterministic synthetic missing-confirmation oracle for this
     /// internal state-machine transition.
     #[test]
@@ -3580,6 +3680,7 @@ mod tests {
             impact: RunnerSharing::Dedicated,
             state_preservation: StatePreservation::NoCheckpoint,
             since: start,
+            death_confirmed: false,
         });
         let mut entry = live_entry(handle);
         entry.monitor = Some(monitor);

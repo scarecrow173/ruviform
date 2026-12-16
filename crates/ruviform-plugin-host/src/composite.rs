@@ -232,15 +232,17 @@ impl OutOfProcessSpec {
 
 /// How the child process behind an L1 instance ended — the `exit`
 /// payload of [`HostNotification::InstanceFailed`]. `signal` is
-/// `Some` only on unix.
+/// `Some` only on unix. When both fields are `None`, no exit status
+/// was observed before the instance left the registry; that
+/// status-unknown payload is failure evidence, not process-death
+/// confirmation.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChildExit {
     /// Exit code, if the child exited with one (`None` when killed
-    /// by a signal on unix, or when the status was not yet observed
-    /// — the exit the driver later reaps completes the
-    /// notification).
+    /// by a signal on unix, or when the instance was removed before
+    /// the driver's reap supplied a status).
     pub code: Option<i32>,
     /// Terminating signal, unix only (`None` on Windows).
     pub signal: Option<i32>,
@@ -258,9 +260,12 @@ impl From<L1ChildExit> for ChildExit {
 /// Asynchronous instance event surfaced by
 /// [`PluginHost::try_recv_notification`]. L0 instances never emit
 /// notifications; the queue only carries L1 `Failed` transitions
-/// (exactly once while the instance is live, after the child's exit
-/// status is known — a notification still queued when `Destroy`
-/// frees the slot drops with it).
+/// (exactly once while the instance is live). Delivery normally
+/// follows the driver's reaped exit observation. If `Destroy` removes
+/// the instance while that reap is still pending, the exactly-once
+/// backstop flushes the notification with a status-unknown
+/// [`ChildExit`]; a notification still queued when `Destroy` frees
+/// the slot drops with it.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API
 /// policy — new notification kinds may be added without breaking
@@ -2183,32 +2188,14 @@ impl PluginHost {
         }
     }
 
-    /// Whether the audio runner hosting `handle` has reached the
-    /// host-observed terminal convergence. For a failed child this is
-    /// process-death evidence independent of a kill request; a clean
-    /// shutdown also reports terminal. L0/video slots answer
-    /// `Unsupported` because this monitor vocabulary is audio-L1 only.
-    ///
-    /// **RT contract:** non-RT only.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::InvalidHandle`] for a stale/unknown handle;
-    /// [`HostError::Unsupported`] for L0/video slots.
-    pub fn runner_terminal(&self, handle: PluginHandle) -> Result<bool, HostError> {
-        match self.slot(handle)? {
-            Slot::InProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
-            Slot::OutOfProcess(instance) => Ok(instance.child().is_terminal()),
-        }
-    }
-
     /// Force-kills the child runner hosting `handle` and returns the
     /// process-sharing impact snapshot taken before the request.
     ///
     /// This is a kill **request**, never death confirmation: callers
     /// must wait for the instance's `HostNotification::InstanceFailed`
-    /// (whose delivery follows the driver's reaped exit observation)
-    /// before revoking generations or treating state as recoverable.
+    /// carrying an observed exit status (`code` or `signal`) before
+    /// revoking generations or treating state as recoverable. A
+    /// status-unknown flush is not death confirmation.
     /// On a bundled child the same process-wide action fails every
     /// co-resident instance, which is why the returned impact must be
     /// surfaced rather than hidden.
@@ -2569,6 +2556,14 @@ impl PluginHost {
             self.generations.push(0);
             PluginHandle::new(slot_index, 0)
         }
+    }
+
+    /// Test-only mint of an L1 fixture slot. Cross-module state-machine
+    /// tests need the same public-generation rules as production mints;
+    /// integration tests use real spawned routes instead.
+    #[cfg(test)]
+    pub(crate) fn mint_l1_fixture_for_test(&mut self, instance: L1Instance) -> PluginHandle {
+        self.mint(Slot::OutOfProcess(Box::new(instance)))
     }
 }
 
