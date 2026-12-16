@@ -1,13 +1,16 @@
 //! RF#1726 B0 isolated direct-attach `PoC`.
 //!
 //! This module is the test-only comparison lane for a scoped exception to
-//! the production cross-process parentage ban. It measures three explicit
+//! the production cross-process parentage ban. It measures explicit
 //! arms against the same `test_editor` logical instance contract:
 //!
 //! - `a0-l0-dock`: the existing in-process L0 dock arm;
 //! - `d-l1-floating`: the production independent L1 floating arm;
 //! - `b0-l1-direct`: the B0 test-only runner's direct standard embedded
-//!   attach beneath the real GPUI dock `NativeSlot` container.
+//!   attach beneath the real GPUI dock `NativeSlot` container;
+//! - `b1-l1-detach-input`: the same direct attach, followed by an
+//!   orchestrator-side `AttachThreadInput(..., FALSE)` experiment and
+//!   focus/popup re-attachment probes.
 //!
 //! The production runner and production capability contract are not
 //! modified. Evidence is JSONL and deliberately separates the requirement
@@ -57,7 +60,9 @@ use ruviform_ui::native_slot::{
 };
 use ruviform_ui::view::{AttachEpochAllocator, ComponentKey, ViewHost};
 use ruviform_ui::{LogicalPosition, WindowId, WindowSpec};
-use ruviform_ui_gpui::{RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount};
+use ruviform_ui_gpui::{
+    OsForegroundState, RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount,
+};
 use ruviform_ui_test::scenario::plugin_dock::{
     PLUGIN_DOCK_SLOT_KEY, PluginArtifactEvidence, plugin_dock_view_spec,
 };
@@ -65,6 +70,10 @@ use ruviform_ui_test::{SemanticGuiTest, try_settle_until};
 use serde_json::{Value, json};
 
 use crate::artifact;
+use crate::b2::{
+    Completion, CompletionKind, Dispatcher, ReplyVerdict, SubmitOutcome, classify_reply,
+};
+use crate::b2_host::{B2BackendConfig, B2HostBackend, B2Op, B2Output};
 use crate::c2_poc::win32;
 use crate::ospix::{self, PixelCapture};
 
@@ -173,6 +182,12 @@ pub enum Arm {
     Floating,
     /// Test-only direct cross-process embedded attach.
     B0,
+    /// B0 direct attach plus a bounded input-queue detach experiment.
+    B1,
+    /// RF#1731 B2: every dangerous GUI-plane operation is submitted to a
+    /// dedicated non-RT dispatcher thread owning the host object graph;
+    /// the orchestrator never blocks inside open/resize/focus/close.
+    B2,
 }
 
 impl Arm {
@@ -181,14 +196,24 @@ impl Arm {
             Self::A0 => "a0-l0-dock",
             Self::Floating => "d-l1-floating",
             Self::B0 => "b0-l1-direct",
+            Self::B1 => "b1-l1-detach-input",
+            Self::B2 => "b2-l1-async-dispatch",
         }
     }
 
     fn mode(self) -> AttachMode {
         match self {
-            Self::A0 | Self::B0 => AttachMode::Docked,
+            Self::A0 | Self::B0 | Self::B1 | Self::B2 => AttachMode::Docked,
             Self::Floating => AttachMode::Floating,
         }
+    }
+
+    fn uses_b0_runner(self) -> bool {
+        matches!(self, Self::B0 | Self::B1 | Self::B2)
+    }
+
+    fn is_direct_cross_process(self) -> bool {
+        matches!(self, Self::B0 | Self::B1 | Self::B2)
     }
 }
 
@@ -223,7 +248,7 @@ impl Default for Options {
             controls: true,
             controls_only: false,
             abis: vec![Abi::Vst3, Abi::Clap],
-            arms: vec![Arm::A0, Arm::Floating, Arm::B0],
+            arms: vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2],
             physical_input: false,
         }
     }
@@ -279,12 +304,14 @@ impl Options {
                     i += 1;
                     let value = args
                         .get(i)
-                        .ok_or_else(|| "--arm requires a0|floating|b0|all".to_string())?;
+                        .ok_or_else(|| "--arm requires a0|floating|b0|b1|b2|all".to_string())?;
                     options.arms = match value.as_str() {
                         "a0" => vec![Arm::A0],
                         "floating" | "d" => vec![Arm::Floating],
                         "b0" => vec![Arm::B0],
-                        "all" => vec![Arm::A0, Arm::Floating, Arm::B0],
+                        "b1" => vec![Arm::B1],
+                        "b2" => vec![Arm::B2],
+                        "all" => vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2],
                         other => return Err(format!("unknown --arm {other}")),
                     };
                 }
@@ -1782,6 +1809,220 @@ fn hwnd_facts(hwnd: u64) -> Value {
     })
 }
 
+fn gui_thread_info_json(tid: u32) -> Value {
+    if tid == 0 {
+        return json!({"tid": tid, "error": "no thread id"});
+    }
+    match win32::gui_thread_info(tid) {
+        Some(info) => json!({
+            "tid": tid,
+            "flags": info.flags,
+            "hwnd_active": info.hwnd_active,
+            "hwnd_focus": info.hwnd_focus,
+            "hwnd_capture": info.hwnd_capture,
+            "hwnd_menu_owner": info.hwnd_menu_owner,
+            "hwnd_caret": info.hwnd_caret,
+        }),
+        None => json!({"tid": tid, "error": "GetGUIThreadInfo failed"}),
+    }
+}
+
+fn input_queue_state(parent: u64, editor: u64) -> Value {
+    let parent_tid = window_thread(parent);
+    let editor_tid = window_thread(editor);
+    let parent_info = gui_thread_info_json(parent_tid);
+    let editor_info = gui_thread_info_json(editor_tid);
+    let parent_focus = parent_info["hwnd_focus"].as_u64().unwrap_or(0);
+    let editor_focus = editor_info["hwnd_focus"].as_u64().unwrap_or(0);
+    json!({
+        "calling_tid": win32::current_thread_id(),
+        "parent_tid": parent_tid,
+        "editor_tid": editor_tid,
+        "caller_owns_parent_queue": win32::current_thread_id() == parent_tid,
+        "parent_gui_thread_info": parent_info,
+        "editor_gui_thread_info": editor_info,
+        "same_nonzero_focus_hwnd": parent_focus != 0 && parent_focus == editor_focus,
+        "same_nonzero_active_hwnd": parent_info["hwnd_active"].as_u64().unwrap_or(0) != 0
+            && parent_info["hwnd_active"] == editor_info["hwnd_active"],
+    })
+}
+
+fn attach_input_call_json(id_attach: u32, id_attach_to: u32, attach: bool) -> Value {
+    let start = Instant::now();
+    let (ok, last_error) = win32::attach_thread_input_pair(id_attach, id_attach_to, attach);
+    json!({
+        "id_attach": id_attach,
+        "id_attach_to": id_attach_to,
+        "attach": attach,
+        "bool": ok,
+        "last_error": last_error,
+        "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+fn input_queue_observation_probe(stage: &str, parent: u64, editor: u64) -> Value {
+    json!({
+        "schema": "rf1731-b1-input-queue/v1",
+        "stage": stage,
+        "detach_attempted": false,
+        "reason": "B0 mutation control receives the same focus/popup activity but leaves the implicit input-queue attachment untouched",
+        "parent_hwnd": parent,
+        "editor_hwnd": editor,
+        "state": input_queue_state(parent, editor),
+    })
+}
+
+fn input_queue_mutation_probe(
+    stage: &str,
+    parent: u64,
+    editor: u64,
+    maintain_detach: bool,
+) -> Value {
+    if maintain_detach {
+        input_queue_detach_probe(stage, parent, editor)
+    } else {
+        input_queue_observation_probe(stage, parent, editor)
+    }
+}
+
+fn input_queue_detach_probe(stage: &str, parent: u64, editor: u64) -> Value {
+    let before = input_queue_state(parent, editor);
+    let parent_tid = before["parent_tid"].as_u64().unwrap_or(0) as u32;
+    let editor_tid = before["editor_tid"].as_u64().unwrap_or(0) as u32;
+    let exact = attach_input_call_json(parent_tid, editor_tid, false);
+    let reverse = attach_input_call_json(editor_tid, parent_tid, false);
+    let exact_ok = exact["bool"].as_bool() == Some(true);
+    let reverse_ok = reverse["bool"].as_bool() == Some(true);
+    json!({
+        "schema": "rf1731-b1-input-queue/v1",
+        "stage": stage,
+        "detach_attempted": true,
+        "parent_hwnd": parent,
+        "editor_hwnd": editor,
+        "before": before,
+        "calls": {
+            "attach_thread_input_host_tid_child_tid_false": exact,
+            "attach_thread_input_child_tid_host_tid_false": reverse,
+        },
+        "either_false_call_succeeded": exact_ok || reverse_ok,
+        "after": input_queue_state(parent, editor),
+        "interpretation": "AttachThreadInput BOOL and GetGUIThreadInfo are raw observations only; input-state separation is judged by the focus/active contrast plus post-wedge host responsiveness, never by the BOOL alone",
+    })
+}
+
+struct QueueControlThread {
+    tid: u32,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl QueueControlThread {
+    fn spawn(name: &str) -> Result<Self, String> {
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, TranslateMessage,
+            WM_QUIT,
+        };
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let join = thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || {
+                let mut msg = MSG::default();
+                // SAFETY: `msg` is a valid out-param. PM_NOREMOVE is enough
+                // to force this thread's USER message queue into existence.
+                unsafe {
+                    let _ = PeekMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                }
+                // SAFETY: pure query.
+                let _ = ready_tx.send(unsafe { GetCurrentThreadId() });
+                loop {
+                    // SAFETY: `msg` remains a valid out-param owned by this
+                    // thread; GetMessageW blocks only inside this disposable
+                    // control thread.
+                    let ret = unsafe { GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0) };
+                    if ret <= 0 || msg.message == WM_QUIT {
+                        break;
+                    }
+                    // SAFETY: `msg` is fully populated by GetMessageW.
+                    unsafe {
+                        let _ = TranslateMessage(&raw const msg);
+                        DispatchMessageW(&raw const msg);
+                    }
+                }
+            })
+            .map_err(|e| format!("spawn {name}: {e}"))?;
+        let tid = ready_rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|e| format!("{name} queue readiness: {e}"))?;
+        Ok(Self {
+            tid,
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for QueueControlThread {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+        // SAFETY: posting WM_QUIT to the control thread is the paired
+        // teardown for the message loop spawned above.
+        unsafe {
+            let _ = PostThreadMessageW(self.tid, WM_QUIT, 0, 0);
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn input_queue_api_control() -> Value {
+    let first = match QueueControlThread::spawn("rf1731-queue-control-a") {
+        Ok(thread) => thread,
+        Err(error) => return json!({"pass": false, "error": error}),
+    };
+    let second = match QueueControlThread::spawn("rf1731-queue-control-b") {
+        Ok(thread) => thread,
+        Err(error) => return json!({"pass": false, "error": error, "first_tid": first.tid}),
+    };
+    let a = first.tid;
+    let b = second.tid;
+    let detach_never_attached = attach_input_call_json(a, b, false);
+    let attach_forward = attach_input_call_json(a, b, true);
+    let detach_forward_first = attach_input_call_json(a, b, false);
+    let detach_forward_repeat = attach_input_call_json(a, b, false);
+    let attach_forward_again = attach_input_call_json(a, b, true);
+    let detach_reverse_first = attach_input_call_json(b, a, false);
+    let detach_reverse_repeat = attach_input_call_json(b, a, false);
+    let cleanup_detach = if detach_reverse_first["bool"].as_bool() == Some(true) {
+        Value::Null
+    } else {
+        attach_input_call_json(a, b, false)
+    };
+    let initial_false = detach_never_attached["bool"].as_bool() == Some(false);
+    let attach_ok = attach_forward["bool"].as_bool() == Some(true)
+        && attach_forward_again["bool"].as_bool() == Some(true);
+    let first_detach_ok = detach_forward_first["bool"].as_bool() == Some(true);
+    let repeat_false = detach_forward_repeat["bool"].as_bool() == Some(false);
+    let repeat_probe_usable = initial_false && attach_ok && first_detach_ok && repeat_false;
+    json!({
+        "pass": repeat_probe_usable,
+        "tids": {"a": a, "b": b},
+        "calls": {
+            "detach_never_attached": detach_never_attached,
+            "attach_forward": attach_forward,
+            "detach_forward_first": detach_forward_first,
+            "detach_forward_repeat": detach_forward_repeat,
+            "attach_forward_again": attach_forward_again,
+            "detach_reverse_first": detach_reverse_first,
+            "detach_reverse_repeat": detach_reverse_repeat,
+            "cleanup_detach": cleanup_detach,
+        },
+        "repeat_detach_probe_usable": repeat_probe_usable,
+        "reverse_direction_detached_forward_attachment": detach_reverse_first["bool"].as_bool() == Some(true),
+        "meaning": "same-process two-queue control: establishes whether a repeated FALSE call can discriminate a re-added attachment edge; it says nothing by itself about cross-process parent/child reattachment",
+        "oracle_rule": "when repeat_detach_probe_usable is true, a later TRUE result from the same FALSE probe after a focus/popup mutation is evidence that the mutation re-added an attachment edge; when false, that inference is unsupported",
+    })
+}
+
 fn find_editor_child(
     parent: u64,
     class: &str,
@@ -2027,7 +2268,7 @@ fn exercise_editor<O: EditorSessionOps>(
         let class = abi.editor_class();
         let (parent, require_same_pid) = match arm {
             Arm::A0 => (container_hwnd, true),
-            Arm::B0 => (container_hwnd, false),
+            Arm::B0 | Arm::B1 | Arm::B2 => (container_hwnd, false),
             Arm::Floating => {
                 let container = expected_child_pid.and_then(win32::container).unwrap_or(0);
                 (container, true)
@@ -2057,6 +2298,19 @@ fn exercise_editor<O: EditorSessionOps>(
                 "editor_pid": facts_pid,
                 "parent_pid": win32::window_pid(parent),
             });
+            if arm.is_direct_cross_process() {
+                out["input_queue"] = if arm == Arm::B1 {
+                    input_queue_detach_probe("post-attach-discovery", parent, editor)
+                } else {
+                    json!({
+                        "schema": "rf1731-b1-input-queue/v1",
+                        "stage": "post-attach-discovery",
+                        "detach_attempted": false,
+                        "reason": "B0 baseline keeps the implicit parent/child input-queue attachment untouched",
+                        "state": input_queue_state(parent, editor),
+                    })
+                };
+            }
             out["display"] = capture_editor_color_observed(editor, abi);
         }
 
@@ -2153,7 +2407,8 @@ fn normal_pass(metrics: &Value, arm: Arm, abi: Abi) -> (bool, Option<&'static st
     {
         return (false, None);
     }
-    if arm == Arm::B0 && metrics["topology_checks"]["cross_process_editor"].as_bool() != Some(true)
+    if arm.is_direct_cross_process()
+        && metrics["topology_checks"]["cross_process_editor"].as_bool() != Some(true)
     {
         return (false, None);
     }
@@ -2214,8 +2469,9 @@ fn run_editor_arm(
             fixture.library.register_l0(&mut host);
             Backend::L0(host)
         }
-        Arm::Floating | Arm::B0 => {
-            let stem = if arm == Arm::B0 {
+        Arm::B2 => unreachable!("B2 runs through run_editor_arm_b2"),
+        Arm::Floating | Arm::B0 | Arm::B1 => {
+            let stem = if arm.uses_b0_runner() {
                 B0_RUNNER_STEM
             } else {
                 match abi {
@@ -2250,10 +2506,10 @@ fn run_editor_arm(
     let runner_name = match arm {
         Arm::A0 => None,
         Arm::Floating => Some(abi.production_runner_file()),
-        Arm::B0 => Some(format!("{B0_RUNNER_STEM}{}", env::consts::EXE_SUFFIX)),
+        Arm::B0 | Arm::B1 | Arm::B2 => Some(format!("{B0_RUNNER_STEM}{}", env::consts::EXE_SUFFIX)),
     };
     let mut env_vars = spawn_env.to_vec();
-    if arm == Arm::B0 {
+    if arm.uses_b0_runner() {
         env_vars.push(("RVF_B0_PLUGIN_ABI", abi.name().to_string()));
     }
     let instance = match instantiate(&mut backend, fixture, runner_name.as_deref(), &env_vars) {
@@ -2488,6 +2744,14 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
             "arch": env::consts::ARCH,
             "physical_input_enabled": options.physical_input,
             "input_injection_provenance": "wire SendGuiKey rows are host-wire synthetic; physical rows are win32 SendInput injected by this orchestrator; observer probes are SendMessageTimeoutW(WM_NULL) query probes",
+            "b1_input_queue_policy": "B0 receives the same healthy focus/popup mutation control but leaves the implicit input-queue coupling untouched; B1 detaches once after direct-attach discovery and again after each mutation probe, so TRUE repeated-detach results are reattachment evidence while the wedge measurement runs under maintained detachment",
+            "b2_design_inputs": {
+                "b1_dialog_popup_reattachment": "B1 evidence (PR #1747) showed the dialog-popup mutation re-attaches input queues through the host root owner even under maintained detachment — queue separation is not a reliable isolation mechanism, so B2 removes the host thread from the dangerous call instead of depending on detachment",
+                "no_middle_thread": "an interposed middle thread as a child HWND cannot cut transitive input-queue attachment — the OS couples queues through the real parent/owner chain, so B2 gives the worker ownership of the host object graph rather than inserting a windowing-fiction layer",
+                "thread_affinity": "the plugin GUI hook keeps controller creation and the specification's thread affinity inside the child runner (unchanged #1316 behavior); B2 changes only which host-side thread issues wire/Win32 operations",
+                "audio_non_stop": "RT audio proof uses detached endpoints on independent pump threads exactly as in B0/B1 — the audio serve loop is never driven through the dispatcher",
+                "residual_sync_surface": "the in-flight operation is never preempted: one bounded wire timeout (500 ms) is the worst serialization the dispatcher absorbs; bounded checkpoint waits on the orchestrator are harness sequencing, measured and labeled, never host-thread requirements",
+            },
             "orchestrator_executable": orchestrator,
             "runner_executables": {
                 "production_vst3": runner_evidence(PRODUCTION_VST3_RUNNER_STEM),
@@ -2574,6 +2838,24 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
             run_error = Some("real-window session mounted no window".to_string());
             return;
         };
+        let focus_start = Instant::now();
+        let focus_request = gui.request_focus(window, true);
+        let focus_request_elapsed_ms = focus_start.elapsed().as_secs_f64() * 1000.0;
+        settle(240);
+        let foreground = gui.os_foreground_state(window);
+        recorder.row(
+            "host-window-activation",
+            "Info",
+            json!({
+                "requirement": "the host window must be raised before screen-composited pixel evidence; activation uses the GPUI app-thread focus path and no physical input",
+                "api": {
+                    "request_status": status(focus_request.as_ref()),
+                    "request_error": focus_request.err().map(|e| format!("{e:?}")),
+                    "request_elapsed_ms": focus_request_elapsed_ms,
+                    "os_foreground_after_settle": foreground_state_json(foreground),
+                },
+            }),
+        );
         let view = ViewInstanceId::new(1726).expect("non-zero view id");
         if options.normal {
             for (abi, fixture) in &fixtures {
@@ -2583,17 +2865,32 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                 for arm in &options.arms {
                     let case = format!("normal-{}-{}", abi.name(), arm.name());
                     let spawn_env = vec![];
-                    let (metrics, cleanup) = run_editor_arm(
-                        gui,
-                        window,
-                        view,
-                        *abi,
-                        *arm,
-                        fixture,
-                        &input_log,
-                        options.physical_input,
-                        &spawn_env,
-                    );
+                    let (metrics, cleanup) = if *arm == Arm::B2 {
+                        (
+                            run_editor_arm_b2(
+                                gui,
+                                window,
+                                view,
+                                *abi,
+                                fixture,
+                                &input_log,
+                                options.physical_input,
+                            ),
+                            InstanceCleanup::default(),
+                        )
+                    } else {
+                        run_editor_arm(
+                            gui,
+                            window,
+                            view,
+                            *abi,
+                            *arm,
+                            fixture,
+                            &input_log,
+                            options.physical_input,
+                            &spawn_env,
+                        )
+                    };
                     drop(cleanup);
                     let editor = &metrics["editor"];
                     let prep = &metrics["preparation"];
@@ -3135,6 +3432,31 @@ fn run_a0_fault_matrix(recorder: &mut Recorder, abi: Abi, fixture: &Fixture, inp
 }
 
 fn run_controls(recorder: &mut Recorder, fixtures: &[(Abi, Result<Fixture, String>)]) {
+    let queue_control = input_queue_api_control();
+    let queue_verdict = if queue_control["pass"].as_bool() == Some(true) {
+        "Pass"
+    } else {
+        "Unsupported"
+    };
+    recorder.row(
+        "input-queue-api-control",
+        queue_verdict,
+        json!({
+            "requirement": "the repeated-detach reattachment oracle must first prove its basic API semantics on two controlled message queues before any cross-process inference",
+            "metrics": queue_control,
+            "probe_provenance": "same-process disposable threads with USER message queues; no window, physical input, or plugin process",
+        }),
+    );
+    let adapter_control = b2_win32_adapter_control(fixtures);
+    recorder.row(
+        "b2-win32-adapter-control",
+        if adapter_control["pass"].as_bool() == Some(true) { "Pass" } else { "Fail" },
+        json!({
+            "requirement": "the Win32 dangerous-operation family (SetFocus/SetParent/ShowWindow/SetWindowPos Z-order/SetForegroundWindow/DestroyWindow) must execute on the dedicated dispatcher thread with correct thread affinity, never on the orchestrator — the positive control for the B2 adapter prototype",
+            "metrics": adapter_control,
+            "probe_provenance": "disposable visible windows created on the dispatcher thread itself; no physical input; orchestrator thread id compared against the executing thread id recorded inside the worker",
+        }),
+    );
     let selftest = observer_self_test();
     recorder.row(
         "observer-negative-control",
@@ -3498,17 +3820,30 @@ fn run_fault_matrix(
 ) {
     // The UI-stop fixture hook is implemented only by the VST3 editor.
     if abi == Abi::Vst3 {
-        run_fault_case(
-            recorder,
-            gui,
-            window,
-            view,
-            abi,
-            arm,
-            fixture,
-            input_log,
-            FaultKind::UiStop,
-        );
+        if arm == Arm::B2 {
+            run_fault_case_b2(
+                recorder,
+                gui,
+                window,
+                view,
+                abi,
+                fixture,
+                input_log,
+                FaultKind::UiStop,
+            );
+        } else {
+            run_fault_case(
+                recorder,
+                gui,
+                window,
+                view,
+                abi,
+                arm,
+                fixture,
+                input_log,
+                FaultKind::UiStop,
+            );
+        }
     } else {
         recorder.row(
             &format!("fault-ui-stop-{}-{}", abi.name(), arm.name()),
@@ -3521,28 +3856,15 @@ fn run_fault_matrix(
             }),
         );
     }
-    run_fault_case(
-        recorder,
-        gui,
-        window,
-        view,
-        abi,
-        arm,
-        fixture,
-        input_log,
-        FaultKind::ProcessHang,
-    );
-    run_fault_case(
-        recorder,
-        gui,
-        window,
-        view,
-        abi,
-        arm,
-        fixture,
-        input_log,
-        FaultKind::ProcessAbort,
-    );
+    for kind in [FaultKind::ProcessHang, FaultKind::ProcessAbort] {
+        if arm == Arm::B2 {
+            run_fault_case_b2(recorder, gui, window, view, abi, fixture, input_log, kind);
+        } else {
+            run_fault_case(
+                recorder, gui, window, view, abi, arm, fixture, input_log, kind,
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3563,7 +3885,7 @@ impl FaultKind {
 }
 
 fn make_l1_host(arm: Arm, abi: Abi, fixture: &Fixture) -> Result<(PluginHost, String), String> {
-    let stem = if arm == Arm::B0 {
+    let stem = if arm.uses_b0_runner() {
         B0_RUNNER_STEM
     } else {
         match abi {
@@ -3631,7 +3953,7 @@ fn open_l1_session(
         .begin_session(handle)
         .map_err(|e| format!("begin_session: {e}"))?;
     let open = {
-        let mut ops = if arm == Arm::B0 {
+        let mut ops = if arm.is_direct_cross_process() {
             L1EditorOps::with_redeemer(
                 host,
                 handle,
@@ -3661,7 +3983,7 @@ fn open_l1_session(
     settle(GUI_SETTLE.as_millis() as u64);
     let class = abi.editor_class();
     let (parent, require_same_pid) = match arm {
-        Arm::B0 => (container_hwnd, false),
+        Arm::B0 | Arm::B1 | Arm::B2 => (container_hwnd, false),
         Arm::Floating => (child_pid.and_then(win32::container).unwrap_or(0), true),
         Arm::A0 => (container_hwnd, true),
     };
@@ -3671,6 +3993,21 @@ fn open_l1_session(
             "editor child {class} not found below parent {parent:#x}"
         ));
     }
+    let input_queue = if arm.is_direct_cross_process() {
+        if arm == Arm::B1 {
+            input_queue_detach_probe("post-attach-discovery", parent, editor)
+        } else {
+            json!({
+                "schema": "rf1731-b1-input-queue/v1",
+                "stage": "post-attach-discovery",
+                "detach_attempted": false,
+                "reason": "B0 baseline keeps the implicit parent/child input-queue attachment untouched",
+                "state": input_queue_state(parent, editor),
+            })
+        }
+    } else {
+        Value::Null
+    };
     let metrics = json!({
         "open": {"ok": true},
         "visibility_initial_show": visibility_initial_show.map(|result| status(result.as_ref())),
@@ -3683,6 +4020,7 @@ fn open_l1_session(
             "editor_pid_matches_child_runner": child_pid.is_none_or(|pid| win32::window_pid(editor) == pid),
             "cross_process_editor": child_pid.is_some_and(|pid| pid != std::process::id()),
         },
+        "input_queue": input_queue,
         "display": capture_editor_color_observed(editor, abi),
         "host_root": host_root,
     });
@@ -3711,6 +4049,47 @@ fn close_l1_session(
         "end_session": status(end.as_ref()),
         "end_error": end.err().map(|e| format!("{e:?}")),
     })
+}
+
+fn fixture_aux_window_facts(editor: u64) -> Value {
+    let editor_pid = win32::window_pid(editor);
+    let mut handles: Vec<u64> = win32::enum_children(editor)
+        .into_iter()
+        .filter(|&hwnd| {
+            let title = win32::window_text(hwnd);
+            title.starts_with("rvf-test-editor-child-")
+                || title.starts_with("rvf-test-editor-popup-")
+        })
+        .collect();
+    handles.extend(win32::enum_windows().into_iter().filter(|&hwnd| {
+        win32::window_pid(hwnd) == editor_pid && {
+            let title = win32::window_text(hwnd);
+            title.starts_with("rvf-test-editor-child-")
+                || title.starts_with("rvf-test-editor-popup-")
+        }
+    }));
+    handles.sort_unstable();
+    handles.dedup();
+    json!({
+        "editor_pid": editor_pid,
+        "title_prefixes": ["rvf-test-editor-child-", "rvf-test-editor-popup-"],
+        "matches": handles.into_iter().map(hwnd_facts).collect::<Vec<_>>(),
+    })
+}
+
+fn foreground_state_json(
+    state: Result<OsForegroundState, ruviform_ui_test::ScenarioError>,
+) -> Value {
+    match state {
+        Ok(state) => json!({
+            "ok": true,
+            "target_os_handle": state.target_os_handle,
+            "foreground_os_handle": state.foreground_os_handle,
+            "foreground_process_id": state.foreground_process_id,
+            "is_target": state.is_target,
+        }),
+        Err(error) => json!({"ok": false, "error": format!("{error:?}")}),
+    }
 }
 
 fn editor_op_probe_evidence(result: Result<(), EditorSessionError>, start: Instant) -> Value {
@@ -3770,6 +4149,121 @@ fn probe_editor_ops_during_ui_stop(
         }
     }
     out
+}
+
+/// Exercises the healthy pre-fault mutation family that can re-add an
+/// input-queue attachment after B1's initial detach. B0 receives the same
+/// mutations as a control without attempting detach; B1 follows each one
+/// with the same FALSE-detach probe. Whether a TRUE repeat means
+/// re-attachment is decided only through `input-queue-api-control`'s
+/// repeated-detach semantics; this function records raw evidence and does
+/// not promote the probe to a proof by itself.
+#[expect(clippy::too_many_arguments)]
+fn probe_input_queue_reattachment(
+    host: &mut PluginHost,
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    opened: &mut OpenL1Session,
+    handle: PluginHandle,
+    parent: u64,
+    editor: u64,
+    maintain_detach: bool,
+) -> Value {
+    let mut probes = Vec::new();
+
+    if let Some(session) = opened.sessions.session_mut(opened.session_id) {
+        let mut ops = L1EditorOps::new(host, handle);
+        let start = Instant::now();
+        let focus = session.set_focus(&mut ops, true);
+        let focus_evidence = editor_op_probe_evidence(focus, start);
+        settle(160);
+        probes.push(json!({
+            "mutation": "wire-editor-set-focus",
+            "provenance": "host-wire SetGuiFocus(true) while the child is healthy; no physical input",
+            "api": focus_evidence,
+            "detach_probe": input_queue_mutation_probe("after-wire-editor-set-focus", parent, editor, maintain_detach),
+        }));
+    } else {
+        probes
+            .push(json!({"mutation": "wire-editor-set-focus", "error": "editor session missing"}));
+    }
+
+    let start = Instant::now();
+    let focus_request = gui.request_focus(window, true);
+    settle(240);
+    let foreground = gui.os_foreground_state(window);
+    probes.push(json!({
+        "mutation": "host-window-focus-request",
+        "provenance": "RealOsGuiTest::request_focus(true), queued onto the GPUI app thread that owns the host window; OS foreground is measured independently and no physical input is used",
+        "api": {
+            "request_status": status(focus_request.as_ref()),
+            "request_error": focus_request.err().map(|e| format!("{e:?}")),
+            "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
+            "os_foreground_after_settle": foreground_state_json(foreground),
+        },
+        "detach_probe": input_queue_mutation_probe("after-host-window-focus-request", parent, editor, maintain_detach),
+    }));
+
+    if let Some(session) = opened.sessions.session_mut(opened.session_id) {
+        let mut ops = L1EditorOps::new(host, handle);
+        for (kind, label) in [
+            (GuiPopupKind::ChildWindow, "child-window"),
+            (GuiPopupKind::Dialog, "dialog"),
+        ] {
+            let start = Instant::now();
+            let open = session.set_popup(&mut ops, kind, true);
+            let open_evidence = editor_op_probe_evidence(open, start);
+            settle(180);
+            probes.push(json!({
+                "mutation": format!("wire-popup-{label}-open"),
+                "provenance": "host-wire SetGuiPopup open while the child is healthy; popup/owner topology is measured before the UI-stop fault",
+                "api": open_evidence,
+                "aux_windows": fixture_aux_window_facts(editor),
+                "detach_probe": input_queue_mutation_probe(&format!("after-popup-{label}-open"), parent, editor, maintain_detach),
+            }));
+            let start = Instant::now();
+            let close = session.set_popup(&mut ops, kind, false);
+            let close_evidence = editor_op_probe_evidence(close, start);
+            settle(120);
+            probes.push(json!({
+                "mutation": format!("wire-popup-{label}-close"),
+                "provenance": "host-wire SetGuiPopup close; repeated detach evidence distinguishes transient owner/focus coupling from a surviving edge",
+                "api": close_evidence,
+                "aux_windows": fixture_aux_window_facts(editor),
+                "detach_probe": input_queue_mutation_probe(&format!("after-popup-{label}-close"), parent, editor, maintain_detach),
+            }));
+        }
+    } else {
+        probes.push(json!({"mutation": "wire-focus-popup", "error": "editor session missing"}));
+    }
+
+    let final_detach_probe = probes
+        .last()
+        .map_or(Value::Null, |probe| probe["detach_probe"].clone());
+    let false_detach_succeeded_stages: Vec<Value> = probes
+        .iter()
+        .filter(|probe| {
+            probe["detach_probe"]["either_false_call_succeeded"].as_bool() == Some(true)
+        })
+        .map(|probe| json!(probe["detach_probe"]["stage"]))
+        .collect();
+    json!({
+        "schema": "rf1731-b1-input-queue/v1",
+        "initial_detach": opened.metrics["input_queue"],
+        "mutation_probes": probes,
+        "final_detach_probe": final_detach_probe,
+        "false_detach_succeeded_stages": false_detach_succeeded_stages,
+        "popup_topology_rule": "popup parent/owner/tid facts are recorded per mutation; cross-process owner-popup inference is valid only where those facts actually show a cross-process owner edge",
+        "ime": {
+            "verdict": "NotRun",
+            "reason": "the test_editor fixture and wire surface expose no IME mutation hook; IME reattachment remains an unmeasured risk rather than a Pass",
+        },
+        "sync_wait_inventory": [
+            "AttachThreadInput calls are synchronous Win32 API calls and their elapsed time is recorded per call",
+            "wire focus/popup mutations use the existing bounded editor command path; elapsed time and timeout failure are recorded per verb",
+            "host focus uses the GPUI app-thread request path (15 s driver command bound) plus bounded OS foreground observation; no direct foreign-thread SetFocus mutation is attempted",
+        ],
+    })
 }
 
 fn wait_failed_l1(host: &mut PluginHost, handle: PluginHandle, timeout: Duration) -> Value {
@@ -3906,11 +4400,11 @@ fn run_fault_case(
             _ => vec![],
         };
         let mut affected_env = affected_env;
-        if arm == Arm::B0 {
+        if arm.uses_b0_runner() {
             affected_env.push(("RVF_B0_PLUGIN_ABI", abi.name().to_string()));
         }
         let affected = instantiate_l1(&mut host, fixture, &runner_file, &affected_env)?;
-        let sibling_env: Vec<(&str, String)> = if arm == Arm::B0 {
+        let sibling_env: Vec<(&str, String)> = if arm.uses_b0_runner() {
             vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())]
         } else {
             vec![]
@@ -3934,6 +4428,22 @@ fn run_fault_case(
             container_hwnd,
             host_root,
         )?;
+        let opened_editor = opened.editor;
+        let input_queue_reattachment =
+            if matches!(arm, Arm::B0 | Arm::B1) && kind == FaultKind::UiStop {
+                probe_input_queue_reattachment(
+                    &mut host,
+                    gui,
+                    window,
+                    &mut opened,
+                    affected.handle,
+                    container_hwnd,
+                    opened_editor,
+                    arm == Arm::B1,
+                )
+            } else {
+                Value::Null
+            };
         let bounds = EndpointBounds {
             max_frames: BLOCK_FRAMES_U32,
             channels: 2,
@@ -4178,6 +4688,7 @@ fn run_fault_case(
                 "distinct_dedicated_children": distinct_dedicated_children,
             },
             "attach": opened.metrics,
+            "input_queue_reattachment": input_queue_reattachment,
             "trigger": trigger,
             "operations_during_ui_stop": operations_during_ui_stop,
             "trigger_elapsed_ms": trigger_elapsed_ms,
@@ -4709,6 +5220,8 @@ pub fn observer_main(args: &[String]) -> Result<(), String> {
             "t_unix_ms": unix_ms(),
             "root": {"alive": win32::is_window(root), "probe_ms": root_probe.as_ref().ok().map(|d| d.as_secs_f64()*1000.0), "probe_error": root_probe.err()},
             "editor": {"alive": editor != 0 && win32::is_window(editor), "probe_ms": editor_probe.as_ref().ok().map(|d| d.as_secs_f64()*1000.0), "probe_error": editor_probe.err()},
+            "root_gui_thread_info": gui_thread_info_json(window_thread(root)),
+            "editor_gui_thread_info": if editor == 0 { Value::Null } else { gui_thread_info_json(window_thread(editor)) },
             "child_pid_alive": process_alive(child_pid),
         })).map_err(|e| e.to_string())?;
         let _ = file.flush();
@@ -4750,9 +5263,1985 @@ fn spawn_observer(
     command.spawn().map_err(|e| format!("spawn observer: {e}"))
 }
 
+// ---------------------------------------------------------------------
+// RF#1731 B2 async GUI-dispatch lane
+// ---------------------------------------------------------------------
+//
+// B2 moves every dangerous GUI-plane operation (open/resize/focus/
+// visibility/popup/key/close plus the raw Win32 SetFocus/SetParent/
+// ShowWindow/DestroyWindow/Z-order/activation family) off the host
+// main/UI-thread stand-in. The `!Send` `PluginHost` is constructed
+// inside one dedicated non-RT dispatcher thread and never leaves it;
+// the orchestrator only *submits* requests carrying an id, generation,
+// and deadline into a bounded queue, synchronizes against independent
+// OS observables (window existence/rect/title — what a real host UI
+// thread would reconcile against), and harvests completions as
+// evidence. Bounded `await` checkpoints exist only where the verdict
+// itself needs an outcome; every one is measured and labeled.
+//
+// Design inputs recorded from B1 (PR #1747 evidence): the implicit
+// parent/child input-queue attachment forms on direct attach, a bounded
+// `AttachThreadInput(FALSE)` detach holds across focus and child-popup
+// mutations, but the dialog-popup path re-attaches the queues through
+// the host root owner — so B2 does not rely on input-queue detachment
+// at all. It removes the host thread from the dangerous call instead
+// of trying to keep the queues apart, and it does not interpose a
+// middle thread as a child HWND: a middle thread cannot cut transitive
+// attachment because the OS couples queues through the real parent
+// chain, not through the intermediate ownership fiction.
+
+/// Bounded queue depth for one lane dispatcher.
+const B2_QUEUE_CAPACITY: usize = 64;
+/// Default deadline for GUI-plane operations. Longer than the 500 ms
+/// wire command timeout so one healthy execution can finish; short
+/// enough that a wedged child's queued operations expire instead of
+/// replaying a stale GUI storm after recovery.
+const B2_GUI_DEADLINE_MS: u64 = 1_200;
+/// Bounded checkpoint wait for control-plane completions the verdict
+/// sequencing genuinely needs.
+const B2_CONTROL_WAIT: Duration = Duration::from_millis(4_000);
+
+struct B2RequestEvidence {
+    id: u64,
+    canonical_id: u64,
+    generation: u32,
+    label: String,
+    plane: &'static str,
+    submit_elapsed_ms: f64,
+    submission: Value,
+    completion: Option<Value>,
+}
+
+/// Orchestrator-side handle to one dispatcher thread. Owns the evidence
+/// ledger correlating submissions, coalescing, and completions.
+struct B2Lane {
+    dispatcher: Dispatcher<B2Op, B2Output>,
+    orchestrator_tid: u32,
+    requests: Vec<B2RequestEvidence>,
+    harvest_count: u64,
+}
+
+fn b2_output_summary(output: &B2Output) -> Value {
+    match output {
+        B2Output::Host(result) => json!({
+            "kind": "host",
+            "status": status(result.as_ref()),
+            "error": result.as_ref().err().map(|e| format!("{e}")),
+        }),
+        B2Output::Instantiate(result) => match result {
+            Ok(instantiation) => json!({
+                "kind": "instantiate",
+                "status": "ok",
+                "handle": format!("{:?}", instantiation.handle),
+                "child_pid": instantiation.child_pid,
+            }),
+            Err(error) => json!({"kind": "instantiate", "status": "error", "error": error}),
+        },
+        B2Output::Endpoint(result) => json!({
+            "kind": "endpoint",
+            "status": status(result.as_ref()),
+            "error": result.as_ref().err().map(|e| format!("{e}")),
+        }),
+        B2Output::Editor(result) => match result {
+            Ok(detail) => json!({"kind": "editor", "status": "ok", "detail": detail}),
+            Err(error) => json!({
+                "kind": "editor",
+                "status": "error",
+                "error": error.detail,
+                "unsupported": error.unsupported,
+            }),
+        },
+        B2Output::Lifecycle(state) => json!({"kind": "lifecycle", "state": state}),
+        B2Output::Capabilities(result) => json!({
+            "kind": "capabilities",
+            "status": status(result.as_ref()),
+            "bits": result.as_ref().ok().copied(),
+            "error": result.as_ref().err().map(|e| format!("{e}")),
+        }),
+        B2Output::Win32(evidence) => json!({"kind": "win32", "evidence": evidence}),
+        B2Output::Unit(result) => json!({
+            "kind": "unit",
+            "status": status(result.as_ref()),
+            "error": result.as_ref().err().map(|e| format!("{e}")),
+        }),
+        B2Output::AudioCounters(snapshot) => json!({
+            "kind": "audio-counters",
+            "available": snapshot.is_some(),
+        }),
+        B2Output::WaitFailed(evidence) => json!({
+            "kind": "wait-failed",
+            "failed": evidence["failed"],
+        }),
+    }
+}
+
+fn b2_completion_evidence(completion: &Completion<B2Output>) -> Value {
+    let (kind, skip_reason, late, stale_generation, output) = match &completion.kind {
+        CompletionKind::Finished {
+            output,
+            late,
+            stale_generation,
+        } => (
+            "finished",
+            Value::Null,
+            *late,
+            *stale_generation,
+            b2_output_summary(output),
+        ),
+        CompletionKind::Skipped { reason } => (
+            "skipped",
+            json!(format!("{reason:?}")),
+            false,
+            false,
+            Value::Null,
+        ),
+        CompletionKind::Panicked { payload } => (
+            "panicked",
+            Value::Null,
+            false,
+            false,
+            json!({"panic": payload}),
+        ),
+    };
+    json!({
+        "id": completion.meta.id,
+        "generation": completion.meta.generation,
+        "coalesced_ids": completion.coalesced_ids,
+        "queue_lag_ms": completion.queue_lag.as_secs_f64() * 1000.0,
+        "execution_ms": completion.execution.map(|d| d.as_secs_f64() * 1000.0),
+        "kind": kind,
+        "skip_reason": skip_reason,
+        "late": late,
+        "stale_generation": stale_generation,
+        "output": output,
+    })
+}
+
+impl B2Lane {
+    fn spawn(abi: Abi, fixture: &Fixture) -> Result<Self, String> {
+        let program = runner_path(B0_RUNNER_STEM)?;
+        let config = B2BackendConfig {
+            descriptor: fixture.descriptor,
+            program: program.into_os_string(),
+            command_timeout: Duration::from_millis(500),
+        };
+        let _ = abi;
+        Ok(Self {
+            dispatcher: Dispatcher::spawn(B2_QUEUE_CAPACITY, move || B2HostBackend::new(config)),
+            orchestrator_tid: win32::current_thread_id(),
+            requests: Vec::new(),
+            harvest_count: 0,
+        })
+    }
+
+    /// Non-blocking submission — the only call the orchestrator makes
+    /// into the GUI plane. Returns the canonical request id to harvest
+    /// (the coalesce survivor when this submission merged away).
+    fn submit(
+        &mut self,
+        label: &str,
+        plane: &'static str,
+        op: B2Op,
+        deadline_ms: u64,
+    ) -> Option<u64> {
+        let deadline = Instant::now() + Duration::from_millis(deadline_ms);
+        let start = Instant::now();
+        let outcome = self.dispatcher.submit(op, deadline);
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        let (id, canonical_id, generation, submission) = match outcome {
+            Ok(SubmitOutcome::Accepted { meta }) => (
+                meta.id,
+                meta.id,
+                meta.generation,
+                json!({"kind": "accepted"}),
+            ),
+            Ok(SubmitOutcome::Coalesced { meta, into }) => (
+                meta.id,
+                into,
+                meta.generation,
+                json!({"kind": "coalesced", "into": into}),
+            ),
+            Err(error) => {
+                self.requests.push(B2RequestEvidence {
+                    id: 0,
+                    canonical_id: 0,
+                    generation: self.dispatcher.generation(),
+                    label: label.to_string(),
+                    plane,
+                    submit_elapsed_ms: elapsed,
+                    submission: json!({"kind": "rejected", "error": format!("{error:?}")}),
+                    completion: None,
+                });
+                return None;
+            }
+        };
+        self.requests.push(B2RequestEvidence {
+            id,
+            canonical_id,
+            generation,
+            label: label.to_string(),
+            plane,
+            submit_elapsed_ms: elapsed,
+            submission,
+            completion: None,
+        });
+        Some(canonical_id)
+    }
+
+    fn submit_gui(&mut self, label: &str, op: B2Op) -> Option<u64> {
+        self.submit(label, "gui", op, B2_GUI_DEADLINE_MS)
+    }
+
+    /// Records one completion against its request ledger entry.
+    fn note_completion(&mut self, completion: &Completion<B2Output>) {
+        self.harvest_count += 1;
+        let evidence = b2_completion_evidence(completion);
+        let canonical = completion.meta.id;
+        let coalesced = completion.coalesced_ids.clone();
+        for request in &mut self.requests {
+            if (request.canonical_id == canonical || coalesced.contains(&request.id))
+                && request.completion.is_none()
+            {
+                request.completion = Some(evidence.clone());
+            }
+        }
+    }
+
+    /// Non-blocking harvest of every completion that already arrived.
+    fn harvest(&mut self) {
+        while let Some(completion) = self.dispatcher.try_recv_completion() {
+            self.note_completion(&completion);
+        }
+    }
+
+    /// Bounded checkpoint wait for one canonical request. Completions
+    /// for other requests arriving meanwhile are recorded, never lost.
+    fn await_completion(
+        &mut self,
+        canonical_id: u64,
+        timeout: Duration,
+    ) -> Result<Completion<B2Output>, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!(
+                    "completion {canonical_id} did not arrive within the bounded checkpoint"
+                ));
+            }
+            let Some(completion) = self
+                .dispatcher
+                .recv_completion(remaining.min(Duration::from_millis(250)))
+            else {
+                continue;
+            };
+            if completion.meta.id == canonical_id {
+                return Ok(completion);
+            }
+            self.note_completion(&completion);
+        }
+    }
+
+    /// Bounded checkpoint wait plus evidence recording — the completion
+    /// is consumed by the caller for payload extraction afterwards.
+    fn await_and_note(
+        &mut self,
+        canonical_id: u64,
+        timeout: Duration,
+    ) -> Result<Completion<B2Output>, String> {
+        let completion = self.await_completion(canonical_id, timeout)?;
+        self.note_completion(&completion);
+        Ok(completion)
+    }
+
+    /// Bounded wait for the *recorded evidence* of one request. Unlike
+    /// `await_completion` this tolerates an intervening `harvest` having
+    /// already drained the completion — the correct primitive for
+    /// GUI-plane verdicts, where harvesting is deliberately interleaved
+    /// with submission and the typed payload is not needed.
+    fn await_recorded(&mut self, canonical_id: u64, timeout: Duration) -> Result<Value, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(request) = self
+                .requests
+                .iter()
+                .find(|request| request.canonical_id == canonical_id)
+                && let Some(completion) = &request.completion
+            {
+                return Ok(completion.clone());
+            }
+            if deadline.saturating_duration_since(Instant::now()).is_zero() {
+                return Err(format!(
+                    "completion {canonical_id} was never recorded within the bounded checkpoint"
+                ));
+            }
+            if let Some(completion) = self.dispatcher.recv_completion(Duration::from_millis(50)) {
+                self.note_completion(&completion);
+            }
+        }
+    }
+
+    /// One control-plane operation the verdict sequencing genuinely
+    /// needs: submit, bounded-await, classify, extract. The wait is a
+    /// measured harness checkpoint — never a host-thread requirement.
+    fn control(&mut self, label: &str, op: B2Op) -> Result<B2Output, String> {
+        let Some(id) = self.submit(label, "control", op, B2_CONTROL_WAIT.as_millis() as u64) else {
+            return Err(format!("{label}: submission rejected"));
+        };
+        let start = Instant::now();
+        let completion = self.await_and_note(id, B2_CONTROL_WAIT)?;
+        let wait_ms = start.elapsed().as_secs_f64() * 1000.0;
+        // Classify against the dispatcher's *current* generation: a bump
+        // between submission and completion makes this reply stale even
+        // when it technically finished.
+        let verdict = classify_reply(&completion, id, self.dispatcher.generation());
+        if verdict != ReplyVerdict::Accepted {
+            return Err(format!(
+                "{label}: reply rejected as {verdict:?} after {wait_ms:.1} ms checkpoint wait"
+            ));
+        }
+        let CompletionKind::Finished { output, .. } = completion.kind else {
+            return Err(format!("{label}: completion was not finished"));
+        };
+        Ok(output)
+    }
+
+    fn control_host(&mut self, label: &str, command: HostCommand) -> Result<HostReply, String> {
+        match self.control(label, B2Op::Host(command))? {
+            B2Output::Host(result) => result.map_err(|e| format!("{label}: {e}")),
+            _ => Err(format!("{label}: unexpected output variant")),
+        }
+    }
+
+    fn evidence_json(&self) -> Value {
+        self.harvest_all_requests_json()
+    }
+
+    fn harvest_all_requests_json(&self) -> Value {
+        let mut coalesced = 0_u32;
+        let mut rejected = 0_u32;
+        let mut skipped = 0_u32;
+        let mut finished = 0_u32;
+        let mut late = 0_u32;
+        let mut stale = 0_u32;
+        let mut max_submit_ms = 0.0_f64;
+        let mut max_gui_submit_ms = 0.0_f64;
+        let requests: Vec<Value> = self
+            .requests
+            .iter()
+            .map(|request| {
+                match request.submission["kind"].as_str() {
+                    Some("coalesced") => coalesced += 1,
+                    Some("rejected") => rejected += 1,
+                    _ => {}
+                }
+                max_submit_ms = max_submit_ms.max(request.submit_elapsed_ms);
+                if request.plane == "gui" {
+                    max_gui_submit_ms = max_gui_submit_ms.max(request.submit_elapsed_ms);
+                }
+                if let Some(completion) = &request.completion {
+                    match completion["kind"].as_str() {
+                        Some("finished") => {
+                            finished += 1;
+                            late += u32::from(completion["late"].as_bool() == Some(true));
+                            stale +=
+                                u32::from(completion["stale_generation"].as_bool() == Some(true));
+                        }
+                        Some("skipped") => skipped += 1,
+                        _ => {}
+                    }
+                }
+                json!({
+                    "id": request.id,
+                    "canonical_id": request.canonical_id,
+                    "generation": request.generation,
+                    "label": request.label,
+                    "plane": request.plane,
+                    "submit_elapsed_ms": request.submit_elapsed_ms,
+                    "submission": request.submission,
+                    "completion": request.completion,
+                })
+            })
+            .collect();
+        json!({
+            "schema": "rf1731-b2-dispatch/v1",
+            "orchestrator_tid": self.orchestrator_tid,
+            "mechanics": {
+                "request_ids": "monotone per submission; coalesced submissions name their surviving canonical request",
+                "generation": "bumped at instance-failure/session-end boundaries; older-generation queued requests skip, crossed in-flight completions flag stale",
+                "deadline_ms": B2_GUI_DEADLINE_MS,
+                "coalesce_families": ["editor-resize", "editor-visibility", "editor-focus"],
+                "queue_capacity": B2_QUEUE_CAPACITY,
+                "priority": "control-plane operations jump queued GUI-plane work; the in-flight execution is never preempted — its bounded wire timeout is the residual serialization bound",
+            },
+            "totals": {
+                "submissions": self.requests.len(),
+                "coalesced_submissions": coalesced,
+                "rejected_submissions": rejected,
+                "finished_completions": finished,
+                "skipped_completions": skipped,
+                "late_completions": late,
+                "stale_completions": stale,
+                "max_submit_elapsed_ms": max_submit_ms,
+                "max_gui_submit_elapsed_ms": max_gui_submit_ms,
+                "worker_exited": self.dispatcher.worker_exited(),
+            },
+            "requests": requests,
+        })
+    }
+}
+
+fn b2_drive_to_processing(lane: &mut B2Lane, handle: PluginHandle) -> Result<(), String> {
+    let rate = SampleRate::new(48_000).map_err(|e| format!("sample rate: {e}"))?;
+    let config =
+        ProcessConfig::new(rate, 1, BLOCK_FRAMES_U32).map_err(|e| format!("ProcessConfig: {e}"))?;
+    lane.control_host("initialize", HostCommand::Initialize { handle })?;
+    lane.control_host("activate", HostCommand::Activate { handle, config })?;
+    lane.control_host("start-processing", HostCommand::StartProcessing { handle })?;
+    Ok(())
+}
+
+fn b2_instantiate(
+    lane: &mut B2Lane,
+    fixture: &Fixture,
+    spawn_env: &[(&str, String)],
+) -> Result<crate::b2_host::B2Instantiation, String> {
+    let env_owned: Vec<(String, String)> = spawn_env
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), value.clone()))
+        .collect();
+    let output = lane.control(
+        "instantiate",
+        B2Op::Instantiate {
+            plugin_id: fixture.descriptor.id.to_string(),
+            runner_file: format!("{B0_RUNNER_STEM}{}", env::consts::EXE_SUFFIX),
+            spawn_env: env_owned,
+        },
+    )?;
+    match output {
+        B2Output::Instantiate(result) => result,
+        _ => Err("instantiate: unexpected output variant".to_string()),
+    }
+}
+
+fn b2_prepare_endpoint(lane: &mut B2Lane, handle: PluginHandle) -> Result<PluginEndpoint, String> {
+    let output = lane.control(
+        "prepare-endpoint",
+        B2Op::PrepareEndpoint {
+            handle,
+            bounds: EndpointBounds {
+                max_frames: BLOCK_FRAMES_U32,
+                channels: 2,
+            },
+        },
+    )?;
+    match output {
+        B2Output::Endpoint(result) => result.map_err(|e| format!("prepare_endpoint: {e}")),
+        _ => Err("prepare-endpoint: unexpected output variant".to_string()),
+    }
+}
+
+/// `endpoint_audio_series` with the endpoint driven on the orchestrator
+/// (it is `Send` by construction) and the final drain probe routed
+/// through the dispatcher like every other host call.
+fn b2_endpoint_audio_series(lane: &mut B2Lane, handle: PluginHandle, blocks: u32) -> Value {
+    let mut endpoint = match b2_prepare_endpoint(lane, handle) {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            return json!({
+                "blocks": blocks,
+                "measurement_model": "L1 RT endpoint proof requested but endpoint preparation failed",
+                "prepare_error": error,
+                "observed_exact_pass_through_blocks": 0,
+                "errors": [error],
+            });
+        }
+    };
+    for seq in 1..=4 {
+        let _ = endpoint_block(&mut endpoint, empty_events(), seq);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut exact = 0_u32;
+    let mut observed = 0_u32;
+    let mut observed_exact = 0_u32;
+    let mut errors = Vec::<String>::new();
+    let mut max_ms = 0.0_f64;
+    let mut provenance_counts = serde_json::Map::new();
+    for seq in 5..u64::from(blocks) + 5 {
+        let sample = endpoint_block(&mut endpoint, empty_events(), seq);
+        exact += u32::from(sample.exact);
+        observed += u32::from(sample.observed);
+        observed_exact += u32::from(sample.exact && sample.observed);
+        max_ms = max_ms.max(sample.elapsed_ms);
+        let provenance_count = provenance_counts
+            .get(&sample.provenance)
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            + 1;
+        provenance_counts.insert(sample.provenance, Value::from(provenance_count));
+        if let Some(error) = sample.error {
+            errors.push(error);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(endpoint);
+    let drain_probe = lane.control_host(
+        "endpoint-drop-drain-probe",
+        HostCommand::SaveState { handle },
+    );
+    json!({
+        "blocks": blocks,
+        "measurement_model": "L1 RT endpoint proof: exact input bit identity is counted only when ProcessOutcomeProvenance::Observed proves the block was rendered by the child; fallback/substituted output is never counted as pass-through evidence",
+        "exact_pass_through_blocks": exact,
+        "observed_blocks": observed,
+        "observed_exact_pass_through_blocks": observed_exact,
+        "provenance_counts": provenance_counts,
+        "max_call_ms": max_ms,
+        "errors": errors,
+        "endpoint_drop_leg_return_drained_by": drain_probe.map_or_else(|error| error, |reply| format!("{reply:?}")),
+    })
+}
+
+fn b2_state_proof(lane: &mut B2Lane, handle: PluginHandle, abi: Abi) -> Value {
+    let first = lane.control_host("state-save-initial", HostCommand::SaveState { handle });
+    let restore_bytes = match abi {
+        Abi::Vst3 => encode_vst3_inert_state(0.5),
+        Abi::Clap => encode_clap_bookmark(0x00B0_1731),
+    };
+    let restore = lane.control_host(
+        "state-restore",
+        HostCommand::RestoreState {
+            handle,
+            bytes: restore_bytes.clone(),
+        },
+    );
+    let second = lane.control_host("state-save-post-restore", HostCommand::SaveState { handle });
+    let identical = matches!(&second, Ok(HostReply::State { bytes }) if *bytes == restore_bytes);
+    let render = |result: &Result<HostReply, String>| match result {
+        Ok(HostReply::State { bytes }) => {
+            json!({"ok": true, "len": bytes.len(), "hex_prefix": hex_prefix(bytes)})
+        }
+        Ok(other) => json!({"ok": true, "unexpected_reply": format!("{other:?}")}),
+        Err(error) => json!({"ok": false, "error": error}),
+    };
+    json!({
+        "initial_save": render(&first),
+        "restore_len": restore_bytes.len(),
+        "restore_result": match &restore {
+            Ok(_) => json!({"ok": true}),
+            Err(error) => json!({"ok": false, "error": error}),
+        },
+        "post_restore_save": render(&second),
+        "post_restore_save_equals_restored_bytes": identical,
+    })
+}
+
+fn b2_destroy_instance(lane: &mut B2Lane, handle: PluginHandle) -> Value {
+    let stop = lane.control_host(
+        "destroy-stop-processing",
+        HostCommand::StopProcessing { handle },
+    );
+    let deactivate = lane.control_host("destroy-deactivate", HostCommand::Deactivate { handle });
+    let destroy = lane.control_host("destroy", HostCommand::Destroy { handle });
+    let lifecycle = lane.control("destroy-lifecycle-check", B2Op::Lifecycle { handle });
+    let slot_freed = matches!(lifecycle, Ok(B2Output::Lifecycle(None)));
+    json!({
+        "stop_processing": status(stop.as_ref()),
+        "deactivate": status(deactivate.as_ref()),
+        "destroy": status(destroy.as_ref()),
+        "destroy_error": destroy.err(),
+        "slot_freed": slot_freed,
+    })
+}
+
+/// Acceptance gate every verdict-critical checkpoint must pass before a
+/// completion's payload may be consumed: the reply is classified against
+/// the request id, the dispatcher's current generation, and its own
+/// deadline/late/stale flags, and anything but `Accepted` is a rejection
+/// — never a success. Returning the completion on acceptance keeps the
+/// call sites total: there is no path that consumes an unclassified
+/// reply.
+fn require_accepted_completion(
+    completion: Completion<B2Output>,
+    expected_id: u64,
+    current_generation: u32,
+    label: &str,
+) -> Result<Completion<B2Output>, String> {
+    let verdict = classify_reply(&completion, expected_id, current_generation);
+    if verdict != ReplyVerdict::Accepted {
+        return Err(format!("{label}: reply rejected as {verdict:?}"));
+    }
+    Ok(completion)
+}
+
+/// The editor open checkpoint: the one GUI-plane operation whose outcome
+/// the verdict genuinely needs before sequencing can continue. Every
+/// later GUI operation synchronizes against independent OS observables
+/// instead of completions.
+fn b2_open_editor(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    lease_raw: u64,
+    parent_token: u64,
+) -> Result<String, (String, bool)> {
+    let Some(id) = lane.submit_gui(
+        "editor-open",
+        B2Op::EditorOpen {
+            handle,
+            lease_raw,
+            parent_token,
+            width: 320.0,
+            height: 240.0,
+        },
+    ) else {
+        return Err(("editor-open submission rejected".to_string(), false));
+    };
+    let completion = lane
+        .await_and_note(id, B2_CONTROL_WAIT)
+        .map_err(|error| (error, false))?;
+    let completion =
+        require_accepted_completion(completion, id, lane.dispatcher.generation(), "editor-open")
+            .map_err(|error| (error, false))?;
+    let CompletionKind::Finished { output, .. } = completion.kind else {
+        return Err(("editor-open did not finish".to_string(), false));
+    };
+    match output {
+        B2Output::Editor(result) => result.map_err(|error| (error.detail, error.unsupported)),
+        _ => Err(("editor-open unexpected output variant".to_string(), false)),
+    }
+}
+
+fn b2_close_editor(lane: &mut B2Lane, handle: PluginHandle) -> Option<u64> {
+    lane.submit_gui("editor-close", B2Op::EditorClose { handle })
+}
+
+/// The B2 healthy-path editor exercise — the same logical sequence as
+/// `exercise_editor`, but every editor verb is a non-blocking submission
+/// and sequencing uses independent OS observables. Completions are
+/// harvested as evidence; the verdict-relevant ones are awaited at
+/// labeled checkpoints.
+#[expect(clippy::too_many_arguments)]
+fn b2_exercise_editor(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    lease: ParentSlotLease,
+    abi: Abi,
+    container_hwnd: u64,
+    host_root: u64,
+    expected_child_pid: Option<u32>,
+    input_log: &Path,
+    physical_input: bool,
+) -> Value {
+    let mut out = json!({});
+    out["host_slot_container_before_open"] = hwnd_facts(container_hwnd);
+    let lease_raw = lease.raw();
+    let open = b2_open_editor(lane, handle, lease_raw, container_hwnd);
+    let open_unsupported = open
+        .as_ref()
+        .err()
+        .is_some_and(|(_, unsupported)| *unsupported);
+    let open_ok = open.is_ok();
+    out["open"] = match &open {
+        Ok(capabilities) => json!({"ok": true, "capabilities": capabilities}),
+        Err((error, _)) => json!({"ok": false, "error": error}),
+    };
+    out["open_unsupported"] = json!(open_unsupported);
+    if open_ok {
+        lane.submit_gui(
+            "visibility-initial-show",
+            B2Op::EditorVisibility {
+                handle,
+                visible: true,
+            },
+        );
+        settle(GUI_SETTLE.as_millis() as u64);
+        lane.harvest();
+        let class = abi.editor_class();
+        let parent = container_hwnd;
+        let editor = wait_editor_child(parent, class, expected_child_pid, false).unwrap_or(0);
+        out["window_discovery"] = json!({
+            "parent": parent,
+            "parent_facts": if parent == 0 { Value::Null } else { hwnd_facts(parent) },
+            "editor_hwnd": editor,
+            "editor_facts": if editor == 0 { Value::Null } else { hwnd_facts(editor) },
+            "expected_child_pid": expected_child_pid,
+            "host_process_id": std::process::id(),
+            "host_root": host_root,
+            "synchronization": "independent OS window observation, never a completion wait — the host-UI-thread reconciliation pattern",
+        });
+        if editor != 0 {
+            let facts_pid = win32::window_pid(editor);
+            let parent_expectation = direct_parent(editor) == parent;
+            let cross_process = expected_child_pid.is_some_and(|pid| pid != std::process::id());
+            out["topology_checks"] = json!({
+                "direct_parent_matches_attach_parent": parent_expectation,
+                "editor_pid_matches_child_runner": expected_child_pid.is_none_or(|pid| facts_pid == pid),
+                "editor_pid_matches_host_process": facts_pid == std::process::id(),
+                "editor_root_matches_host_root": win32::root_ancestor(editor) == host_root,
+                "cross_process_editor": cross_process,
+                "editor_pid": facts_pid,
+                "parent_pid": win32::window_pid(parent),
+            });
+            out["input_queue"] = json!({
+                "schema": "rf1731-b1-input-queue/v1",
+                "stage": "post-attach-discovery",
+                "detach_attempted": false,
+                "reason": "B2 removes the host thread from the dangerous call instead of keeping input queues apart — B1 showed the dialog-popup path re-attaches through the host root owner, so detachment is not load-bearing in this arm",
+                "state": input_queue_state(parent, editor),
+            });
+            out["display"] = capture_editor_color_observed(editor, abi);
+        }
+
+        lane.submit_gui(
+            "resize-normalize",
+            B2Op::EditorResize {
+                handle,
+                width: 320.0,
+                height: 240.0,
+            },
+        );
+        settle(GUI_SETTLE.as_millis() as u64);
+        lane.harvest();
+        let before = (editor != 0)
+            .then(|| win32::window_rect(editor).ok())
+            .flatten();
+        let resize_id = lane.submit_gui(
+            "resize",
+            B2Op::EditorResize {
+                handle,
+                width: 384.0,
+                height: 288.0,
+            },
+        );
+        settle(GUI_SETTLE.as_millis() as u64);
+        lane.harvest();
+        let mut resize_api = "pending";
+        if let Some(id) = resize_id
+            && let Ok(record) = lane.await_recorded(id, Duration::from_millis(900))
+            && record["kind"].as_str() == Some("finished")
+            && record["late"].as_bool() == Some(false)
+            && record["stale_generation"].as_bool() == Some(false)
+            && record["output"]["kind"].as_str() == Some("editor")
+            && record["output"]["status"].as_str() == Some("ok")
+        {
+            resize_api = "ok";
+        }
+        out["resize"] = json!({"api": resize_api});
+        if editor != 0 {
+            let after = win32::window_rect(editor).ok();
+            let before_size = before.map(|r| (r.width(), r.height()));
+            let after_size = after.map(|r| (r.width(), r.height()));
+            let observed_resize = match (before_size, after_size) {
+                (Some((bw, bh)), Some((aw, ah))) => aw > bw && ah > bh,
+                _ => false,
+            };
+            out["resize"]["observation"] = json!({
+                "before": before_size.map(|(width, height)| json!({"width": width, "height": height})),
+                "after": after_size.map(|(width, height)| json!({"width": width, "height": height})),
+                "observed_editor_rect_grew": observed_resize,
+                "oracle": "independent Win32 window rect before/after the editor-ops resize; exact logical-to-device scaling is recorded rather than assumed",
+            });
+        }
+
+        // B2-specific coalescing probe: a same-generation resize storm
+        // with no intervening harvest — the lane records how many
+        // submissions merged instead of executing.
+        let storm_before = lane.requests.len();
+        for index in 0..6_u32 {
+            lane.submit_gui(
+                "resize-storm",
+                B2Op::EditorResize {
+                    handle,
+                    width: 384.0 + f64::from(index),
+                    height: 288.0 + f64::from(index),
+                },
+            );
+        }
+        let storm_submissions = lane.requests.len() - storm_before;
+        settle(GUI_SETTLE.as_millis() as u64);
+        lane.harvest();
+        let storm_coalesced = lane.requests[storm_before..]
+            .iter()
+            .filter(|request| request.submission["kind"].as_str() == Some("coalesced"))
+            .count();
+        out["resize_storm"] = json!({
+            "submissions": storm_submissions,
+            "coalesced_submissions": storm_coalesced,
+            "note": "merge count depends on worker timing; the deterministic mechanics proof is the b2.rs unit test, this row records what the healthy lane observed",
+        });
+
+        lane.submit_gui(
+            "wire-key-a-down",
+            B2Op::EditorKey {
+                handle,
+                key: key_a(GuiKeyDirection::Down),
+            },
+        );
+        lane.submit_gui(
+            "wire-key-a-up",
+            B2Op::EditorKey {
+                handle,
+                key: key_a(GuiKeyDirection::Up),
+            },
+        );
+        settle(GUI_SETTLE.as_millis() as u64);
+        lane.harvest();
+        out["wire_input"] = json!({
+            "provenance": "host-wire SendGuiKey synthetic editor-ops verb submitted through the B2 dispatcher; not an OS input queue claim",
+            "submission": "non-blocking",
+        });
+        if editor != 0 {
+            let title = win32::window_text(editor);
+            out["wire_input"]["observed_title"] = json!(title);
+            out["wire_input"]["fixture_tokens_observed"] =
+                json!(title.contains("kd:") && title.contains("ku:"));
+            if physical_input {
+                out["physical_input"] = physical_input_probe(editor, abi, input_log);
+            } else {
+                out["physical_input"] = json!({"attempted": false, "verdict": "NotRun", "reason": "disabled by --no-physical-input", "provenance": "not injected"});
+            }
+        }
+
+        let close_id = b2_close_editor(lane, handle);
+        if editor != 0 {
+            let destroyed = wait_window_gone(editor);
+            out["close"] = json!({
+                "submitted": close_id.is_some(),
+                "editor_destroyed": destroyed,
+                "post_close_facts": hwnd_facts(editor),
+                "synchronization": "independent OS window-destruction observation",
+            });
+        } else {
+            out["close"] = json!({"submitted": close_id.is_some()});
+        }
+        if let Some(id) = close_id {
+            let _ = lane.await_recorded(id, Duration::from_millis(900));
+        }
+    }
+    lane.harvest();
+    out["session_end"] = json!({"ok": true, "mechanism": "EditorClose ends the session inside the dispatcher thread"});
+    out
+}
+
+fn run_editor_arm_b2(
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    view: ViewInstanceId,
+    abi: Abi,
+    fixture: &Fixture,
+    input_log: &Path,
+    physical_input: bool,
+) -> Value {
+    let native_lease = match lease_native_slot(gui, window, view) {
+        Ok(native_lease) => native_lease,
+        Err(error) => return json!({"lease": {"ok": false, "error": error}}),
+    };
+    let parent_slot_lease = native_lease.session;
+    let container_hwnd = native_lease.container;
+    let host_root = win32::root_ancestor(container_hwnd);
+    let mut lane = match B2Lane::spawn(abi, fixture) {
+        Ok(lane) => lane,
+        Err(error) => {
+            let release = release_native_slot(gui, window, &native_lease);
+            return json!({"runner": {"ok": false, "error": error}, "lease_release": release});
+        }
+    };
+    let spawn_env: Vec<(&str, String)> = vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())];
+    let instance = match b2_instantiate(&mut lane, fixture, &spawn_env) {
+        Ok(instance) => instance,
+        Err(error) => {
+            lane.harvest();
+            let dispatch = lane.evidence_json();
+            lane.dispatcher.shutdown();
+            let release = release_native_slot(gui, window, &native_lease);
+            return json!({
+                "instantiate": {"ok": false, "error": error},
+                "b2_dispatch": dispatch,
+                "lease_release": release,
+            });
+        }
+    };
+    let handle = instance.handle;
+    let mut prep = json!({});
+    if let Err(error) = b2_drive_to_processing(&mut lane, handle) {
+        prep["drive_to_processing"] = json!({"ok": false, "error": error});
+    } else {
+        prep["drive_to_processing"] = json!({"ok": true});
+        prep["audio_normal"] = b2_endpoint_audio_series(&mut lane, handle, 8);
+        prep["state"] = b2_state_proof(&mut lane, handle, abi);
+    }
+    let caps_output = lane.control(
+        "negotiated-gui-capabilities",
+        B2Op::NegotiatedGuiCapabilities { handle },
+    );
+    let negotiated_gui_capabilities = match caps_output {
+        Ok(B2Output::Capabilities(Ok(bits))) => json!({
+            "bits": bits,
+            "hex": format!("0x{bits:x}"),
+            "gui_floating": bits & wire::WIRE_CAPABILITY_GUI_FLOATING != 0,
+            "gui_docked": bits & wire::WIRE_CAPABILITY_GUI_DOCKED != 0,
+        }),
+        Ok(B2Output::Capabilities(Err(error))) => json!({"error": format!("{error}")}),
+        Ok(_) => json!({"error": "unexpected output variant"}),
+        Err(error) => json!({"error": error}),
+    };
+    let lifecycle_output = lane.control("lifecycle-query", B2Op::Lifecycle { handle });
+    let lifecycle = match lifecycle_output {
+        Ok(B2Output::Lifecycle(state)) => state,
+        _ => None,
+    };
+    prep["instance"] = json!({
+        "handle": format!("{handle:?}"),
+        "child_pid": instance.child_pid,
+        "lifecycle": lifecycle,
+        "negotiated_gui_capabilities": negotiated_gui_capabilities,
+    });
+
+    // Win32 Adapter prototype in the live lane: host-window activation
+    // and visibility — two members of the dangerous family — routed
+    // through the dispatcher instead of executed on the orchestrator.
+    // OS-level foreground-lock denials are data, not failures.
+    lane.submit_gui(
+        "win32-adapter-show-host-root",
+        B2Op::Win32(crate::b2_host::Win32DangerousOp::Show {
+            hwnd: host_root,
+            cmd: win32::SHOW_SHOW,
+        }),
+    );
+    lane.submit_gui(
+        "win32-adapter-set-foreground-host-root",
+        B2Op::Win32(crate::b2_host::Win32DangerousOp::SetForeground { hwnd: host_root }),
+    );
+
+    let editor = b2_exercise_editor(
+        &mut lane,
+        handle,
+        parent_slot_lease,
+        abi,
+        container_hwnd,
+        host_root,
+        instance.child_pid,
+        input_log,
+        physical_input,
+    );
+
+    // Generation bump at session end: the production pattern that
+    // invalidates any late GUI-plane reply for the closed session.
+    lane.dispatcher.bump_generation();
+
+    let close = lane.control_host("teardown-close-gui", HostCommand::CloseGui { handle });
+    let stop = lane.control_host("teardown-stop", HostCommand::StopProcessing { handle });
+    let deactivate = lane.control_host("teardown-deactivate", HostCommand::Deactivate { handle });
+    let mut destroy = lane.control_host("teardown-destroy", HostCommand::Destroy { handle });
+    let mut kill_used = false;
+    if destroy.is_err() {
+        let kill = lane.control("teardown-kill-child", B2Op::KillChild { handle });
+        kill_used = matches!(kill, Ok(B2Output::Unit(Ok(()))));
+        settle(200);
+        destroy = lane.control_host("teardown-destroy-retry", HostCommand::Destroy { handle });
+    }
+    settle(100);
+    lane.harvest();
+    let lifecycle_output = lane.control("teardown-lifecycle-check", B2Op::Lifecycle { handle });
+    let slot_freed = matches!(lifecycle_output, Ok(B2Output::Lifecycle(None)));
+    let cleanup = json!({
+        "close_gui": status(close.as_ref()),
+        "stop_processing": status(stop.as_ref()),
+        "deactivate": status(deactivate.as_ref()),
+        "destroy": status(destroy.as_ref()),
+        "destroy_error": destroy.err(),
+        "external_safe_kill_used": kill_used,
+        "slot_freed": slot_freed,
+    });
+    lane.harvest();
+    let dispatch = lane.evidence_json();
+    lane.dispatcher.shutdown();
+    let release = release_native_slot(gui, window, &native_lease);
+    json!({
+        "lease": {
+            "ok": true,
+            "raw": parent_slot_lease.raw(),
+            "slot_index": (parent_slot_lease.raw() >> 32) as u32,
+            "sequence": (parent_slot_lease.raw() & 0xffff_ffff) as u32,
+            "container_hwnd": container_hwnd,
+            "container_facts": hwnd_facts(container_hwnd),
+            "host_root": host_root,
+            "host_root_facts": hwnd_facts(host_root),
+        },
+        "preparation": prep,
+        "editor": editor,
+        "cleanup": cleanup,
+        "lease_release": release,
+        "artifact": fixture.evidence,
+        "b2_dispatch": dispatch,
+    })
+}
+
+// ---------------------------------------------------------------------
+// B2 fault-matrix port
+// ---------------------------------------------------------------------
+
+/// `controlled_fault_submissions` with the host counter snapshot routed
+/// through the dispatcher — the pump handshake itself is unchanged
+/// because endpoints are `Send` and live on the orchestrator.
+fn controlled_fault_submissions_b2(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    pump: &PumpHandle,
+    normalized: f64,
+    lookahead_blocks: u64,
+) -> Result<Vec<FaultSubmissionEvidence>, String> {
+    const RETRY_LIMIT: usize = 8;
+    const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(750);
+
+    let counter_snapshot = |lane: &mut B2Lane| -> Result<AudioCounterSnapshot, String> {
+        match lane.control("fault-counter-snapshot", B2Op::AudioCounters { handle })? {
+            B2Output::AudioCounters(Some(snapshot)) => Ok(snapshot),
+            B2Output::AudioCounters(None) => {
+                Err("affected L1 audio counters unavailable".to_string())
+            }
+            _ => Err("fault-counter-snapshot: unexpected output variant".to_string()),
+        }
+    };
+
+    let mut submissions = Vec::new();
+    for _ in 0..RETRY_LIMIT {
+        pump.arm_fault(normalized);
+        let ready = pump.recv_event(HANDSHAKE_TIMEOUT)?;
+        let (seq, value) = match ready {
+            PumpEvent::FaultAttemptReady { seq, value } => (seq, value),
+            other @ PumpEvent::FaultAttemptCompleted { .. } => {
+                return Err(format!(
+                    "fault pump expected attempt readiness, got {other:?}"
+                ));
+            }
+        };
+        if value.to_bits() != normalized.to_bits() {
+            return Err(format!(
+                "fault pump announced value {value}, expected {normalized}"
+            ));
+        }
+        let before = counter_snapshot(lane)?;
+        pump.permit_fault_attempt();
+        let completed = pump.recv_event(HANDSHAKE_TIMEOUT)?;
+        let (completed_seq, completed_value, submission_path_reached) = match completed {
+            PumpEvent::FaultAttemptCompleted {
+                seq: completed_seq,
+                value: completed_value,
+                submission_path_reached,
+            } => (completed_seq, completed_value, submission_path_reached),
+            other @ PumpEvent::FaultAttemptReady { .. } => {
+                return Err(format!(
+                    "fault pump completion did not match attempt {seq}: {other:?}"
+                ));
+            }
+        };
+        if completed_seq != seq || completed_value.to_bits() != normalized.to_bits() {
+            return Err(format!(
+                "fault pump completion seq/value {completed_seq}/{completed_value} did not match attempt {seq}/{normalized}"
+            ));
+        }
+        let after = counter_snapshot(lane)?;
+        let counter_dropped = counter_drop(before, after)?;
+        let delivered = submission_path_reached && !counter_dropped;
+        submissions.push(FaultSubmissionEvidence {
+            seq,
+            value,
+            submission_path_reached,
+            counter_dropped,
+            delivered,
+            counter_before: before.dropped_submits,
+            counter_after: after.dropped_submits,
+            evaluation_seq: seq + lookahead_blocks,
+            horizon_dropped: None,
+        });
+        if delivered || !submission_path_reached {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(submissions)
+}
+
+/// B2 port of the healthy-mutation reattachment family. The editor-verb
+/// mutations are non-blocking dispatcher submissions; the detach probes
+/// and host-window focus request stay on the orchestrator exactly as in
+/// B1 so the input-queue evidence is comparable. B2 deliberately does
+/// not maintain detachment: B1 showed the dialog-popup mutation
+/// re-attaches through the host root owner even under maintained
+/// detachment, so this arm's isolation claim rests on thread removal,
+/// not queue separation.
+fn probe_input_queue_reattachment_b2(
+    lane: &mut B2Lane,
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    handle: PluginHandle,
+    parent: u64,
+    editor: u64,
+) -> Value {
+    let mut probes = Vec::new();
+
+    lane.submit_gui(
+        "mutation-wire-editor-set-focus",
+        B2Op::EditorFocus {
+            handle,
+            focused: true,
+        },
+    );
+    settle(160);
+    lane.harvest();
+    probes.push(json!({
+        "mutation": "wire-editor-set-focus",
+        "provenance": "host-wire SetGuiFocus(true) submitted to the B2 dispatcher while the child is healthy; no physical input",
+        "submission": "non-blocking",
+        "detach_probe": input_queue_mutation_probe("after-wire-editor-set-focus", parent, editor, false),
+    }));
+
+    let start = Instant::now();
+    let focus_request = gui.request_focus(window, true);
+    settle(240);
+    let foreground = gui.os_foreground_state(window);
+    probes.push(json!({
+        "mutation": "host-window-focus-request",
+        "provenance": "RealOsGuiTest::request_focus(true), queued onto the GPUI app thread that owns the host window; OS foreground is measured independently and no physical input is used",
+        "api": {
+            "request_status": status(focus_request.as_ref()),
+            "request_error": focus_request.err().map(|e| format!("{e:?}")),
+            "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
+            "os_foreground_after_settle": foreground_state_json(foreground),
+        },
+        "detach_probe": input_queue_mutation_probe("after-host-window-focus-request", parent, editor, false),
+    }));
+
+    for (kind, label) in [
+        (GuiPopupKind::ChildWindow, "child-window"),
+        (GuiPopupKind::Dialog, "dialog"),
+    ] {
+        lane.submit_gui(
+            "mutation-popup-open",
+            B2Op::EditorPopup {
+                handle,
+                kind,
+                open: true,
+            },
+        );
+        settle(180);
+        lane.harvest();
+        probes.push(json!({
+            "mutation": format!("wire-popup-{label}-open"),
+            "provenance": "host-wire SetGuiPopup open submitted to the B2 dispatcher while the child is healthy; popup/owner topology is measured before the UI-stop fault",
+            "submission": "non-blocking",
+            "aux_windows": fixture_aux_window_facts(editor),
+            "detach_probe": input_queue_mutation_probe(&format!("after-popup-{label}-open"), parent, editor, false),
+        }));
+        lane.submit_gui(
+            "mutation-popup-close",
+            B2Op::EditorPopup {
+                handle,
+                kind,
+                open: false,
+            },
+        );
+        settle(120);
+        lane.harvest();
+        probes.push(json!({
+            "mutation": format!("wire-popup-{label}-close"),
+            "provenance": "host-wire SetGuiPopup close submitted to the B2 dispatcher",
+            "submission": "non-blocking",
+            "aux_windows": fixture_aux_window_facts(editor),
+            "detach_probe": input_queue_mutation_probe(&format!("after-popup-{label}-close"), parent, editor, false),
+        }));
+    }
+
+    json!({
+        "schema": "rf1731-b1-input-queue/v1",
+        "arm_difference": "B2 submits every wire mutation through the dispatcher without waiting; B1's observed dialog-popup reattachment through the host root owner is why this arm does not depend on input-queue detachment holding",
+        "mutation_probes": probes,
+        "ime": {
+            "verdict": "NotRun",
+            "reason": "the test_editor fixture and wire surface expose no IME mutation hook; IME reattachment remains an unmeasured risk rather than a Pass",
+        },
+        "sync_wait_inventory": [
+            "AttachThreadInput observation calls are synchronous Win32 API calls on the orchestrator and their elapsed time is recorded per call — unchanged from B1 because they are measurement probes, not host GUI operations",
+            "wire focus/popup mutations are non-blocking dispatcher submissions; their completions are harvested evidence rather than sequencing dependencies",
+            "host focus uses the GPUI app-thread request path (15 s driver command bound) plus bounded OS foreground observation; no direct foreign-thread SetFocus mutation is attempted",
+        ],
+    })
+}
+
+/// B2 port of the wedged-editor operation family: the verbs are submitted
+/// with no waiting at all, then the orchestrator performs independent
+/// work while the dispatcher absorbs the wedge. The harvested completions
+/// — late, timed-out, or expired-skipped — are the comparison against
+/// B1's serialized 500 ms timeout waits on the host thread.
+fn probe_editor_ops_during_ui_stop_b2(lane: &mut B2Lane, handle: PluginHandle) -> Value {
+    let mut submissions = Vec::new();
+    let family: Vec<(&str, B2Op)> = vec![
+        (
+            "resize",
+            B2Op::EditorResize {
+                handle,
+                width: 384.0,
+                height: 288.0,
+            },
+        ),
+        (
+            "visibility_hide",
+            B2Op::EditorVisibility {
+                handle,
+                visible: false,
+            },
+        ),
+        (
+            "visibility_show",
+            B2Op::EditorVisibility {
+                handle,
+                visible: true,
+            },
+        ),
+        (
+            "focus",
+            B2Op::EditorFocus {
+                handle,
+                focused: true,
+            },
+        ),
+        (
+            "focus_target_editor",
+            B2Op::EditorFocusTarget {
+                handle,
+                target: GuiFocusTarget::Editor,
+            },
+        ),
+        (
+            "popup_child_open",
+            B2Op::EditorPopup {
+                handle,
+                kind: GuiPopupKind::ChildWindow,
+                open: true,
+            },
+        ),
+        (
+            "popup_child_close",
+            B2Op::EditorPopup {
+                handle,
+                kind: GuiPopupKind::ChildWindow,
+                open: false,
+            },
+        ),
+    ];
+    let family_start = Instant::now();
+    for (label, op) in family {
+        let before = lane.requests.len();
+        let id = lane.submit_gui(&format!("ui-stop-{label}"), op);
+        let evidence = lane.requests.get(before).map(|request| {
+            json!({
+                "verb": label,
+                "id": id,
+                "submit_elapsed_ms": request.submit_elapsed_ms,
+                "submission": request.submission,
+            })
+        });
+        submissions
+            .push(evidence.unwrap_or_else(|| json!({"verb": label, "submission": "not-recorded"})));
+    }
+    let family_submit_elapsed_ms = family_start.elapsed().as_secs_f64() * 1000.0;
+    json!({
+        "provenance": "host-wire editor-ops verbs submitted to the B2 dispatcher after the UI-stop trigger; the orchestrator never waits inside any of them",
+        "fault_phase": "post-ui-stop operation delivery",
+        "b1_comparison": "B1 executed the same family synchronously on the orchestrator and paid up to one 500 ms wire timeout per verb serialized on the host thread; B2 pays only submission cost here",
+        "family_submit_elapsed_ms": family_submit_elapsed_ms,
+        "submissions": submissions,
+    })
+}
+
+fn b2_wait_failed(lane: &mut B2Lane, handle: PluginHandle, timeout: Duration) -> Value {
+    let output = lane.control(
+        "wait-failed",
+        B2Op::WaitFailed {
+            handle,
+            timeout_ms: timeout.as_millis() as u64,
+        },
+    );
+    match output {
+        Ok(B2Output::WaitFailed(evidence)) => evidence,
+        other => json!({
+            "failed": false,
+            "error": format!("wait-failed control did not produce evidence: {}", match other {
+                Ok(_) => "unexpected output variant".to_string(),
+                Err(error) => error,
+            }),
+        }),
+    }
+}
+
+/// Opens the affected editor through the dispatcher for a fault case and
+/// discovers it through independent OS observation — the fault-matrix
+/// equivalent of `open_l1_session`.
+fn b2_open_fault_editor(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    lease_raw: u64,
+    abi: Abi,
+    child_pid: Option<u32>,
+    container_hwnd: u64,
+    host_root: u64,
+) -> Result<(u64, Value), String> {
+    b2_open_editor(lane, handle, lease_raw, container_hwnd)
+        .map_err(|(error, _)| format!("session.open: {error}"))?;
+    lane.submit_gui(
+        "visibility-initial-show",
+        B2Op::EditorVisibility {
+            handle,
+            visible: true,
+        },
+    );
+    settle(GUI_SETTLE.as_millis() as u64);
+    lane.harvest();
+    let class = abi.editor_class();
+    let parent = container_hwnd;
+    let editor = wait_editor_child(parent, class, child_pid, false).unwrap_or(0);
+    if editor == 0 {
+        return Err(format!(
+            "editor child {class} not found below parent {parent:#x}"
+        ));
+    }
+    let metrics = json!({
+        "open": {"ok": true, "submission": "dispatcher-mediated; completion awaited once at this labeled checkpoint"},
+        "parent": parent,
+        "parent_facts": hwnd_facts(parent),
+        "editor_hwnd": editor,
+        "editor_facts": hwnd_facts(editor),
+        "topology_checks": {
+            "direct_parent_matches_attach_parent": direct_parent(editor) == parent,
+            "editor_pid_matches_child_runner": child_pid.is_none_or(|pid| win32::window_pid(editor) == pid),
+            "cross_process_editor": child_pid.is_some_and(|pid| pid != std::process::id()),
+        },
+        "input_queue": {
+            "schema": "rf1731-b1-input-queue/v1",
+            "stage": "post-attach-discovery",
+            "detach_attempted": false,
+            "reason": "B2 does not maintain detachment — the arm's isolation claim is host-thread removal, and B1 showed dialog-popup reattachment defeats queue separation anyway",
+            "state": input_queue_state(parent, editor),
+        },
+        "host_root": host_root,
+    });
+    Ok((editor, metrics))
+}
+
+#[expect(clippy::too_many_arguments)]
+fn run_fault_case_b2(
+    recorder: &mut Recorder,
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    view: ViewInstanceId,
+    abi: Abi,
+    fixture: &Fixture,
+    input_log: &Path,
+    kind: FaultKind,
+) {
+    let arm = Arm::B2;
+    let case = format!("fault-{}-{}-{}", kind.name(), abi.name(), arm.name());
+    let mut verdict = "Fail";
+    let native_lease = match lease_native_slot(gui, window, view) {
+        Ok(native_lease) => native_lease,
+        Err(error) => {
+            recorder.row(
+                &case,
+                "Fail",
+                json!({
+                    "abi": abi.name(),
+                    "arm": arm.name(),
+                    "requirement": "host UI responsiveness, affected audio, sibling audio, crash/hang/recovery measured independently",
+                    "runtime_outcome": error,
+                }),
+            );
+            return;
+        }
+    };
+    let parent_slot_lease = native_lease.session;
+    let container_hwnd = native_lease.container;
+    let host_root = win32::root_ancestor(container_hwnd);
+    let lease_raw = parent_slot_lease.raw();
+    let mut lane_opt = None::<B2Lane>;
+    let mut metrics = (|| -> Result<Value, String> {
+        let mut lane = B2Lane::spawn(abi, fixture)?;
+        let affected_env: Vec<(&str, String)> = match kind {
+            FaultKind::UiStop => {
+                vec![
+                    ("RVF_TEST_EDITOR_HANG_ON_KEYDOWN", format!("0x{KEY_X:02x}")),
+                    ("RVF_B0_PLUGIN_ABI", abi.name().to_string()),
+                ]
+            }
+            _ => vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())],
+        };
+        let sibling_env: Vec<(&str, String)> = vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())];
+        let affected = b2_instantiate(&mut lane, fixture, &affected_env)?;
+        let sibling = b2_instantiate(&mut lane, fixture, &sibling_env)?;
+        b2_drive_to_processing(&mut lane, affected.handle)?;
+        b2_drive_to_processing(&mut lane, sibling.handle)?;
+        let (opened_editor, attach_metrics) = b2_open_fault_editor(
+            &mut lane,
+            affected.handle,
+            lease_raw,
+            abi,
+            affected.child_pid,
+            container_hwnd,
+            host_root,
+        )?;
+        let input_queue_reattachment = if kind == FaultKind::UiStop {
+            probe_input_queue_reattachment_b2(
+                &mut lane,
+                gui,
+                window,
+                affected.handle,
+                container_hwnd,
+                opened_editor,
+            )
+        } else {
+            Value::Null
+        };
+        let affected_endpoint = b2_prepare_endpoint(&mut lane, affected.handle)?;
+        let sibling_endpoint = b2_prepare_endpoint(&mut lane, sibling.handle)?;
+        let affected_pump = start_pump(affected_endpoint);
+        let sibling_pump = start_pump(sibling_endpoint);
+        settle(400);
+        let observer_path = input_log
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(format!("observer-{case}.jsonl"));
+        let mut observer = spawn_observer(
+            &observer_path,
+            host_root,
+            opened_editor,
+            affected.child_pid,
+            if kind == FaultKind::UiStop {
+                Duration::from_millis(6500)
+            } else {
+                Duration::from_millis(2800)
+            },
+        )?;
+        let affected_lookahead_blocks = infer_lookahead_blocks(&affected_pump.all_samples())
+            .ok_or("affected pump did not expose a complete initial latency-warmup prefix")?;
+        let affected_mark = affected_pump.mark();
+        let sibling_mark = sibling_pump.mark();
+        let trigger_start = Instant::now();
+        let (trigger, mut affected_fault_submissions) = match kind {
+            FaultKind::UiStop => {
+                let before = lane.requests.len();
+                let trigger_id = lane.submit_gui(
+                    "trigger-wire-key-x-down",
+                    B2Op::EditorKey {
+                        handle: affected.handle,
+                        key: key_x(GuiKeyDirection::Down),
+                    },
+                );
+                let submission = lane.requests.get(before).map(|request| {
+                    json!({
+                        "id": trigger_id,
+                        "submit_elapsed_ms": request.submit_elapsed_ms,
+                        "submission": request.submission,
+                    })
+                });
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "wire SendGuiKey VK_X to the VST3 editor submitted through the B2 dispatcher; the fixture's editor thread enters its explicit wedge hook",
+                        "provenance": "host-wire synthetic key; no physical input",
+                        "submission": submission,
+                    }),
+                    Vec::new(),
+                )
+            }
+            FaultKind::ProcessHang => {
+                let submissions = controlled_fault_submissions_b2(
+                    &mut lane,
+                    affected.handle,
+                    &affected_pump,
+                    FAULT_HANG,
+                    affected_lookahead_blocks,
+                )?;
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "shared fixture fault parameter plain 3.375 through one RT audio event",
+                        "provenance": "endpoint-submitted synthetic ParamValue event",
+                    }),
+                    submissions,
+                )
+            }
+            FaultKind::ProcessAbort => {
+                let submissions = controlled_fault_submissions_b2(
+                    &mut lane,
+                    affected.handle,
+                    &affected_pump,
+                    FAULT_ABORT,
+                    affected_lookahead_blocks,
+                )?;
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "shared fixture fault parameter plain 1.125 through one RT audio event",
+                        "provenance": "endpoint-submitted synthetic ParamValue event",
+                    }),
+                    submissions,
+                )
+            }
+        };
+        let operations_during_ui_stop = if kind == FaultKind::UiStop {
+            // The experiment's core measurement: the orchestrator submits
+            // the whole verb family without blocking, then immediately
+            // performs independent work while the dispatcher absorbs the
+            // wedge.
+            let probe = probe_editor_ops_during_ui_stop_b2(&mut lane, affected.handle);
+            let independent_start = Instant::now();
+            let pump_probe = affected_pump.all_samples().len();
+            lane.harvest();
+            let independent_work = json!({
+                "orchestrator_independent_work_during_gui_wedge": {
+                    "pump_samples_observed_without_blocking": pump_probe,
+                    "elapsed_ms": independent_start.elapsed().as_secs_f64() * 1000.0,
+                    "note": "the orchestrator kept harvesting evidence while the dispatcher thread absorbed the wedged wire commands — in B1 these same verbs serialized onto the host thread at up to 500 ms each",
+                },
+            });
+            let mut probe = probe;
+            probe["independent_work"] = independent_work;
+            probe
+        } else {
+            Value::Null
+        };
+        settle(1350);
+        lane.harvest();
+        let trigger_elapsed_ms = trigger_start.elapsed().as_secs_f64() * 1000.0;
+        let affected_samples = affected_pump.all_samples();
+        for submission in &mut affected_fault_submissions {
+            submission.horizon_dropped = evaluate_fault_submission_horizon(
+                &affected_samples,
+                submission.seq,
+                affected_lookahead_blocks,
+            );
+        }
+        let (affected_before, affected_after) = affected_pump.snapshot_since(affected_mark, 4);
+        let (sibling_before, sibling_after) = sibling_pump.snapshot_since(sibling_mark, 4);
+        let affected_pump_joined = affected_pump.stop();
+        let sibling_pump_joined = sibling_pump.stop();
+        let observer_status = observer.wait().is_ok_and(|status| status.success());
+        let observer_summary = summarize_observer_file(&observer_path);
+
+        let pre_kill_lifecycle = match lane.control(
+            "pre-kill-lifecycle",
+            B2Op::Lifecycle {
+                handle: affected.handle,
+            },
+        ) {
+            Ok(B2Output::Lifecycle(state)) => state,
+            _ => None,
+        };
+        let failed_before_external =
+            b2_wait_failed(&mut lane, affected.handle, Duration::from_millis(250));
+        let external_kill = if failed_before_external["failed"].as_bool() == Some(true) {
+            json!({"needed": false})
+        } else {
+            let result = lane.control(
+                "external-kill-child",
+                B2Op::KillChild {
+                    handle: affected.handle,
+                },
+            );
+            json!({
+                "needed": true,
+                "api": match &result {
+                    Ok(B2Output::Unit(Ok(()))) => "ok",
+                    Ok(B2Output::Unit(Err(_))) | Err(_) => "error",
+                    Ok(_) => "unexpected-variant",
+                },
+                "error": result.err(),
+                "provenance": "host-owned safe child termination routed through the dispatcher; no OS force-kill helper",
+            })
+        };
+        let failure = b2_wait_failed(&mut lane, affected.handle, Duration::from_secs(3));
+        // Instance failure invalidates its GUI generation: late or queued
+        // GUI-plane replies from before the failure must be rejected as
+        // stale instead of applied to a dead world. One global generation
+        // per dispatcher is a prototype simplification — production would
+        // key generations per instance.
+        lane.dispatcher.bump_generation();
+        lane.harvest();
+        let editor_gone = wait_window_gone(opened_editor);
+        let close_id = lane.submit_gui(
+            "fault-editor-close",
+            B2Op::EditorClose {
+                handle: affected.handle,
+            },
+        );
+        if let Some(id) = close_id {
+            let _ = lane.await_recorded(id, Duration::from_millis(1_500));
+        }
+        lane.harvest();
+        let close = json!({"submitted": close_id.is_some()});
+        let affected_destroy = b2_destroy_instance(&mut lane, affected.handle);
+        let sibling_destroy = b2_destroy_instance(&mut lane, sibling.handle);
+
+        let recovery = match b2_instantiate(&mut lane, fixture, &sibling_env) {
+            Ok(recovered) => {
+                let drive = b2_drive_to_processing(&mut lane, recovered.handle);
+                if drive.is_ok() {
+                    let audio = b2_endpoint_audio_series(&mut lane, recovered.handle, 8);
+                    let audio_observed_exact_blocks =
+                        audio["observed_exact_pass_through_blocks"].clone();
+                    let destroy = b2_destroy_instance(&mut lane, recovered.handle);
+                    json!({
+                        "instantiated": true,
+                        "child_pid": recovered.child_pid,
+                        "drive": "ok",
+                        "audio": audio,
+                        "audio_exact_blocks": audio_observed_exact_blocks,
+                        "audio_exact_blocks_meaning": "observed_exact_pass_through_blocks under the RT endpoint provenance model",
+                        "destroy": destroy,
+                    })
+                } else {
+                    json!({"instantiated": true, "child_pid": recovered.child_pid, "drive_error": drive.err()})
+                }
+            }
+            Err(error) => json!({"instantiated": false, "error": error}),
+        };
+        let distinct_dedicated_children = match (affected.child_pid, sibling.child_pid) {
+            (Some(affected_pid), Some(sibling_pid)) => affected_pid != sibling_pid,
+            _ => false,
+        };
+        let dropped_fault_submissions = affected_fault_submissions
+            .iter()
+            .filter(|submission| submission.counter_dropped)
+            .count();
+        let delivered_fault_submissions = affected_fault_submissions
+            .iter()
+            .filter(|submission| submission.delivered)
+            .count();
+        let fault_horizon_consistent = affected_fault_submissions
+            .iter()
+            .all(fault_horizon_consistent);
+        let fault_submit_complete = match kind {
+            FaultKind::UiStop => true,
+            FaultKind::ProcessHang => {
+                delivered_fault_submissions == 1
+                    && affected_fault_submissions.iter().any(|submission| {
+                        submission.delivered && submission.value.to_bits() == FAULT_HANG.to_bits()
+                    })
+                    && fault_horizon_consistent
+            }
+            FaultKind::ProcessAbort => {
+                delivered_fault_submissions == 1
+                    && affected_fault_submissions.iter().any(|submission| {
+                        submission.delivered && submission.value.to_bits() == FAULT_ABORT.to_bits()
+                    })
+                    && fault_horizon_consistent
+            }
+        };
+        let abort_exited_without_external_kill =
+            kind != FaultKind::ProcessAbort || external_kill["needed"].as_bool() == Some(false);
+        let first_delivered_fault_seq = affected_fault_submissions
+            .iter()
+            .find_map(|submission| submission.delivered.then_some(submission.seq));
+        let observed_after_delivered_fault_grace =
+            first_delivered_fault_seq.map_or(usize::MAX, |fault_seq| {
+                affected_after
+                    .iter()
+                    .filter(|sample| sample.seq > fault_seq.saturating_add(8) && sample.observed)
+                    .count()
+            });
+        let process_hang_audio_ceased = kind != FaultKind::ProcessHang
+            || (first_delivered_fault_seq.is_some() && observed_after_delivered_fault_grace == 0);
+        let evidence_complete = observer_summary["ok"].as_bool() == Some(true)
+            && distinct_dedicated_children
+            && fault_submit_complete
+            && abort_exited_without_external_kill
+            && process_hang_audio_ceased
+            && !affected_after.is_empty()
+            && !sibling_after.is_empty()
+            && failure["failed"].as_bool() == Some(true)
+            && recovery["audio_exact_blocks"]
+                .as_u64()
+                .is_some_and(|count| count > 0)
+            && recovery["audio"]["errors"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+            && sibling_destroy["slot_freed"].as_bool() == Some(true);
+        if evidence_complete {
+            verdict = "Pass";
+        }
+        lane.harvest();
+        let dispatch = lane.evidence_json();
+        lane_opt = Some(lane);
+        Ok(json!({
+            "lease": {
+                "raw": parent_slot_lease.raw(),
+                "slot_index": (parent_slot_lease.raw() >> 32) as u32,
+                "sequence": (parent_slot_lease.raw() & 0xffff_ffff) as u32,
+                "container_hwnd": container_hwnd,
+                "container_facts": hwnd_facts(container_hwnd),
+                "host_root": host_root,
+                "host_root_facts": hwnd_facts(host_root),
+            },
+            "artifact": fixture.evidence,
+            "instances": {
+                "affected": {"handle": format!("{:?}", affected.handle), "child_pid": affected.child_pid},
+                "sibling": {"handle": format!("{:?}", sibling.handle), "child_pid": sibling.child_pid},
+                "distinct_dedicated_children": distinct_dedicated_children,
+            },
+            "attach": attach_metrics,
+            "input_queue_reattachment": input_queue_reattachment,
+            "trigger": trigger,
+            "operations_during_ui_stop": operations_during_ui_stop,
+            "trigger_elapsed_ms": trigger_elapsed_ms,
+            "audio": {
+                "measurement_model": "independent RT endpoint pump threads; exact input bit identity plus ProcessOutcomeProvenance separate real child renders from bounded fallback output; fault delivery is measured by a paused one-block dropped-submit counter handshake and corroborated at seq+lookahead",
+                "affected_before": summarize_samples(&affected_before),
+                "affected_after": summarize_samples(&affected_after),
+                "affected_fault_submissions": affected_fault_submissions
+                    .iter()
+                    .map(fault_submission_json)
+                    .collect::<Vec<_>>(),
+                "affected_fault_submit_dropped_attempts": dropped_fault_submissions,
+                "affected_fault_delivered_submissions": delivered_fault_submissions,
+                "affected_fault_horizon_consistent": fault_horizon_consistent,
+                "affected_fault_submit_complete": fault_submit_complete,
+                "process_abort_exited_without_external_kill": abort_exited_without_external_kill,
+                "first_delivered_fault_seq": first_delivered_fault_seq,
+                "observed_after_delivered_fault_grace": observed_after_delivered_fault_grace,
+                "process_hang_audio_ceased": process_hang_audio_ceased,
+                "sibling_before": summarize_samples(&sibling_before),
+                "sibling_after": summarize_samples(&sibling_after),
+                "affected_pump_joined": affected_pump_joined,
+                "sibling_pump_joined": sibling_pump_joined,
+                "affected_lookahead_blocks": affected_lookahead_blocks,
+                "lookahead_carryover_blocks_excluded": 4,
+            },
+            "host_ui": {
+                "observer": observer_summary,
+                "observer_process_success": observer_status,
+                "probe_provenance": "independent observer process using SendMessageTimeoutW(WM_NULL); query-only window/process reads",
+            },
+            "failure": {
+                "pre_kill_lifecycle": pre_kill_lifecycle,
+                "before_external_kill": failed_before_external,
+                "external_safe_kill": external_kill,
+                "failed_wait": failure,
+                "editor_window_destroyed_after_failure": editor_gone,
+            },
+            "cleanup": {
+                "close": close,
+                "affected_destroy": affected_destroy,
+                "sibling_destroy": sibling_destroy,
+                "lease_release": Value::Null,
+            },
+            "recovery": recovery,
+            "b2_dispatch": dispatch,
+        }))
+    })();
+    if let Some(mut lane) = lane_opt.take() {
+        lane.dispatcher.shutdown();
+    }
+    let lease_release = release_native_slot(gui, window, &native_lease);
+    if !native_slot_release_ok(&lease_release) {
+        verdict = "Fail";
+    }
+    if let Ok(metrics) = metrics.as_mut() {
+        metrics["cleanup"]["lease_release"] = lease_release.clone();
+    }
+
+    match metrics {
+        Ok(metrics) => recorder.row(
+            &case,
+            verdict,
+            json!({
+                "abi": abi.name(),
+                "arm": arm.name(),
+                "requirement": "host UI responsiveness, affected audio, sibling audio, crash/hang/recovery measured independently; hang propagation is valid data",
+                "metrics": metrics,
+                "lease_cleanup": lease_release,
+            }),
+        ),
+        Err(error) => recorder.row(
+            &case,
+            "Fail",
+            json!({
+                "abi": abi.name(),
+                "arm": arm.name(),
+                "requirement": "host UI responsiveness, affected audio, sibling audio, crash/hang/recovery measured independently; hang propagation is valid data",
+                "runtime_outcome": error,
+                "lease_cleanup": lease_release,
+            }),
+        ),
+    }
+}
+
+/// Positive control for the Win32 Adapter prototype: runs the disposable
+/// dangerous-family selftest on the dispatcher thread and verifies the
+/// executing thread id is the worker's, never the orchestrator's.
+fn b2_win32_adapter_control(fixtures: &[(Abi, Result<Fixture, String>)]) -> Value {
+    let Some((abi, fixture)) = fixtures
+        .iter()
+        .find_map(|(abi, fixture)| fixture.as_ref().ok().map(|fixture| (*abi, fixture)))
+    else {
+        return json!({"pass": false, "error": "no fixture available for the adapter control dispatcher"});
+    };
+    let mut lane = match B2Lane::spawn(abi, fixture) {
+        Ok(lane) => lane,
+        Err(error) => return json!({"pass": false, "error": error}),
+    };
+    let orchestrator_tid = lane.orchestrator_tid;
+    let Some(id) = lane.submit(
+        "win32-adapter-selftest",
+        "win32",
+        B2Op::Win32AdapterSelfTest,
+        5_000,
+    ) else {
+        lane.dispatcher.shutdown();
+        return json!({"pass": false, "error": "selftest submission rejected"});
+    };
+    let completion = lane.await_and_note(id, Duration::from_secs(6));
+    lane.harvest();
+    let dispatch = lane.evidence_json();
+    lane.dispatcher.shutdown();
+    let Ok(completion) = completion else {
+        return json!({"pass": false, "error": "selftest completion did not arrive", "dispatch": dispatch});
+    };
+    let completion = match require_accepted_completion(
+        completion,
+        id,
+        lane.dispatcher.generation(),
+        "win32-adapter-selftest",
+    ) {
+        Ok(completion) => completion,
+        Err(error) => {
+            return json!({"pass": false, "error": error, "dispatch": dispatch});
+        }
+    };
+    let CompletionKind::Finished {
+        output: B2Output::Win32(evidence),
+        ..
+    } = completion.kind
+    else {
+        return json!({"pass": false, "error": "selftest did not finish with win32 evidence", "dispatch": dispatch});
+    };
+    let executing_tid = evidence["executing_tid"].as_u64().unwrap_or(0);
+    let steps_on_worker = evidence["steps"].as_array().is_some_and(|steps| {
+        !steps.is_empty()
+            && steps
+                .iter()
+                .all(|step| step["executing_tid"].as_u64() == Some(executing_tid))
+    });
+    let pass = evidence["ok"].as_bool() == Some(true)
+        && executing_tid != 0
+        && executing_tid != u64::from(orchestrator_tid)
+        && steps_on_worker
+        && evidence["child_destroyed"].as_bool() == Some(true)
+        && evidence["owner_destroyed"].as_bool() == Some(true);
+    json!({
+        "pass": pass,
+        "orchestrator_tid": orchestrator_tid,
+        "executing_tid": executing_tid,
+        "thread_separation_proven": executing_tid != 0 && executing_tid != u64::from(orchestrator_tid),
+        "steps_all_on_worker_thread": steps_on_worker,
+        "selftest": evidence,
+        "dispatch": dispatch["totals"],
+        "interpretation": "the operation family's per-step failures (foreground-lock SetFocus/SetForeground denials) are environmental data, not control failures; the control proves thread affinity, execution, and teardown",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::b2::RequestMeta;
+
+    fn finished_completion(
+        id: u64,
+        generation: u32,
+        late: bool,
+        stale: bool,
+    ) -> Completion<B2Output> {
+        Completion {
+            meta: RequestMeta {
+                id,
+                generation,
+                enqueued_at: Instant::now(),
+                deadline: Instant::now() + Duration::from_secs(5),
+            },
+            coalesced_ids: vec![],
+            queue_lag: Duration::ZERO,
+            execution: Some(Duration::ZERO),
+            kind: CompletionKind::Finished {
+                output: B2Output::Unit(Ok(())),
+                late,
+                stale_generation: stale,
+            },
+        }
+    }
+
+    #[test]
+    fn verdict_checkpoints_reject_stale_late_and_foreign_replies() {
+        // Regression: editor-open consumed any Finished output as success
+        // without classification, so a late or stale-generation reply
+        // could slip through the id/generation/deadline contract.
+        let accepted =
+            require_accepted_completion(finished_completion(7, 0, false, false), 7, 0, "t");
+        assert!(
+            accepted.is_ok(),
+            "an in-generation on-time finish is accepted"
+        );
+
+        let err_of = |result: Result<Completion<B2Output>, String>| {
+            result
+                .err()
+                .unwrap_or_else(|| "expected rejection".to_string())
+        };
+
+        let stale = require_accepted_completion(finished_completion(7, 0, false, true), 7, 0, "t");
+        assert!(
+            err_of(stale).contains("StaleGeneration"),
+            "a stale-generation finish must be rejected, not consumed"
+        );
+
+        let late = require_accepted_completion(finished_completion(7, 0, true, false), 7, 0, "t");
+        assert!(
+            err_of(late).contains("Expired"),
+            "a late finish must be rejected, not consumed"
+        );
+
+        let bumped =
+            require_accepted_completion(finished_completion(7, 0, false, false), 7, 1, "t");
+        assert!(
+            err_of(bumped).contains("StaleGeneration"),
+            "a pre-bump reply must be rejected once the generation moved on"
+        );
+
+        let foreign =
+            require_accepted_completion(finished_completion(8, 0, false, false), 7, 0, "t");
+        assert!(
+            err_of(foreign).contains("MismatchedRequest"),
+            "a reply for another request must be rejected"
+        );
+
+        let skipped = Completion {
+            meta: RequestMeta {
+                id: 7,
+                generation: 0,
+                enqueued_at: Instant::now(),
+                deadline: Instant::now() + Duration::from_secs(5),
+            },
+            coalesced_ids: vec![],
+            queue_lag: Duration::ZERO,
+            execution: None,
+            kind: CompletionKind::Skipped {
+                reason: crate::b2::SkipReason::Expired,
+            },
+        };
+        let not_finished = require_accepted_completion(skipped, 7, 0, "t");
+        assert!(
+            err_of(not_finished).contains("NotFinished"),
+            "a skipped request must never read as success"
+        );
+    }
 
     fn horizon_sample(seq: u64, provenance: ProcessOutcomeProvenance) -> PumpSample {
         PumpSample {
@@ -4769,6 +7258,20 @@ mod tests {
             error: None,
             elapsed_ms: 0.0,
         }
+    }
+
+    #[test]
+    fn parses_b1_as_an_explicit_comparison_arm() {
+        let options = Options::parse(&["--arm".into(), "b1".into()]).expect("parse b1");
+        assert_eq!(options.arms, vec![Arm::B1]);
+
+        let all = Options::parse(&["--arm".into(), "all".into()]).expect("parse all");
+        assert_eq!(
+            all.arms,
+            vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2]
+        );
+        let b2 = Options::parse(&["--arm".into(), "b2".into()]).expect("parse b2");
+        assert_eq!(b2.arms, vec![Arm::B2]);
     }
 
     #[test]

@@ -978,6 +978,59 @@ pub enum ViewEvent {
     },
 }
 
+/// Identity captured when a mounted host queued a command intent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewIntentOrigin {
+    view: ViewInstanceId,
+    attach_epoch: AttachEpoch,
+    generation: u64,
+}
+
+impl ViewIntentOrigin {
+    /// Logical host identity, not an OS window or input-device identity.
+    #[must_use]
+    pub const fn view(self) -> ViewInstanceId {
+        self.view
+    }
+
+    /// Runtime incarnation assigned by the session's attach allocator.
+    #[must_use]
+    pub const fn attach_epoch(self) -> AttachEpoch {
+        self.attach_epoch
+    }
+
+    /// Host generation at issuance, never re-read during queue drainage.
+    #[must_use]
+    pub const fn generation(self) -> u64 {
+        self.generation
+    }
+
+    /// Whether the original issuer is still this attached, mounted host.
+    /// Does not authenticate the caller or authorize a domain operation.
+    #[must_use]
+    pub fn matches(self, host: &ViewHost) -> bool {
+        host.spec.is_some()
+            && !host.text_detached
+            && (self.view, self.attach_epoch, self.generation)
+                == (host.view_id, host.attach_epoch, host.generation)
+    }
+}
+
+/// A drained event and its original host identity, if issued as a live intent.
+/// Non-intent events and intent emissions while detached carry no origin.
+pub struct QueuedViewEvent {
+    event: ViewEvent,
+    intent_origin: Option<ViewIntentOrigin>,
+}
+
+impl QueuedViewEvent {
+    /// Unpack a recorded event without reconstructing its origin.
+    #[must_use]
+    pub fn into_parts(self) -> (ViewEvent, Option<ViewIntentOrigin>) {
+        (self.event, self.intent_origin)
+    }
+}
+
 /// Errors returned by [`ViewHost`] operations.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
@@ -1317,7 +1370,7 @@ pub struct ViewHost {
     /// `unsupported`: `command_id` → (table key, previously displayed row).
     /// Released by any terminal receipt, detach, and unmount.
     selection_undo: HashMap<CommandId, (ComponentKey, Option<usize>)>,
-    events: VecDeque<ViewEvent>,
+    events: VecDeque<QueuedViewEvent>,
 }
 
 impl ViewHost {
@@ -1632,7 +1685,7 @@ impl ViewHost {
             // mark its pending record delivery-lost so the command
             // reads `Timeout` instead of pending forever, and any
             // late receipt routes as unrouted.
-            let droppable = self.events.iter().position(|ev| match ev {
+            let droppable = self.events.iter().position(|queued| match &queued.event {
                 ViewEvent::Gesture { event, .. } => event.is_coalescible(),
                 ViewEvent::Intent { intent, .. } => crate::behavior::is_droppable(intent),
                 _ => false,
@@ -1641,11 +1694,26 @@ impl ViewHost {
                 Some(pos) => self.events.remove(pos),
                 None => self.events.pop_front(),
             };
-            if let Some(ViewEvent::Intent { command_id, .. }) = evicted {
+            if let Some(QueuedViewEvent {
+                event: ViewEvent::Intent { command_id, .. },
+                ..
+            }) = evicted
+            {
                 self.retire_undelivered_intent(&command_id);
             }
         }
-        self.events.push_back(e);
+        // Capture at enqueue: detach/remount can precede the next drain.
+        let intent_origin =
+            (matches!(e, ViewEvent::Intent { .. }) && self.spec.is_some() && !self.text_detached)
+                .then_some(ViewIntentOrigin {
+                    view: self.view_id,
+                    attach_epoch: self.attach_epoch,
+                    generation: self.generation,
+                });
+        self.events.push_back(QueuedViewEvent {
+            event: e,
+            intent_origin,
+        });
     }
 
     /// Retires a command whose `Intent` event was dropped by the event
@@ -2848,8 +2916,23 @@ impl ViewHost {
         }
     }
 
-    /// Drains the recorded event stream.
+    /// Drains the recorded event stream without the optional intent origin.
     pub fn drain_events(&mut self) -> Vec<ViewEvent> {
+        self.events.drain(..).map(|queued| queued.event).collect()
+    }
+
+    /// Discard queued origin claims before this host is bound to a new
+    /// adapter window. Preserves legacy event payloads and ordering;
+    /// intents generated before binding are not evidence of that window.
+    pub fn retire_queued_intent_origins(&mut self) {
+        for queued in &mut self.events {
+            queued.intent_origin = None;
+        }
+    }
+
+    /// Drain the same bounded stream, retaining the identity captured at
+    /// intent enqueue time. An event is consumed through only one drain.
+    pub fn drain_events_with_origin(&mut self) -> Vec<QueuedViewEvent> {
         self.events.drain(..).collect()
     }
 }
@@ -4347,6 +4430,94 @@ mod tests {
     }
 
     #[test]
+    fn intent_origin_preserves_old_generation_until_drained_after_remount() {
+        let spec = || panel(vec![button("run", "run.start", "start", None)]);
+        let mut host = ViewHost::new(view_id(), AttachEpoch::new(1));
+        host.mount(spec()).unwrap();
+        assert!(host.drain_events_with_origin().into_iter().all(|event| {
+            let (event, origin) = event.into_parts();
+            matches!(event, ViewEvent::Op(_)) && origin.is_none()
+        }));
+        let key = ComponentKey::from("run");
+        let old_generation = host.generation();
+        host.invoke(old_generation, &key).unwrap();
+
+        host.unmount();
+        host.mount(spec()).unwrap();
+        host.invoke(host.generation(), &key).unwrap();
+        let pending: Vec<_> = host
+            .drain_events_with_origin()
+            .into_iter()
+            .filter_map(|queued| match queued.into_parts() {
+                (ViewEvent::Intent { command_id, .. }, origin) => {
+                    Some((command_id, origin.unwrap()))
+                }
+                (_, None) => None,
+                _ => panic!("non-intent has origin"),
+            })
+            .collect();
+        assert_eq!(pending.len(), 2);
+        assert_ne!(pending[0].0, pending[1].0);
+        assert_eq!(pending[0].1.generation(), old_generation);
+        assert_eq!(pending[1].1.generation(), host.generation());
+        assert!(!pending[0].1.matches(&host));
+        assert!(pending[1].1.matches(&host));
+        assert!(host.drain_events().is_empty());
+    }
+
+    #[test]
+    fn intent_origin_requires_original_attachment_at_equal_generation() {
+        let spec = || panel(vec![button("run", "run.start", "start", None)]);
+        let mut host = ViewHost::new(view_id(), AttachEpoch::new(1));
+        let mut other = ViewHost::new(view_id(), AttachEpoch::new(2));
+        host.mount(spec()).unwrap();
+        other.mount(spec()).unwrap();
+        assert_eq!(host.generation(), other.generation());
+        let key = ComponentKey::from("run");
+        host.invoke(host.generation(), &key).unwrap();
+        let origin = host
+            .drain_events_with_origin()
+            .into_iter()
+            .find_map(|queued| queued.into_parts().1)
+            .unwrap();
+        assert_eq!(origin.view(), view_id());
+        assert_eq!(origin.attach_epoch(), AttachEpoch::new(1));
+        assert!(origin.matches(&host));
+        assert!(!origin.matches(&other));
+        host.detach("remount-test");
+        assert!(!origin.matches(&host));
+        host.attach();
+        assert!(!origin.matches(&host));
+        host.invoke(host.generation(), &key).unwrap();
+        assert_eq!(action_intents(&mut host).len(), 1, "legacy drain unchanged");
+        assert!(host.drain_events_with_origin().is_empty());
+    }
+
+    #[test]
+    fn retiring_origins_keeps_payloads_in_order_and_stamps_only_fresh_input() {
+        let mut host = ViewHost::new(view_id(), AttachEpoch::new(1));
+        let key = ComponentKey::from("run");
+        host.mount(panel(vec![button("run", "run.start", "start", None)]))
+            .unwrap();
+        host.drain_events();
+        host.invoke(host.generation(), &key).unwrap();
+        host.retire_queued_intent_origins();
+        host.invoke(host.generation(), &key).unwrap();
+        let pending: Vec<_> = host
+            .drain_events_with_origin()
+            .into_iter()
+            .map(QueuedViewEvent::into_parts)
+            .collect();
+        assert!(matches!(
+            pending.as_slice(),
+            [(ViewEvent::Intent { command_id: earlier, .. }, None),
+             (ViewEvent::Intent { command_id: later, .. }, Some(origin))]
+              if earlier != later && origin.matches(&host)
+        ));
+        assert!(host.drain_events().is_empty());
+    }
+
+    #[test]
     fn button_and_selection_specs_require_a_target_and_an_action() {
         let mut host = ViewHost::new(view_id(), AttachEpoch::new(1));
         assert!(matches!(
@@ -4950,8 +5121,8 @@ mod tests {
                 key: ComponentKey::from("filler"),
             }));
         }
-        assert!(!host.events.iter().any(|e| matches!(
-            e,
+        assert!(!host.events.iter().any(|queued| matches!(
+            &queued.event,
             ViewEvent::Intent { command_id, .. } if *command_id == commit_id
         )));
         // Delivery was lost: routing is gone, the record reads
