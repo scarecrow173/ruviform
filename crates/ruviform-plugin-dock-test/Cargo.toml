@@ -52,6 +52,19 @@ c5-clap = ["c2-poc", "dep:ruviform-plugin-clap"]
 c4-device = ["c2-poc", "dep:windows", "windows-sys/Win32_UI_Controls"]
 # Passive query of the actual WGC Context D3D11 device, never a reset.
 c3-loss-probe = ["c2-poc", "dep:wgc-device-abi"]
+# `b0-poc` (RF#1726): the isolated Futureboard-style direct
+# cross-process attach experiment. It composes the real GPUI dock
+# surface (`real-dock`) with the existing Win32/WGC-independent
+# observation helpers (`c2-poc`) and builds two explicit test-only
+# binaries: the orchestrator/observer and the patched-copy L1 runner.
+# The production runner and capability contract are untouched.
+b0-poc = [
+    "real-dock",
+    "c2-poc",
+    "dep:ruviform-media-core",
+    "dep:ruviform-video-core",
+    "dep:shared_memory",
+]
 real-dock = [
     "os-probe",
     "dep:ruviform-ui-gpui",
@@ -73,6 +86,16 @@ real-dock = [
 # feature minimal avoids linking `ruviform-ui-test`'s adapter
 # contracts twice and matches the crate's per-lane feature split.
 lab-gui = ["dep:ruviform-ui-gpui", "ruviform-ui-gpui/gpui"]
+
+[[bin]]
+name = "plugin-dock-b0-poc"
+path = "src/bin/plugin-dock-b0-poc.rs"
+required-features = ["b0-poc"]
+
+[[bin]]
+name = "plugin-dock-b0-l1-runner"
+path = "src/bin/plugin-dock-b0-l1-runner.rs"
+required-features = ["b0-poc"]
 
 [[bin]]
 name = "plugin-dock-real-scenario"
@@ -154,6 +177,15 @@ ruviform-plugin-host = { path = "../ruviform-plugin-host" }
 ruviform-plugin-core = { path = "../ruviform-plugin-core" }
 # - ruviform-audio-core: SampleRate for the Activate ProcessConfig.
 ruviform-audio-core = { path = "../ruviform-audio-core" }
+# - ruviform-media-core / ruviform-video-core / shared_memory
+#   (optional; `b0-poc` only): the exact dependency surface the
+#   copied `ruviform-plugin-export` runner implementation needs.
+#   The copy is generated into OUT_DIR by build.rs so the B0 runner
+#   can implement the scoped direct-attach exception without editing
+#   or recompiling the production export crate differently.
+ruviform-media-core = { path = "../ruviform-media-core", optional = true }
+ruviform-video-core = { path = "../ruviform-video-core", optional = true }
+shared_memory = { version = "0.12", optional = true }
 # - ruviform-audio-test: EnvironmentKind vocabulary
 #   (test-plugin is claimed only by cases that actually
 #   executed the real binary; real-window only by the real-dock lane).

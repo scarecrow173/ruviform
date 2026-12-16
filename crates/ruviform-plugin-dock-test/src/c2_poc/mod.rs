@@ -39,7 +39,7 @@ pub use lifecycle::run_functional;
 #[cfg(feature = "c4-device")]
 #[path = "../../../../tools/dock/observer/src/marker.rs"]
 mod marker;
-mod win32;
+pub(crate) mod win32;
 
 pub use input::run as run_input;
 #[cfg(feature = "c4-device")]

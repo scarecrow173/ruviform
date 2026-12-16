@@ -353,7 +353,7 @@ pub(crate) fn enum_children(parent: u64) -> Vec<u64> {
 }
 
 /// Class-name equality without allocating the wide string twice.
-fn class_name_eq(hwnd: u64, needle: &[u16]) -> bool {
+pub(crate) fn class_name_eq(hwnd: u64, needle: &[u16]) -> bool {
     let mut buf = [0u16; 256];
     // SAFETY: `buf` is a valid writable out-buffer; `hwnd` opaque.
     let n = unsafe { GetClassNameW(hwnd as HWND, buf.as_mut_ptr(), buf.len() as i32) };
@@ -376,7 +376,7 @@ pub(super) fn fixture_runners() -> Result<Vec<u32>, String> {
     fixture_runners_named(&super::runner_file_name())
 }
 
-pub(super) fn fixture_runners_named(filename: &str) -> Result<Vec<u32>, String> {
+pub(crate) fn fixture_runners_named(filename: &str) -> Result<Vec<u32>, String> {
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE,
     };
@@ -415,7 +415,7 @@ pub(super) fn fixture_runners_named(filename: &str) -> Result<Vec<u32>, String> 
     Ok(result)
 }
 
-pub(super) fn container(pid: u32) -> Option<u64> {
+pub(crate) fn container(pid: u32) -> Option<u64> {
     crate::dock_routing::matching_window(
         pid,
         find_all_by_class(super::CONTAINER_CLASS)
@@ -430,7 +430,7 @@ pub(super) fn editor(parent: u64, pid: u32) -> Option<u64> {
     editor_named(parent, pid, super::EDITOR_CLASS)
 }
 
-pub(super) fn editor_named(parent: u64, pid: u32, class: &str) -> Option<u64> {
+pub(crate) fn editor_named(parent: u64, pid: u32, class: &str) -> Option<u64> {
     use windows_sys::Win32::UI::WindowsAndMessaging::GA_PARENT;
     if pid == 0 || parent == 0 || window_pid(parent) != pid {
         return None;
@@ -691,7 +691,12 @@ pub(crate) fn pump_messages() -> bool {
 
 /// `DefWindowProcW` forwarder for wndproc tails the dock state does
 /// not handle.
-pub(crate) unsafe fn def_window_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+pub(crate) unsafe extern "system" fn def_window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
     // SAFETY: pass-through to the system default handler.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }

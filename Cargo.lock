@@ -6022,6 +6022,7 @@ version = "0.1.0"
 dependencies = [
  "ruviform-audio-core",
  "ruviform-audio-test",
+ "ruviform-media-core",
  "ruviform-plugin-clap",
  "ruviform-plugin-core",
  "ruviform-plugin-host",
@@ -6031,8 +6032,10 @@ dependencies = [
  "ruviform-ui",
  "ruviform-ui-gpui",
  "ruviform-ui-test",
+ "ruviform-video-core",
  "serde_json",
  "sha2 0.10.9",
+ "shared_memory",
  "windows 0.61.3",
  "windows 0.62.2",
  "windows-capture",
