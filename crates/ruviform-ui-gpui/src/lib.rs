@@ -47,6 +47,7 @@ mod gpui_driver {
     mod dock_commit;
     mod fixed_theme;
     pub use fixed_theme::FixedThemeTarget;
+    mod local_dialog;
     mod view_update;
     pub use view_update::{ViewMountPin, ViewUpdateError};
     pub(crate) mod dock_drag;
@@ -93,6 +94,7 @@ mod gpui_driver {
         Render, Styled, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance,
         WindowBounds, WindowKind, WindowOptions, div, point, px, size,
     };
+    use ruviform_ui::dialog::LocalDialogError;
     use ruviform_ui::view::{ComponentKey, ViewSpec};
     use ruviform_ui::{
         Capability, CloseDecision, DriverEvent, Event, Intent, LogicalRect, LogicalSize,
@@ -290,6 +292,7 @@ mod gpui_driver {
         ops: VecDeque<Op>,
         events: VecDeque<DriverEvent>,
         windows: BTreeMap<WindowId, Slot>,
+        active_local_dialog: Option<local_dialog::ActiveLocalDialog>,
         /// Retired window ids — append-only for the driver's
         /// lifetime: the surface adapter's owner-death detection
         /// relies on entries never being dropped (`IsWindow` on the
@@ -379,6 +382,7 @@ mod gpui_driver {
                 ops: VecDeque::new(),
                 events: VecDeque::new(),
                 windows: BTreeMap::new(),
+                active_local_dialog: None,
                 destroyed: BTreeSet::new(),
                 monitors: Vec::new(),
                 capabilities: WindowCapabilities {
@@ -947,6 +951,9 @@ mod gpui_driver {
         fn request_close(&mut self, window: WindowId) {
             let mut inner = self.inner.borrow_mut();
             if inner.windows.contains_key(&window) {
+                if let Some(active) = &mut inner.active_local_dialog {
+                    active.retire(window, LocalDialogError::WindowClosing);
+                }
                 inner.ops.push_back(Op::RequestClose { id: window });
             }
         }
@@ -983,6 +990,9 @@ mod gpui_driver {
             let mut inner = self.inner.borrow_mut();
             if !inner.windows.contains_key(&window) {
                 return Err(UiError::host(format!("no window {window}")));
+            }
+            if let Some(active) = &mut inner.active_local_dialog {
+                active.retire(window, LocalDialogError::WindowUnavailable);
             }
             inner.ops.push_back(Op::Destroy { id: window });
             Ok(())
@@ -1462,6 +1472,9 @@ mod gpui_driver {
                 }
                 None => return true,
             }
+            if let Some(active) = &mut guard.active_local_dialog {
+                active.retire(id, LocalDialogError::WindowClosing);
+            }
         }
         inner.borrow_mut().events.push_back(DriverEvent::Windowed {
             window: id,
@@ -1721,6 +1734,9 @@ mod gpui_driver {
     fn retire(inner: &Rc<RefCell<Inner>>, id: WindowId) {
         let mut guard = inner.borrow_mut();
         if guard.windows.remove(&id).is_some() {
+            if let Some(active) = &mut guard.active_local_dialog {
+                active.retire(id, LocalDialogError::WindowUnavailable);
+            }
             guard.dock.remove(id);
             guard.destroyed.insert(id);
             guard.events.push_back(DriverEvent::Windowed {
