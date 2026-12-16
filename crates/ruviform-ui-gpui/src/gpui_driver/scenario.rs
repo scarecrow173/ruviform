@@ -67,9 +67,11 @@ impl GpuiGuiTest {
     }
 
     /// Start a persistent simulated-input session with real GPUI pixels.
+    /// On macOS create, use and drop it on the process main thread.
     ///
     /// # Errors
     /// Reports missing backend or device initialization failure separately.
+    /// On macOS a worker gets [`crate::OffscreenError::Backend`].
     #[cfg(feature = "gpui-offscreen-test")]
     pub fn offscreen() -> Result<Self, crate::OffscreenError> {
         Ok(Self {

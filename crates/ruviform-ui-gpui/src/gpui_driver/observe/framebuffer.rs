@@ -82,11 +82,17 @@ impl GpuiObserver {
     /// Start the normal observation session on GPUI's in-memory platform,
     /// using a production renderer per window, not per screenshot. The test
     /// platform starts at 2x. Configure an explicit scale before input if
-    /// necessary. Keep this session on the creating test thread.
+    /// necessary. Create, use and drop this session on one thread. On macOS
+    /// this must be the process main thread for GPUI's text system.
     ///
     /// # Errors
-    /// Unsupported when no renderer is provided, Backend on device failure.
+    /// Unsupported when no renderer is provided, Backend on device failure
+    /// or when called off the main thread on macOS.
     pub fn offscreen() -> Result<Self, OffscreenError> {
+        #[cfg(target_os = "macos")]
+        if objc2::MainThreadMarker::new().is_none() {
+            return Err(error("macOS offscreen rendering requires the main thread"));
+        }
         let first = gpui_platform::current_headless_renderer()
             .map_err(error)?
             .ok_or(OffscreenError::Unsupported)?;

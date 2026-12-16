@@ -116,9 +116,23 @@ GPUI のオフスクリーンターゲットから読み出す。Xvfb の X11 �
 `gpui-test` の描画計画でもない。Linux の検証経路は Vulkan（lavapipe 可）、macOS の実装は Metal。
 Windows ではこの方式を Unsupported とし、OS capture や合成画像には切り替えない。
 
+Linux ではディスプレイ環境変数を外して実行する。
+
 ```sh
 env -u DISPLAY -u WAYLAND_DISPLAY cargo test --locked -p ruviform-ui-gpui --features gpui-offscreen-test --test offscreen -- --include-ignored --test-threads=1 --nocapture
 ```
+
+macOS では Metal デバイスと Xcode の Metal toolchain を用意し、専用の
+`main` から単発描画・入力前後の比較・テーマと倍率の変更の3件を実行する。
+
+```sh
+cargo test --locked -p ruviform-ui-gpui --features gpui-offscreen-test --test offscreen_metal_main
+```
+
+現行 pin の `current_platform(true)` は text system の取得にプロセスのメインスレッドを要する。
+macOS では単発描画もセッションの作成から破棄までもメインスレッドで行う。
+通常の Rust test worker からの初期化は `OffscreenError::Backend` を返す。
+`--test-threads=1` は並列度だけを変更する。Metal 用の Golden は Linux と分ける。
 
 `GpuiGuiTest::offscreen()?` または `GpuiObserver::offscreen()?` では同じ Window を保ったまま
 操作と撮影を繰り返せる。通常どおり mount → settle 後、`set_offscreen_viewport(id, size, scale)?` で
