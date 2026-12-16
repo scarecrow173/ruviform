@@ -19,7 +19,14 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("b0_export");
     fs::create_dir_all(&out).expect("create b0_export OUT_DIR");
 
-    for file in ["lib.rs", "gui.rs", "shm.rs", "vshm.rs", "retire_tests.rs"] {
+    for file in [
+        "lib.rs",
+        "gui.rs",
+        "shm.rs",
+        "vshm.rs",
+        "retire_tests.rs",
+        "scan_only.rs",
+    ] {
         let path = source.join(file);
         println!("cargo:rerun-if-changed={}", path.display());
         let copied =

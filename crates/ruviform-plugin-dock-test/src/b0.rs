@@ -1,13 +1,16 @@
 //! RF#1726 B0 isolated direct-attach `PoC`.
 //!
 //! This module is the test-only comparison lane for a scoped exception to
-//! the production cross-process parentage ban. It measures three explicit
+//! the production cross-process parentage ban. It measures explicit
 //! arms against the same `test_editor` logical instance contract:
 //!
 //! - `a0-l0-dock`: the existing in-process L0 dock arm;
 //! - `d-l1-floating`: the production independent L1 floating arm;
 //! - `b0-l1-direct`: the B0 test-only runner's direct standard embedded
-//!   attach beneath the real GPUI dock `NativeSlot` container.
+//!   attach beneath the real GPUI dock `NativeSlot` container;
+//! - `b1-l1-detach-input`: the same direct attach, followed by an
+//!   orchestrator-side `AttachThreadInput(..., FALSE)` experiment and
+//!   focus/popup re-attachment probes.
 //!
 //! The production runner and production capability contract are not
 //! modified. Evidence is JSONL and deliberately separates the requirement
@@ -57,7 +60,9 @@ use ruviform_ui::native_slot::{
 };
 use ruviform_ui::view::{AttachEpochAllocator, ComponentKey, ViewHost};
 use ruviform_ui::{LogicalPosition, WindowId, WindowSpec};
-use ruviform_ui_gpui::{RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount};
+use ruviform_ui_gpui::{
+    OsForegroundState, RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount,
+};
 use ruviform_ui_test::scenario::plugin_dock::{
     PLUGIN_DOCK_SLOT_KEY, PluginArtifactEvidence, plugin_dock_view_spec,
 };
@@ -173,6 +178,8 @@ pub enum Arm {
     Floating,
     /// Test-only direct cross-process embedded attach.
     B0,
+    /// B0 direct attach plus a bounded input-queue detach experiment.
+    B1,
 }
 
 impl Arm {
@@ -181,14 +188,23 @@ impl Arm {
             Self::A0 => "a0-l0-dock",
             Self::Floating => "d-l1-floating",
             Self::B0 => "b0-l1-direct",
+            Self::B1 => "b1-l1-detach-input",
         }
     }
 
     fn mode(self) -> AttachMode {
         match self {
-            Self::A0 | Self::B0 => AttachMode::Docked,
+            Self::A0 | Self::B0 | Self::B1 => AttachMode::Docked,
             Self::Floating => AttachMode::Floating,
         }
+    }
+
+    fn uses_b0_runner(self) -> bool {
+        matches!(self, Self::B0 | Self::B1)
+    }
+
+    fn is_direct_cross_process(self) -> bool {
+        matches!(self, Self::B0 | Self::B1)
     }
 }
 
@@ -223,7 +239,7 @@ impl Default for Options {
             controls: true,
             controls_only: false,
             abis: vec![Abi::Vst3, Abi::Clap],
-            arms: vec![Arm::A0, Arm::Floating, Arm::B0],
+            arms: vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1],
             physical_input: false,
         }
     }
@@ -279,12 +295,13 @@ impl Options {
                     i += 1;
                     let value = args
                         .get(i)
-                        .ok_or_else(|| "--arm requires a0|floating|b0|all".to_string())?;
+                        .ok_or_else(|| "--arm requires a0|floating|b0|b1|all".to_string())?;
                     options.arms = match value.as_str() {
                         "a0" => vec![Arm::A0],
                         "floating" | "d" => vec![Arm::Floating],
                         "b0" => vec![Arm::B0],
-                        "all" => vec![Arm::A0, Arm::Floating, Arm::B0],
+                        "b1" => vec![Arm::B1],
+                        "all" => vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1],
                         other => return Err(format!("unknown --arm {other}")),
                     };
                 }
@@ -1782,6 +1799,220 @@ fn hwnd_facts(hwnd: u64) -> Value {
     })
 }
 
+fn gui_thread_info_json(tid: u32) -> Value {
+    if tid == 0 {
+        return json!({"tid": tid, "error": "no thread id"});
+    }
+    match win32::gui_thread_info(tid) {
+        Some(info) => json!({
+            "tid": tid,
+            "flags": info.flags,
+            "hwnd_active": info.hwnd_active,
+            "hwnd_focus": info.hwnd_focus,
+            "hwnd_capture": info.hwnd_capture,
+            "hwnd_menu_owner": info.hwnd_menu_owner,
+            "hwnd_caret": info.hwnd_caret,
+        }),
+        None => json!({"tid": tid, "error": "GetGUIThreadInfo failed"}),
+    }
+}
+
+fn input_queue_state(parent: u64, editor: u64) -> Value {
+    let parent_tid = window_thread(parent);
+    let editor_tid = window_thread(editor);
+    let parent_info = gui_thread_info_json(parent_tid);
+    let editor_info = gui_thread_info_json(editor_tid);
+    let parent_focus = parent_info["hwnd_focus"].as_u64().unwrap_or(0);
+    let editor_focus = editor_info["hwnd_focus"].as_u64().unwrap_or(0);
+    json!({
+        "calling_tid": win32::current_thread_id(),
+        "parent_tid": parent_tid,
+        "editor_tid": editor_tid,
+        "caller_owns_parent_queue": win32::current_thread_id() == parent_tid,
+        "parent_gui_thread_info": parent_info,
+        "editor_gui_thread_info": editor_info,
+        "same_nonzero_focus_hwnd": parent_focus != 0 && parent_focus == editor_focus,
+        "same_nonzero_active_hwnd": parent_info["hwnd_active"].as_u64().unwrap_or(0) != 0
+            && parent_info["hwnd_active"] == editor_info["hwnd_active"],
+    })
+}
+
+fn attach_input_call_json(id_attach: u32, id_attach_to: u32, attach: bool) -> Value {
+    let start = Instant::now();
+    let (ok, last_error) = win32::attach_thread_input_pair(id_attach, id_attach_to, attach);
+    json!({
+        "id_attach": id_attach,
+        "id_attach_to": id_attach_to,
+        "attach": attach,
+        "bool": ok,
+        "last_error": last_error,
+        "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+fn input_queue_observation_probe(stage: &str, parent: u64, editor: u64) -> Value {
+    json!({
+        "schema": "rf1731-b1-input-queue/v1",
+        "stage": stage,
+        "detach_attempted": false,
+        "reason": "B0 mutation control receives the same focus/popup activity but leaves the implicit input-queue attachment untouched",
+        "parent_hwnd": parent,
+        "editor_hwnd": editor,
+        "state": input_queue_state(parent, editor),
+    })
+}
+
+fn input_queue_mutation_probe(
+    stage: &str,
+    parent: u64,
+    editor: u64,
+    maintain_detach: bool,
+) -> Value {
+    if maintain_detach {
+        input_queue_detach_probe(stage, parent, editor)
+    } else {
+        input_queue_observation_probe(stage, parent, editor)
+    }
+}
+
+fn input_queue_detach_probe(stage: &str, parent: u64, editor: u64) -> Value {
+    let before = input_queue_state(parent, editor);
+    let parent_tid = before["parent_tid"].as_u64().unwrap_or(0) as u32;
+    let editor_tid = before["editor_tid"].as_u64().unwrap_or(0) as u32;
+    let exact = attach_input_call_json(parent_tid, editor_tid, false);
+    let reverse = attach_input_call_json(editor_tid, parent_tid, false);
+    let exact_ok = exact["bool"].as_bool() == Some(true);
+    let reverse_ok = reverse["bool"].as_bool() == Some(true);
+    json!({
+        "schema": "rf1731-b1-input-queue/v1",
+        "stage": stage,
+        "detach_attempted": true,
+        "parent_hwnd": parent,
+        "editor_hwnd": editor,
+        "before": before,
+        "calls": {
+            "attach_thread_input_host_tid_child_tid_false": exact,
+            "attach_thread_input_child_tid_host_tid_false": reverse,
+        },
+        "either_false_call_succeeded": exact_ok || reverse_ok,
+        "after": input_queue_state(parent, editor),
+        "interpretation": "AttachThreadInput BOOL and GetGUIThreadInfo are raw observations only; input-state separation is judged by the focus/active contrast plus post-wedge host responsiveness, never by the BOOL alone",
+    })
+}
+
+struct QueueControlThread {
+    tid: u32,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl QueueControlThread {
+    fn spawn(name: &str) -> Result<Self, String> {
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, TranslateMessage,
+            WM_QUIT,
+        };
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let join = thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || {
+                let mut msg = MSG::default();
+                // SAFETY: `msg` is a valid out-param. PM_NOREMOVE is enough
+                // to force this thread's USER message queue into existence.
+                unsafe {
+                    let _ = PeekMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                }
+                // SAFETY: pure query.
+                let _ = ready_tx.send(unsafe { GetCurrentThreadId() });
+                loop {
+                    // SAFETY: `msg` remains a valid out-param owned by this
+                    // thread; GetMessageW blocks only inside this disposable
+                    // control thread.
+                    let ret = unsafe { GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0) };
+                    if ret <= 0 || msg.message == WM_QUIT {
+                        break;
+                    }
+                    // SAFETY: `msg` is fully populated by GetMessageW.
+                    unsafe {
+                        let _ = TranslateMessage(&raw const msg);
+                        DispatchMessageW(&raw const msg);
+                    }
+                }
+            })
+            .map_err(|e| format!("spawn {name}: {e}"))?;
+        let tid = ready_rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|e| format!("{name} queue readiness: {e}"))?;
+        Ok(Self {
+            tid,
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for QueueControlThread {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+        // SAFETY: posting WM_QUIT to the control thread is the paired
+        // teardown for the message loop spawned above.
+        unsafe {
+            let _ = PostThreadMessageW(self.tid, WM_QUIT, 0, 0);
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn input_queue_api_control() -> Value {
+    let first = match QueueControlThread::spawn("rf1731-queue-control-a") {
+        Ok(thread) => thread,
+        Err(error) => return json!({"pass": false, "error": error}),
+    };
+    let second = match QueueControlThread::spawn("rf1731-queue-control-b") {
+        Ok(thread) => thread,
+        Err(error) => return json!({"pass": false, "error": error, "first_tid": first.tid}),
+    };
+    let a = first.tid;
+    let b = second.tid;
+    let detach_never_attached = attach_input_call_json(a, b, false);
+    let attach_forward = attach_input_call_json(a, b, true);
+    let detach_forward_first = attach_input_call_json(a, b, false);
+    let detach_forward_repeat = attach_input_call_json(a, b, false);
+    let attach_forward_again = attach_input_call_json(a, b, true);
+    let detach_reverse_first = attach_input_call_json(b, a, false);
+    let detach_reverse_repeat = attach_input_call_json(b, a, false);
+    let cleanup_detach = if detach_reverse_first["bool"].as_bool() == Some(true) {
+        Value::Null
+    } else {
+        attach_input_call_json(a, b, false)
+    };
+    let initial_false = detach_never_attached["bool"].as_bool() == Some(false);
+    let attach_ok = attach_forward["bool"].as_bool() == Some(true)
+        && attach_forward_again["bool"].as_bool() == Some(true);
+    let first_detach_ok = detach_forward_first["bool"].as_bool() == Some(true);
+    let repeat_false = detach_forward_repeat["bool"].as_bool() == Some(false);
+    let repeat_probe_usable = initial_false && attach_ok && first_detach_ok && repeat_false;
+    json!({
+        "pass": repeat_probe_usable,
+        "tids": {"a": a, "b": b},
+        "calls": {
+            "detach_never_attached": detach_never_attached,
+            "attach_forward": attach_forward,
+            "detach_forward_first": detach_forward_first,
+            "detach_forward_repeat": detach_forward_repeat,
+            "attach_forward_again": attach_forward_again,
+            "detach_reverse_first": detach_reverse_first,
+            "detach_reverse_repeat": detach_reverse_repeat,
+            "cleanup_detach": cleanup_detach,
+        },
+        "repeat_detach_probe_usable": repeat_probe_usable,
+        "reverse_direction_detached_forward_attachment": detach_reverse_first["bool"].as_bool() == Some(true),
+        "meaning": "same-process two-queue control: establishes whether a repeated FALSE call can discriminate a re-added attachment edge; it says nothing by itself about cross-process parent/child reattachment",
+        "oracle_rule": "when repeat_detach_probe_usable is true, a later TRUE result from the same FALSE probe after a focus/popup mutation is evidence that the mutation re-added an attachment edge; when false, that inference is unsupported",
+    })
+}
+
 fn find_editor_child(
     parent: u64,
     class: &str,
@@ -2027,7 +2258,7 @@ fn exercise_editor<O: EditorSessionOps>(
         let class = abi.editor_class();
         let (parent, require_same_pid) = match arm {
             Arm::A0 => (container_hwnd, true),
-            Arm::B0 => (container_hwnd, false),
+            Arm::B0 | Arm::B1 => (container_hwnd, false),
             Arm::Floating => {
                 let container = expected_child_pid.and_then(win32::container).unwrap_or(0);
                 (container, true)
@@ -2057,6 +2288,19 @@ fn exercise_editor<O: EditorSessionOps>(
                 "editor_pid": facts_pid,
                 "parent_pid": win32::window_pid(parent),
             });
+            if arm.is_direct_cross_process() {
+                out["input_queue"] = if arm == Arm::B1 {
+                    input_queue_detach_probe("post-attach-discovery", parent, editor)
+                } else {
+                    json!({
+                        "schema": "rf1731-b1-input-queue/v1",
+                        "stage": "post-attach-discovery",
+                        "detach_attempted": false,
+                        "reason": "B0 baseline keeps the implicit parent/child input-queue attachment untouched",
+                        "state": input_queue_state(parent, editor),
+                    })
+                };
+            }
             out["display"] = capture_editor_color_observed(editor, abi);
         }
 
@@ -2153,7 +2397,8 @@ fn normal_pass(metrics: &Value, arm: Arm, abi: Abi) -> (bool, Option<&'static st
     {
         return (false, None);
     }
-    if arm == Arm::B0 && metrics["topology_checks"]["cross_process_editor"].as_bool() != Some(true)
+    if arm.is_direct_cross_process()
+        && metrics["topology_checks"]["cross_process_editor"].as_bool() != Some(true)
     {
         return (false, None);
     }
@@ -2214,8 +2459,8 @@ fn run_editor_arm(
             fixture.library.register_l0(&mut host);
             Backend::L0(host)
         }
-        Arm::Floating | Arm::B0 => {
-            let stem = if arm == Arm::B0 {
+        Arm::Floating | Arm::B0 | Arm::B1 => {
+            let stem = if arm.uses_b0_runner() {
                 B0_RUNNER_STEM
             } else {
                 match abi {
@@ -2250,10 +2495,10 @@ fn run_editor_arm(
     let runner_name = match arm {
         Arm::A0 => None,
         Arm::Floating => Some(abi.production_runner_file()),
-        Arm::B0 => Some(format!("{B0_RUNNER_STEM}{}", env::consts::EXE_SUFFIX)),
+        Arm::B0 | Arm::B1 => Some(format!("{B0_RUNNER_STEM}{}", env::consts::EXE_SUFFIX)),
     };
     let mut env_vars = spawn_env.to_vec();
-    if arm == Arm::B0 {
+    if arm.uses_b0_runner() {
         env_vars.push(("RVF_B0_PLUGIN_ABI", abi.name().to_string()));
     }
     let instance = match instantiate(&mut backend, fixture, runner_name.as_deref(), &env_vars) {
@@ -2488,6 +2733,7 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
             "arch": env::consts::ARCH,
             "physical_input_enabled": options.physical_input,
             "input_injection_provenance": "wire SendGuiKey rows are host-wire synthetic; physical rows are win32 SendInput injected by this orchestrator; observer probes are SendMessageTimeoutW(WM_NULL) query probes",
+            "b1_input_queue_policy": "B0 receives the same healthy focus/popup mutation control but leaves the implicit input-queue coupling untouched; B1 detaches once after direct-attach discovery and again after each mutation probe, so TRUE repeated-detach results are reattachment evidence while the wedge measurement runs under maintained detachment",
             "orchestrator_executable": orchestrator,
             "runner_executables": {
                 "production_vst3": runner_evidence(PRODUCTION_VST3_RUNNER_STEM),
@@ -2574,6 +2820,24 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
             run_error = Some("real-window session mounted no window".to_string());
             return;
         };
+        let focus_start = Instant::now();
+        let focus_request = gui.request_focus(window, true);
+        let focus_request_elapsed_ms = focus_start.elapsed().as_secs_f64() * 1000.0;
+        settle(240);
+        let foreground = gui.os_foreground_state(window);
+        recorder.row(
+            "host-window-activation",
+            "Info",
+            json!({
+                "requirement": "the host window must be raised before screen-composited pixel evidence; activation uses the GPUI app-thread focus path and no physical input",
+                "api": {
+                    "request_status": status(focus_request.as_ref()),
+                    "request_error": focus_request.err().map(|e| format!("{e:?}")),
+                    "request_elapsed_ms": focus_request_elapsed_ms,
+                    "os_foreground_after_settle": foreground_state_json(foreground),
+                },
+            }),
+        );
         let view = ViewInstanceId::new(1726).expect("non-zero view id");
         if options.normal {
             for (abi, fixture) in &fixtures {
@@ -3135,6 +3399,21 @@ fn run_a0_fault_matrix(recorder: &mut Recorder, abi: Abi, fixture: &Fixture, inp
 }
 
 fn run_controls(recorder: &mut Recorder, fixtures: &[(Abi, Result<Fixture, String>)]) {
+    let queue_control = input_queue_api_control();
+    let queue_verdict = if queue_control["pass"].as_bool() == Some(true) {
+        "Pass"
+    } else {
+        "Unsupported"
+    };
+    recorder.row(
+        "input-queue-api-control",
+        queue_verdict,
+        json!({
+            "requirement": "the repeated-detach reattachment oracle must first prove its basic API semantics on two controlled message queues before any cross-process inference",
+            "metrics": queue_control,
+            "probe_provenance": "same-process disposable threads with USER message queues; no window, physical input, or plugin process",
+        }),
+    );
     let selftest = observer_self_test();
     recorder.row(
         "observer-negative-control",
@@ -3563,7 +3842,7 @@ impl FaultKind {
 }
 
 fn make_l1_host(arm: Arm, abi: Abi, fixture: &Fixture) -> Result<(PluginHost, String), String> {
-    let stem = if arm == Arm::B0 {
+    let stem = if arm.uses_b0_runner() {
         B0_RUNNER_STEM
     } else {
         match abi {
@@ -3631,7 +3910,7 @@ fn open_l1_session(
         .begin_session(handle)
         .map_err(|e| format!("begin_session: {e}"))?;
     let open = {
-        let mut ops = if arm == Arm::B0 {
+        let mut ops = if arm.is_direct_cross_process() {
             L1EditorOps::with_redeemer(
                 host,
                 handle,
@@ -3661,7 +3940,7 @@ fn open_l1_session(
     settle(GUI_SETTLE.as_millis() as u64);
     let class = abi.editor_class();
     let (parent, require_same_pid) = match arm {
-        Arm::B0 => (container_hwnd, false),
+        Arm::B0 | Arm::B1 => (container_hwnd, false),
         Arm::Floating => (child_pid.and_then(win32::container).unwrap_or(0), true),
         Arm::A0 => (container_hwnd, true),
     };
@@ -3671,6 +3950,21 @@ fn open_l1_session(
             "editor child {class} not found below parent {parent:#x}"
         ));
     }
+    let input_queue = if arm.is_direct_cross_process() {
+        if arm == Arm::B1 {
+            input_queue_detach_probe("post-attach-discovery", parent, editor)
+        } else {
+            json!({
+                "schema": "rf1731-b1-input-queue/v1",
+                "stage": "post-attach-discovery",
+                "detach_attempted": false,
+                "reason": "B0 baseline keeps the implicit parent/child input-queue attachment untouched",
+                "state": input_queue_state(parent, editor),
+            })
+        }
+    } else {
+        Value::Null
+    };
     let metrics = json!({
         "open": {"ok": true},
         "visibility_initial_show": visibility_initial_show.map(|result| status(result.as_ref())),
@@ -3683,6 +3977,7 @@ fn open_l1_session(
             "editor_pid_matches_child_runner": child_pid.is_none_or(|pid| win32::window_pid(editor) == pid),
             "cross_process_editor": child_pid.is_some_and(|pid| pid != std::process::id()),
         },
+        "input_queue": input_queue,
         "display": capture_editor_color_observed(editor, abi),
         "host_root": host_root,
     });
@@ -3711,6 +4006,47 @@ fn close_l1_session(
         "end_session": status(end.as_ref()),
         "end_error": end.err().map(|e| format!("{e:?}")),
     })
+}
+
+fn fixture_aux_window_facts(editor: u64) -> Value {
+    let editor_pid = win32::window_pid(editor);
+    let mut handles: Vec<u64> = win32::enum_children(editor)
+        .into_iter()
+        .filter(|&hwnd| {
+            let title = win32::window_text(hwnd);
+            title.starts_with("rvf-test-editor-child-")
+                || title.starts_with("rvf-test-editor-popup-")
+        })
+        .collect();
+    handles.extend(win32::enum_windows().into_iter().filter(|&hwnd| {
+        win32::window_pid(hwnd) == editor_pid && {
+            let title = win32::window_text(hwnd);
+            title.starts_with("rvf-test-editor-child-")
+                || title.starts_with("rvf-test-editor-popup-")
+        }
+    }));
+    handles.sort_unstable();
+    handles.dedup();
+    json!({
+        "editor_pid": editor_pid,
+        "title_prefixes": ["rvf-test-editor-child-", "rvf-test-editor-popup-"],
+        "matches": handles.into_iter().map(hwnd_facts).collect::<Vec<_>>(),
+    })
+}
+
+fn foreground_state_json(
+    state: Result<OsForegroundState, ruviform_ui_test::ScenarioError>,
+) -> Value {
+    match state {
+        Ok(state) => json!({
+            "ok": true,
+            "target_os_handle": state.target_os_handle,
+            "foreground_os_handle": state.foreground_os_handle,
+            "foreground_process_id": state.foreground_process_id,
+            "is_target": state.is_target,
+        }),
+        Err(error) => json!({"ok": false, "error": format!("{error:?}")}),
+    }
 }
 
 fn editor_op_probe_evidence(result: Result<(), EditorSessionError>, start: Instant) -> Value {
@@ -3770,6 +4106,121 @@ fn probe_editor_ops_during_ui_stop(
         }
     }
     out
+}
+
+/// Exercises the healthy pre-fault mutation family that can re-add an
+/// input-queue attachment after B1's initial detach. B0 receives the same
+/// mutations as a control without attempting detach; B1 follows each one
+/// with the same FALSE-detach probe. Whether a TRUE repeat means
+/// re-attachment is decided only through `input-queue-api-control`'s
+/// repeated-detach semantics; this function records raw evidence and does
+/// not promote the probe to a proof by itself.
+#[expect(clippy::too_many_arguments)]
+fn probe_input_queue_reattachment(
+    host: &mut PluginHost,
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    opened: &mut OpenL1Session,
+    handle: PluginHandle,
+    parent: u64,
+    editor: u64,
+    maintain_detach: bool,
+) -> Value {
+    let mut probes = Vec::new();
+
+    if let Some(session) = opened.sessions.session_mut(opened.session_id) {
+        let mut ops = L1EditorOps::new(host, handle);
+        let start = Instant::now();
+        let focus = session.set_focus(&mut ops, true);
+        let focus_evidence = editor_op_probe_evidence(focus, start);
+        settle(160);
+        probes.push(json!({
+            "mutation": "wire-editor-set-focus",
+            "provenance": "host-wire SetGuiFocus(true) while the child is healthy; no physical input",
+            "api": focus_evidence,
+            "detach_probe": input_queue_mutation_probe("after-wire-editor-set-focus", parent, editor, maintain_detach),
+        }));
+    } else {
+        probes
+            .push(json!({"mutation": "wire-editor-set-focus", "error": "editor session missing"}));
+    }
+
+    let start = Instant::now();
+    let focus_request = gui.request_focus(window, true);
+    settle(240);
+    let foreground = gui.os_foreground_state(window);
+    probes.push(json!({
+        "mutation": "host-window-focus-request",
+        "provenance": "RealOsGuiTest::request_focus(true), queued onto the GPUI app thread that owns the host window; OS foreground is measured independently and no physical input is used",
+        "api": {
+            "request_status": status(focus_request.as_ref()),
+            "request_error": focus_request.err().map(|e| format!("{e:?}")),
+            "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
+            "os_foreground_after_settle": foreground_state_json(foreground),
+        },
+        "detach_probe": input_queue_mutation_probe("after-host-window-focus-request", parent, editor, maintain_detach),
+    }));
+
+    if let Some(session) = opened.sessions.session_mut(opened.session_id) {
+        let mut ops = L1EditorOps::new(host, handle);
+        for (kind, label) in [
+            (GuiPopupKind::ChildWindow, "child-window"),
+            (GuiPopupKind::Dialog, "dialog"),
+        ] {
+            let start = Instant::now();
+            let open = session.set_popup(&mut ops, kind, true);
+            let open_evidence = editor_op_probe_evidence(open, start);
+            settle(180);
+            probes.push(json!({
+                "mutation": format!("wire-popup-{label}-open"),
+                "provenance": "host-wire SetGuiPopup open while the child is healthy; popup/owner topology is measured before the UI-stop fault",
+                "api": open_evidence,
+                "aux_windows": fixture_aux_window_facts(editor),
+                "detach_probe": input_queue_mutation_probe(&format!("after-popup-{label}-open"), parent, editor, maintain_detach),
+            }));
+            let start = Instant::now();
+            let close = session.set_popup(&mut ops, kind, false);
+            let close_evidence = editor_op_probe_evidence(close, start);
+            settle(120);
+            probes.push(json!({
+                "mutation": format!("wire-popup-{label}-close"),
+                "provenance": "host-wire SetGuiPopup close; repeated detach evidence distinguishes transient owner/focus coupling from a surviving edge",
+                "api": close_evidence,
+                "aux_windows": fixture_aux_window_facts(editor),
+                "detach_probe": input_queue_mutation_probe(&format!("after-popup-{label}-close"), parent, editor, maintain_detach),
+            }));
+        }
+    } else {
+        probes.push(json!({"mutation": "wire-focus-popup", "error": "editor session missing"}));
+    }
+
+    let final_detach_probe = probes
+        .last()
+        .map_or(Value::Null, |probe| probe["detach_probe"].clone());
+    let false_detach_succeeded_stages: Vec<Value> = probes
+        .iter()
+        .filter(|probe| {
+            probe["detach_probe"]["either_false_call_succeeded"].as_bool() == Some(true)
+        })
+        .map(|probe| json!(probe["detach_probe"]["stage"]))
+        .collect();
+    json!({
+        "schema": "rf1731-b1-input-queue/v1",
+        "initial_detach": opened.metrics["input_queue"],
+        "mutation_probes": probes,
+        "final_detach_probe": final_detach_probe,
+        "false_detach_succeeded_stages": false_detach_succeeded_stages,
+        "popup_topology_rule": "popup parent/owner/tid facts are recorded per mutation; cross-process owner-popup inference is valid only where those facts actually show a cross-process owner edge",
+        "ime": {
+            "verdict": "NotRun",
+            "reason": "the test_editor fixture and wire surface expose no IME mutation hook; IME reattachment remains an unmeasured risk rather than a Pass",
+        },
+        "sync_wait_inventory": [
+            "AttachThreadInput calls are synchronous Win32 API calls and their elapsed time is recorded per call",
+            "wire focus/popup mutations use the existing bounded editor command path; elapsed time and timeout failure are recorded per verb",
+            "host focus uses the GPUI app-thread request path (15 s driver command bound) plus bounded OS foreground observation; no direct foreign-thread SetFocus mutation is attempted",
+        ],
+    })
 }
 
 fn wait_failed_l1(host: &mut PluginHost, handle: PluginHandle, timeout: Duration) -> Value {
@@ -3906,11 +4357,11 @@ fn run_fault_case(
             _ => vec![],
         };
         let mut affected_env = affected_env;
-        if arm == Arm::B0 {
+        if arm.uses_b0_runner() {
             affected_env.push(("RVF_B0_PLUGIN_ABI", abi.name().to_string()));
         }
         let affected = instantiate_l1(&mut host, fixture, &runner_file, &affected_env)?;
-        let sibling_env: Vec<(&str, String)> = if arm == Arm::B0 {
+        let sibling_env: Vec<(&str, String)> = if arm.uses_b0_runner() {
             vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())]
         } else {
             vec![]
@@ -3934,6 +4385,22 @@ fn run_fault_case(
             container_hwnd,
             host_root,
         )?;
+        let opened_editor = opened.editor;
+        let input_queue_reattachment =
+            if matches!(arm, Arm::B0 | Arm::B1) && kind == FaultKind::UiStop {
+                probe_input_queue_reattachment(
+                    &mut host,
+                    gui,
+                    window,
+                    &mut opened,
+                    affected.handle,
+                    container_hwnd,
+                    opened_editor,
+                    arm == Arm::B1,
+                )
+            } else {
+                Value::Null
+            };
         let bounds = EndpointBounds {
             max_frames: BLOCK_FRAMES_U32,
             channels: 2,
@@ -4178,6 +4645,7 @@ fn run_fault_case(
                 "distinct_dedicated_children": distinct_dedicated_children,
             },
             "attach": opened.metrics,
+            "input_queue_reattachment": input_queue_reattachment,
             "trigger": trigger,
             "operations_during_ui_stop": operations_during_ui_stop,
             "trigger_elapsed_ms": trigger_elapsed_ms,
@@ -4709,6 +5177,8 @@ pub fn observer_main(args: &[String]) -> Result<(), String> {
             "t_unix_ms": unix_ms(),
             "root": {"alive": win32::is_window(root), "probe_ms": root_probe.as_ref().ok().map(|d| d.as_secs_f64()*1000.0), "probe_error": root_probe.err()},
             "editor": {"alive": editor != 0 && win32::is_window(editor), "probe_ms": editor_probe.as_ref().ok().map(|d| d.as_secs_f64()*1000.0), "probe_error": editor_probe.err()},
+            "root_gui_thread_info": gui_thread_info_json(window_thread(root)),
+            "editor_gui_thread_info": if editor == 0 { Value::Null } else { gui_thread_info_json(window_thread(editor)) },
             "child_pid_alive": process_alive(child_pid),
         })).map_err(|e| e.to_string())?;
         let _ = file.flush();
@@ -4769,6 +5239,15 @@ mod tests {
             error: None,
             elapsed_ms: 0.0,
         }
+    }
+
+    #[test]
+    fn parses_b1_as_an_explicit_comparison_arm() {
+        let options = Options::parse(&["--arm".into(), "b1".into()]).expect("parse b1");
+        assert_eq!(options.arms, vec![Arm::B1]);
+
+        let all = Options::parse(&["--arm".into(), "all".into()]).expect("parse all");
+        assert_eq!(all.arms, vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1]);
     }
 
     #[test]
