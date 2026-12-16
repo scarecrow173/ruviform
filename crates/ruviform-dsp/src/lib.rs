@@ -40,6 +40,8 @@
 //! block, or perform I/O. `prepare`-family methods and coefficient
 //! designers are non-RT only.
 
+mod counter_mix;
+
 pub mod biquad;
 pub mod dynamics;
 pub mod fft;
@@ -49,7 +51,9 @@ pub mod nonfinite;
 pub mod partitioned_fir;
 pub mod quantize;
 pub use quantize::{QuantizeCounts, TpdfS16V1};
+pub use sample_hold::{HoldCoordinate, HoldStream, UniformHoldV1};
 pub mod resample;
+pub mod sample_hold;
 pub mod stretch;
 pub mod window;
 
