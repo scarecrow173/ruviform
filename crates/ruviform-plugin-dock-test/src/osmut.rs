@@ -273,6 +273,29 @@ pub(crate) struct ContainerRestoreOutcome {
     pub zorder_after: (Option<u32>, Option<u64>),
 }
 
+/// Result of posting one bounded window-message input sequence.
+///
+/// This is deliberately not `SendInput`: the message never enters the
+/// physical-input stream, never moves the cursor, and never claims OS-level
+/// activation. The lane combines these posts with independent hit-test,
+/// focus, pixel, and lifecycle observations instead of treating message
+/// acceptance as input effect.
+#[derive(Debug, Clone)]
+pub(crate) struct PostedInputOutcome {
+    /// `false` only on the non-Windows stub.
+    pub supported: bool,
+    /// Target HWND echoed back.
+    pub hwnd: u64,
+    /// Recording name of the posted message sequence.
+    pub api: &'static str,
+    /// Every message post was accepted by the target thread queue.
+    pub posted: bool,
+    /// `GetLastError` when a post failed.
+    pub win32_error: Option<u32>,
+    /// Human-readable input detail (virtual key or client point).
+    pub detail: String,
+}
+
 /// The result of [`drain_paint`] — the bounded paint-drain ops
 /// plus the update-region state read before and after.
 #[derive(Debug)]
@@ -298,6 +321,22 @@ pub(crate) struct PaintDrainOutcome {
     /// really cleared, the discriminating fact of the (a2)
     /// hypothesis.
     pub cleared: bool,
+}
+
+/// Posts one key down/up pair directly to `hwnd`'s window-message queue.
+/// `vk` is the Win32 virtual-key code; callers name the semantic key in
+/// their evidence. No physical input, cursor motion, or activation is
+/// performed or claimed.
+pub(crate) fn post_key(hwnd: u64, vk: u16) -> PostedInputOutcome {
+    platform::post_key(hwnd, vk)
+}
+
+/// Posts one left-button down/up pair directly to `hwnd` at the given
+/// client coordinates in physical pixels. The cursor is not moved; the
+/// lane must independently establish the corresponding screen pixel and
+/// hit-test facts.
+pub(crate) fn post_left_click(hwnd: u64, x: i32, y: i32) -> PostedInputOutcome {
+    platform::post_left_click(hwnd, x, y)
 }
 
 /// `UpdateWindow(hwnd)` plus a bounded caller-thread
@@ -417,21 +456,128 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, GA_ROOT, GCL_STYLE, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE,
         GetClassLongPtrW, GetDesktopWindow, GetParent, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
-        IsWindow, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-        SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW, SetWindowPos, WM_PAINT,
+        IsWindow, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SET_WINDOW_POS_FLAGS,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetForegroundWindow, SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW,
+        SetWindowPos, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_PAINT,
     };
 
     use super::{
         ContainerMutationOutcome, ContainerRestoreOutcome, ContainerSnapshot, ExstyleFacts,
-        MutationOutcome, PAINT_PUMP_CAP, PaintDrainOutcome, RestoreOutcome, RootSnapshot,
-        ScreenRect, WS_EX_LAYERED, WS_EX_TOPMOST, ZWALK_CAP,
+        MutationOutcome, PAINT_PUMP_CAP, PaintDrainOutcome, PostedInputOutcome, RestoreOutcome,
+        RootSnapshot, ScreenRect, WS_EX_LAYERED, WS_EX_TOPMOST, ZWALK_CAP,
     };
 
     /// Flags shared by every z-order/band mutation — move, size,
     /// and activation are all suppressed so only the z-order
     /// position and topmost band change.
     const ZORDER_FLAGS: SET_WINDOW_POS_FLAGS = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+
+    fn unsupported_posted_input(
+        hwnd: u64,
+        api: &'static str,
+        detail: String,
+    ) -> PostedInputOutcome {
+        PostedInputOutcome {
+            supported: true,
+            hwnd,
+            api,
+            posted: false,
+            win32_error: None,
+            detail,
+        }
+    }
+
+    /// `WM_KEYUP` lParam: repeat count 1 plus previous-key-state and
+    /// transition-state bits set, scan-code bits intentionally zero.
+    const KEYUP_LPARAM: isize = -1_073_741_823;
+
+    /// Posts `WM_KEYDOWN`/`WM_KEYUP` for `vk`. The scan-code bits are
+    /// deliberately zero: the consumers of this oracle key on the virtual
+    /// key, and inventing a keyboard-layout-dependent scan code would be
+    /// less honest than recording the exact virtual-key message route.
+    pub(super) fn post_key(hwnd: u64, vk: u16) -> PostedInputOutcome {
+        let detail = format!("vk=0x{vk:04x}");
+        if hwnd == 0 {
+            return unsupported_posted_input(hwnd, "PostMessageW(WM_KEYDOWN/WM_KEYUP)", detail);
+        }
+        // SAFETY: `PostMessageW` is safe to call with an arbitrary integer
+        // handle; failure is reported by BOOL/GetLastError. No memory is
+        // shared with the OS and no physical input is injected.
+        let (down, down_error) = unsafe {
+            SetLastError(0);
+            let ok = PostMessageW(hwnd as HWND, WM_KEYDOWN, usize::from(vk), 1) != 0;
+            (ok, if ok { None } else { Some(GetLastError()) })
+        };
+        let (up, up_error) = if down {
+            // SAFETY: same bounded message post as the key-down half.
+            unsafe {
+                SetLastError(0);
+                let ok = PostMessageW(hwnd as HWND, WM_KEYUP, usize::from(vk), KEYUP_LPARAM) != 0;
+                (ok, if ok { None } else { Some(GetLastError()) })
+            }
+        } else {
+            (false, None)
+        };
+        PostedInputOutcome {
+            supported: true,
+            hwnd,
+            api: "PostMessageW(WM_KEYDOWN/WM_KEYUP)",
+            posted: down && up,
+            win32_error: down_error.or(up_error),
+            detail,
+        }
+    }
+
+    fn mouse_lparam(x: i32, y: i32) -> isize {
+        // Win32 packs the low 16 bits of each signed client coordinate.
+        // Reinterpreting through the native byte representation is an exact
+        // bit copy, not a value conversion; the packed result never exceeds
+        // 32 bits, so the final isize conversion cannot wrap on this target.
+        let x = u32::from_ne_bytes(x.to_ne_bytes()) & 0xffff;
+        let y = (u32::from_ne_bytes(y.to_ne_bytes()) & 0xffff) << 16;
+        isize::try_from(x | y).expect("packed 32-bit mouse lParam fits isize")
+    }
+
+    /// Posts `WM_LBUTTONDOWN`/`WM_LBUTTONUP` at client coordinates. The
+    /// button-down `wParam` carries `MK_LBUTTON` (1), matching the state
+    /// transition a real left click produces.
+    pub(super) fn post_left_click(hwnd: u64, x: i32, y: i32) -> PostedInputOutcome {
+        let detail = format!("client=({x},{y})");
+        if hwnd == 0 {
+            return unsupported_posted_input(
+                hwnd,
+                "PostMessageW(WM_LBUTTONDOWN/WM_LBUTTONUP)",
+                detail,
+            );
+        }
+        let lp = mouse_lparam(x, y);
+        // SAFETY: same queryless, bounded window-message post as key input;
+        // failure is observed through BOOL/GetLastError.
+        let (down, down_error) = unsafe {
+            SetLastError(0);
+            let ok = PostMessageW(hwnd as HWND, WM_LBUTTONDOWN, 1, lp) != 0;
+            (ok, if ok { None } else { Some(GetLastError()) })
+        };
+        let (up, up_error) = if down {
+            // SAFETY: same bounded message post as the button-down half.
+            unsafe {
+                SetLastError(0);
+                let ok = PostMessageW(hwnd as HWND, WM_LBUTTONUP, 0, lp) != 0;
+                (ok, if ok { None } else { Some(GetLastError()) })
+            }
+        } else {
+            (false, None)
+        };
+        PostedInputOutcome {
+            supported: true,
+            hwnd,
+            api: "PostMessageW(WM_LBUTTONDOWN/WM_LBUTTONUP)",
+            posted: down && up,
+            win32_error: down_error.or(up_error),
+            detail,
+        }
+    }
 
     /// Child → `GA_ROOT` → full mutable-state snapshot. Every read
     /// degrades independently: a failed exstyle or z-walk leaves
@@ -1366,6 +1512,28 @@ mod platform {
             applied: false,
             win32_error: None,
             after: unsupported_container_snapshot(container),
+        }
+    }
+
+    pub(super) fn post_key(hwnd: u64, vk: u16) -> PostedInputOutcome {
+        PostedInputOutcome {
+            supported: false,
+            hwnd,
+            api: "PostMessageW(WM_KEYDOWN/WM_KEYUP)",
+            posted: false,
+            win32_error: None,
+            detail: format!("vk=0x{vk:04x}"),
+        }
+    }
+
+    pub(super) fn post_left_click(hwnd: u64, x: i32, y: i32) -> PostedInputOutcome {
+        PostedInputOutcome {
+            supported: false,
+            hwnd,
+            api: "PostMessageW(WM_LBUTTONDOWN/WM_LBUTTONUP)",
+            posted: false,
+            win32_error: None,
+            detail: format!("client=({x},{y})"),
         }
     }
 

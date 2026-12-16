@@ -214,6 +214,40 @@ pub(crate) struct OcclusionFacts {
     pub parent_exstyle_error: Option<String>,
 }
 
+/// Keyboard/active-window state of the GUI thread that owns a window.
+///
+/// `GetForegroundWindow` is a global desktop oracle and can remain with an
+/// unrelated interactive window under foreground-lock rules. This struct is
+/// the narrower thread-input-queue oracle for same-process host windows:
+/// useful when a lane delivers window messages directly and must verify the
+/// owning thread's real activation/focus state without injecting input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GuiThreadInputState {
+    /// `GetGUIThreadInfo.hwndActive`, narrowed to `u64`.
+    pub active: Option<u64>,
+    /// `GetGUIThreadInfo.hwndFocus`, narrowed to `u64`.
+    pub focus: Option<u64>,
+}
+
+/// `WindowFromPoint` at one virtual-screen coordinate, narrowed to `u64`.
+/// Query-only; `None` means no window or no Windows backend.
+pub(crate) fn window_from_point(x: i32, y: i32) -> Option<u64> {
+    platform::window_from_point(x, y)
+}
+
+/// The Win32 foreground top-level window, narrowed to `u64`. Query-only;
+/// `None` means no foreground window or no Windows backend.
+pub(crate) fn foreground_window() -> Option<u64> {
+    platform::foreground_window()
+}
+
+/// Reads the active/focus window of the GUI thread owning `window`.
+/// Query-only; both fields are `None` without a Windows backend or when the
+/// owning thread/query is unavailable.
+pub(crate) fn gui_thread_input_state(window: u64) -> GuiThreadInputState {
+    platform::gui_thread_input_state(window)
+}
+
 /// Query-only occlusion diagnostics for one docked child HWND —
 /// see the module docs for the three observation families. Never
 /// mutates any window.
@@ -226,12 +260,15 @@ pub(crate) fn probe(child: u64) -> OcclusionFacts {
 mod platform {
     use windows_sys::Win32::Foundation::{GetLastError, HWND, POINT, SetLastError};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GA_ROOT, GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
-        GetParent, GetWindow, GetWindowLongPtrW, IsWindow, IsWindowVisible, WS_DISABLED,
+        GA_ROOT, GUITHREADINFO, GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
+        GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetParent, GetWindow,
+        GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, WS_DISABLED,
         WindowFromPoint,
     };
 
-    use super::{ExstyleFacts, OcclusionFacts, PointHit, ScreenRect, WindowRow, ZOrder};
+    use super::{
+        ExstyleFacts, GuiThreadInputState, OcclusionFacts, PointHit, ScreenRect, WindowRow, ZOrder,
+    };
 
     /// Safety cap on a sibling z-order walk — a real child list
     /// cannot legitimately approach this; hitting it records
@@ -402,6 +439,47 @@ mod platform {
         Some(String::from_utf16_lossy(&buffer[..len]))
     }
 
+    pub(super) fn window_from_point(x: i32, y: i32) -> Option<u64> {
+        // SAFETY: read-only hit-test query on a plain screen coordinate.
+        let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+        (!hit.is_null()).then_some(hit as u64)
+    }
+
+    pub(super) fn foreground_window() -> Option<u64> {
+        // SAFETY: read-only foreground-window query.
+        let window = unsafe { GetForegroundWindow() };
+        (!window.is_null()).then_some(window as u64)
+    }
+
+    pub(super) fn gui_thread_input_state(window: u64) -> GuiThreadInputState {
+        // SAFETY: thread-id and GUI-thread-info reads are query-only.
+        unsafe {
+            let mut process_id = 0u32;
+            let thread = GetWindowThreadProcessId(window as HWND, &raw mut process_id);
+            if thread == 0 {
+                return GuiThreadInputState {
+                    active: None,
+                    focus: None,
+                };
+            }
+            let mut info = GUITHREADINFO {
+                cbSize: u32::try_from(size_of::<GUITHREADINFO>())
+                    .expect("GUITHREADINFO size fits u32"),
+                ..GUITHREADINFO::default()
+            };
+            if GetGUIThreadInfo(thread, &raw mut info) == 0 {
+                return GuiThreadInputState {
+                    active: None,
+                    focus: None,
+                };
+            }
+            GuiThreadInputState {
+                active: (!info.hwndActive.is_null()).then_some(info.hwndActive as u64),
+                focus: (!info.hwndFocus.is_null()).then_some(info.hwndFocus as u64),
+            }
+        }
+    }
+
     /// `WindowFromPoint` at the five representative points inside
     /// `rect` — center plus the four interior quarter points, so a
     /// partially covered child cannot hide behind a lucky center
@@ -448,7 +526,22 @@ mod platform {
 /// never fabricated observations.
 #[cfg(not(windows))]
 mod platform {
-    use super::{OcclusionFacts, WindowRow};
+    use super::{GuiThreadInputState, OcclusionFacts, WindowRow};
+
+    pub(super) fn window_from_point(_x: i32, _y: i32) -> Option<u64> {
+        None
+    }
+
+    pub(super) fn foreground_window() -> Option<u64> {
+        None
+    }
+
+    pub(super) fn gui_thread_input_state(_window: u64) -> GuiThreadInputState {
+        GuiThreadInputState {
+            active: None,
+            focus: None,
+        }
+    }
 
     pub(super) fn probe(_child: u64) -> OcclusionFacts {
         OcclusionFacts {

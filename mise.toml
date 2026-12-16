@@ -271,6 +271,23 @@ set -euo pipefail
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --blocked-probe --out evidence/rf631/plugin-dock-real-headless.jsonl
 '''
+# Issue #1729 focused host-popup VST3 lane (manual/opt-in — NOT a
+# CI-required gate): runs only `real-host-popup`, whose keyboard/click
+# dismissal evidence is window-message `PostMessageW` delivery. Unlike the
+# full catalog lane it never runs the SendInput `real-os-input` row, so it
+# is the approved real-machine popup lane for orchestrated background
+# sessions. JSONL to evidence/rf1729/host-popup-vst3.jsonl.
+[tasks.test-ui-plugin-dock-real-host-popup]
+description = "Issue #1729 real-window host-popup VST3 lane (manual/opt-in): real plugin-test-vst3 editor + RealOsGuiTest Native Surface, popup pixels/hit-test/placement/Escape/outside-click through window-message input only; JSONL to evidence/rf1729/host-popup-vst3.jsonl"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+cargo build --locked -p ruviform-plugin-test-vst3 --features l1-runner
+mkdir -p evidence/rf1729
+cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --case real-host-popup --out evidence/rf1729/host-popup-vst3.jsonl
+'''
+
+
 
 # Issue #630 AC4 CLAP leg — the real-window plugin-dock lane run
 # against the real `ruviform_plugin_test_clap` cdylib's
@@ -327,6 +344,21 @@ set -euo pipefail
 mkdir -p evidence/rf630
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --format clap --blocked-probe --out evidence/rf630/plugin-dock-real-clap-headless.jsonl
 '''
+# Issue #1729 focused host-popup CLAP lane (manual/opt-in — NOT a
+# CI-required gate): the same window-message-only popup evidence against
+# the real CLAP fixture, in the separate rf630 scenario/run-id stream.
+# JSONL to evidence/rf1729/host-popup-clap.jsonl.
+[tasks.test-ui-plugin-dock-real-clap-host-popup]
+description = "Issue #1729 real-window host-popup CLAP lane (manual/opt-in): real plugin-test-clap editor + RealOsGuiTest Native Surface, popup pixels/hit-test/placement/Escape/outside-click through window-message input only; JSONL to evidence/rf1729/host-popup-clap.jsonl"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+cargo build --locked -p ruviform-plugin-test-clap --features l1-runner
+mkdir -p evidence/rf1729
+cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --format clap --case real-clap-host-popup --out evidence/rf1729/host-popup-clap.jsonl
+'''
+
+
 
 # Issue #631 GPUI Test Lab / Scenario Console lane (manual/opt-in —
 # NOT a CI-required gate): launches `plugin-dock-lab` (feature

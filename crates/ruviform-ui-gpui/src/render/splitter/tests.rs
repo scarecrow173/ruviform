@@ -83,6 +83,7 @@ fn fixture(cx: &mut TestAppContext, axis: Axis, minimum: f64) -> Fixture<'_> {
                 inbox: Rc::new(RefCell::new(Vec::new())),
                 slots,
                 bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
+                outside_host_popups: None,
             },
             w,
             cx,

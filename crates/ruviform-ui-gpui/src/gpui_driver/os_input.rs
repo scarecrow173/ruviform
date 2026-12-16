@@ -68,6 +68,8 @@ pub enum OsKey {
     Space,
     /// Backspace — delete the last character of a focused Input.
     Backspace,
+    /// Escape — transient popup dismissal.
+    Escape,
 }
 
 impl OsKey {
@@ -87,14 +89,15 @@ impl OsKey {
             Self::Enter => "enter",
             Self::Space => "space",
             Self::Backspace => "backspace",
+            Self::Escape => "escape",
         }
     }
 
     #[cfg(windows)]
     fn vk(self) -> u16 {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            VK_BACK, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
-            VK_SPACE, VK_TAB, VK_UP,
+            VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
+            VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
         };
         match self {
             Self::Tab => VK_TAB,
@@ -109,6 +112,7 @@ impl OsKey {
             Self::Enter => VK_RETURN,
             Self::Space => VK_SPACE,
             Self::Backspace => VK_BACK,
+            Self::Escape => VK_ESCAPE,
         }
     }
 }

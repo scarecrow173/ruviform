@@ -63,7 +63,7 @@ pub struct RealCatalogRow {
     pub required: &'static [ScenarioCapability],
 }
 
-/// The thirty-three real-window dock cases in run order — metadata
+/// The thirty-four real-window dock cases in run order — metadata
 /// only. The AC1 remainder rows (`real-multiwindow-focus`,
 /// `real-os-input`, `real-window-dpi`, `real-window-ime`,
 /// `real-window-close`) judge the remaining adopted capabilities
@@ -300,6 +300,14 @@ pub const REAL_CATALOG: &[RealCatalogRow] = &[
         required: &[ScenarioCapability::NativePluginDock],
     },
     RealCatalogRow {
+        case: "real-host-popup",
+        scenario: SCENARIO,
+        required: &[
+            ScenarioCapability::NativePluginDock,
+            ScenarioCapability::VisualCapture,
+        ],
+    },
+    RealCatalogRow {
         case: "real-session-crash",
         scenario: SCENARIO,
         required: &[
@@ -335,7 +343,7 @@ pub const REAL_CATALOG: &[RealCatalogRow] = &[
     },
 ];
 
-/// The fifteen CLAP real-window dock cases (Issue #630 AC4 CLAP
+/// The sixteen CLAP real-window dock cases (Issue #630 AC4 CLAP
 /// leg) in run order — metadata only, mirroring
 /// [`real_dock::real_clap_entries`]. The CLAP lane loads
 /// `ruviform_plugin_test_clap.dll` and runs the same
@@ -419,6 +427,14 @@ pub const REAL_CLAP_CATALOG: &[RealCatalogRow] = &[
         case: "real-clap-editor-popup",
         scenario: CLAP_SCENARIO,
         required: &[ScenarioCapability::NativePluginDock],
+    },
+    RealCatalogRow {
+        case: "real-clap-host-popup",
+        scenario: CLAP_SCENARIO,
+        required: &[
+            ScenarioCapability::NativePluginDock,
+            ScenarioCapability::VisualCapture,
+        ],
     },
     RealCatalogRow {
         case: "real-clap-session-terminate",

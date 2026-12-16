@@ -298,6 +298,10 @@ pub(crate) struct ViewChannels {
     pub slots: SlotMount,
     /// Component-bounds store the paint pass records into.
     pub bounds: ComponentBounds,
+    /// Owner-window mouse press callback used by host-popup transient
+    /// dismissal (Issue #1729). `None` for non-driver fixture mounts and
+    /// for popup backend windows themselves.
+    pub outside_host_popups: Option<Rc<dyn Fn()>>,
 }
 
 /// What the renderer last pushed onto a slot — the dedupe ledger.
@@ -655,6 +659,8 @@ pub struct RvfView {
     /// Panel/Tab/clip → [`NativeSurfaceSlot`] projection — `Some`
     /// only for driver-mounted views.
     slots: Option<Rc<RefCell<SlotProjection>>>,
+    /// Host-popup outside-press dismissal callback for owner windows.
+    outside_host_popups: Option<Rc<dyn Fn()>>,
     /// Focus handle of each tab strip with a selection, created on the
     /// strip's first render and released when the strip's key leaves
     /// the spec (`Removed`/`Unmounted` op, Issue #480); the keyboard
@@ -741,6 +747,7 @@ impl RvfView {
             next_gesture: 0,
             inbox: None,
             slots: None,
+            outside_host_popups: None,
             tab_focus: BTreeMap::new(),
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
@@ -792,6 +799,7 @@ impl RvfView {
                 placeable: HashSet::new(),
                 last_error: None,
             }))),
+            outside_host_popups: channels.outside_host_popups,
             tab_focus: BTreeMap::new(),
             control_focus: BTreeMap::new(),
             inputs: BTreeMap::new(),
@@ -2101,20 +2109,30 @@ impl Render for RvfView {
         }
         // Commit any drag still in flight when the pointer is released
         // anywhere in the window (window-wide mouse-up continuation).
-        let root = div().size_full().on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, ev: &MouseUpEvent, _w, cx| {
-                let keys: Vec<ComponentKey> = this.drags.keys().cloned().collect();
-                for key in keys {
-                    let orientation = this
-                        .host
-                        .spec()
-                        .and_then(|s| find_control(&s.root, &key))
-                        .map_or(Orientation::Horizontal, |c| c.orientation);
-                    this.end_drag(&key, orientation, ev.position, cx);
-                }
-            }),
-        );
+        let root = div()
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseDownEvent, _w, _cx| {
+                    if let Some(close) = &this.outside_host_popups {
+                        close();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _w, cx| {
+                    let keys: Vec<ComponentKey> = this.drags.keys().cloned().collect();
+                    for key in keys {
+                        let orientation = this
+                            .host
+                            .spec()
+                            .and_then(|s| find_control(&s.root, &key))
+                            .map_or(Orientation::Horizontal, |c| c.orientation);
+                        this.end_drag(&key, orientation, ev.position, cx);
+                    }
+                }),
+            );
         let root = match &self.body {
             Some(body) => body.apply(root, window),
             None => root,
@@ -3022,6 +3040,7 @@ mod tests {
                     inbox: Rc::new(RefCell::new(Vec::new())),
                     slots: SlotMount { adapter, bindings },
                     bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
+                    outside_host_popups: None,
                 },
                 window,
                 cx,
@@ -4741,6 +4760,7 @@ mod tests {
                         bindings,
                     },
                     bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
+                    outside_host_popups: None,
                 },
                 window,
                 cx,
@@ -4827,6 +4847,7 @@ mod tests {
                     inbox: inbox_view,
                     slots: SlotMount { adapter, bindings },
                     bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
+                    outside_host_popups: None,
                 },
                 window,
                 cx,
@@ -5235,6 +5256,7 @@ mod tests {
                         bindings,
                     },
                     bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
+                    outside_host_popups: None,
                 },
                 window,
                 cx,
@@ -5317,6 +5339,7 @@ mod tests {
                         bindings,
                     },
                     bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
+                    outside_host_popups: None,
                 },
                 window,
                 cx,
@@ -5484,6 +5507,7 @@ mod tests {
                         bindings,
                     },
                     bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
+                    outside_host_popups: None,
                 },
                 window,
                 cx,
@@ -5559,6 +5583,7 @@ mod tests {
                         bindings,
                     },
                     bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
+                    outside_host_popups: None,
                 },
                 window,
                 cx,

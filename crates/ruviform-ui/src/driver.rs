@@ -164,6 +164,16 @@ pub enum WindowLifecycle {
     /// [`WindowId`]; the id is retired and never reused, and further
     /// deliveries to it are dropped.
     Destroyed,
+    /// A host-owned popup anchored to this window changed state
+    /// (Issue #1729). The event is delivered on the owner window —
+    /// the popup's internal driver window is backend state, not a
+    /// consumer window id.
+    HostPopup {
+        /// Popup this event belongs to.
+        popup: crate::host_popup::HostPopupId,
+        /// Popup lifecycle payload.
+        event: crate::host_popup::HostPopupEvent,
+    },
     /// A typed `rvf.ipc.v1` action destined for
     /// [`crate::UiRuntime`]. Drivers produce [`Intent`]s directly
     /// in Rust. The runtime dispatches them
