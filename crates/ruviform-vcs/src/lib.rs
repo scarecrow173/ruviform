@@ -24,6 +24,12 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod git_tree;
+pub use git_tree::{
+    GitTreeDecodeError, GitTreeEntry, GitTreeLimits, GitTreeMode, GitTreeRecordError,
+    decode_ls_tree_zl,
+};
+
 /// Walks the union in ascending key order, with no cloning or temporary set.
 ///
 /// The tuple contains a borrowed key, then the before and after values. At
