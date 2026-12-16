@@ -824,11 +824,11 @@ fn observe_probe(
         LivenessProbePoll::Pending if elapsed >= probe_timeout && !suppress_expiry => {
             // Expiry is a continuing verdict about the outstanding
             // challenge, not a reason to abandon it: the probe stays
-            // registered so its waiter is reclaimed by the reply or
-            // convergence that alone can remove it soundly, and no
-            // replacement probe is issued meanwhile (see the enum
-            // docs). When the confounder clears, this same challenge's
-            // late answer is the recovery evidence.
+            // registered so its waiter is reclaimed by the reply,
+            // convergence, or instance reclamation that can remove it
+            // soundly, and no replacement probe is issued meanwhile (see
+            // the enum docs). When the confounder clears, this same
+            // challenge's late answer is the recovery evidence.
             ProbeObservation::Expired { elapsed }
         }
         LivenessProbePoll::Pending => ProbeObservation::Pending { elapsed },

@@ -330,8 +330,8 @@ const WAITER_CONVERGED: u8 = 2;
 /// demux table), the unbounded channel the reader sends the child's
 /// reply (or the converger sends `Err(Ipc)`) onto, and the
 /// provenance cell those senders publish before waking it. The
-/// `instance` stamp is also what `converge_instance` drains by —
-/// per-instance failure granularity on pending commands.
+/// `instance` stamp is also what per-instance convergence and
+/// reclamation drain by — per-instance granularity on pending commands.
 struct Waiter {
     /// The `instance` the matching `Reply` must echo — the
     /// request's stamped envelope value (`WIRE_INSTANCE_NONE` for
@@ -360,6 +360,25 @@ fn converge_waiter(waiter: Waiter) {
     let Waiter { tx, outcome, .. } = waiter;
     outcome.store(WAITER_CONVERGED, Ordering::Release);
     let _ = tx.send(Err(HostError::Ipc));
+}
+
+/// Drains every command correlation stamped with `instance`. Used by
+/// both per-instance failure convergence and instance reclamation: once
+/// the runner slot is gone, an unanswered instance-scoped command can
+/// never produce a legitimate reply and must not remain correlated
+/// forever on a shared child.
+fn drain_instance_waiters(inner: &mut Inner, instance: u32) {
+    let seqs: Vec<u64> = inner
+        .waiters
+        .iter()
+        .filter(|(_, waiter)| waiter.instance == instance)
+        .map(|(&seq, _)| seq)
+        .collect();
+    for seq in seqs {
+        if let Some(waiter) = inner.waiters.remove(&seq) {
+            converge_waiter(waiter);
+        }
+    }
 }
 
 /// A non-blocking wire request whose reply correlation stays
@@ -987,8 +1006,10 @@ fn mint_instance(inner: &Inner) -> Option<u32> {
     (0..wire::WIRE_MAX_INSTANCES).find(|i| !inner.instances.contains_key(i))
 }
 
-/// `DestroyInstance`-reply-granular entry removal: residual
-/// `(i, seq)` doorbells first get a synthesized `mark_failed`
+/// `DestroyInstance`-reply-granular entry removal: instance-stamped
+/// waiters first wake `Err(Ipc)` (a reply can no longer legitimately
+/// complete them once the runner slot is reclaimed), residual
+/// `(i, seq)` doorbells get a synthesized `mark_failed`
 /// completion (the leg's alternation gate must be freed — this is
 /// the reuse-safety half of the doorbell window), a `Pending`
 /// notification is flushed with the status-unknown [`ChildExit`]
@@ -999,6 +1020,7 @@ fn mint_instance(inner: &Inner) -> Option<u32> {
 /// leaves `instances`; every later `(i, ·)` frame demuxes to the
 /// inert post-removal row.
 fn remove_instance(inner: &mut Inner, instance: u32) {
+    drain_instance_waiters(inner, instance);
     let residuals: Vec<u64> = inner
         .block_in_flight
         .iter()
@@ -1203,17 +1225,7 @@ fn converge_instance(shared: &Shared, instance: u32, cause: FailureCause) {
     }
     // This instance's pending commands — the per-instance drain
     // that makes `Failed` granular (siblings' waiters stay live).
-    let seqs: Vec<u64> = inner
-        .waiters
-        .iter()
-        .filter(|(_, waiter)| waiter.instance == instance)
-        .map(|(&seq, _)| seq)
-        .collect();
-    for seq in seqs {
-        if let Some(waiter) = inner.waiters.remove(&seq) {
-            converge_waiter(waiter);
-        }
-    }
+    drain_instance_waiters(&mut inner, instance);
     // This instance's doorbells — the same `mark_failed` release
     // a child-scope convergence performs, scoped to `instance`.
     let seqs: Vec<u64> = inner
@@ -5689,6 +5701,44 @@ mod tests {
             data::mark_failed(seq)
         );
         assert!(fixture.result_rxs.get_mut(&1).unwrap().try_pop().is_err());
+    }
+
+    /// Graceful instance reclamation is also the end of every
+    /// instance-stamped command correlation: a probe whose reply never
+    /// arrives must be converged with the destroyed instance, while a
+    /// bundled sibling's probe stays pending on the live runner.
+    #[test]
+    fn destroy_after_wire_ack_drains_only_the_destroyed_instances_waiters() {
+        let child = L1Child::test_fixture(0);
+        let _sink = child.test_install_sink_driver();
+        child.test_set_hello_capabilities(wire::WIRE_CAPABILITY_GUI_FLOATING);
+        let mut target =
+            L1Instance::test_fixture_on(&child, 0, LifecycleState::Processing, Some(512));
+        let sibling = L1Instance::test_fixture_on(&child, 1, LifecycleState::Processing, Some(512));
+        let target_probe = target
+            .begin_wire_probe(wire::Command::SetGuiVisibility { visible: 0 })
+            .unwrap();
+        let sibling_probe = sibling
+            .begin_wire_probe(wire::Command::SetGuiVisibility { visible: 0 })
+            .unwrap();
+        assert_eq!(child.test_waiter_count(), 2);
+
+        target.destroy_after_wire_ack();
+
+        assert_eq!(child.test_waiter_count(), 1);
+        {
+            let inner = child.shared.lock();
+            assert!(!inner.waiters.values().any(|waiter| waiter.instance == 0));
+            assert!(inner.waiters.values().any(|waiter| waiter.instance == 1));
+        }
+        assert_eq!(
+            target_probe.poll_outcome(),
+            PendingWireReplyOutcome::Converged
+        );
+        assert_eq!(
+            sibling_probe.poll_outcome(),
+            PendingWireReplyOutcome::Pending
+        );
     }
 
     /// `mint_instance` is lowest-free and `None` at
