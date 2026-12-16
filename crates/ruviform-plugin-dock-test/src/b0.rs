@@ -5554,6 +5554,36 @@ impl B2Lane {
         Ok(completion)
     }
 
+    /// Bounded wait for the *recorded evidence* of one request. Unlike
+    /// `await_completion` this tolerates an intervening `harvest` having
+    /// already drained the completion — the correct primitive for
+    /// GUI-plane verdicts, where harvesting is deliberately interleaved
+    /// with submission and the typed payload is not needed.
+    fn await_recorded(&mut self, canonical_id: u64, timeout: Duration) -> Result<Value, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(request) = self
+                .requests
+                .iter()
+                .find(|request| request.canonical_id == canonical_id)
+                && let Some(completion) = &request.completion
+            {
+                return Ok(completion.clone());
+            }
+            if deadline.saturating_duration_since(Instant::now()).is_zero() {
+                return Err(format!(
+                    "completion {canonical_id} was never recorded within the bounded checkpoint"
+                ));
+            }
+            if let Some(completion) = self
+                .dispatcher
+                .recv_completion(Duration::from_millis(50))
+            {
+                self.note_completion(&completion);
+            }
+        }
+    }
+
     /// One control-plane operation the verdict sequencing genuinely
     /// needs: submit, bounded-await, classify, extract. The wait is a
     /// measured harness checkpoint — never a host-thread requirement.
@@ -5967,11 +5997,10 @@ fn b2_exercise_editor(
         lane.harvest();
         let mut resize_api = "pending";
         if let Some(id) = resize_id
-            && let Ok(completion) = lane.await_and_note(id, Duration::from_millis(900))
-            && let CompletionKind::Finished {
-                output: B2Output::Editor(Ok(_)),
-                ..
-            } = completion.kind
+            && let Ok(record) = lane.await_recorded(id, Duration::from_millis(900))
+            && record["kind"].as_str() == Some("finished")
+            && record["output"]["kind"].as_str() == Some("editor")
+            && record["output"]["status"].as_str() == Some("ok")
         {
             resize_api = "ok";
         }
@@ -6064,7 +6093,7 @@ fn b2_exercise_editor(
             out["close"] = json!({"submitted": close_id.is_some()});
         }
         if let Some(id) = close_id {
-            let _ = lane.await_and_note(id, Duration::from_millis(900));
+            let _ = lane.await_recorded(id, Duration::from_millis(900));
         }
     }
     lane.harvest();
@@ -6824,7 +6853,7 @@ fn run_fault_case_b2(
             },
         );
         if let Some(id) = close_id {
-            let _ = lane.await_and_note(id, Duration::from_millis(1_500));
+            let _ = lane.await_recorded(id, Duration::from_millis(1_500));
         }
         lane.harvest();
         let close = json!({"submitted": close_id.is_some()});
