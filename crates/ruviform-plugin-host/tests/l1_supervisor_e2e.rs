@@ -1883,8 +1883,9 @@ fn monitored_ui_hang_is_independent_from_command_ipc() {
 
 /// A plugin-UI challenge that expires while the required host-UI
 /// heartbeat is also stale is indeterminate evidence, not a plugin
-/// fault. The monitor re-challenges instead of terminating on a
-/// confounded observation.
+/// fault. The outstanding challenge stays registered as its own
+/// re-challenge — its late answer is the recovery evidence — instead
+/// of terminating on a confounded observation.
 #[test]
 fn monitored_ui_expiry_with_stale_host_ui_is_indeterminate_not_plugin_fault() {
     let mut host = monitored_dedicated_host(&["--gui-capable", "--hang-gui"]);

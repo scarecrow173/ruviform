@@ -349,6 +349,19 @@ pub enum HealthStatus {
         /// Unobservable channel.
         channel: HealthChannel,
     },
+    /// The execution context carrying this channel converged or now
+    /// rejects even a probe challenge — process/transport evidence,
+    /// never a hang attribution: a wedged channel would still carry
+    /// the challenge, so this says nothing about any serve loop.
+    /// Recovery belongs to the death-notification path; this status
+    /// exists so the window before that notification never reports
+    /// `Responsive` (a lie) or `Unresponsive` (a misattribution).
+    TransportLost {
+        /// Channel whose transport evidence was lost.
+        channel: HealthChannel,
+        /// Time since the loss was first observed.
+        elapsed: Duration,
+    },
 }
 
 /// The independently attributed fault that started a recovery
@@ -757,6 +770,7 @@ enum HealthStatusKey {
     HostUiUnresponsive,
     Indeterminate(HealthChannel),
     Unsupported(HealthChannel),
+    TransportLost(HealthChannel),
 }
 
 fn health_key(status: HealthStatus) -> HealthStatusKey {
@@ -768,14 +782,21 @@ fn health_key(status: HealthStatus) -> HealthStatusKey {
         HealthStatus::HostUiUnresponsive { .. } => HealthStatusKey::HostUiUnresponsive,
         HealthStatus::Indeterminate { channel, .. } => HealthStatusKey::Indeterminate(channel),
         HealthStatus::Unsupported { channel } => HealthStatusKey::Unsupported(channel),
+        HealthStatus::TransportLost { channel, .. } => HealthStatusKey::TransportLost(channel),
     }
 }
 
-/// Non-blocking probe evaluation for one poll. `Expired`,
-/// `Answered` and `TransportLost` all retire that single-flight probe;
-/// expiry is a verdict about the challenge that was outstanding, while
-/// a later correlated reply remains waiter-correlated inside L1 and can
-/// never be misattributed to a replacement probe.
+/// Non-blocking probe evaluation for one poll. `Answered` and
+/// `TransportLost` retire that single-flight probe; `Expired` does
+/// not. A wedged-but-alive child neither replies nor converges, so a
+/// retired-but-unanswered probe would leave its waiter registered
+/// forever and every re-issue would add one more — an unbounded leak
+/// against a permanently `Indeterminate` UI. The outstanding probe is
+/// itself the re-challenge: it stays waiter-correlated inside L1, its
+/// late reply is exactly the recovery evidence (and can never be
+/// misattributed to a replacement probe, because none is issued while
+/// one is outstanding), and per channel at most one waiter exists per
+/// instance at any time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProbeObservation {
     Idle,
@@ -801,11 +822,13 @@ fn observe_probe(
     let elapsed = elapsed_since(now, tracked.started);
     match tracked.probe.poll() {
         LivenessProbePoll::Pending if elapsed >= probe_timeout && !suppress_expiry => {
-            // Expiry is a terminal verdict for this probe. Retiring it
-            // lets an indeterminate observation be re-challenged after
-            // the confounder clears instead of pinning one stale probe
-            // forever.
-            *slot = None;
+            // Expiry is a continuing verdict about the outstanding
+            // challenge, not a reason to abandon it: the probe stays
+            // registered so its waiter is reclaimed by the reply or
+            // convergence that alone can remove it soundly, and no
+            // replacement probe is issued meanwhile (see the enum
+            // docs). When the confounder clears, this same challenge's
+            // late answer is the recovery evidence.
             ProbeObservation::Expired { elapsed }
         }
         LivenessProbePoll::Pending => ProbeObservation::Pending { elapsed },
@@ -824,6 +847,13 @@ fn observe_probe(
 struct MonitorEvidence {
     command_observation: ProbeObservation,
     ui_observation: ProbeObservation,
+    /// A probe channel lost its transport: start rejections or
+    /// host-side convergence proved the challenge can no longer be
+    /// carried. Never a terminal verdict — the exactly-once failure
+    /// notification owns recovery for a dead execution context — and
+    /// never a hang attribution either: the evidence is convergence,
+    /// not an expired challenge.
+    transport_lost: Option<(HealthChannel, Duration)>,
     audio_stall: Option<Duration>,
     host_ui_stale: Option<Duration>,
     busy: Option<(PluginUiActivity, Instant)>,
@@ -852,7 +882,10 @@ fn start_due_probes(
         now.checked_add(monitor.policy.probe_interval)
             .unwrap_or(now),
     );
-    if monitor.command_probe.is_none() && !monitor.command_probe_unsupported {
+    if monitor.command_probe.is_none()
+        && !monitor.command_probe_unsupported
+        && monitor.command_transport_lost.is_none()
+    {
         match host.begin_liveness_probe(handle, LivenessProbeKind::CommandIpc) {
             Ok(probe) => {
                 monitor.command_probe = Some(TrackedProbe {
@@ -861,11 +894,20 @@ fn start_due_probes(
                 });
             }
             Err(HostError::Unsupported) => monitor.command_probe_unsupported = true,
-            Err(_) => {}
+            // Every other rejection is execution-context evidence
+            // (terminal convergence, a failed/removed instance, a dead
+            // driver channel): the transport layer can no longer carry
+            // even the challenge. Latching it keeps the break out of
+            // the `Responsive` classification; the death-notification
+            // path owns recovery, so this never starts an intervention.
+            Err(_) => {
+                monitor.command_transport_lost.get_or_insert(now);
+            }
         }
     }
     if monitor.ui_probe.is_none()
         && !monitor.ui_probe_unsupported
+        && monitor.ui_transport_lost.is_none()
         && let Some(visible) = monitor.policy.plugin_ui_visible
     {
         match host.begin_liveness_probe(handle, LivenessProbeKind::PluginUiPump { visible }) {
@@ -876,7 +918,9 @@ fn start_due_probes(
                 });
             }
             Err(HostError::Unsupported) => monitor.ui_probe_unsupported = true,
-            Err(_) => {}
+            Err(_) => {
+                monitor.ui_transport_lost.get_or_insert(now);
+            }
         }
     }
 }
@@ -950,12 +994,27 @@ fn gather_monitor_evidence(
     if matches!(command_observation, ProbeObservation::Answered { .. }) {
         monitor.command_last_answered = Some(now);
     }
+    if matches!(command_observation, ProbeObservation::TransportLost) {
+        monitor.command_transport_lost.get_or_insert(now);
+    }
     let ui_observation = observe_probe(
         &mut monitor.ui_probe,
         now,
         monitor.policy.probe_timeout,
         busy_active,
     );
+    if matches!(ui_observation, ProbeObservation::TransportLost) {
+        monitor.ui_transport_lost.get_or_insert(now);
+    }
+    let transport_lost = match (
+        monitor.command_transport_lost,
+        monitor.ui_transport_lost,
+        monitor.policy.plugin_ui_visible.is_some(),
+    ) {
+        (Some(since), ..) => Some((HealthChannel::CommandIpc, elapsed_since(now, since))),
+        (None, Some(since), true) => Some((HealthChannel::PluginUi, elapsed_since(now, since))),
+        _ => None,
+    };
     // Host callback activity is `submitted + dropped`; child service
     // progress is only `completed`. Pass-through/substituted output
     // never counts as child work.
@@ -976,6 +1035,7 @@ fn gather_monitor_evidence(
     MonitorEvidence {
         command_observation,
         ui_observation,
+        transport_lost,
         audio_stall,
         host_ui_stale,
         busy,
@@ -1045,6 +1105,8 @@ fn classify_monitor_evidence(
         HealthStatus::Unresponsive { channel, elapsed }
     } else if let Some((channel, elapsed)) = indeterminate {
         HealthStatus::Indeterminate { channel, elapsed }
+    } else if let Some((channel, elapsed)) = evidence.transport_lost {
+        HealthStatus::TransportLost { channel, elapsed }
     } else if let Some((activity, since)) = evidence.busy
         && evidence.busy_active
         && monitor.policy.plugin_ui_visible.is_some()
@@ -1236,6 +1298,13 @@ struct MonitorState {
     command_last_answered: Option<Instant>,
     command_probe_unsupported: bool,
     ui_probe_unsupported: bool,
+    /// First poll at which command-channel transport evidence was lost
+    /// — a probe start rejected for execution-context reasons or a
+    /// probe ended by host-side convergence. Monotonic for the instance
+    /// lifetime: convergence and terminal state never reverse.
+    command_transport_lost: Option<Instant>,
+    /// Same loss latch for the plugin-UI channel.
+    ui_transport_lost: Option<Instant>,
     /// Earliest next probe start; shared by both channels to keep the
     /// independent oracles correlated in time.
     next_probe_at: Option<Instant>,
@@ -1259,6 +1328,8 @@ impl MonitorState {
             command_last_answered: None,
             command_probe_unsupported: false,
             ui_probe_unsupported: false,
+            command_transport_lost: None,
+            ui_transport_lost: None,
             next_probe_at: None,
             ui_busy: None,
             audio: AudioMonitorState::default(),
@@ -1278,6 +1349,8 @@ impl MonitorState {
         self.command_last_answered = None;
         self.command_probe_unsupported = false;
         self.ui_probe_unsupported = false;
+        self.command_transport_lost = None;
+        self.ui_transport_lost = None;
         self.next_probe_at = None;
         self.ui_busy = None;
         self.audio = AudioMonitorState::default();
@@ -3701,5 +3774,169 @@ mod tests {
             sup.entries.get(&id).map(|entry| entry.state),
             Some(EntryState::GaveUp)
         ));
+    }
+
+    /// Regression for the unbounded waiter leak: an expired probe is
+    /// not retired while its challenge is still outstanding, so a
+    /// permanently wedged `Indeterminate` UI keeps exactly one waiter
+    /// registered instead of leaking one per probe interval forever.
+    #[test]
+    fn monitor_expired_ui_probe_stays_single_flight_waiters_bounded() {
+        let child = L1Child::test_fixture(0);
+        let _sink = child.test_install_sink_driver();
+        child.test_set_hello_capabilities(wire::WIRE_CAPABILITY_GUI_FLOATING);
+        let instance =
+            L1Instance::test_fixture_on(&child, 0, LifecycleState::Processing, Some(512));
+        let mut host = PluginHost::new();
+        let handle = host.mint_l1_fixture_for_test(instance);
+        let mut sup = supervisor();
+        let start = Instant::now();
+        let mut monitor = MonitorState::new(ResponsivenessPolicy {
+            probe_interval: Duration::from_millis(5),
+            probe_timeout: Duration::from_millis(10),
+            plugin_ui_visible: Some(false),
+            audio_timeout: None,
+            ..ResponsivenessPolicy::default()
+        });
+        // Isolate the UI channel: with no command-IPC oracle the wedged
+        // UI stays `Indeterminate` forever — the leak scenario.
+        monitor.command_probe_unsupported = true;
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(monitor);
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+
+        let mut events = Vec::new();
+        for step in 0..20u64 {
+            events.extend(sup.poll(&mut host, start + Duration::from_millis(5 * step)));
+        }
+        // Twenty poll ticks span several probe lifetimes: a re-issuing
+        // monitor would hold a dozen waiters by now; the single-flight
+        // monitor holds exactly the one outstanding challenge.
+        assert_eq!(child.test_waiter_count(), 1);
+        assert!(
+            sup.entries[&id]
+                .monitor
+                .as_ref()
+                .is_some_and(|monitor| monitor.ui_probe.is_some()),
+            "the expired probe must stay registered as the re-challenge"
+        );
+        assert_eq!(
+            sup.health_status(id),
+            Some(HealthStatus::Indeterminate {
+                channel: HealthChannel::PluginUi,
+                elapsed: Duration::from_millis(95),
+            })
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            SupervisionEvent::TerminationRequested { .. }
+                | SupervisionEvent::ForcedTerminationRequested { .. }
+        )));
+    }
+
+    /// Regression for the swallowed probe-start rejection: when the
+    /// transport can no longer carry even a challenge, the monitor must
+    /// classify the break instead of falling through to `Responsive`.
+    /// Recovery stays with the death-notification path, so no
+    /// intervention may start.
+    #[test]
+    fn monitor_probe_start_rejection_is_transport_lost_not_responsive() {
+        let child = L1Child::test_fixture(0);
+        let _sink = child.test_install_sink_driver();
+        let instance =
+            L1Instance::test_fixture_on(&child, 0, LifecycleState::Processing, Some(512));
+        let mut host = PluginHost::new();
+        let handle = host.mint_l1_fixture_for_test(instance);
+        let mut sup = supervisor();
+        let start = Instant::now();
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(MonitorState::new(ResponsivenessPolicy {
+            probe_interval: Duration::from_millis(5),
+            audio_timeout: None,
+            ..ResponsivenessPolicy::default()
+        }));
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+
+        // The EOF window: convergence already failed every instance,
+        // but no reaped status exists, so the notification stays
+        // pending and the entry is still `Live` for the monitor.
+        child.test_converge_without_exit();
+        let events = sup.poll(&mut host, start);
+        assert!(
+            matches!(
+                sup.health_status(id),
+                Some(HealthStatus::TransportLost {
+                    channel: HealthChannel::CommandIpc,
+                    ..
+                })
+            ),
+            "transport-lost must classify TransportLost, got {:?}",
+            sup.health_status(id)
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            SupervisionEvent::TerminationRequested { .. }
+                | SupervisionEvent::ForcedTerminationRequested { .. }
+        )));
+
+        // The latch is monotonic: later polls never decay back to
+        // `Responsive` while the execution context stays dead.
+        let _ = sup.poll(&mut host, start + Duration::from_millis(30));
+        assert!(matches!(
+            sup.health_status(id),
+            Some(HealthStatus::TransportLost {
+                channel: HealthChannel::CommandIpc,
+                ..
+            })
+        ));
+    }
+
+    /// The in-flight probe half of transport-loss evidence: a probe
+    /// ended by host-side convergence is `TransportLost` — process
+    /// evidence, never an acknowledgement — and must latch the same
+    /// non-`Responsive` classification as a rejected start.
+    #[test]
+    fn monitor_probe_convergence_is_transport_lost_not_responsive() {
+        let child = L1Child::test_fixture(0);
+        let _sink = child.test_install_sink_driver();
+        let instance =
+            L1Instance::test_fixture_on(&child, 0, LifecycleState::Processing, Some(512));
+        let mut host = PluginHost::new();
+        let handle = host.mint_l1_fixture_for_test(instance);
+        let mut sup = supervisor();
+        let start = Instant::now();
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(MonitorState::new(ResponsivenessPolicy {
+            probe_interval: Duration::from_millis(5),
+            probe_timeout: Duration::from_millis(10),
+            audio_timeout: None,
+            ..ResponsivenessPolicy::default()
+        }));
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+
+        // The probe starts and pends on the sink; convergence then ends
+        // it without a child-processed reply.
+        let _ = sup.poll(&mut host, start);
+        assert!(
+            sup.entries[&id]
+                .monitor
+                .as_ref()
+                .is_some_and(|monitor| monitor.command_probe.is_some())
+        );
+        child.test_converge_without_exit();
+        let _ = sup.poll(&mut host, start + Duration::from_millis(1));
+        assert!(matches!(
+            sup.health_status(id),
+            Some(HealthStatus::TransportLost {
+                channel: HealthChannel::CommandIpc,
+                ..
+            })
+        ));
+        // No waiters leak through the convergence path either: the
+        // converged waiter was drained by `converge_child` itself.
+        assert_eq!(child.test_waiter_count(), 0);
     }
 }

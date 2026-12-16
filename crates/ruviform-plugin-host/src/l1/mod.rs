@@ -4513,6 +4513,23 @@ impl L1Child {
         self.shared.lock().shutdown_initiated = true;
     }
 
+    /// Installs a driver channel whose commands go nowhere — the
+    /// wedged-child input for liveness-monitor tests: `begin_request`
+    /// succeeds (waiter registered, frame accepted) but no reply or
+    /// convergence ever arrives on its own. The receiver is returned
+    /// so the test owns the channel end keeping sends successful.
+    pub(crate) fn test_install_sink_driver(&self) -> mpsc::Receiver<DriverCmd> {
+        let (tx, rx) = mpsc::channel();
+        *lock_mutex(&self.driver_tx) = Some(tx);
+        rx
+    }
+
+    /// The number of registered wire waiters — the boundedness oracle
+    /// for probe re-issue regression tests.
+    pub(crate) fn test_waiter_count(&self) -> usize {
+        self.shared.lock().waiters.len()
+    }
+
     /// Stamps the fixture's negotiated capability mask — the gate
     /// input `Hello`-advertised children would have written through
     /// `spawn` (fixtures skip the handshake, so the mask starts `0`).
