@@ -124,6 +124,10 @@ pub mod c2_poc;
 
 #[cfg(all(windows, feature = "b0-poc"))]
 pub mod b0;
+#[cfg(any(test, all(windows, feature = "b0-poc")))]
+pub(crate) mod b2;
+#[cfg(all(windows, feature = "b0-poc"))]
+pub(crate) mod b2_host;
 #[cfg(any(test, all(windows, feature = "c5-clap")))]
 #[path = "c2_poc/clap_controls.rs"]
 mod clap_controls;

@@ -36,7 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, MONITORINFOF_PRIMARY, PeekMessageW, PostThreadMessageW, RegisterClassW,
-    SMTO_ABORTIFHUNG, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SendMessageTimeoutW,
+    SMTO_ABORTIFHUNG, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SendMessageTimeoutW, SetParent,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_NULL, WM_QUIT, WNDCLASSW,
     WS_OVERLAPPEDWINDOW,
 };
@@ -170,6 +170,35 @@ pub(crate) fn set_window_long(hwnd: u64, index: i32, value: isize) -> Result<isi
 pub(crate) fn show_window(hwnd: u64, cmd: i32) -> bool {
     // SAFETY: bounded window-state command on an opaque handle.
     unsafe { ShowWindow(hwnd as HWND, cmd) != 0 }
+}
+
+/// `DestroyWindow` on an opaque handle — the explicit teardown member
+/// of the dangerous-GUI-operation family. Callers own the consequences;
+/// this module only records the BOOL.
+pub(crate) fn destroy_window(hwnd: u64) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+    // SAFETY: explicit caller-owned window teardown; the handle is opaque.
+    unsafe { DestroyWindow(hwnd as HWND) != 0 }
+}
+
+/// `SetFocus` on an opaque handle — returns the previous focus HWND
+/// (`0` when none or the call failed; `GetLastError` distinguishes).
+pub(crate) fn set_focus(hwnd: u64) -> (u64, u32) {
+    // SAFETY: bounded focus mutation on an opaque handle.
+    let previous =
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(hwnd as HWND) };
+    let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    (previous as u64, error)
+}
+
+/// `SetParent` on an opaque handle — returns the previous parent HWND
+/// (`0` on failure; `GetLastError` distinguishes).
+pub(crate) fn set_parent(hwnd: u64, parent: u64) -> (u64, u32) {
+    // SAFETY: explicit parent mutation on opaque handles — the
+    // dangerous-operation family this test-only prototype measures.
+    let previous = unsafe { SetParent(hwnd as HWND, parent as HWND) };
+    let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    (previous as u64, error)
 }
 
 /// `SetWindowPos` on an opaque handle — position/size/z-order with
