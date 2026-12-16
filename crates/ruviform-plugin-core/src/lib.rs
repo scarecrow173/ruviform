@@ -108,6 +108,7 @@ mod transport_bridge;
 mod video;
 mod video_plugin;
 
+pub mod scan_artifact;
 pub mod wire;
 
 pub use wire::{

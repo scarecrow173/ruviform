@@ -159,6 +159,8 @@ mod gui;
 mod shm;
 mod vshm;
 
+mod scan_only;
+
 const USAGE: &str = "usage: <runner>";
 const EXIT_USAGE: u8 = 2;
 
@@ -217,7 +219,7 @@ pub fn run(factories: Vec<Box<dyn PluginFactory>>) -> ExitCode {
 /// The production arbitrary-artifact child-process entry point.
 ///
 /// Unlike [`run`], which is for compile-time embedded plugin binaries and
-/// rejects every argv entry, this entry point accepts exactly the canonical
+/// rejects every argv entry, the normal instance-capable path accepts exactly the canonical
 /// [`L1ArtifactLaunch`] argv shape. `adapter_identity` is the compile-time
 /// identity of the adapter-specific runner binary. The launch is fail-closed:
 /// malformed argv or an adapter mismatch exits with usage status, and an
@@ -237,7 +239,11 @@ pub fn run_artifact<E>(
 where
     E: std::fmt::Display,
 {
-    let launch = match L1ArtifactLaunch::parse_runner_args(std::env::args_os().skip(1)) {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if ruviform_plugin_core::scan_artifact::requests_scan_only(&args) {
+        return scan_only::run(adapter_identity, load, args);
+    }
+    let launch = match L1ArtifactLaunch::parse_runner_args(args) {
         Ok(launch) => launch,
         Err(error) => {
             eprintln!(
@@ -273,7 +279,7 @@ where
         }
     };
     if let Err(reason) = validate_artifact_factories(&factories, &launch) {
-        eprintln!("ruviform-plugin-export: {reason}");
+        eprintln!("ruviform-plugin-export: {}", reason.detail);
         return ExitCode::FAILURE;
     }
 
@@ -312,29 +318,45 @@ fn validate_artifact_bytes_before_load(launch: &L1ArtifactLaunch) -> Result<(), 
     Ok(())
 }
 
+struct ArtifactFactoryError {
+    code: ruviform_plugin_core::scan_artifact::ScanExit,
+    detail: String,
+}
+
 fn validate_artifact_factories(
     factories: &[Box<dyn PluginFactory>],
     launch: &L1ArtifactLaunch,
-) -> Result<(), String> {
+) -> Result<(), ArtifactFactoryError> {
+    use ruviform_plugin_core::scan_artifact::ScanExit;
+
     if factories.is_empty() {
-        return Err(format!(
-            "unsupported artifact {}: adapter scanned no plugins",
-            launch.artifact_path().display()
-        ));
+        return Err(ArtifactFactoryError {
+            code: ScanExit::Unsupported,
+            detail: format!(
+                "unsupported artifact {}: adapter scanned no plugins",
+                launch.artifact_path().display()
+            ),
+        });
     }
     for factory in factories {
         let Some(load) = factory.adapter_load_provenance() else {
-            return Err(format!(
-                "artifact identity unavailable: adapter reported no load provenance for {}",
-                factory.descriptor().id
-            ));
+            return Err(ArtifactFactoryError {
+                code: ScanExit::ArtifactMismatch,
+                detail: format!(
+                    "artifact identity unavailable: adapter reported no load provenance for {}",
+                    factory.descriptor().id
+                ),
+            });
         };
         if load.abi != launch.adapter_identity().as_str() {
-            return Err(format!(
-                "adapter identity mismatch: launch expects {}, loaded factory reports {}",
-                launch.adapter_identity(),
-                load.abi
-            ));
+            return Err(ArtifactFactoryError {
+                code: ScanExit::AdapterMismatch,
+                detail: format!(
+                    "adapter identity mismatch: launch expects {}, loaded factory reports {}",
+                    launch.adapter_identity(),
+                    load.abi
+                ),
+            });
         }
         let artifact_matches = matches!(
             &load.artifact,
@@ -342,11 +364,14 @@ fn validate_artifact_factories(
                 if digest == launch.artifact_sha256().as_str()
         );
         if !artifact_matches {
-            return Err(format!(
-                "artifact identity mismatch for {}: launch digest {} was not observed",
-                factory.descriptor().id,
-                launch.artifact_sha256()
-            ));
+            return Err(ArtifactFactoryError {
+                code: ScanExit::ArtifactMismatch,
+                detail: format!(
+                    "artifact identity mismatch for {}: launch digest {} was not observed",
+                    factory.descriptor().id,
+                    launch.artifact_sha256()
+                ),
+            });
         }
     }
     Ok(())

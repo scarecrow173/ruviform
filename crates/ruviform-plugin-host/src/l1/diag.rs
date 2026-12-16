@@ -573,9 +573,9 @@ impl DiagRegistry {
 /// One drain-poll outcome — the platform FFI's answer to "is there
 /// stderr to read right now".
 #[derive(Debug, PartialEq, Eq)]
-enum Poll {
-    /// At least one byte can be read without blocking.
-    Data,
+pub(super) enum Poll {
+    /// Readable; a Windows pipe also reports how many bytes can be read now.
+    Data(Option<usize>),
     /// The writer side is gone (pipe EOF).
     Eof,
     /// Nothing readable within the idle window.
@@ -603,7 +603,7 @@ fn classify_poll(rc: i32, errno: i32, revents: i16) -> Poll {
         return Poll::Idle;
     }
     if revents & libc::POLLIN != 0 {
-        return Poll::Data;
+        return Poll::Data(None);
     }
     if revents & libc::POLLHUP != 0 {
         return Poll::Eof;
@@ -621,15 +621,13 @@ fn classify_poll(rc: i32, errno: i32, revents: i16) -> Poll {
     unsafe_code,
     reason = "libc::poll is the only waitable pipe-readiness primitive on POSIX"
 )]
-fn poll_stderr(stderr: &ChildStderr, wait: Duration) -> Poll {
-    use std::os::fd::AsRawFd;
-
-    // SAFETY: `stderr` is a live pipe read end owned by this thread
+pub(super) fn poll_pipe(pipe: &impl std::os::fd::AsRawFd, wait: Duration) -> Poll {
+    // SAFETY: `pipe` is a live pipe read end owned by this thread
     // for the whole call; `poll` only inspects the descriptor and
     // `pfd` — an exclusively-owned local borrowed as `&raw mut` —
     // outlives the call. Timeout clamps to the API's `c_int` range.
     let mut pfd = libc::pollfd {
-        fd: stderr.as_raw_fd(),
+        fd: pipe.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
@@ -648,20 +646,19 @@ fn poll_stderr(stderr: &ChildStderr, wait: Duration) -> Poll {
     unsafe_code,
     reason = "PeekNamedPipe is the only non-blocking pipe-readiness primitive on Windows"
 )]
-fn poll_stderr(stderr: &ChildStderr, wait: Duration) -> Poll {
-    use std::os::windows::io::AsRawHandle;
+pub(super) fn poll_pipe(pipe: &impl std::os::windows::io::AsRawHandle, wait: Duration) -> Poll {
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_NO_DATA, GetLastError, HANDLE};
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
     let mut avail: u32 = 0;
-    // SAFETY: `stderr` is a live pipe read end owned by this thread
+    // SAFETY: `pipe` is a live pipe read end owned by this thread
     // for the whole call; null is legal for every output pointer
     // except `lptotal_bytes_avail`, which is a valid out-pointer.
     let ok = unsafe {
         PeekNamedPipe(
-            stderr.as_raw_handle() as HANDLE,
+            pipe.as_raw_handle() as HANDLE,
             ptr::null_mut(),
             0,
             ptr::null_mut(),
@@ -681,7 +678,7 @@ fn poll_stderr(stderr: &ChildStderr, wait: Duration) -> Poll {
         };
     }
     if avail > 0 {
-        return Poll::Data;
+        return Poll::Data(Some(avail as usize));
     }
     thread::sleep(wait);
     Poll::Idle
@@ -706,8 +703,8 @@ fn drain_stderr(mut stderr: ChildStderr, diag: &ActiveDiagnostics, shared: &Shar
     // `at + STDERR_DRAIN_GRACE` never moves afterwards.
     let mut exit_observed_at: Option<Instant> = None;
     loop {
-        match poll_stderr(&stderr, DRAIN_IDLE_WAIT) {
-            Poll::Data => match stderr.read(&mut buf) {
+        match poll_pipe(&stderr, DRAIN_IDLE_WAIT) {
+            Poll::Data(_) => match stderr.read(&mut buf) {
                 Ok(0) => {
                     diag.mark_eof();
                     return;
@@ -729,7 +726,7 @@ fn drain_stderr(mut stderr: ChildStderr, diag: &ActiveDiagnostics, shared: &Shar
         if let Some(at) = exit_observed_at
             && at.elapsed() >= STDERR_DRAIN_GRACE
         {
-            if matches!(poll_stderr(&stderr, Duration::ZERO), Poll::Data) {
+            if matches!(poll_pipe(&stderr, Duration::ZERO), Poll::Data(_)) {
                 diag.mark_unread_observed();
             }
             diag.mark_deadline_exceeded();
@@ -810,7 +807,7 @@ mod tests {
         assert_eq!(classify_poll(-1, libc::EINTR, 0), Poll::Idle);
         assert_eq!(classify_poll(-1, libc::EIO, 0), Poll::Error);
         assert_eq!(classify_poll(0, 0, 0), Poll::Idle);
-        assert_eq!(classify_poll(1, 0, libc::POLLIN), Poll::Data);
+        assert_eq!(classify_poll(1, 0, libc::POLLIN), Poll::Data(None));
         assert_eq!(classify_poll(1, 0, libc::POLLHUP), Poll::Eof);
         assert_eq!(classify_poll(1, 0, libc::POLLERR), Poll::Error);
     }
