@@ -17,11 +17,10 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::{Path, PathBuf};
 
 use ruviform_plugin_core::{
     FailureCause, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind,
-    GuiRequest, HostError, PluginDescriptor,
+    GuiRequest, HostError, PluginDescriptor, resolve_workspace_fixture_artifact,
 };
 use ruviform_plugin_host::{
     AttachMode, DiagnosticQuery, EditorOpError, EditorSessionOps, EditorSize, HostCommand,
@@ -47,36 +46,22 @@ const GUI_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
 /// The `ruviform-plugin-l1-runner` executable — a
 /// `ruviform-plugin-export` package bin, so `CARGO_BIN_EXE_*` cannot
 /// name it here. `RUVIFORM_L1_RUNNER` wins verbatim; otherwise the
-/// binary is located relative to this test binary (the
-/// `l1_proxy_e2e` convention — each integration test crate needs
-/// its own copy).
+/// shared workspace-artifact resolution walks the test executable's
+/// ancestors — cargo uplifts bins into `target/<profile>/` while test
+/// executables live in Cargo's internal build directory, whose layout
+/// is not a stable interface.
 fn runner_program() -> OsString {
     if let Some(path) = std::env::var_os("RUVIFORM_L1_RUNNER") {
         return path;
     }
-    let exe = std::env::current_exe().expect("current_exe");
     let file_name = format!("ruviform-plugin-l1-runner{}", std::env::consts::EXE_SUFFIX);
-    let candidates: Vec<PathBuf> = exe
-        .parent()
-        .into_iter()
-        .chain(exe.parent().and_then(Path::parent))
-        .map(|dir| dir.join(&file_name))
-        .collect();
-    for path in &candidates {
-        if path.is_file() {
-            return path.clone().into_os_string();
-        }
+    match resolve_workspace_fixture_artifact(None, &file_name) {
+        Ok(path) => path.into_os_string(),
+        Err(error) => panic!(
+            "{error}; run `mise run test` (workspace test builds all member bins) \
+             or set RUVIFORM_L1_RUNNER"
+        ),
     }
-    panic!(
-        "ruviform-plugin-l1-runner missing — searched {}; run \
-         `mise run test` (workspace test builds all member bins) \
-         or set RUVIFORM_L1_RUNNER",
-        candidates
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
 }
 
 /// Bound on `Instantiate` retries after a pre-mint

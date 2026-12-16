@@ -669,9 +669,18 @@ run = "cargo build --locked -p"
 # benchmark once via criterion's `--test` mode and is what CI's bench job
 # calls (full measurement stays a local, manual run).
 
+# The plugin host/rt contract tests dlopen the adapter + test-fixture
+# cdylibs at runtime — they are not Cargo dependency edges, so `cargo test`
+# compiles them into its internal build directory but never uplifts them
+# into `target/<profile>/` as final artifacts (only `cargo build` does).
+# The lane builds them first, the same wiring `test-l1-real-plugin` has.
 [tasks.test-rt]
 description = "Run RT contract tests with `cargo test --workspace rt_` name filter (dev/test profile; zero matches still exit successfully; writes only target/)"
-run = "cargo test --workspace rt_"
+run = [
+  "cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host",
+  "cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3",
+  "cargo test --workspace rt_",
+]
 
 [tasks.bench]
 description = "Run workspace benchmarks with `cargo bench --workspace` (bench profile; full-measurement entry point; writes only target/ and target/criterion/)"
@@ -724,9 +733,17 @@ description = "Workspace-wide lint; dev profile locally, CI Cargo profile when M
 run = 'cargo clippy --workspace --all-targets{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %} -- -D warnings'
 env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %}0{% else %}{{ env.CARGO_INCREMENTAL | default(value="1") }}{% endif %}' }
 
+# The fixture cdylib pre-build must select the same profile as the test
+# invocation: the artifacts land in `target/<profile>/` and the test
+# executables resolve them by walking ancestors of their own location,
+# so a profile mismatch leaves the fixtures unfindable.
 [tasks.test-full]
 description = "Workspace-wide test; dev profile locally, CI Cargo profile when MISE_ENV=ci"
-run = 'cargo test --workspace{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}'
+run = [
+  'cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}',
+  'cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}',
+  'cargo test --workspace{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}',
+]
 env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %}0{% else %}{{ env.CARGO_INCREMENTAL | default(value="1") }}{% endif %}' }
 
 [tasks.build-full]
@@ -1324,21 +1341,31 @@ env = { CARGO_TARGET_DIR = "target/msrv-io" }
 # `required-features` + optional deps).
 [tasks.test-l1-real-plugin]
 description = "Build the CLAP/VST3 adapter + test-fixture cdylibs and `host`/`l1-runner`-feature L1 runner bins, run the in-process bridge + runner-bin unit tests (`--lib --bins`), then the `#[ignore]`-gated real-plugin + real-test-plugin L1 E2E (`--test l1_real_adapter_e2e` / `--test l1_real_test_plugin_e2e` / `--test l1_generic_artifact_runner_e2e` / `--test l1_fault_test_plugin_e2e` / `--test l1_stateful_test_plugin_e2e` / `--test l1_offline_render_test_plugin_e2e -- --ignored`), with the rf1206/rf1217 frame-indexed oracle matrices repeated under `--nocapture` for machine-readable rows — requires the fixture + feature artifacts this task itself builds"
+# The out-of-process E2E invocations run with `--test-threads=1`: every
+# test spawns a real child process and the non-blocking L1 delivery
+# pipeline only delivers when the child is scheduled promptly, so a full
+# default-width test thread pool oversubscribes the runner CPU and the
+# children starve — the rf#1132 starvation shape, self-inflicted by the
+# harness rather than observed in the implementation. Serial execution is
+# the honest execution condition here (the same pattern the os-endpoint
+# and real-device lanes use); the note-lifecycle delivery budget, which
+# exists to absorb residual external noise, is not a stress target, and
+# deliberate load coverage belongs to `l1_scale_probe`.
 run = [
   "cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host",
   "cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --lib --bins",
-  "cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e -- --ignored",
+  "cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e -- --ignored --test-threads=1",
   "cargo build -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --lib --bins",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e -- --ignored",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_generic_artifact_runner_e2e -- --ignored",
+  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e -- --ignored --test-threads=1",
+  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_generic_artifact_runner_e2e -- --ignored --test-threads=1",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_real_abi_tiny_edge_oracle_matrix -- --ignored --nocapture",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_dynamic_interior_transport_oracle_matrix -- --ignored --nocapture",
   "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_ppqn480_conversion_tiny_interior_oracle -- --ignored --nocapture",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_fault_test_plugin_e2e -- --ignored",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_stateful_test_plugin_e2e -- --ignored",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_offline_render_test_plugin_e2e -- --ignored --nocapture",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_dynamic_params_e2e -- --ignored",
+  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_fault_test_plugin_e2e -- --ignored --test-threads=1",
+  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_stateful_test_plugin_e2e -- --ignored --test-threads=1",
+  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_offline_render_test_plugin_e2e -- --ignored --nocapture --test-threads=1",
+  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_dynamic_params_e2e -- --ignored --test-threads=1",
 ]
 
 [tasks.check-l1-real-plugin]
