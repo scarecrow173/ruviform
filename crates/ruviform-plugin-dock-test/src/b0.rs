@@ -41,12 +41,13 @@ use ruviform_plugin_core::{
     ParamId, ParamValue, PluginDescriptor, PluginFactory, ProcessConfig,
 };
 use ruviform_plugin_host::{
-    AttachMode, EditorOpError, EditorSessionError, EditorSessionOps, EditorSize, EndpointBounds,
-    GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, HostCommand,
-    HostError, HostNotification, HostReply, InProcessEditorOps, InProcessHost, L1EditorOps,
-    OutOfProcessIsolation, OutOfProcessSpec, ParentLease, ParentSlotLease, PluginEditorSessionId,
-    PluginEditorSessions, PluginEndpoint, PluginHandle, PluginHost, ProcessOutcomeProvenance,
-    ProcessOutcomeSubstitution,
+    AttachMode, AudioCounterSnapshot, EditorOpError, EditorSessionError, EditorSessionOps,
+    EditorSize, EndpointBounds, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
+    GuiPopupKind, HostCommand, HostError, HostNotification, HostReply, InProcessEditorOps,
+    InProcessHost, L1EditorOps, OutOfProcessIsolation, OutOfProcessSpec, ParentLease,
+    ParentSlotLease, PluginEditorSessionId, PluginEditorSessions, PluginEndpoint, PluginHandle,
+    PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
+    ProcessOutcomeUnobservability,
 };
 use ruviform_plugin_vst3::host::Vst3Library;
 use ruviform_ui::dock::ViewInstanceId;
@@ -826,14 +827,17 @@ fn fault_event(normalized: f64) -> PluginEvent {
 
 /// One endpoint-side audio observation. `observed` is provenance, not
 /// bit equality: only `ProcessOutcomeProvenance::Observed` licenses the
-/// output as a real child render.
+/// output as a real child render. `output_submit_dropped` belongs to the
+/// output block this call resolved (`seq - lookahead_blocks`), never to
+/// the input block submitted by this same call.
 #[derive(Clone, Debug)]
 struct PumpSample {
     seq: u64,
     fault: Option<f64>,
     exact: bool,
     observed: bool,
-    submit_dropped: bool,
+    output_submit_dropped: bool,
+    outcome_provenance: Option<ProcessOutcomeProvenance>,
     provenance: String,
     error: Option<String>,
     elapsed_ms: f64,
@@ -841,11 +845,26 @@ struct PumpSample {
 
 enum PumpCommand {
     ArmFault(f64),
+    PermitFaultAttempt,
     Stop,
+}
+
+#[derive(Debug)]
+enum PumpEvent {
+    FaultAttemptReady {
+        seq: u64,
+        value: f64,
+    },
+    FaultAttemptCompleted {
+        seq: u64,
+        value: f64,
+        submission_path_reached: bool,
+    },
 }
 
 struct PumpHandle {
     command: mpsc::Sender<PumpCommand>,
+    events: mpsc::Receiver<PumpEvent>,
     done: mpsc::Receiver<()>,
     samples: Arc<Mutex<VecDeque<PumpSample>>>,
     seq: Arc<AtomicU64>,
@@ -861,16 +880,22 @@ impl PumpHandle {
         let _ = self.command.send(PumpCommand::ArmFault(normalized));
     }
 
-    fn fault_submissions(&self) -> Vec<(u64, f64, bool)> {
+    fn permit_fault_attempt(&self) {
+        let _ = self.command.send(PumpCommand::PermitFaultAttempt);
+    }
+
+    fn recv_event(&self, timeout: Duration) -> Result<PumpEvent, String> {
+        self.events
+            .recv_timeout(timeout)
+            .map_err(|e| format!("fault pump handshake: {e}"))
+    }
+
+    fn all_samples(&self) -> Vec<PumpSample> {
         self.samples
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter_map(|sample| {
-                sample
-                    .fault
-                    .map(|value| (sample.seq, value, sample.submit_dropped))
-            })
+            .cloned()
             .collect()
     }
 
@@ -935,12 +960,13 @@ fn endpoint_block(endpoint: &mut PluginEndpoint, events: EventList<'_>, seq: u64
                 fault: None,
                 exact,
                 observed: matches!(outcome.provenance, ProcessOutcomeProvenance::Observed),
-                submit_dropped: matches!(
+                output_submit_dropped: matches!(
                     outcome.provenance,
                     ProcessOutcomeProvenance::Substituted(
                         ProcessOutcomeSubstitution::SubmitDropped
                     )
                 ),
+                outcome_provenance: Some(outcome.provenance),
                 provenance: format!("{:?}", outcome.provenance),
                 error: None,
                 elapsed_ms: elapsed.as_secs_f64() * 1000.0,
@@ -951,7 +977,8 @@ fn endpoint_block(endpoint: &mut PluginEndpoint, events: EventList<'_>, seq: u64
             fault: None,
             exact: false,
             observed: false,
-            submit_dropped: false,
+            output_submit_dropped: false,
+            outcome_provenance: None,
             provenance: "host-error".into(),
             error: Some(format!("{error}")),
             elapsed_ms: elapsed.as_secs_f64() * 1000.0,
@@ -959,8 +986,47 @@ fn endpoint_block(endpoint: &mut PluginEndpoint, events: EventList<'_>, seq: u64
     }
 }
 
+fn pump_endpoint_block(endpoint: &mut PluginEndpoint, seq: u64, fault: Option<f64>) -> PumpSample {
+    let mut sample = if let Some(value) = fault {
+        let events = [fault_event(value)];
+        let list = EventList::new(&events, BLOCK_FRAMES_U32).expect("fixed fault event list");
+        endpoint_block(endpoint, list, seq)
+    } else {
+        endpoint_block(endpoint, empty_events(), seq)
+    };
+    sample.fault = fault;
+    sample
+}
+
+/// Whether the endpoint call entered the block-submission path. The
+/// lifecycle `Failed` arm returns before staging the current block, so a
+/// zero dropped-submit counter delta there is absence of submission, not
+/// delivery. Any other non-error outcome passes the lifecycle gate and
+/// reaches the submit gate; the counter delta then decides dropped vs
+/// delivered.
+fn submission_path_reached(sample: &PumpSample) -> bool {
+    sample.error.is_none()
+        && !matches!(
+            sample.outcome_provenance,
+            Some(ProcessOutcomeProvenance::Substituted(
+                ProcessOutcomeSubstitution::FailedConvergence
+            ))
+        )
+}
+
+fn push_pump_sample(samples: &Arc<Mutex<VecDeque<PumpSample>>>, sample: PumpSample) {
+    let mut guard = samples
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.push_back(sample);
+    while guard.len() > 4096 {
+        guard.pop_front();
+    }
+}
+
 fn start_pump(mut endpoint: PluginEndpoint) -> PumpHandle {
     let (tx, rx) = mpsc::channel::<PumpCommand>();
+    let (event_tx, event_rx) = mpsc::channel::<PumpEvent>();
     let (done_tx, done_rx) = mpsc::channel::<()>();
     let samples = Arc::new(Mutex::new(VecDeque::new()));
     let seq = Arc::new(AtomicU64::new(0));
@@ -970,46 +1036,66 @@ fn start_pump(mut endpoint: PluginEndpoint) -> PumpHandle {
         .name("rf1726-audio-pump".into())
         .spawn(move || {
             let mut next = 0_u64;
-            let mut armed: Option<f64> = None;
+            let mut requested_fault: Option<f64> = None;
+            let mut announced_fault: Option<(u64, f64)> = None;
+            let mut fault_permitted = false;
             loop {
                 while let Ok(command) = rx.try_recv() {
                     match command {
-                        PumpCommand::ArmFault(value) => armed = Some(value),
+                        PumpCommand::ArmFault(value) => {
+                            requested_fault = Some(value);
+                            announced_fault = None;
+                            fault_permitted = false;
+                        }
+                        PumpCommand::PermitFaultAttempt => fault_permitted = true,
                         PumpCommand::Stop => {
                             let _ = done_tx.send(());
                             return;
                         }
                     }
                 }
+
+                if let Some(value) = requested_fault {
+                    let attempt_seq = next + 1;
+                    if announced_fault != Some((attempt_seq, value)) {
+                        let _ = event_tx.send(PumpEvent::FaultAttemptReady {
+                            seq: attempt_seq,
+                            value,
+                        });
+                        announced_fault = Some((attempt_seq, value));
+                    }
+                    if !fault_permitted {
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    next = attempt_seq;
+                    thread_seq.store(next, Ordering::Release);
+                    let sample = pump_endpoint_block(&mut endpoint, next, Some(value));
+                    let reached = submission_path_reached(&sample);
+                    push_pump_sample(&thread_samples, sample);
+                    let _ = event_tx.send(PumpEvent::FaultAttemptCompleted {
+                        seq: next,
+                        value,
+                        submission_path_reached: reached,
+                    });
+                    requested_fault = None;
+                    announced_fault = None;
+                    fault_permitted = false;
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+
                 next += 1;
                 thread_seq.store(next, Ordering::Release);
-                let fault = armed;
-                let mut sample = if let Some(value) = fault {
-                    let events = [fault_event(value)];
-                    let list =
-                        EventList::new(&events, BLOCK_FRAMES_U32).expect("fixed fault event list");
-                    endpoint_block(&mut endpoint, list, next)
-                } else {
-                    endpoint_block(&mut endpoint, empty_events(), next)
-                };
-                sample.fault = fault;
-                if fault.is_some() && !sample.submit_dropped {
-                    armed = None;
-                }
-                let mut guard = thread_samples
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.push_back(sample);
-                while guard.len() > 4096 {
-                    guard.pop_front();
-                }
-                drop(guard);
+                let sample = pump_endpoint_block(&mut endpoint, next, None);
+                push_pump_sample(&thread_samples, sample);
                 thread::sleep(Duration::from_millis(5));
             }
         });
     let Ok(join) = join else {
         return PumpHandle {
             command: tx,
+            events: event_rx,
             done: done_rx,
             samples,
             seq,
@@ -1018,10 +1104,210 @@ fn start_pump(mut endpoint: PluginEndpoint) -> PumpHandle {
     };
     PumpHandle {
         command: tx,
+        events: event_rx,
         done: done_rx,
         samples,
         seq,
         join: Some(join),
+    }
+}
+
+/// One authoritative fault submission attempt. `counter_dropped` is the
+/// synchronous host counter delta measured around exactly this block;
+/// `horizon_dropped` is the later output-horizon corroboration at
+/// `seq + lookahead_blocks` when that output is still evaluable.
+#[derive(Clone, Debug)]
+struct FaultSubmissionEvidence {
+    seq: u64,
+    value: f64,
+    submission_path_reached: bool,
+    counter_dropped: bool,
+    delivered: bool,
+    counter_before: u64,
+    counter_after: u64,
+    evaluation_seq: u64,
+    horizon_dropped: Option<bool>,
+}
+
+/// Classifies what the output-horizon provenance can prove about the
+/// submission whose output is being resolved. `SubmitDropped` is the only
+/// positive drop proof. Observed and the result-resolution unobservable
+/// rows prove that the leg did not drop that submission; lifecycle early
+/// exits, warmup, host errors, and unknown future rows prove nothing.
+fn horizon_submission_dropped(provenance: Option<ProcessOutcomeProvenance>) -> Option<bool> {
+    match provenance {
+        Some(ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)) => {
+            Some(true)
+        }
+        Some(
+            ProcessOutcomeProvenance::Observed
+            | ProcessOutcomeProvenance::Unobservable(
+                ProcessOutcomeUnobservability::Missing
+                | ProcessOutcomeUnobservability::Rejected
+                | ProcessOutcomeUnobservability::Mismatch,
+            ),
+        ) => Some(false),
+        _ => None,
+    }
+}
+
+/// Evaluates the submission made at `submission_seq` from the output block
+/// exactly `lookahead_blocks` later. Reading the fault-carrying sample
+/// itself would inspect the older output block `submission_seq - lookahead`.
+fn evaluate_fault_submission_horizon(
+    samples: &[PumpSample],
+    submission_seq: u64,
+    lookahead_blocks: u64,
+) -> Option<bool> {
+    let evaluation_seq = submission_seq.checked_add(lookahead_blocks)?;
+    samples
+        .iter()
+        .find(|sample| sample.seq == evaluation_seq)
+        .and_then(|sample| horizon_submission_dropped(sample.outcome_provenance))
+}
+
+/// Infers the attached pipeline's lookahead from the initial warmup prefix
+/// observed by this pump. This avoids treating endpoint latency frames as a
+/// public lookahead contract: the warmup count is the horizon behavior the
+/// evidence evaluator actually needs, and it remains correct if activation
+/// frame capacity differs from the endpoint bound.
+fn infer_lookahead_blocks(samples: &[PumpSample]) -> Option<u64> {
+    if samples.first()?.seq != 1 {
+        return None;
+    }
+    let warmup = samples
+        .iter()
+        .take_while(|sample| {
+            matches!(
+                sample.outcome_provenance,
+                Some(ProcessOutcomeProvenance::Substituted(
+                    ProcessOutcomeSubstitution::LatencyWarmup
+                ))
+            )
+        })
+        .count();
+    if warmup == 0 || samples.get(warmup).is_none() {
+        return None;
+    }
+    u64::try_from(warmup).ok()
+}
+
+fn counter_drop(before: AudioCounterSnapshot, after: AudioCounterSnapshot) -> Result<bool, String> {
+    let delta = after.dropped_submits.saturating_sub(before.dropped_submits);
+    match delta {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(format!(
+            "fault submit counter delta must be 0 or 1 around one paused block, got {delta}"
+        )),
+    }
+}
+
+fn fault_counter_snapshot(
+    host: &PluginHost,
+    handle: PluginHandle,
+) -> Result<AudioCounterSnapshot, String> {
+    host.audio_counters(handle)
+        .ok_or_else(|| "affected L1 audio counters unavailable".to_string())
+}
+
+/// Injects one fault under a paused pump handshake. The pump announces the
+/// exact next seq before the block, the control thread snapshots the host's
+/// synchronous dropped-submit counter, permits exactly one block, and then
+/// snapshots the counter again. Because no other block of this instance can
+/// run during the handshake, a delta of zero or one is attributable to that
+/// seq itself rather than to the lookahead-delayed output block.
+fn controlled_fault_submissions(
+    host: &PluginHost,
+    handle: PluginHandle,
+    pump: &PumpHandle,
+    normalized: f64,
+    lookahead_blocks: u64,
+) -> Result<Vec<FaultSubmissionEvidence>, String> {
+    const RETRY_LIMIT: usize = 8;
+    const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(750);
+
+    let mut submissions = Vec::new();
+    for _ in 0..RETRY_LIMIT {
+        pump.arm_fault(normalized);
+        let ready = pump.recv_event(HANDSHAKE_TIMEOUT)?;
+        let (seq, value) = match ready {
+            PumpEvent::FaultAttemptReady { seq, value } => (seq, value),
+            other @ PumpEvent::FaultAttemptCompleted { .. } => {
+                return Err(format!(
+                    "fault pump expected attempt readiness, got {other:?}"
+                ));
+            }
+        };
+        if value.to_bits() != normalized.to_bits() {
+            return Err(format!(
+                "fault pump announced value {value}, expected {normalized}"
+            ));
+        }
+        let before = fault_counter_snapshot(host, handle)?;
+        pump.permit_fault_attempt();
+        let completed = pump.recv_event(HANDSHAKE_TIMEOUT)?;
+        let (completed_seq, completed_value, submission_path_reached) = match completed {
+            PumpEvent::FaultAttemptCompleted {
+                seq: completed_seq,
+                value: completed_value,
+                submission_path_reached,
+            } => (completed_seq, completed_value, submission_path_reached),
+            other @ PumpEvent::FaultAttemptReady { .. } => {
+                return Err(format!(
+                    "fault pump completion did not match attempt {seq}: {other:?}"
+                ));
+            }
+        };
+        if completed_seq != seq || completed_value.to_bits() != normalized.to_bits() {
+            return Err(format!(
+                "fault pump completion seq/value {completed_seq}/{completed_value} did not match attempt {seq}/{normalized}"
+            ));
+        }
+        let after = fault_counter_snapshot(host, handle)?;
+        let counter_dropped = counter_drop(before, after)?;
+        let delivered = submission_path_reached && !counter_dropped;
+        submissions.push(FaultSubmissionEvidence {
+            seq,
+            value,
+            submission_path_reached,
+            counter_dropped,
+            delivered,
+            counter_before: before.dropped_submits,
+            counter_after: after.dropped_submits,
+            evaluation_seq: seq + lookahead_blocks,
+            horizon_dropped: None,
+        });
+        if delivered || !submission_path_reached {
+            break;
+        }
+        // A dropped doorbell normally means the strict-alternation slot is
+        // still occupied. Give the child one ordinary pump cadence to drain
+        // it before the next one-block handshake instead of hammering the
+        // producer-side drop gate.
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(submissions)
+}
+
+fn fault_submission_json(submission: &FaultSubmissionEvidence) -> Value {
+    json!({
+        "seq": submission.seq,
+        "value": submission.value,
+        "submission_path_reached": submission.submission_path_reached,
+        "counter_dropped": submission.counter_dropped,
+        "delivered": submission.delivered,
+        "counter_before": submission.counter_before,
+        "counter_after": submission.counter_after,
+        "evaluation_seq": submission.evaluation_seq,
+        "horizon_dropped": submission.horizon_dropped,
+    })
+}
+
+fn fault_horizon_consistent(submission: &FaultSubmissionEvidence) -> bool {
+    match submission.horizon_dropped {
+        None => true,
+        Some(horizon_dropped) => horizon_dropped == submission.counter_dropped,
     }
 }
 
@@ -1186,6 +1472,7 @@ fn summarize_samples(samples: &[PumpSample]) -> Value {
     let exact = samples.iter().filter(|s| s.exact).count();
     let errors = samples.iter().filter(|s| s.error.is_some()).count();
     let fault_submits = samples.iter().filter(|s| s.fault.is_some()).count();
+    let output_submit_dropped = samples.iter().filter(|s| s.output_submit_dropped).count();
     let first_fault_seq = samples.iter().find_map(|s| s.fault.map(|_| s.seq));
     let max_ms = samples.iter().fold(0.0_f64, |max, s| max.max(s.elapsed_ms));
     let mut provenance = std::collections::BTreeMap::<String, u32>::new();
@@ -1199,6 +1486,7 @@ fn summarize_samples(samples: &[PumpSample]) -> Value {
         "observed_exact_samples": observed_exact,
         "host_error_samples": errors,
         "fault_submits": fault_submits,
+        "output_submit_dropped_samples": output_submit_dropped,
         "first_fault_seq": first_fault_seq,
         "max_call_ms": max_ms,
         "provenance": provenance,
@@ -2396,8 +2684,24 @@ fn write_json_file(path: &Path, value: &Value) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create evidence dir {}: {e}", parent.display()))?;
     }
-    let mut file = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
-    writeln!(file, "{value}").map_err(|e| format!("write {}: {e}", path.display()))
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("invalid evidence file name {}", path.display()))?;
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let write_result = (|| {
+        let mut file = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+        writeln!(file, "{value}").map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        file.flush()
+            .map_err(|e| format!("flush {}: {e}", tmp.display()))?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+            .map_err(|e| format!("rename {} to {}: {e}", tmp.display(), path.display()))
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_result
 }
 
 /// Best-effort owner for an experimental helper process. Dropping the
@@ -2873,6 +3177,20 @@ fn run_controls(recorder: &mut Recorder, fixtures: &[(Abi, Result<Fixture, Strin
                 "metrics": evidence_control,
             }),
         );
+        let fault_submit_control = controlled_fault_submission_probe(*abi, fixture);
+        recorder.row(
+            &format!("controlled-fault-submission-{}", abi.name()),
+            if fault_submit_control["pass"].as_bool() == Some(true) {
+                "Pass"
+            } else {
+                "Fail"
+            },
+            json!({
+                "abi": abi.name(),
+                "requirement": "fault-submit delivery must be attributed to the exact submission seq, with output-horizon corroboration at seq+lookahead rather than the fault-carrying call's older output block",
+                "metrics": fault_submit_control,
+            }),
+        );
     }
 }
 
@@ -2961,6 +3279,81 @@ fn production_fixture_audio_state_probe(abi: Abi, fixture: &Fixture) -> Value {
         "state": state,
         "child_pid": instance.child_pid,
         "cleanup": cleanup,
+    })
+}
+
+fn controlled_fault_submission_probe(abi: Abi, fixture: &Fixture) -> Value {
+    let (mut host, runner_file) = match make_l1_host(Arm::Floating, abi, fixture) {
+        Ok(host) => host,
+        Err(error) => return json!({"pass": false, "error": error}),
+    };
+    let instance = match instantiate_l1(&mut host, fixture, &runner_file, &[]) {
+        Ok(instance) => instance,
+        Err(error) => return json!({"pass": false, "error": error}),
+    };
+    if let Err(error) = drive_to_processing(&mut host, instance.handle) {
+        let cleanup = destroy_l1_instance(&mut host, instance.handle);
+        return json!({"pass": false, "drive_error": error, "cleanup": cleanup});
+    }
+    let bounds = EndpointBounds {
+        max_frames: BLOCK_FRAMES_U32,
+        channels: 2,
+    };
+    let endpoint = match host.prepare_endpoint(instance.handle, bounds) {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            let cleanup = destroy_l1_instance(&mut host, instance.handle);
+            return json!({"pass": false, "endpoint_error": format!("{error}"), "cleanup": cleanup});
+        }
+    };
+
+    let pump = start_pump(endpoint);
+    settle(120);
+    let initial_samples = pump.all_samples();
+    let lookahead = infer_lookahead_blocks(&initial_samples);
+    let mut submission_result = match lookahead {
+        Some(lookahead_blocks) => {
+            controlled_fault_submissions(&host, instance.handle, &pump, 0.0, lookahead_blocks)
+        }
+        None => Err("initial latency-warmup prefix was incomplete".to_string()),
+    };
+    settle(40);
+    if let (Some(lookahead_blocks), Ok(submissions)) = (lookahead, submission_result.as_mut()) {
+        let samples = pump.all_samples();
+        for submission in submissions {
+            submission.horizon_dropped =
+                evaluate_fault_submission_horizon(&samples, submission.seq, lookahead_blocks);
+        }
+    }
+    let pump_joined = pump.stop();
+    let cleanup = destroy_l1_instance(&mut host, instance.handle);
+    let pass = lookahead == Some(2)
+        && submission_result.as_ref().is_ok_and(|submissions| {
+            submissions
+                .iter()
+                .filter(|submission| submission.delivered)
+                .count()
+                == 1
+                && submissions.iter().all(|submission| {
+                    submission.submission_path_reached
+                        && submission.counter_dropped != submission.delivered
+                        && submission.horizon_dropped == Some(submission.counter_dropped)
+                        && fault_horizon_consistent(submission)
+                        && submission.evaluation_seq == submission.seq + 2
+                })
+        })
+        && pump_joined
+        && cleanup["slot_freed"].as_bool() == Some(true);
+    json!({
+        "pass": pass,
+        "lookahead": lookahead,
+        "submissions": submission_result.as_ref().ok().map(|submissions| {
+            submissions.iter().map(fault_submission_json).collect::<Vec<_>>()
+        }),
+        "submission_error": submission_result.as_ref().err().cloned(),
+        "pump_joined": pump_joined,
+        "cleanup": cleanup,
+        "meaning": "neutral parameter event; proves exact-seq counter attribution, retry bookkeeping shape, and seq+lookahead corroboration without triggering a process fault",
     })
 }
 
@@ -3525,10 +3918,11 @@ fn run_fault_case(
         let sibling = instantiate_l1(&mut host, fixture, &runner_file, &sibling_env)?;
         drive_to_processing(&mut host, affected.handle)?;
         drive_to_processing(&mut host, sibling.handle)?;
-        for _ in 0..4 {
-            let _ = audio_block(&mut host, affected.handle, empty_events());
-            let _ = audio_block(&mut host, sibling.handle, empty_events());
-        }
+        // Do not pre-drain the L1 ring through the in-place host surface here:
+        // the detached endpoint leg keeps that block counter, and the pump's
+        // observed initial warmup prefix is how the harness establishes the
+        // actual lookahead horizon before injecting a fault. The pump's own
+        // 400 ms settle below is the audio warmup for this measurement.
         let mut opened = open_l1_session(
             &mut host,
             gui,
@@ -3568,10 +3962,12 @@ fn run_fault_case(
                 Duration::from_millis(2800)
             },
         )?;
+        let affected_lookahead_blocks = infer_lookahead_blocks(&affected_pump.all_samples())
+            .ok_or("affected pump did not expose a complete initial latency-warmup prefix")?;
         let affected_mark = affected_pump.mark();
         let sibling_mark = sibling_pump.mark();
         let trigger_start = Instant::now();
-        let trigger = match kind {
+        let (trigger, mut affected_fault_submissions) = match kind {
             FaultKind::UiStop => {
                 let result = opened
                     .sessions
@@ -3580,28 +3976,49 @@ fn run_fault_case(
                         let mut ops = L1EditorOps::new(&mut host, affected.handle);
                         session.send_key(&mut ops, key_x(GuiKeyDirection::Down))
                     });
-                json!({
-                    "kind": kind.name(),
-                    "mechanism": "wire SendGuiKey VK_X to the VST3 editor; the fixture's editor thread enters its explicit wedge hook",
-                    "provenance": "host-wire synthetic key; no physical input",
-                    "api": result.map(|r| status(r.as_ref())),
-                })
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "wire SendGuiKey VK_X to the VST3 editor; the fixture's editor thread enters its explicit wedge hook",
+                        "provenance": "host-wire synthetic key; no physical input",
+                        "api": result.map(|r| status(r.as_ref())),
+                    }),
+                    Vec::new(),
+                )
             }
             FaultKind::ProcessHang => {
-                affected_pump.arm_fault(FAULT_HANG);
-                json!({
-                    "kind": kind.name(),
-                    "mechanism": "shared fixture fault parameter plain 3.375 through one RT audio event",
-                    "provenance": "endpoint-submitted synthetic ParamValue event",
-                })
+                let submissions = controlled_fault_submissions(
+                    &host,
+                    affected.handle,
+                    &affected_pump,
+                    FAULT_HANG,
+                    affected_lookahead_blocks,
+                )?;
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "shared fixture fault parameter plain 3.375 through one RT audio event",
+                        "provenance": "endpoint-submitted synthetic ParamValue event",
+                    }),
+                    submissions,
+                )
             }
             FaultKind::ProcessAbort => {
-                affected_pump.arm_fault(FAULT_ABORT);
-                json!({
-                    "kind": kind.name(),
-                    "mechanism": "shared fixture fault parameter plain 1.125 through one RT audio event",
-                    "provenance": "endpoint-submitted synthetic ParamValue event",
-                })
+                let submissions = controlled_fault_submissions(
+                    &host,
+                    affected.handle,
+                    &affected_pump,
+                    FAULT_ABORT,
+                    affected_lookahead_blocks,
+                )?;
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "shared fixture fault parameter plain 1.125 through one RT audio event",
+                        "provenance": "endpoint-submitted synthetic ParamValue event",
+                    }),
+                    submissions,
+                )
             }
         };
         let operations_during_ui_stop = if kind == FaultKind::UiStop {
@@ -3611,9 +4028,16 @@ fn run_fault_case(
         };
         settle(1350);
         let trigger_elapsed_ms = trigger_start.elapsed().as_secs_f64() * 1000.0;
+        let affected_samples = affected_pump.all_samples();
+        for submission in &mut affected_fault_submissions {
+            submission.horizon_dropped = evaluate_fault_submission_horizon(
+                &affected_samples,
+                submission.seq,
+                affected_lookahead_blocks,
+            );
+        }
         let (affected_before, affected_after) = affected_pump.snapshot_since(affected_mark, 4);
         let (sibling_before, sibling_after) = sibling_pump.snapshot_since(sibling_mark, 4);
-        let affected_fault_submissions = affected_pump.fault_submissions();
         let affected_pump_joined = affected_pump.stop();
         let sibling_pump_joined = sibling_pump.stop();
         let observer_status = observer.wait().is_ok_and(|status| status.success());
@@ -3677,30 +4101,39 @@ fn run_fault_case(
             (Some(affected_pid), Some(sibling_pid)) => affected_pid != sibling_pid,
             _ => false,
         };
+        let dropped_fault_submissions = affected_fault_submissions
+            .iter()
+            .filter(|submission| submission.counter_dropped)
+            .count();
         let delivered_fault_submissions = affected_fault_submissions
             .iter()
-            .filter(|(_, _, submit_dropped)| !submit_dropped)
+            .filter(|submission| submission.delivered)
             .count();
+        let fault_horizon_consistent = affected_fault_submissions
+            .iter()
+            .all(fault_horizon_consistent);
         let fault_submit_complete = match kind {
             FaultKind::UiStop => true,
             FaultKind::ProcessHang => {
                 delivered_fault_submissions == 1
-                    && affected_fault_submissions
-                        .iter()
-                        .any(|(_, value, submit_dropped)| !submit_dropped && *value == FAULT_HANG)
+                    && affected_fault_submissions.iter().any(|submission| {
+                        submission.delivered && submission.value.to_bits() == FAULT_HANG.to_bits()
+                    })
+                    && fault_horizon_consistent
             }
             FaultKind::ProcessAbort => {
                 delivered_fault_submissions == 1
-                    && affected_fault_submissions
-                        .iter()
-                        .any(|(_, value, submit_dropped)| !submit_dropped && *value == FAULT_ABORT)
+                    && affected_fault_submissions.iter().any(|submission| {
+                        submission.delivered && submission.value.to_bits() == FAULT_ABORT.to_bits()
+                    })
+                    && fault_horizon_consistent
             }
         };
         let abort_exited_without_external_kill =
             kind != FaultKind::ProcessAbort || external_kill["needed"].as_bool() == Some(false);
         let first_delivered_fault_seq = affected_fault_submissions
             .iter()
-            .find_map(|(seq, _, submit_dropped)| (!submit_dropped).then_some(*seq));
+            .find_map(|submission| submission.delivered.then_some(submission.seq));
         let observed_after_delivered_fault_grace =
             first_delivered_fault_seq.map_or(usize::MAX, |fault_seq| {
                 affected_after
@@ -3749,15 +4182,16 @@ fn run_fault_case(
             "operations_during_ui_stop": operations_during_ui_stop,
             "trigger_elapsed_ms": trigger_elapsed_ms,
             "audio": {
-                "measurement_model": "independent RT endpoint pump threads; exact input bit identity plus ProcessOutcomeProvenance separate real child renders from bounded fallback output",
+                "measurement_model": "independent RT endpoint pump threads; exact input bit identity plus ProcessOutcomeProvenance separate real child renders from bounded fallback output; fault delivery is measured by a paused one-block dropped-submit counter handshake and corroborated at seq+lookahead",
                 "affected_before": summarize_samples(&affected_before),
                 "affected_after": summarize_samples(&affected_after),
-                "affected_fault_submissions": affected_fault_submissions,
-                "affected_fault_submit_dropped_attempts": affected_fault_submissions
+                "affected_fault_submissions": affected_fault_submissions
                     .iter()
-                    .filter(|(_, _, submit_dropped)| *submit_dropped)
-                    .count(),
+                    .map(fault_submission_json)
+                    .collect::<Vec<_>>(),
+                "affected_fault_submit_dropped_attempts": dropped_fault_submissions,
                 "affected_fault_delivered_submissions": delivered_fault_submissions,
+                "affected_fault_horizon_consistent": fault_horizon_consistent,
                 "affected_fault_submit_complete": fault_submit_complete,
                 "process_abort_exited_without_external_kill": abort_exited_without_external_kill,
                 "first_delivered_fault_seq": first_delivered_fault_seq,
@@ -3767,6 +4201,7 @@ fn run_fault_case(
                 "sibling_after": summarize_samples(&sibling_after),
                 "affected_pump_joined": affected_pump_joined,
                 "sibling_pump_joined": sibling_pump_joined,
+                "affected_lookahead_blocks": affected_lookahead_blocks,
                 "lookahead_carryover_blocks_excluded": 4,
             },
             "host_ui": {
@@ -4313,4 +4748,144 @@ fn spawn_observer(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command.spawn().map_err(|e| format!("spawn observer: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn horizon_sample(seq: u64, provenance: ProcessOutcomeProvenance) -> PumpSample {
+        PumpSample {
+            seq,
+            fault: None,
+            exact: false,
+            observed: matches!(provenance, ProcessOutcomeProvenance::Observed),
+            output_submit_dropped: matches!(
+                provenance,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
+            ),
+            outcome_provenance: Some(provenance),
+            provenance: format!("{provenance:?}"),
+            error: None,
+            elapsed_ms: 0.0,
+        }
+    }
+
+    #[test]
+    fn fault_submission_horizon_uses_submission_seq_plus_lookahead() {
+        let samples = vec![
+            horizon_sample(10, ProcessOutcomeProvenance::Observed),
+            horizon_sample(11, ProcessOutcomeProvenance::Observed),
+            horizon_sample(
+                12,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            ),
+        ];
+
+        assert_eq!(
+            evaluate_fault_submission_horizon(&samples, 10, 2),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn fault_submission_horizon_does_not_use_intermediate_or_late_blocks() {
+        let samples = vec![
+            horizon_sample(
+                11,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            ),
+            horizon_sample(12, ProcessOutcomeProvenance::Observed),
+            horizon_sample(
+                13,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            ),
+        ];
+
+        assert_eq!(
+            evaluate_fault_submission_horizon(&samples, 10, 2),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn dropped_then_resent_fault_submissions_have_independent_horizons() {
+        let samples = vec![
+            // The fault-carrying call at seq 10 is itself observing output
+            // for seq 8; that non-drop must not clear the first attempt.
+            horizon_sample(10, ProcessOutcomeProvenance::Observed),
+            horizon_sample(
+                12,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            ),
+            // The resent fault at seq 13 can itself observe a drop for
+            // seq 11; that still says nothing about the resubmission.
+            horizon_sample(
+                13,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped),
+            ),
+            horizon_sample(15, ProcessOutcomeProvenance::Observed),
+        ];
+
+        assert_eq!(
+            evaluate_fault_submission_horizon(&samples, 10, 2),
+            Some(true)
+        );
+        assert_eq!(
+            evaluate_fault_submission_horizon(&samples, 13, 2),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn fault_submission_horizon_distinguishes_delivery_from_unevaluable_output() {
+        let missing = vec![horizon_sample(
+            12,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing),
+        )];
+        assert_eq!(
+            evaluate_fault_submission_horizon(&missing, 10, 2),
+            Some(false)
+        );
+
+        let failed = vec![horizon_sample(
+            12,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::FailedConvergence),
+        )];
+        assert_eq!(evaluate_fault_submission_horizon(&failed, 10, 2), None);
+    }
+
+    #[test]
+    fn lookahead_is_inferred_from_initial_warmup_prefix() {
+        let samples = vec![
+            horizon_sample(
+                1,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup),
+            ),
+            horizon_sample(
+                2,
+                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup),
+            ),
+            horizon_sample(3, ProcessOutcomeProvenance::Observed),
+        ];
+        assert_eq!(infer_lookahead_blocks(&samples), Some(2));
+
+        let without_initial_seq = vec![horizon_sample(
+            10,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup),
+        )];
+        assert_eq!(infer_lookahead_blocks(&without_initial_seq), None);
+    }
+
+    #[test]
+    fn fault_submit_counter_delta_is_exactly_attributable() {
+        let mut before = AudioCounterSnapshot::default();
+        before.dropped_submits = 7;
+        let mut unchanged = before;
+        assert_eq!(counter_drop(before, unchanged), Ok(false));
+        unchanged.dropped_submits += 1;
+        assert_eq!(counter_drop(before, unchanged), Ok(true));
+        unchanged.dropped_submits += 1;
+        assert!(counter_drop(before, unchanged).is_err());
+    }
 }
