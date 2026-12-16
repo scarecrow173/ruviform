@@ -220,6 +220,7 @@ pub use endpoint::{
     ProcessOutcomeProvenance, ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
 };
 pub use host::{BusReport, InProcessHost, ReportDrain};
+pub use l1::artifact_scan::{ArtifactScanError, ArtifactScanReport, scan_artifact_once};
 pub use l1::diag::{DiagRegistry, DiagnosticQuery, DiagnosticRecord, SpawnPhase, StderrSnapshot};
 pub use liveness::{LivenessProbe, LivenessProbeKind, LivenessProbePoll};
 pub use plugin::{

@@ -379,3 +379,48 @@ fn generic_artifact_runner_digest_mismatch_rejects_before_module_entry() {
         "mismatched vst3 artifact executed its module entry/scan path"
     );
 }
+
+#[test]
+#[ignore = "requires the repository-built fixture and generic runner from test-l1-real-plugin"]
+fn one_shot_scan_reports_real_fixture_classes_without_creating_a_live_host() {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    use ruviform_plugin_core::scan_artifact::{measure_scan_bytes, open_scan_file};
+    use ruviform_plugin_host::{ArtifactScanError, scan_artifact_once};
+
+    let (_staging, module) = stage_artifact("scan-only");
+    let runner = PathBuf::from(artifact_runner_program())
+        .canonicalize()
+        .unwrap();
+    let build = measure_scan_bytes(open_scan_file(&runner).unwrap()).unwrap();
+    let launch = L1ArtifactLaunch::measure(&module, adapter_identity(ABI)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let deadline = || Instant::now() + Duration::from_secs(15);
+
+    let report = scan_artifact_once(&runner, &build, &launch, deadline(), &cancel).unwrap();
+    assert_eq!(&report.artifact_sha256, launch.artifact_sha256());
+    assert_eq!(report.adapter_identity.as_str(), ABI);
+    assert_eq!(report.runner_sha256, build);
+    assert!(
+        report
+            .descriptors
+            .iter()
+            .any(|row| row.matches(&expected_descriptor()))
+    );
+    assert!(
+        report
+            .descriptors
+            .iter()
+            .any(|row| row.name == "test_editor")
+    );
+    let ids: BTreeSet<_> = report.descriptors.iter().map(|row| &row.id).collect();
+    assert_eq!(ids.len(), report.descriptors.len());
+
+    let wrong = L1ArtifactLaunch::measure(&module, adapter_identity(WRONG_ABI)).unwrap();
+    assert_eq!(
+        scan_artifact_once(&runner, &build, &wrong, deadline(), &cancel),
+        Err(ArtifactScanError::AdapterMismatch)
+    );
+}

@@ -96,6 +96,7 @@
 //! doorbell window), and any frame arriving after `Shutdown` was
 //! initiated is a non-event.
 
+pub(crate) mod artifact_scan;
 pub(crate) mod data;
 pub(crate) mod diag;
 pub(crate) mod shm;

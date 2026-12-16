@@ -28,6 +28,19 @@ fn mount(label: &str) -> ViewMount {
     ViewMount { host, theme: None }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn rejects_macos_worker_before_initializing_gpui() {
+    std::thread::spawn(|| {
+        assert!(matches!(
+            render_offscreen(mount("Play"), 320, 200),
+            Err(OffscreenError::Backend(reason)) if reason.contains("main thread")
+        ));
+    })
+    .join()
+    .unwrap();
+}
+
 #[test]
 fn rejects_invalid_viewport_without_creating_a_device() {
     assert!(matches!(
@@ -63,6 +76,11 @@ fn does_not_fallback_to_os_display() {
 #[test]
 #[ignore = "requires a real GPUI offscreen GPU device; Linux software Vulkan is sufficient"]
 fn actual_offscreen_frame_is_nonblank_repeatable_and_changes_with_the_view() {
+    check_single_frame();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn check_single_frame() {
     if cfg!(target_os = "linux") {
         assert_eq!(std::env::var_os("DISPLAY"), None);
         assert_eq!(std::env::var_os("WAYLAND_DISPLAY"), None);
@@ -99,8 +117,11 @@ fn actual_offscreen_frame_is_nonblank_repeatable_and_changes_with_the_view() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-mod live {
-    use super::*;
+pub(crate) mod live {
+    use super::{
+        A11ySpec, AttachEpochAllocator, ButtonSpec, ComponentSpec, ComponentVisualState,
+        OffscreenError, RgbaImage, ViewHost, ViewInstanceId, ViewMount, ViewSpec, mount,
+    };
     use ruviform_ui::view::{TabSpec, TabsSelectionSpec, TabsSpec};
     use ruviform_ui::{LogicalSize, WindowDriver, WindowId, WindowSpec};
     use ruviform_ui_gpui::{GpuiGuiTest, SessionFrame};
@@ -173,6 +194,10 @@ mod live {
     #[test]
     #[ignore = "requires a production GPUI renderer; Linux software Vulkan is sufficient"]
     fn repeated_readback_tracks_live_toolkit_input_and_never_reuses_lost_pixels() {
+        check_live_input();
+    }
+
+    pub(crate) fn check_live_input() {
         let mut gui = GpuiGuiTest::offscreen().unwrap();
         assert!(
             gui.capabilities()
@@ -261,6 +286,10 @@ mod live {
     #[test]
     #[ignore = "requires a production GPUI renderer; Linux software Vulkan is sufficient"]
     fn actual_scene_resizes_scales_and_rethemes_without_remounting() {
+        check_viewport_and_theme();
+    }
+
+    pub(crate) fn check_viewport_and_theme() {
         let mut gui = GpuiGuiTest::offscreen().unwrap();
         let id = open(&mut gui, mount("Play"));
         let obs = gui.observer_mut();
@@ -301,13 +330,20 @@ mod live {
         obs.set_offscreen_theme(id, &ThemeResolver::resolve(&[doc], "dark").unwrap())
             .unwrap();
         let themed = obs.capture_offscreen(id).unwrap();
+        assert_eq!(themed.observation.view, base.observation.view);
+        assert_eq!(
+            themed.observation.attach_epoch,
+            base.observation.attach_epoch
+        );
+        assert_eq!(themed.observation.generation, base.observation.generation);
         assert_eq!(themed.theme_mode.as_deref(), Some("dark"));
         assert_eq!(
             themed.frame.image.pixel(6, 6),
             Some([0x17, 0x1d, 0x25, 255])
         );
         assert_ne!(themed.frame.image, base.frame.image);
-        for (scale, w, h) in [(1.5, 482, 317), (2.0, 642, 422), (1.0, 321, 211)] {
+        // Sample (6, 6) logical px inside the 8 px left padding at each scale.
+        for (scale, w, h, inset) in [(1.5, 482, 317, 9), (2.0, 642, 422, 12), (1.0, 321, 211, 6)] {
             obs.set_offscreen_viewport(id, size, scale).unwrap();
             let shot = obs.capture_offscreen(id).unwrap();
             assert_eq!(shot.viewport, size);
@@ -322,7 +358,7 @@ mod live {
                 (w, h, f64::from(scale))
             );
             let crop = shot.component_image(&"button".into()).unwrap();
-            assert_eq!(crop.pixel(12, 12), Some([0x17, 0x1d, 0x25, 255]));
+            assert_eq!(crop.pixel(inset, inset), Some([0x17, 0x1d, 0x25, 255]));
             println!(
                 "GPUI simulated {size:?} at {scale}: {w}x{h}, button {}x{}",
                 crop.width(),

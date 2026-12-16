@@ -435,79 +435,125 @@ const SHA256_K: [u32; 64] = [
     0xc671_78f2,
 ];
 
+const SHA256_INITIAL: [u32; 8] = [
+    0x6a09_e667_u32,
+    0xbb67_ae85,
+    0x3c6e_f372,
+    0xa54f_f53a,
+    0x510e_527f,
+    0x9b05_688c,
+    0x1f83_d9ab,
+    0x5be0_cd19,
+];
+
+/// Lowercase SHA-256 of the supplied bytes.
 #[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut state = SHA256_INITIAL;
+    let (blocks, tail) = bytes.as_chunks::<64>();
+    for block in blocks {
+        sha256_compress(&mut state, block);
+    }
+    sha256_finish(state, tail, bytes.len() as u64)
+}
+
+pub(crate) fn sha256_bounded_reader(
+    input: impl std::io::Read,
+    limit: u64,
+) -> std::io::Result<String> {
+    use std::io::Read as _;
+
+    let mut input = std::io::BufReader::new(input.take(limit.saturating_add(1)));
+    let mut state = SHA256_INITIAL;
+    let mut block = [0u8; 64];
+    let mut bytes = 0u64;
+    loop {
+        let mut used = 0;
+        while used < block.len() {
+            match input.read(&mut block[used..]) {
+                Ok(0) => return Ok(sha256_finish(state, &block[..used], bytes)),
+                Ok(count) => {
+                    used += count;
+                    bytes += count as u64;
+                    if bytes > limit {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "scan file exceeded the byte limit",
+                        ));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        sha256_compress(&mut state, &block);
+    }
+}
+
+fn sha256_finish(mut state: [u32; 8], tail: &[u8], len: u64) -> String {
+    let mut block = [0u8; 64];
+    block[..tail.len()].copy_from_slice(tail);
+    block[tail.len()] = 0x80;
+    if tail.len() >= 56 {
+        sha256_compress(&mut state, &block);
+        block.fill(0);
+    }
+    block[56..].copy_from_slice(&len.wrapping_mul(8).to_be_bytes());
+    sha256_compress(&mut state, &block);
+    let mut out = String::with_capacity(64);
+    for word in state {
+        write!(out, "{word:08x}").unwrap();
+    }
+    out
+}
+
 #[expect(
     clippy::many_single_char_names,
     reason = "SHA-256 round variables use the specification names"
 )]
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = [
-        0x6a09_e667_u32,
-        0xbb67_ae85,
-        0x3c6e_f372,
-        0xa54f_f53a,
-        0x510e_527f,
-        0x9b05_688c,
-        0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
-    let bit_len = (bytes.len() as u64).wrapping_mul(8);
-    let mut padded = bytes.to_vec();
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
+fn sha256_compress(h: &mut [u32; 8], chunk: &[u8; 64]) {
+    let mut w = [0_u32; 64];
+    for (i, word) in w.iter_mut().take(16).enumerate() {
+        let j = i * 4;
+        *word = u32::from_be_bytes([chunk[j], chunk[j + 1], chunk[j + 2], chunk[j + 3]]);
     }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-    let (chunks, _) = padded.as_chunks::<64>();
-    for chunk in chunks {
-        let mut w = [0_u32; 64];
-        for (i, word) in w.iter_mut().take(16).enumerate() {
-            let j = i * 4;
-            *word = u32::from_be_bytes([chunk[j], chunk[j + 1], chunk[j + 2], chunk[j + 3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(SHA256_K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
     }
-    let mut out = String::with_capacity(64);
-    for word in h {
-        write!(out, "{word:08x}").unwrap();
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let t1 = hh
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(SHA256_K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(maj);
+        hh = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
     }
-    out
+    h[0] = h[0].wrapping_add(a);
+    h[1] = h[1].wrapping_add(b);
+    h[2] = h[2].wrapping_add(c);
+    h[3] = h[3].wrapping_add(d);
+    h[4] = h[4].wrapping_add(e);
+    h[5] = h[5].wrapping_add(f);
+    h[6] = h[6].wrapping_add(g);
+    h[7] = h[7].wrapping_add(hh);
 }
 
 #[cfg(test)]
