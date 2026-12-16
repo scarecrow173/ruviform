@@ -18,7 +18,7 @@ use ruviform_media_io::{
     CodecFormat, CodecId, CodecTag, ContainerFormat, Decoder, Demuxer, ErrorKind, Frame,
     PacketFlags,
 };
-use ruviform_video_core::PixelFormat;
+use ruviform_video_core::{PixelFormat, VideoPictureOrigin};
 
 // ---------- generated AVI fixture ----------
 
@@ -343,6 +343,8 @@ fn audio_decode_canonical_and_native() {
 
 #[test]
 fn video_decode_swizzles_flips_and_repeats_drops() {
+    use ruviform_media_core::{MediaTime, TimeBase};
+
     let mut demuxer = open_demuxer(std::io::Cursor::new(av_audio_video())).unwrap();
     let mut decoder = demuxer
         .make_decoder(ruviform_media_core::StreamId(0))
@@ -358,6 +360,7 @@ fn video_decode_swizzles_flips_and_repeats_drops() {
         }
     }
     assert_eq!(frames.len(), 3);
+    let base = TimeBase::new(1, 30).unwrap();
     for (i, frame) in frames.iter().enumerate() {
         let Frame::Video(v) = frame else {
             panic!("expected video frame")
@@ -365,10 +368,131 @@ fn video_decode_swizzles_flips_and_repeats_drops() {
         assert_eq!(v.format(), PixelFormat::Rgba8);
         assert_eq!((v.width(), v.height()), (2, 2));
         assert_eq!(v.pts().value(), i as i64); // base 1/30 → tick = frame index
+        assert_eq!(v.pts().base(), base);
+        assert_eq!(v.duration().unwrap().value(), 1);
+        let observed = v.presentation_observation().unwrap();
+        assert_eq!(observed.timestamp.time, v.pts());
+        assert_eq!(observed.timestamp.provenance, TimestampProvenance::Derived);
+        assert_eq!(
+            observed.origin,
+            if i == 2 {
+                VideoPictureOrigin::Repeated {
+                    original_pts: MediaTime::new(1, base),
+                }
+            } else {
+                VideoPictureOrigin::Decoded
+            }
+        );
         let plane = v.plane(0).unwrap();
         // top row = blue (RGBA), bottom row = red.
         assert_eq!(plane.row(0).unwrap()[0..4], [0, 0, 255, 255]);
         assert_eq!(plane.row(1).unwrap()[0..4], [255, 0, 0, 255]);
+    }
+    let (Frame::Video(original), Frame::Video(repeat)) = (&frames[1], &frames[2]) else {
+        panic!("expected video presentations");
+    };
+    assert!(std::ptr::eq(
+        original.plane(0).unwrap().row(0).unwrap(),
+        repeat.plane(0).unwrap().row(0).unwrap(),
+    ));
+}
+
+#[test]
+fn leading_gap_and_flush_produce_no_fake_picture_and_repeats_keep_first_origin() {
+    use ruviform_media_core::{MediaTime, TimeBase};
+
+    let vids = strl(&strh(b"vids", 1, 30, 0, 5, 0), &bitmapinfo(2, 2, 24, 0));
+    let mut changed = dib_2x2();
+    changed[8] = 64;
+    let movi = [
+        (*b"00db", vec![]),
+        (*b"00db", dib_2x2()),
+        (*b"00db", vec![]),
+        (*b"00dc", vec![]),
+        (*b"00db", changed),
+    ];
+    let mut demuxer = open_demuxer(std::io::Cursor::new(write_avi(&[vids], &movi))).unwrap();
+    let mut decoder = demuxer
+        .make_decoder(ruviform_media_core::StreamId(0))
+        .unwrap();
+    let packets = packets(&mut demuxer);
+    assert_eq!(packets.len(), 5);
+    let base = TimeBase::new(1, 30).unwrap();
+
+    decoder.send_packet(packets[0].clone()).unwrap();
+    assert!(decoder.receive_frame().unwrap().is_none());
+    for (packet, tick) in packets[1..].iter().zip(1..=4) {
+        decoder.send_packet(packet.clone()).unwrap();
+        let Some(Frame::Video(frame)) = decoder.receive_frame().unwrap() else {
+            panic!("expected the presentation at tick {tick}");
+        };
+        let observed = frame.presentation_observation().unwrap();
+        assert_eq!(observed.timestamp.time, MediaTime::new(tick, base));
+        assert_eq!(observed.timestamp.provenance, TimestampProvenance::Derived);
+        let expected = match tick {
+            2 | 3 => VideoPictureOrigin::Repeated {
+                original_pts: MediaTime::new(1, base),
+            },
+            _ => VideoPictureOrigin::Decoded,
+        };
+        assert_eq!(observed.origin, expected);
+        assert!(decoder.receive_frame().unwrap().is_none());
+    }
+
+    decoder.flush().unwrap();
+    // No history after flush: the same real drop packet cannot repeat an
+    // image from the previous decode run.
+    decoder.send_packet(packets[2].clone()).unwrap();
+    assert!(decoder.receive_frame().unwrap().is_none());
+    decoder.send_packet(packets[4].clone()).unwrap();
+    let Some(Frame::Video(frame)) = decoder.receive_frame().unwrap() else {
+        panic!("expected a fresh decode after flush");
+    };
+    assert_eq!(frame.pts(), MediaTime::new(4, base));
+    assert_eq!(
+        frame.presentation_observation().unwrap().origin,
+        VideoPictureOrigin::Decoded
+    );
+    assert_eq!(
+        frame.plane(0).unwrap().row(0).unwrap()[..4],
+        [0, 0, 64, 255]
+    );
+}
+
+#[test]
+fn missing_packet_pts_stays_estimated_even_when_the_decode_tick_matches_cfr() {
+    use ruviform_media_core::{MediaTime, TimeBase};
+
+    let mut demuxer = open_demuxer(std::io::Cursor::new(av_audio_video())).unwrap();
+    let mut decoder = demuxer
+        .make_decoder(ruviform_media_core::StreamId(0))
+        .unwrap();
+    let base = TimeBase::new(1, 30).unwrap();
+    for (mut packet, tick) in packets(&mut demuxer)
+        .into_iter()
+        .filter(|packet| packet.stream.0 == 0)
+        .take(2)
+        .zip(0..)
+    {
+        assert_eq!(packet.pts.unwrap().ticks, tick);
+        if tick == 1 {
+            packet.pts = None;
+        }
+        decoder.send_packet(packet).unwrap();
+        let Some(Frame::Video(frame)) = decoder.receive_frame().unwrap() else {
+            panic!("expected the original picture at tick {tick}");
+        };
+        let observed = frame.presentation_observation().unwrap();
+        assert_eq!(observed.timestamp.time, MediaTime::new(tick, base));
+        assert_eq!(observed.origin, VideoPictureOrigin::Decoded);
+        assert_eq!(
+            observed.timestamp.provenance,
+            if tick == 0 {
+                TimestampProvenance::Derived
+            } else {
+                TimestampProvenance::Estimated
+            }
+        );
     }
 }
 

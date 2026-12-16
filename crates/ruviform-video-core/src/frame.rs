@@ -18,7 +18,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use ruviform_media_core::{Error, MediaDuration, MediaTime, Result};
+use ruviform_media_core::{
+    Error, MediaDuration, MediaTime, MediaTimestamp, Result, TimestampProvenance,
+};
 
 use crate::color::ColorInfo;
 use crate::pixel::PixelFormat;
@@ -105,6 +107,31 @@ fn row_bytes_of(width: u32, sample_bytes: usize) -> Result<usize> {
         .ok_or(Error::InvalidValue("dimensions"))
 }
 
+/// How a decoder obtained the picture presented at the observation's PTS.
+///
+/// This describes an output picture, not whether its pixels differ from
+/// the preceding output. Two separately decoded pictures can be identical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VideoPictureOrigin {
+    /// A picture decoded from a new media payload.
+    Decoded,
+    /// A presentation reusing the pixels of an earlier decoded picture.
+    Repeated {
+        /// PTS of the decoded picture, not the PTS of an intervening repeat.
+        original_pts: MediaTime,
+    },
+}
+
+/// Optional decoder-supplied observation of a video frame's presentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoPresentationObservation {
+    /// Presentation timestamp and the producer's timing provenance.
+    pub timestamp: MediaTimestamp,
+    /// Where the displayed picture came from.
+    pub origin: VideoPictureOrigin,
+}
+
 /// A video frame: format, dimensions, presentation timestamp and its
 /// plane backing.
 ///
@@ -163,6 +190,8 @@ pub struct VideoFrame {
     height: u32,
     /// Presentation timestamp in the container's time base.
     pts: MediaTime,
+    /// Optional provenance, stored without a second copy of the current PTS.
+    presentation: Option<(TimestampProvenance, VideoPictureOrigin)>,
     /// Optional frame duration, explicit or derived downstream.
     duration: Option<MediaDuration>,
     /// Color space and HDR description.
@@ -223,6 +252,7 @@ impl VideoFrame {
             width,
             height,
             pts,
+            presentation: None,
             duration: None,
             color: ColorInfo::default(),
             planes,
@@ -316,6 +346,7 @@ impl VideoFrame {
             width,
             height,
             pts,
+            presentation: None,
             duration: None,
             color: ColorInfo::default(),
             planes,
@@ -354,11 +385,44 @@ impl VideoFrame {
         self.pts
     }
 
-    /// Sets the presentation timestamp.
+    /// Sets the presentation timestamp without evidence and clears any
+    /// prior observation. A producer preserving provenance should use
+    /// [`Self::set_presentation_observation`] instead.
     ///
-    /// **RT contract:** RT-suitable — `Copy` write, no allocation.
+    /// **RT contract:** RT-suitable — `Copy` writes, no allocation.
     pub const fn set_pts(&mut self, pts: MediaTime) {
         self.pts = pts;
+        self.presentation = None;
+    }
+
+    /// Decoder-supplied timing and picture origin, or `None` when not known.
+    ///
+    /// **RT contract:** RT-suitable — pure value access.
+    #[must_use]
+    pub const fn presentation_observation(&self) -> Option<VideoPresentationObservation> {
+        match self.presentation {
+            Some((provenance, origin)) => Some(VideoPresentationObservation {
+                timestamp: MediaTimestamp {
+                    time: self.pts,
+                    provenance,
+                },
+                origin,
+            }),
+            None => None,
+        }
+    }
+
+    /// Sets the PTS and its observation together. Only the producer that
+    /// knows the timing and picture origin should attach this evidence.
+    ///
+    /// **RT contract:** RT-suitable — `Copy` writes, no allocation.
+    pub const fn set_presentation_observation(
+        &mut self,
+        timestamp: MediaTimestamp,
+        origin: VideoPictureOrigin,
+    ) {
+        self.pts = timestamp.time;
+        self.presentation = Some((timestamp.provenance, origin));
     }
 
     /// Frame duration, when one is carried — stored as an `Option` only
@@ -631,6 +695,31 @@ mod tests {
         drop(clone);
         frame.plane_mut(0).unwrap().row_mut(0).unwrap()[0] = 0xAB;
         assert_eq!(frame.plane(0).unwrap().row(0).unwrap()[0], 0xAB);
+    }
+
+    #[test]
+    fn presentation_observation_is_explicit_cloned_and_cleared_on_retime() {
+        let start = pts();
+        let mut frame = VideoFrame::new_owned(PixelFormat::Rgba8, 2, 2, start).unwrap();
+        assert_eq!(frame.presentation_observation(), None);
+        for timestamp in [
+            MediaTimestamp::carried(start),
+            MediaTimestamp::derived(start),
+            MediaTimestamp::estimated(start),
+        ] {
+            let origin = VideoPictureOrigin::Repeated {
+                original_pts: MediaTime::ZERO,
+            };
+            frame.set_presentation_observation(timestamp, origin);
+            assert_eq!(frame.pts(), start);
+            let expected = Some(VideoPresentationObservation { timestamp, origin });
+            assert_eq!(frame.presentation_observation(), expected);
+            let mut clone = frame.clone();
+            assert_eq!(clone.presentation_observation(), expected);
+            clone.set_pts(start); // Numerically identical PTS is not evidence.
+            assert_eq!(clone.presentation_observation(), None);
+            assert_eq!(frame.presentation_observation(), expected);
+        }
     }
 
     #[test]

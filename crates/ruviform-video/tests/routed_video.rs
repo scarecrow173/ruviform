@@ -1,6 +1,6 @@
 //! A two-stream AVI. Every audio packet is retained; video is actually decoded.
-use ruviform_io_avi::{AviDemuxer, open_demuxer};
-use ruviform_media_core::{Fact, MediaTime, StreamId, TimeBase};
+use ruviform_io_avi::{AviDemuxer, open_demuxer, open_video_indexed};
+use ruviform_media_core::{Fact, MediaTime, StreamId, TimeBase, TimestampProvenance};
 use ruviform_media_io::{
     BackendInfo, ContainerInfo, DecodeMode, Decoder, Demuxer, Error, ErrorKind, Frame, Packet,
     Result, StreamInfo,
@@ -10,6 +10,7 @@ use ruviform_video::{
     FramePipeline, FrameScheduler, RoutedVideoSession as Session, SyncDecision, SyncThresholds,
     VideoStep,
 };
+use ruviform_video_core::{VideoFrame, VideoPictureOrigin};
 use std::{
     io::Cursor,
     sync::{
@@ -38,6 +39,10 @@ fn stream(kind: &[u8], rate: u32, length: u32, size: u32, fmt: &[u8]) -> Vec<u8>
     list(b"strl", &[chunk(b"strh", &h), chunk(b"strf", fmt)].concat())
 }
 fn avi() -> Vec<u8> {
+    avi_with_video([Some(1), Some(2), Some(3)])
+}
+
+fn avi_with_video(values: [Option<u8>; 3]) -> Vec<u8> {
     let mut main = [0; 56];
     for (at, v) in [(0, 40000u32), (16, 3), (24, 2), (32, 2), (36, 1)] {
         main[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -55,11 +60,11 @@ fn avi() -> Vec<u8> {
     let headers = list(b"hdrl", &[chunk(b"avih", &main), audio, video].concat());
     let mut data = vec![];
     let mut index = vec![];
-    for k in 1..=3 {
-        for (id, body) in [
-            (b"00wb", &[0; 640][..]),
-            (b"01db", &[0, 0, k, 0, 0, k, 0, 0][..]),
-        ] {
+    for value in values {
+        let k = value.unwrap_or_default();
+        let dib = [0, 0, k, 0, 0, k, 0, 0];
+        let body = if value.is_some() { &dib[..] } else { &[] };
+        for (id, body) in [(b"00wb", &[0; 640][..]), (b"01db", body)] {
             index.extend_from_slice(id);
             index.extend_from_slice(&16u32.to_le_bytes());
             index.extend_from_slice(&u32::try_from(data.len() + 4).unwrap().to_le_bytes());
@@ -133,6 +138,86 @@ fn interleaved_audio_and_video_are_not_conflated() {
         assert!(matches!(session.step().unwrap(), VideoStep::End));
     }
 }
+#[test]
+fn canonical_routed_dib_repeat_does_not_look_like_a_new_picture() {
+    let bytes = avi_with_video([Some(4), Some(4), None]);
+    assert_eq!(
+        open_video_indexed(Cursor::new(bytes.clone()), StreamId(1))
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::Unsupported,
+        "zero-byte DIBs are still unsupported by indexed seeking"
+    );
+    let mut session = open(open_demuxer(Cursor::new(bytes)).unwrap(), 1).unwrap();
+    let base = TimeBase::new(1, 25).unwrap();
+    for tick in 0..3 {
+        let VideoStep::OtherPacket { generation, packet } = session.step().unwrap() else {
+            panic!("expected unchanged other-stream packet");
+        };
+        assert_eq!(generation, 0);
+        assert_eq!(packet.stream, StreamId(0));
+        assert_eq!(packet.data.as_slice(), &[0; 640]);
+        assert!(matches!(session.step().unwrap(), VideoStep::Progress));
+        let VideoStep::Frame { generation, frame } = session.step().unwrap() else {
+            panic!("expected canonical frame at tick {tick}");
+        };
+        assert_eq!(generation, 0);
+        let observed = frame.presentation_observation().unwrap();
+        assert_eq!(observed.timestamp.time, MediaTime::new(tick, base));
+        assert_eq!(observed.timestamp.provenance, TimestampProvenance::Derived);
+        let origin = if tick == 2 {
+            VideoPictureOrigin::Repeated {
+                original_pts: MediaTime::new(1, base),
+            }
+        } else {
+            VideoPictureOrigin::Decoded
+        };
+        assert_eq!(observed.origin, origin);
+        assert_eq!(
+            frame.plane(0).unwrap().row(0).unwrap(),
+            [4, 0, 0, 255, 4, 0, 0, 255]
+        );
+    }
+    assert!(matches!(session.step().unwrap(), VideoStep::Progress));
+    assert!(matches!(session.step().unwrap(), VideoStep::End));
+}
+
+#[test]
+fn canonical_routed_indexed_seek_preserves_observation_but_retires_old_generation() {
+    let demux = open_video_indexed(Cursor::new(avi()), StreamId(1)).unwrap();
+    let mut session = open(demux, 1).unwrap();
+    let capture = |session: &mut Session<AviDemuxer>| -> (u64, VideoFrame) {
+        for _ in 0..8 {
+            if let VideoStep::Frame { generation, frame } = session.step().unwrap() {
+                return (generation, frame);
+            }
+        }
+        panic!("expected a bounded real indexed AVI frame");
+    };
+    let (old_generation, old) = capture(&mut session);
+    let old_observed = old.presentation_observation().unwrap();
+    assert_eq!(
+        old_observed.timestamp.provenance,
+        TimestampProvenance::Derived
+    );
+    assert_eq!(old_observed.origin, VideoPictureOrigin::Decoded);
+    session.seek(old.pts()).unwrap();
+    let (new_generation, new) = capture(&mut session);
+    assert_eq!((old_generation, new_generation), (0, 1));
+    assert_eq!(old.pts(), new.pts());
+    assert_eq!(new.presentation_observation(), Some(old_observed));
+    let clock = MasterClock::new(1, 48000).unwrap();
+    assert_eq!(
+        session.decide(old_generation, &old, &clock),
+        SyncDecision::Drop
+    );
+    assert_eq!(
+        session.decide(new_generation, &new, &clock),
+        SyncDecision::Present
+    );
+}
+
 #[derive(Default)]
 struct Count {
     read: AtomicUsize,

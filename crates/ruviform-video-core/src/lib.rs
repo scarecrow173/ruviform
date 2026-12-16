@@ -79,7 +79,7 @@ pub use color::{
     Chromaticity, ColorInfo, ColorPrimaries, ColorRange, ContentLightLevel, HdrMetadata,
     MasteringDisplayInfo, MatrixCoefficients, TransferCharacteristics,
 };
-pub use frame::{VideoFormat, VideoFrame};
+pub use frame::{VideoFormat, VideoFrame, VideoPictureOrigin, VideoPresentationObservation};
 pub use pixel::PixelFormat;
 pub use plane::{Plane, PlaneMut, SharedPlane};
 

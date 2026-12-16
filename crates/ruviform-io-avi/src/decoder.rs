@@ -25,7 +25,7 @@ use ruviform_media_core::{
 use ruviform_media_io::{
     AudioFrame, Decoder, Error, ErrorKind, Frame, NativeAudioFrame, Packet, PcmTransform,
 };
-use ruviform_video_core::{PixelFormat, SharedPlane, VideoFrame};
+use ruviform_video_core::{PixelFormat, SharedPlane, VideoFrame, VideoPictureOrigin};
 
 use crate::format::{DibHeader, WavePcm};
 
@@ -204,18 +204,29 @@ impl Decoder for AviDecoder {
                     // repeat the previous frame at the new timestamp.
                     last.as_ref().map(|prev| {
                         let mut repeat = prev.clone();
-                        repeat.set_pts(pts_media.time);
+                        repeat.set_presentation_observation(
+                            pts_media,
+                            VideoPictureOrigin::Repeated {
+                                original_pts: prev.pts(),
+                            },
+                        );
                         repeat.set_duration(duration);
                         repeat
                     })
                 } else {
-                    Some(decode_dib(&packet.data, dib, pts_media.time, duration)?)
+                    let mut picture = decode_dib(&packet.data, dib, pts_media.time, duration)?;
+                    picture.set_presentation_observation(pts_media, VideoPictureOrigin::Decoded);
+                    Some(picture)
                 };
                 *next_ts = next_ts
                     .checked_add(duration_ticks(&packet)?)
                     .ok_or_else(|| Error::from_kind(ErrorKind::TimeOverflow))?;
                 if let Some(frame) = frame {
-                    *last = Some(frame.clone());
+                    // Keep the last actual decode as the origin across any
+                    // number of display repeats. Pixels stay Arc-shared.
+                    if !packet.data.is_empty() {
+                        *last = Some(frame.clone());
+                    }
                     pending.push_back(Frame::Video(frame));
                 }
             }
