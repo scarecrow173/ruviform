@@ -85,8 +85,9 @@ use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::ipc::Event;
 use ruviform_ui::view::{AttachEpoch, ComponentKey, ComponentSnapshot, ViewSpec};
 use ruviform_ui::{
-    CloseDecision, DriverEvent, Intent, LeaseInfo, SlotError, SlotLease, SlotSpec, SlotState,
-    SurfaceSlotId, UiError, WindowDriver, WindowId, WindowLifecycle, WindowSpec,
+    CloseDecision, DriverEvent, Intent, LeaseInfo, LeaseRetirement, LeaseRetirementOutcome,
+    LeaseRetirementReport, SlotError, SlotLease, SlotSpec, SlotState, SurfaceSlotId, UiError,
+    WindowDriver, WindowId, WindowLifecycle, WindowSpec,
 };
 use ruviform_ui_test::golden::RgbaImage;
 use ruviform_ui_test::scenario::inspect::{InspectGuiTest, SemanticTree};
@@ -2098,6 +2099,53 @@ impl RealOsGuiTest {
     /// released.
     pub fn release_native_lease(&self, lease: SlotLease) -> Result<(), ScenarioError> {
         self.slot_call("release_lease", move |surface| surface.release_lease(lease))
+    }
+
+    /// Begins two-phase retirement of `lease` (Issue #1728) — the
+    /// lease is revoked for new operations immediately while the OS
+    /// container stays hidden-alive awaiting the generation-checked
+    /// ACK. See [`surface::GpuiSurfaceAdapter::begin_lease_retirement`].
+    ///
+    /// # Errors
+    /// [`ScenarioError::Driver`] when the lease is stale/revoked or
+    /// the backend has no two-phase retirement.
+    pub fn begin_native_retirement(
+        &self,
+        lease: SlotLease,
+    ) -> Result<LeaseRetirement, ScenarioError> {
+        self.slot_call("begin_lease_retirement", move |surface| {
+            surface.begin_lease_retirement(lease)
+        })
+    }
+
+    /// Completes the retirement `retirement` with `outcome` — only
+    /// the exact minted handle is accepted; a stale/duplicate/forged
+    /// ACK is refused before any OS resource is touched. The report
+    /// distinguishes the physical disposition of the container.
+    ///
+    /// # Errors
+    /// [`ScenarioError::Driver`] on a stale or duplicate ACK.
+    pub fn complete_native_retirement(
+        &self,
+        retirement: LeaseRetirement,
+        outcome: LeaseRetirementOutcome,
+    ) -> Result<LeaseRetirementReport, ScenarioError> {
+        self.slot_call("complete_lease_retirement", move |surface| {
+            surface.complete_lease_retirement(retirement, outcome)
+        })
+    }
+
+    /// The in-flight retirement handle of `lease`, if one is pending.
+    ///
+    /// # Errors
+    /// [`ScenarioError`] on a surface borrow or session failure.
+    pub fn native_lease_retirement(
+        &self,
+        lease: SlotLease,
+    ) -> Result<Option<LeaseRetirement>, ScenarioError> {
+        self.slot_call("lease_retirement", move |surface| {
+            surface.lease_retirement(lease)
+        })
     }
 
     /// Releases `slot` — held leases die with it and the index may be

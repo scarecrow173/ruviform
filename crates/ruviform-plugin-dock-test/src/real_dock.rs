@@ -7,7 +7,7 @@
 //! slices).
 //!
 //! [`run_all`] mounts [`plugin_dock_view_spec`] into *real OS
-//! windows* through [`RealOsGuiTest`] and records the thirty-two
+//! windows* through [`RealOsGuiTest`] and records the thirty-three
 //! cases of the `rf631.plugin-dock-real` scenario:
 //!
 //! | case                    | driver      | honest outcome today                              |
@@ -19,6 +19,12 @@
 //! | `real-editor-attach`    | `RealOs`    | `Pass`/`Fail`/`Unsupported` — `test_editor` real   |
 //! |                         |             | `IPlugView` child HWND under the real container    |
 //! |                         |             | lease, OS-observed attach → detach (`IsWindow==0`) |
+//! | `real-editor-retirement`| `RealOs`    | `Pass`/`Fail`/`Unsupported` — Issue #1728 two-phase|
+//! |                         |             | retirement around the real close: lease revoked    |
+//! |                         |             | pre-close, container alive until detach ACK        |
+//! |                         |             | (negative control), exact-ACK destroy, duplicate   |
+//! |                         |             | ACK rejected — `real-clap-editor-retirement` is    |
+//! |                         |             | the CLAP leg                                       |
 //! | `real-capture`          | `RealOs`    | `Pass`/`Unsupported`/`NotRun` — window/slot-region   |
 //! |                         |             | pixels, explicitly NOT plugin editor pixels        |
 //! | `real-dcomp-pixel`      | `RealOs`    | `Pass`/`Fail`/`NotRun`/`Unsupported` — docked       |
@@ -196,8 +202,8 @@ use ruviform_ui::behavior::{CommandIntent, CommandPhase, CommandReceipt, ValueIn
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::ipc::{ErrorBody, Event};
 use ruviform_ui::native_slot::{
-    LogicalRect, SlotCapabilities, SlotGeometry, SlotLease, SlotSpec, SlotVisibility, Support,
-    SurfaceSlotId,
+    LeaseResourceResult, LeaseRetirement, LeaseRetirementOutcome, LogicalRect, SlotCapabilities,
+    SlotGeometry, SlotLease, SlotSpec, SlotVisibility, Support, SurfaceSlotId,
 };
 use ruviform_ui::view::{AttachEpochAllocator, ComponentKey, ComponentSnapshot, ViewHost};
 use ruviform_ui::{CloseDecision, LogicalPosition, LogicalSize, WindowId, WindowSpec};
@@ -856,7 +862,7 @@ fn finalize_case(
 /// capabilities, so the blocked path can never drift from the live
 /// catalog.
 #[expect(clippy::too_many_lines)]
-fn real_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 32] {
+fn real_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 33] {
     [
         ScenarioEntry {
             case: "real-window-mount",
@@ -878,6 +884,13 @@ fn real_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 32] {
             required: &[ScenarioCapability::NativePluginDock],
             spec_extras: editor_attach_extras,
             run: real_editor_attach_case,
+        },
+        ScenarioEntry {
+            case: "real-editor-retirement",
+            scenario: SCENARIO,
+            required: &[ScenarioCapability::NativePluginDock],
+            spec_extras: editor_attach_extras,
+            run: real_editor_retirement_case,
         },
         ScenarioEntry {
             case: "real-capture",
@@ -2916,6 +2929,235 @@ fn observe_editor_child_lifecycle(
     }
 }
 
+/// Completion phase of the retirement lifecycle — exact-handle ACK
+/// after a confirmed close: the container must be destroyed exactly
+/// here, and a duplicate ACK must be rejected as stale. Returns
+/// false when any step fails (the failure text is already recorded).
+fn complete_retirement_phase(
+    gui: &RealOsGuiTest,
+    retirement: LeaseRetirement,
+    container: Option<u64>,
+    observation_supported: bool,
+    steps: &mut Vec<Value>,
+    failure: &mut Option<String>,
+) -> bool {
+    let mut ok = true;
+    match gui.complete_native_retirement(retirement, LeaseRetirementOutcome::Detached) {
+        Ok(report) => {
+            steps.push(json!({
+                "step": "retirement_complete",
+                "verdict": if report.resource == LeaseResourceResult::Destroyed {
+                    "pass"
+                } else {
+                    "fail"
+                },
+                "resource": format!("{:?}", report.resource),
+            }));
+            if report.resource != LeaseResourceResult::Destroyed {
+                record_obs_fail(
+                    steps,
+                    failure,
+                    "retirement_complete",
+                    format!("expected Destroyed disposition, got {:?}", report.resource),
+                );
+                ok = false;
+            }
+            // The container is gone exactly at the ACK.
+            if observation_supported && let Some(hwnd) = container {
+                if oschild::inventory(hwnd).alive {
+                    record_obs_fail(
+                        steps,
+                        failure,
+                        "retirement_container_destroyed_after_ack",
+                        "container still alive after the ACK".to_string(),
+                    );
+                    ok = false;
+                } else {
+                    steps.push(json!({
+                        "step": "retirement_container_destroyed_after_ack",
+                        "verdict": "pass",
+                    }));
+                }
+            }
+            // A duplicate ACK is stale — it must never complete (or
+            // destroy) anything again.
+            if gui
+                .complete_native_retirement(retirement, LeaseRetirementOutcome::Detached)
+                .is_err()
+            {
+                steps.push(json!({
+                    "step": "retirement_duplicate_ack_rejected",
+                    "verdict": "pass",
+                }));
+            } else {
+                record_obs_fail(
+                    steps,
+                    failure,
+                    "retirement_duplicate_ack_rejected",
+                    "duplicate ACK completed — stale retirement accepted".to_string(),
+                );
+                ok = false;
+            }
+        }
+        Err(error) => {
+            record_obs_fail(steps, failure, "retirement_complete", error.to_string());
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Issue #1728 retirement probe — the canonical child-HWND lifecycle
+/// with the two-phase retirement wrapped around the production close:
+///
+/// 1. `begin_native_retirement` *before* `session.close` — the lease
+///    is logically revoked (new ops rejected) while the OS container
+///    stays hidden-but-alive;
+/// 2. **negative control** — the container HWND must still exist at
+///    that point: destruction before the detach completes is exactly
+///    the defect class this issue removes, and the
+///    `retirement_container_alive_before_detach` row catches it;
+/// 3. `session.close` runs the production detach — its success is
+///    the generation-checked detach ACK;
+/// 4. `complete_native_retirement(Detached)` with the exact handle
+///    destroys the container (`Destroyed` disposition); a duplicate
+///    ACK afterwards must be rejected;
+/// 5. the standard post-detach + convergence checks close the case.
+///
+/// A close failure never fabricates an ACK: the retirement is left
+/// to the driver's timeout sweep, recorded as a note.
+#[expect(clippy::too_many_arguments)]
+fn observe_editor_retirement_lifecycle(
+    gui: &RealOsGuiTest,
+    container: Option<u64>,
+    lease_raw: u64,
+    sessions: &mut PluginEditorSessions,
+    session_id: PluginEditorSessionId,
+    host: &mut InProcessHost,
+    handle: PluginHandle,
+    steps: &mut Vec<Value>,
+) -> ChildVerification {
+    let mut failure: Option<String> = None;
+
+    // Phase 1 — enumerate the container's children while the editor
+    // is still attached (same observation as `real-editor-attach`).
+    let (mut observation, attach_ok) = observe_attached_children(container, steps, &mut failure);
+
+    // Phase 2 — begin two-phase retirement BEFORE the close: the
+    // lease stops being valid for new operations at this exact point.
+    let mut retirement_ok = true;
+    let retirement = match gui.begin_native_retirement(SlotLease::new(lease_raw)) {
+        Ok(retirement) => {
+            steps.push(json!({
+                "step": "retirement_begin",
+                "verdict": "pass",
+                "request": retirement.request(),
+            }));
+            Some(retirement)
+        }
+        Err(error) => {
+            record_obs_fail(steps, &mut failure, "retirement_begin", error.to_string());
+            retirement_ok = false;
+            None
+        }
+    };
+
+    let close_ok: bool;
+    if let Some(retirement) = retirement {
+        // Negative control — destruction before the detach completes
+        // is the defect this issue removes: the container must still
+        // be alive (hidden) right after begin.
+        if observation.supported
+            && let Some(hwnd) = container
+        {
+            if oschild::inventory(hwnd).alive {
+                steps.push(json!({
+                    "step": "retirement_container_alive_before_detach",
+                    "verdict": "pass",
+                }));
+            } else {
+                record_obs_fail(
+                    steps,
+                    &mut failure,
+                    "retirement_container_alive_before_detach",
+                    "container destroyed before the detach completed".to_string(),
+                );
+                retirement_ok = false;
+            }
+        }
+        // Revocation-point rejection — a new redeem against the
+        // retiring lease must fail from here on.
+        match gui.redeem_native_lease(lease_raw) {
+            Err(_) => {
+                steps.push(json!({
+                    "step": "retirement_redeem_rejected",
+                    "verdict": "pass",
+                }));
+            }
+            Ok(token) => {
+                record_obs_fail(
+                    steps,
+                    &mut failure,
+                    "retirement_redeem_rejected",
+                    format!("revoked lease still redeemed to token {token:#x}"),
+                );
+                retirement_ok = false;
+            }
+        }
+
+        // Phase 3 — the production close; its success is the
+        // generation-checked detach ACK.
+        close_ok = close_editor_session(sessions, session_id, host, handle, steps, &mut failure);
+
+        // Phase 4 — completion. Only a confirmed close completes as
+        // `Detached`; a failed close leaves the retirement to the
+        // driver's timeout sweep (recorded, never hidden).
+        if close_ok {
+            if !complete_retirement_phase(
+                gui,
+                retirement,
+                container,
+                observation.supported,
+                steps,
+                &mut failure,
+            ) {
+                retirement_ok = false;
+            }
+        } else {
+            steps.push(json!({
+                "step": "retirement_complete",
+                "verdict": "note",
+                "note": "close failed — no detach ACK; the retirement is left \
+                         to the driver's timeout sweep, never counted as detached",
+            }));
+        }
+    } else {
+        // Without a retirement handle the close still must run so
+        // the session converges for teardown.
+        close_ok = close_editor_session(sessions, session_id, host, handle, steps, &mut failure);
+    }
+
+    // Phase 5 — post-detach + convergence, same contract as the
+    // canonical case. `close_ok` is whatever the one close attempt
+    // above recorded — both branches run exactly one.
+    let detach_ok =
+        !observation.supported || check_detached_children(&mut observation, steps, &mut failure);
+    let (converged_ok, rendered) = check_session_converged(
+        sessions,
+        session_id,
+        steps,
+        &mut failure,
+        ATTACH_CLOSE_EVENTS,
+    );
+
+    ChildVerification {
+        supported: observation.supported,
+        verified: attach_ok && retirement_ok && close_ok && detach_ok && converged_ok,
+        failure,
+        extras: Value::Object(child_extras(container, &observation, &rendered)),
+    }
+}
+
 // ---------------------------------------------------------------------
 // case: real-editor-attach (session.open(Docked) through a real lease)
 // ---------------------------------------------------------------------
@@ -3476,6 +3718,52 @@ fn real_editor_attach_case(ctx: &mut RealDockContext<'_>, spec: &ScenarioSpec) -
     let artifact = ctx.artifact;
     let report = run_scenario(&mut *ctx.gui, spec, |gui| {
         Ok(editor_attach_body(gui, window, view, plugin, plugin_error))
+    });
+    finalize_case(
+        report,
+        ctx,
+        EnvironmentKind::RealWindow,
+        artifact,
+        Map::new(),
+    )
+}
+
+/// `real-editor-retirement` case (Issue #1728) — the real
+/// `test_editor` close path driven through the two-phase retirement:
+/// the lease is revoked before `session.close`, the container provably
+/// survives until the detach ACK (negative control), and the exact
+/// generation-checked completion destroys it — a duplicate ACK is
+/// rejected.
+fn real_editor_retirement_case(
+    ctx: &mut RealDockContext<'_>,
+    spec: &ScenarioSpec,
+) -> ScenarioReport {
+    let window = ctx.window;
+    let view = ctx.view;
+    let plugin = ctx.plugin;
+    let plugin_error = ctx.plugin_error;
+    let artifact = ctx.artifact;
+    let report = run_scenario(&mut *ctx.gui, spec, |gui| {
+        Ok(editor_child_body(
+            gui,
+            window,
+            view,
+            plugin,
+            plugin_error,
+            ChildLifecycle {
+                drive_open: drive_open_docked,
+                observe_open: observe_editor_retirement_lifecycle,
+                case: &ChildCaseIdentity {
+                    pass_detail: "test_editor real IPlugView close ran through the \
+                                  two-phase lease retirement: lease revoked before \
+                                  session.close, container alive until the detach ACK \
+                                  (negative control), exact-handle completion destroyed \
+                                  it (Destroyed disposition), duplicate ACK rejected",
+                    evidence: "editor-retirement:two-phase-close",
+                    label: "retirement",
+                },
+            },
+        ))
     });
     finalize_case(
         report,
@@ -17543,6 +17831,32 @@ fn real_clap_editor_attach_case(
     )
 }
 
+/// `real-clap-editor-retirement` (Issue #1728) — the CLAP fixture's
+/// `hide`+`destroy` close driven through the same two-phase lease
+/// retirement as the VST3 leg.
+fn real_clap_editor_retirement_case(
+    ctx: &mut RealDockContext<'_>,
+    spec: &ScenarioSpec,
+) -> ScenarioReport {
+    clap_child_case(
+        ctx,
+        spec,
+        ChildLifecycle {
+            drive_open: drive_open_docked,
+            observe_open: observe_editor_retirement_lifecycle,
+            case: &ChildCaseIdentity {
+                pass_detail: "test_editor real clap.ext.gui close ran through the \
+                              two-phase lease retirement: lease revoked before \
+                              session.close, container alive until the detach ACK \
+                              (negative control), exact-handle completion destroyed \
+                              it (Destroyed disposition), duplicate ACK rejected",
+                evidence: "clap-editor-retirement:two-phase-close",
+                label: "retirement",
+            },
+        },
+    )
+}
+
 /// `real-clap-dcomp-pixel` — the shared attach + screen-pixel
 /// lifecycle with the CLAP fixture's `EDITOR_COLOR` blue oracle
 /// (`is_editor_blue`), never the VST3 green.
@@ -18557,7 +18871,7 @@ fn real_clap_session_hang_case(
 /// catalog/entries agreement test asserts the two never drift).
 /// Fourteen rows mirroring the CLAP catalog in run order.
 #[expect(clippy::too_many_lines)]
-fn real_clap_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 14] {
+fn real_clap_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 15] {
     use ScenarioCapability as C;
     [
         ScenarioEntry {
@@ -18566,6 +18880,13 @@ fn real_clap_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 14] {
             required: &[C::NativePluginDock],
             spec_extras: editor_attach_extras,
             run: real_clap_editor_attach_case,
+        },
+        ScenarioEntry {
+            case: "real-clap-editor-retirement",
+            scenario: CLAP_SCENARIO,
+            required: &[C::NativePluginDock],
+            spec_extras: editor_attach_extras,
+            run: real_clap_editor_retirement_case,
         },
         ScenarioEntry {
             case: "real-clap-dcomp-pixel",
@@ -18744,11 +19065,11 @@ mod tests {
         let env = LaneEnvironment::default();
         let run_id = RunId::new(RUN_ID);
         let reports = blocked_reports(&run_id, &env, None, "test: no session", PluginFormat::Vst3);
-        assert_eq!(reports.len(), 32, "thirty-two real-dock cases");
+        assert_eq!(reports.len(), 33, "thirty-three real-dock cases");
 
         // The blocked path reads the same catalog rows — case ids
         // and required caps must match exactly.
-        let entries: [ScenarioEntry<RealDockContext<'static>>; 32] = real_entries();
+        let entries: [ScenarioEntry<RealDockContext<'static>>; 33] = real_entries();
         assert_eq!(reports.len(), entries.len());
         for (entry, report) in entries.iter().zip(reports.iter()) {
             assert_eq!(report.case.as_ref().map(CaseId::as_str), Some(entry.case));
@@ -18781,7 +19102,7 @@ mod tests {
     /// here, not in evidence review.
     #[test]
     fn real_catalog_matches_entries() {
-        let entries: [ScenarioEntry<RealDockContext<'static>>; 32] = real_entries();
+        let entries: [ScenarioEntry<RealDockContext<'static>>; 33] = real_entries();
         assert_eq!(entries.len(), REAL_CATALOG.len(), "catalog row count");
         for (entry, row) in entries.iter().zip(REAL_CATALOG.iter()) {
             assert_eq!(entry.case, row.case, "case id drift");
@@ -18801,7 +19122,7 @@ mod tests {
     /// lane.
     #[test]
     fn real_clap_catalog_matches_entries() {
-        let entries: [ScenarioEntry<RealDockContext<'static>>; 14] = real_clap_entries();
+        let entries: [ScenarioEntry<RealDockContext<'static>>; 15] = real_clap_entries();
         assert_eq!(
             entries.len(),
             REAL_CLAP_CATALOG.len(),

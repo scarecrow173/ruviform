@@ -20,6 +20,8 @@
 mod handoff;
 pub use handoff::{SlotHandoff, SlotMoveError};
 
+use std::collections::BTreeMap;
+
 use crate::dock::ViewInstanceId;
 use crate::window::WindowId;
 
@@ -139,6 +141,132 @@ impl SlotLease {
     pub const fn seq(self) -> u32 {
         (self.0 & 0xffff_ffff) as u32
     }
+}
+
+/// Generation-, lease-, and request-checked handle of one in-flight
+/// lease retirement (Issue #1728 two-phase retirement).
+///
+/// [`SurfaceSlotRegistry::begin_lease_retirement`] mints the handle at
+/// the exact point the lease stops being valid for new operations;
+/// [`SurfaceSlotRegistry::complete_lease_retirement`] accepts only the
+/// exact same `{slot, lease, request}` triple. A stale ACK — one whose
+/// generation, lease sequence, or request id names an older retirement —
+/// is rejected with [`SlotError::StaleRetirement`] and can never retire
+/// or destroy the resource of a newer attach/lease.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LeaseRetirement {
+    slot: SurfaceSlotId,
+    lease: SlotLease,
+    request: u64,
+}
+
+impl LeaseRetirement {
+    /// Creates a retirement handle from its parts.
+    ///
+    /// `#[doc(hidden)]` public because minting is a registry-internal
+    /// operation — consumers only ever receive a handle.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new(slot: SurfaceSlotId, lease: SlotLease, request: u64) -> Self {
+        Self {
+            slot,
+            lease,
+            request,
+        }
+    }
+
+    /// The slot whose lease is retiring.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn slot(self) -> SurfaceSlotId {
+        self.slot
+    }
+
+    /// The exact lease this retirement retires.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn lease(self) -> SlotLease {
+        self.lease
+    }
+
+    /// The registry-global retirement request id — distinguishes two
+    /// retirements of the same lease lineage across re-created slots.
+    ///
+    /// **RT contract:** RT-suitable — `const`, pure.
+    #[must_use]
+    pub const fn request(self) -> u64 {
+        self.request
+    }
+}
+
+/// Why a lease retirement completed — distinguishes a confirmed detach
+/// from forced or abandoned cleanup (Issue #1728 typed outcomes).
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LeaseRetirementOutcome {
+    /// The consumer confirmed detach/close for this exact generation —
+    /// the OS resource may be destroyed as normal retirement.
+    Detached,
+    /// No ACK arrived before the driver's retirement deadline — the
+    /// destroy is forced cleanup, never evidence of a completed detach.
+    Timeout,
+    /// The owner window died before the ACK — the OS already destroyed
+    /// the child resource; the driver must abandon its handle rather
+    /// than double-destroy.
+    WindowLost,
+    /// The container resource itself vanished before the ACK (external
+    /// destruction) — the driver must abandon its handle.
+    ResourceLost,
+}
+
+/// The final disposition of the OS resource behind a completed lease
+/// retirement (Issue #1728: "distinguish final OS-resource retirement
+/// outcomes").
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LeaseResourceResult {
+    /// The driver destroyed the resource itself (normal or timeout
+    /// path) — the handle is gone.
+    Destroyed,
+    /// The resource was already gone when retirement completed (the OS
+    /// or the consumer destroyed it first); the driver destroyed
+    /// nothing but retired its handle.
+    AlreadyGone,
+    /// The driver abandoned its handle without destroying (owner
+    /// window death or external destruction made destruction unsafe or
+    /// meaningless).
+    Abandoned,
+}
+
+/// The completed retirement report a driver returns from
+/// [`NativeSurfaceSlot::complete_lease_retirement`] — pairs the logical
+/// outcome with the physical resource disposition.
+///
+/// **RT contract:** RT-suitable — `Copy` value type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LeaseRetirementReport {
+    /// The exact retirement this report completes.
+    pub retirement: LeaseRetirement,
+    /// Why the retirement completed.
+    pub outcome: LeaseRetirementOutcome,
+    /// What physically happened to the OS resource.
+    pub resource: LeaseResourceResult,
 }
 
 /// A rectangle in logical (scale-independent) coordinates.
@@ -326,6 +454,10 @@ pub enum SlotError {
     LeaseBusy,
     /// The lease was already released or superseded.
     LeaseRevoked,
+    /// The retirement handle does not match the in-flight retirement —
+    /// a stale, duplicate, or forged ACK. It can never affect a newer
+    /// generation's attach/lease.
+    StaleRetirement,
     /// The slot is busy (e.g. its dock view is mid two-phase move) —
     /// new leases are refused until `clear_busy`.
     SlotBusy,
@@ -353,6 +485,7 @@ impl std::fmt::Display for SlotError {
             Self::InvalidLease => "invalid or forged lease token",
             Self::LeaseBusy => "slot already holds a live lease",
             Self::LeaseRevoked => "lease was released or superseded",
+            Self::StaleRetirement => "stale or duplicate retirement handle",
             Self::SlotBusy => "slot is busy (dock move in progress)",
             Self::Released => "slot has been released",
             Self::Unsupported => "operation is unsupported by this slot/driver",
@@ -392,6 +525,21 @@ pub enum SlotEvent {
     LeaseRevoked {
         /// The slot whose lease ended.
         slot: SurfaceSlotId,
+    },
+    /// Two-phase retirement began for the lease: the lease is already
+    /// logically revoked for new operations, but the OS resource stays
+    /// alive until a matching `LeaseRetirementFinished`.
+    LeaseRetirementStarted {
+        /// The minted retirement handle.
+        retirement: LeaseRetirement,
+    },
+    /// A retirement completed — with the typed outcome (confirmed
+    /// detach, timeout, or lost resource/window).
+    LeaseRetirementFinished {
+        /// The completed retirement handle.
+        retirement: LeaseRetirement,
+        /// Why the retirement completed.
+        outcome: LeaseRetirementOutcome,
     },
     /// The slot was marked busy (dock two-phase move in progress) —
     /// new leases are refused until `BusyCleared`.
@@ -464,6 +612,14 @@ pub struct SurfaceSlotRegistry {
     /// Registry-global lease sequence — bumped every `lease_parent`, so
     /// a minted seq never repeats for the registry's lifetime.
     next_lease_seq: u32,
+    /// In-flight two-phase retirements keyed by lease sequence. The
+    /// lease is already logically revoked for new operations; the entry
+    /// is what an ACK must match exactly before the OS resource may be
+    /// destroyed.
+    retirements: BTreeMap<u32, LeaseRetirement>,
+    /// Registry-global retirement request sequence — bumped every
+    /// `begin_lease_retirement`, so a retirement handle never repeats.
+    next_retirement_request: u64,
 }
 
 impl SurfaceSlotRegistry {
@@ -634,6 +790,80 @@ impl SurfaceSlotRegistry {
         self.slots[pos].state = SlotState::Declared;
         self.events.push(SlotEvent::LeaseRevoked { slot });
         Ok(())
+    }
+
+    /// Begins two-phase retirement of `lease` (Issue #1728).
+    ///
+    /// Phase one is purely logical: the lease is revoked *now* — the
+    /// slot returns to `Declared` and every subsequent
+    /// `validate_lease`/redeem against this lease fails, so no new
+    /// operation can target the retiring surface — while the driver
+    /// keeps the OS resource alive and hidden, waiting for the
+    /// consumer's detach/close ACK. The returned [`LeaseRetirement`]
+    /// handle is the exact `{slot, lease, request}` triple a later
+    /// [`Self::complete_lease_retirement`] must present.
+    ///
+    /// # Errors
+    /// Propagates [`Self::validate_lease`] errors for a stale/invalid/
+    /// revoked lease; [`SlotError::InvalidValue`] if the retirement
+    /// request sequence is exhausted (no handle reuse).
+    ///
+    /// **RT contract:** non-RT only — UI-thread only.
+    pub fn begin_lease_retirement(
+        &mut self,
+        lease: SlotLease,
+    ) -> Result<LeaseRetirement, SlotError> {
+        let info = self.validate_lease(lease)?;
+        let slot = info.slot;
+        let pos = self.index_of(slot)?;
+        let request = self.next_retirement_request;
+        self.next_retirement_request = request.checked_add(1).ok_or(SlotError::InvalidValue)?;
+        self.slots[pos].live_lease_seq = None;
+        self.slots[pos].state = SlotState::Declared;
+        let retirement = LeaseRetirement::new(slot, lease, request);
+        self.retirements.insert(lease.seq(), retirement);
+        self.events.push(SlotEvent::LeaseRevoked { slot });
+        self.events
+            .push(SlotEvent::LeaseRetirementStarted { retirement });
+        Ok(retirement)
+    }
+
+    /// Completes the in-flight retirement `retirement` with `outcome`.
+    ///
+    /// Only the exact handle [`Self::begin_lease_retirement`] minted is
+    /// accepted — a stale, duplicate, or forged ACK (wrong generation,
+    /// wrong lease sequence, wrong request id, or an already-completed
+    /// retirement) is [`SlotError::StaleRetirement`] and changes
+    /// nothing, so an old generation's late or duplicate ACK can never
+    /// destroy a newer generation's resource.
+    ///
+    /// # Errors
+    /// [`SlotError::StaleRetirement`] on any mismatch.
+    ///
+    /// **RT contract:** non-RT only — UI-thread only.
+    pub fn complete_lease_retirement(
+        &mut self,
+        retirement: LeaseRetirement,
+        outcome: LeaseRetirementOutcome,
+    ) -> Result<(), SlotError> {
+        match self.retirements.get(&retirement.lease().seq()) {
+            Some(pending) if *pending == retirement => {}
+            _ => return Err(SlotError::StaleRetirement),
+        }
+        self.retirements.remove(&retirement.lease().seq());
+        self.events.push(SlotEvent::LeaseRetirementFinished {
+            retirement,
+            outcome,
+        });
+        Ok(())
+    }
+
+    /// The in-flight retirement of `lease`, if one is pending.
+    ///
+    /// **RT contract:** non-RT only — UI-thread only.
+    #[must_use]
+    pub fn lease_retirement(&self, lease: SlotLease) -> Option<LeaseRetirement> {
+        self.retirements.get(&lease.seq()).copied()
     }
 
     /// Validates a lease against the registry's ledger.
@@ -879,6 +1109,54 @@ pub trait NativeSurfaceSlot {
     /// # Errors
     /// Returns [`SlotError`] on a stale, revoked, or forged lease.
     fn validate_lease(&self, lease: SlotLease) -> Result<LeaseInfo, SlotError>;
+
+    /// Begins two-phase retirement of `lease` (Issue #1728): the lease
+    /// is revoked for new operations immediately — redeem, re-attach,
+    /// and every other operation against the retiring surface fail from
+    /// this point — while the driver hides but keeps the OS resource
+    /// alive, waiting for the consumer's detach/close ACK. Returns the
+    /// exact handle [`Self::complete_lease_retirement`] must present.
+    ///
+    /// Drivers that implement this method must keep the resource alive
+    /// until completion, must timeout a missing ACK as a distinct
+    /// [`LeaseRetirementOutcome::Timeout`] (never counted as a
+    /// confirmed detach), and must abandon rather than double-destroy
+    /// a resource whose owner window died first.
+    ///
+    /// The default implementation refuses with
+    /// [`SlotError::Unsupported`] — an explicit refusal, never a fake
+    /// success.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] on a stale, revoked, or forged lease, or
+    /// `Unsupported` when the driver has no two-phase retirement.
+    fn begin_lease_retirement(&mut self, lease: SlotLease) -> Result<LeaseRetirement, SlotError> {
+        let _ = lease;
+        Err(SlotError::Unsupported)
+    }
+
+    /// Completes the retirement `retirement` with `outcome` and
+    /// destroys (or abandons) the OS resource. Only the exact handle
+    /// [`Self::begin_lease_retirement`] minted is accepted — a stale,
+    /// duplicate, or forged ACK is [`SlotError::StaleRetirement`] and
+    /// can never destroy a newer generation's resource.
+    ///
+    /// The returned [`LeaseRetirementReport`] distinguishes the final
+    /// physical disposition of the resource: destroyed by the driver,
+    /// already gone, or abandoned.
+    ///
+    /// # Errors
+    /// [`SlotError::StaleRetirement`] on any mismatch;
+    /// [`SlotError::Unsupported`] when the driver has no two-phase
+    /// retirement.
+    fn complete_lease_retirement(
+        &mut self,
+        retirement: LeaseRetirement,
+        outcome: LeaseRetirementOutcome,
+    ) -> Result<LeaseRetirementReport, SlotError> {
+        let _ = (retirement, outcome);
+        Err(SlotError::Unsupported)
+    }
 
     /// Drains pending events.
     fn drain_events(&mut self) -> Vec<SlotEvent>;

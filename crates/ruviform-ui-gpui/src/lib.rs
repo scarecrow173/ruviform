@@ -1926,7 +1926,7 @@ pub use gpui_driver::real_window::{
 #[cfg(feature = "gpui-test")]
 pub use gpui_driver::scenario::GpuiGuiTest;
 #[cfg(feature = "gpui")]
-pub use gpui_driver::surface::{GpuiSurfaceAdapter, SharedSurface};
+pub use gpui_driver::surface::{DEFAULT_RETIREMENT_TIMEOUT, GpuiSurfaceAdapter, SharedSurface};
 #[cfg(feature = "uitest")]
 pub use gpui_driver::windowed_io::{UiSide, WindowedIo};
 #[cfg(feature = "gpui")]
