@@ -63,7 +63,9 @@ pub(super) fn error(e: impl Display) -> OffscreenError {
 /// context. Set the theme on the supplied mount; pin fonts, backend and
 /// GPU across runs before promoting a Golden baseline.
 ///
-/// Non-RT; call on the normal test/UI thread.
+/// Non-RT. On macOS call from the process main thread. The pinned GPUI
+/// text system requires it even for headless Metal rendering. A worker
+/// gets [`OffscreenError::Backend`] before device initialization.
 /// Retains no files and does not manage baselines. A flat frame can be valid
 /// for a flat view: the caller's oracle determines if the measured content
 /// is right for that view.

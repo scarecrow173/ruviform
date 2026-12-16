@@ -26,7 +26,7 @@ gpui = [
 # Not for production use — production code needs only `gpui`.
 gpui-test = ["gpui", "gpui/test-support", "dep:ruviform-ui-test"]
 # In-memory real-renderer readback only; not OS-window capture.
-gpui-offscreen-test = ["gpui-test", "gpui_platform/test-support"]
+gpui-offscreen-test = ["gpui-test", "gpui_platform/test-support", "dep:objc2"]
 # `real-scenario` enables the Issue #314 slice 4 real-window
 # `SemanticGuiTest`/`VisualGuiTest` adapter (`RealOsGuiTest`): real OS
 # windows driven through `GpuiDriver::capture_window` OS pixel
@@ -55,6 +55,9 @@ required-features = ["gpui-test"]
 [[test]]
 name = "workbench_control"
 required-features = ["gpui-test"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
 
 [dependencies]
 # - ruviform-ui: the port-defining crate this adapter implements.
@@ -199,6 +202,13 @@ required-features = ["gpui-test"]
 [[test]]
 name = "offscreen"
 required-features = ["gpui-offscreen-test"]
+
+[[test]]
+name = "offscreen_metal_main"
+required-features = ["gpui-offscreen-test"]
+harness = false
+# Require explicit --test offscreen_metal_main for the device checks.
+test = false
 
 [[test]]
 name = "scenario_contract"
