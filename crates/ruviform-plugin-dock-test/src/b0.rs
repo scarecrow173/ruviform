@@ -5854,6 +5854,26 @@ fn b2_destroy_instance(lane: &mut B2Lane, handle: PluginHandle) -> Value {
     })
 }
 
+/// Acceptance gate every verdict-critical checkpoint must pass before a
+/// completion's payload may be consumed: the reply is classified against
+/// the request id, the dispatcher's current generation, and its own
+/// deadline/late/stale flags, and anything but `Accepted` is a rejection
+/// — never a success. Returning the completion on acceptance keeps the
+/// call sites total: there is no path that consumes an unclassified
+/// reply.
+fn require_accepted_completion(
+    completion: Completion<B2Output>,
+    expected_id: u64,
+    current_generation: u32,
+    label: &str,
+) -> Result<Completion<B2Output>, String> {
+    let verdict = classify_reply(&completion, expected_id, current_generation);
+    if verdict != ReplyVerdict::Accepted {
+        return Err(format!("{label}: reply rejected as {verdict:?}"));
+    }
+    Ok(completion)
+}
+
 /// The editor open checkpoint: the one GUI-plane operation whose outcome
 /// the verdict genuinely needs before sequencing can continue. Every
 /// later GUI operation synchronizes against independent OS observables
@@ -5879,6 +5899,9 @@ fn b2_open_editor(
     let completion = lane
         .await_and_note(id, B2_CONTROL_WAIT)
         .map_err(|error| (error, false))?;
+    let completion =
+        require_accepted_completion(completion, id, lane.dispatcher.generation(), "editor-open")
+            .map_err(|error| (error, false))?;
     let CompletionKind::Finished { output, .. } = completion.kind else {
         return Err(("editor-open did not finish".to_string(), false));
     };
@@ -5996,6 +6019,8 @@ fn b2_exercise_editor(
         if let Some(id) = resize_id
             && let Ok(record) = lane.await_recorded(id, Duration::from_millis(900))
             && record["kind"].as_str() == Some("finished")
+            && record["late"].as_bool() == Some(false)
+            && record["stale_generation"].as_bool() == Some(false)
             && record["output"]["kind"].as_str() == Some("editor")
             && record["output"]["status"].as_str() == Some("ok")
         {
@@ -7081,6 +7106,17 @@ fn b2_win32_adapter_control(fixtures: &[(Abi, Result<Fixture, String>)]) -> Valu
     let Ok(completion) = completion else {
         return json!({"pass": false, "error": "selftest completion did not arrive", "dispatch": dispatch});
     };
+    let completion = match require_accepted_completion(
+        completion,
+        id,
+        lane.dispatcher.generation(),
+        "win32-adapter-selftest",
+    ) {
+        Ok(completion) => completion,
+        Err(error) => {
+            return json!({"pass": false, "error": error, "dispatch": dispatch});
+        }
+    };
     let CompletionKind::Finished {
         output: B2Output::Win32(evidence),
         ..
@@ -7116,6 +7152,96 @@ fn b2_win32_adapter_control(fixtures: &[(Abi, Result<Fixture, String>)]) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::b2::RequestMeta;
+
+    fn finished_completion(
+        id: u64,
+        generation: u32,
+        late: bool,
+        stale: bool,
+    ) -> Completion<B2Output> {
+        Completion {
+            meta: RequestMeta {
+                id,
+                generation,
+                enqueued_at: Instant::now(),
+                deadline: Instant::now() + Duration::from_secs(5),
+            },
+            coalesced_ids: vec![],
+            queue_lag: Duration::ZERO,
+            execution: Some(Duration::ZERO),
+            kind: CompletionKind::Finished {
+                output: B2Output::Unit(Ok(())),
+                late,
+                stale_generation: stale,
+            },
+        }
+    }
+
+    #[test]
+    fn verdict_checkpoints_reject_stale_late_and_foreign_replies() {
+        // Regression: editor-open consumed any Finished output as success
+        // without classification, so a late or stale-generation reply
+        // could slip through the id/generation/deadline contract.
+        let accepted =
+            require_accepted_completion(finished_completion(7, 0, false, false), 7, 0, "t");
+        assert!(
+            accepted.is_ok(),
+            "an in-generation on-time finish is accepted"
+        );
+
+        let err_of = |result: Result<Completion<B2Output>, String>| {
+            result
+                .err()
+                .unwrap_or_else(|| "expected rejection".to_string())
+        };
+
+        let stale = require_accepted_completion(finished_completion(7, 0, false, true), 7, 0, "t");
+        assert!(
+            err_of(stale).contains("StaleGeneration"),
+            "a stale-generation finish must be rejected, not consumed"
+        );
+
+        let late = require_accepted_completion(finished_completion(7, 0, true, false), 7, 0, "t");
+        assert!(
+            err_of(late).contains("Expired"),
+            "a late finish must be rejected, not consumed"
+        );
+
+        let bumped =
+            require_accepted_completion(finished_completion(7, 0, false, false), 7, 1, "t");
+        assert!(
+            err_of(bumped).contains("StaleGeneration"),
+            "a pre-bump reply must be rejected once the generation moved on"
+        );
+
+        let foreign =
+            require_accepted_completion(finished_completion(8, 0, false, false), 7, 0, "t");
+        assert!(
+            err_of(foreign).contains("MismatchedRequest"),
+            "a reply for another request must be rejected"
+        );
+
+        let skipped = Completion {
+            meta: RequestMeta {
+                id: 7,
+                generation: 0,
+                enqueued_at: Instant::now(),
+                deadline: Instant::now() + Duration::from_secs(5),
+            },
+            coalesced_ids: vec![],
+            queue_lag: Duration::ZERO,
+            execution: None,
+            kind: CompletionKind::Skipped {
+                reason: crate::b2::SkipReason::Expired,
+            },
+        };
+        let not_finished = require_accepted_completion(skipped, 7, 0, "t");
+        assert!(
+            err_of(not_finished).contains("NotFinished"),
+            "a skipped request must never read as success"
+        );
+    }
 
     fn horizon_sample(seq: u64, provenance: ProcessOutcomeProvenance) -> PumpSample {
         PumpSample {

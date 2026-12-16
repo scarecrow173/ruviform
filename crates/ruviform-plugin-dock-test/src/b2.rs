@@ -278,6 +278,10 @@ impl<Op, Out> Dispatcher<Op, Out> {
         let (completions_tx, completions_rx) = mpsc::channel::<Completion<Out>>();
         let worker_shared = std::sync::Arc::clone(&shared);
         let worker = thread::spawn(move || {
+            let _exit_guard = WorkerExitGuard {
+                shared: std::sync::Arc::clone(&worker_shared),
+                completions: completions_tx.clone(),
+            };
             let mut backend = factory();
             worker_loop(&worker_shared, &mut backend, &completions_tx);
         });
@@ -399,27 +403,51 @@ impl<Op, Out> Drop for Dispatcher<Op, Out> {
     }
 }
 
-/// A panicked backend is unrecoverable state: drain every remaining
-/// queued request as shutdown-skipped, never silently continue.
-fn drain_after_panic<Op, Out>(
-    shared: &std::sync::Arc<Shared<Op>>,
+/// Worker-exit guard: whatever kills the thread — a factory panic the
+/// `catch_unwind` in the loop never sees, an unwinding bug outside the
+/// backend call, or a normal shutdown return — the dispatcher must end
+/// in the stopped state with nothing left queued. Setting `stopping`
+/// and draining under one lock hold is what closes the race against a
+/// concurrent `submit`: either the submission landed first and is
+/// drained here as shutdown-skipped, or it arrives after and is
+/// rejected fail-closed. Nothing is ever accepted into a dead worker.
+struct WorkerExitGuard<Op, Out> {
+    shared: std::sync::Arc<Shared<Op>>,
+    completions: mpsc::Sender<Completion<Out>>,
+}
+
+/// Renders one never-to-be-executed request as its shutdown-skip
+/// completion — the terminal evidence that it did not vanish.
+fn send_shutdown_skip<Op, Out>(
     completions: &mpsc::Sender<Completion<Out>>,
+    mut queued: Queued<Op>,
 ) {
-    loop {
-        let drained = lock(&shared.inner).queue.pop_front();
-        let Some(mut drained) = drained else {
-            break;
-        };
-        let lag = Instant::now().saturating_duration_since(drained.meta.enqueued_at);
-        let _ = completions.send(Completion {
-            meta: drained.meta,
-            coalesced_ids: std::mem::take(&mut drained.coalesced_ids),
-            queue_lag: lag,
-            execution: None,
-            kind: CompletionKind::Skipped {
-                reason: SkipReason::Shutdown,
-            },
-        });
+    let lag = Instant::now().saturating_duration_since(queued.meta.enqueued_at);
+    let _ = completions.send(Completion {
+        meta: queued.meta,
+        coalesced_ids: std::mem::take(&mut queued.coalesced_ids),
+        queue_lag: lag,
+        execution: None,
+        kind: CompletionKind::Skipped {
+            reason: SkipReason::Shutdown,
+        },
+    });
+}
+
+/// Atomically marks the dispatcher stopped and takes every queued
+/// request out — one lock hold, so a concurrent `submit` either landed
+/// first (and is drained here) or arrives after (and is rejected).
+fn stop_and_drain<Op>(shared: &std::sync::Arc<Shared<Op>>) -> Vec<Queued<Op>> {
+    let mut inner = lock(&shared.inner);
+    inner.stopping = true;
+    inner.queue.drain(..).collect()
+}
+
+impl<Op, Out> Drop for WorkerExitGuard<Op, Out> {
+    fn drop(&mut self) {
+        for queued in stop_and_drain(&self.shared) {
+            send_shutdown_skip(&self.completions, queued);
+        }
     }
 }
 
@@ -507,6 +535,12 @@ fn worker_loop<Op, Out, B>(
                     .downcast_ref::<&str>()
                     .map(|s| (*s).to_string())
                     .or_else(|| payload.downcast_ref::<String>().cloned());
+                // Stop accepting and drain the remainder atomically
+                // *before* the panicked completion is visible: a client
+                // reacting to that completion must already see a
+                // fail-closed dispatcher. The exit guard repeats this
+                // harmlessly for the empty queue.
+                let drained = stop_and_drain(shared);
                 let _ = completions.send(Completion {
                     meta: queued.meta,
                     coalesced_ids: std::mem::take(&mut queued.coalesced_ids),
@@ -514,7 +548,9 @@ fn worker_loop<Op, Out, B>(
                     execution: Some(execution),
                     kind: CompletionKind::Panicked { payload },
                 });
-                drain_after_panic(shared, completions);
+                for drained in drained {
+                    send_shutdown_skip(completions, drained);
+                }
                 return;
             }
         }
@@ -530,13 +566,14 @@ mod tests {
         Gate,
         Resize(u32),
         Touch(u32),
+        Explode,
     }
 
     impl Coalesce for TestOp {
         fn coalesce_key(&self) -> Option<u64> {
             match self {
                 Self::Resize(_) => Some(1),
-                Self::Gate | Self::Touch(_) => None,
+                Self::Gate | Self::Touch(_) | Self::Explode => None,
             }
         }
     }
@@ -563,6 +600,7 @@ mod tests {
                 }
                 TestOp::Resize(size) => TestOut::Resize(size),
                 TestOp::Touch(value) => TestOut::Touch(value),
+                TestOp::Explode => panic!("deliberate backend explosion for the worker-death test"),
             }
         }
     }
@@ -981,6 +1019,104 @@ mod tests {
             order,
             vec!["gate", "high2", "low1", "low3"],
             "the high-priority op jumps queued lows but never the in-flight gate; same-priority FIFO holds"
+        );
+    }
+
+    #[test]
+    fn worker_death_stops_acceptance_and_drains_the_queue() {
+        // Regression: a panicked backend used to leave `stopping` false,
+        // so submissions after the worker's death were accepted into a
+        // queue nobody would ever drain — they simply never completed.
+        let fixture = spawn_fixture(16);
+        fixture
+            .dispatcher
+            .submit(TestOp::Gate, deadline(5_000))
+            .expect("gate");
+        fixture
+            .gate_entered
+            .recv_timeout(Duration::from_secs(2))
+            .expect("gate executing");
+        fixture
+            .dispatcher
+            .submit(TestOp::Explode, deadline(5_000))
+            .expect("explode queued");
+        let orphaned = fixture
+            .dispatcher
+            .submit(TestOp::Touch(7), deadline(5_000))
+            .expect("orphan queued behind the explosion");
+        let SubmitOutcome::Accepted { meta: orphan_meta } = orphaned else {
+            panic!("orphan submission must be accepted while the worker is alive");
+        };
+        fixture.gate_release.send(()).expect("release");
+
+        let mut saw_panicked = false;
+        let mut orphan_skip: Option<SkipReason> = None;
+        for _ in 0..3 {
+            let completion = fixture
+                .dispatcher
+                .recv_completion(Duration::from_secs(2))
+                .expect("gate/panic/drain completions");
+            match completion.kind {
+                CompletionKind::Panicked { .. } => saw_panicked = true,
+                CompletionKind::Skipped { reason } if completion.meta.id == orphan_meta.id => {
+                    orphan_skip = Some(reason);
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            saw_panicked,
+            "the exploding backend must surface as Panicked"
+        );
+        assert_eq!(
+            orphan_skip,
+            Some(SkipReason::Shutdown),
+            "a request still queued when the worker died must complete as shutdown-skipped, never vanish"
+        );
+
+        // Once the death is observable, every later submission fails
+        // closed instead of disappearing into the dead queue.
+        let deadline_at = Instant::now() + Duration::from_secs(5);
+        let rejected = loop {
+            match fixture.dispatcher.submit(TestOp::Touch(8), deadline(5_000)) {
+                Err(SubmitError::Shutdown) => break true,
+                Ok(_) if Instant::now() < deadline_at => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Ok(_) => break false,
+                Err(other) => panic!("unexpected submit error {other:?}"),
+            }
+        };
+        assert!(
+            rejected,
+            "submissions after worker death must be rejected fail-closed"
+        );
+    }
+
+    #[test]
+    fn factory_panic_also_fails_closed() {
+        // The worker thread dying before `worker_loop` even starts (the
+        // backend factory itself panics) is the same contract: queued
+        // work drains as shutdown-skipped and later submissions reject.
+        let dispatcher: Dispatcher<TestOp, TestOut> = Dispatcher::spawn(16, || -> TestBackend {
+            panic!("deliberate factory explosion for the worker-death test")
+        });
+        let deadline_at = Instant::now() + Duration::from_secs(5);
+        loop {
+            if dispatcher.worker_exited() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline_at,
+                "worker must die from the factory panic"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        let outcome = dispatcher.submit(TestOp::Touch(1), deadline(5_000));
+        assert_eq!(
+            outcome.err(),
+            Some(SubmitError::Shutdown),
+            "submissions after a factory panic must be rejected fail-closed"
         );
     }
 }
