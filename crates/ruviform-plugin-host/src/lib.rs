@@ -187,6 +187,7 @@ mod host;
 // test include (`tests/l1_proxy_e2e.rs`) carry their own
 // `dead_code` allowances instead of a blanket module-level one.
 pub(crate) mod l1;
+mod liveness;
 mod plugin;
 mod supervisor;
 mod video;
@@ -199,7 +200,7 @@ pub use command::{
 };
 pub use composite::{
     AudioCounterSnapshot, ChildExit, ENDPOINT_DETACH_RECEIPT_CAPACITY, HostNotification,
-    OutOfProcessIsolation, OutOfProcessSpec, PluginHost,
+    OutOfProcessIsolation, OutOfProcessSpec, PluginHost, RunnerSharing,
 };
 // The diagnostics query surface (Issue #121): `PluginHost`'s
 // `diagnostics_*` methods return these — re-exported here because
@@ -221,12 +222,15 @@ pub use endpoint::{
 pub use host::{BusReport, InProcessHost, ReportDrain};
 pub use l1::artifact_scan::{ArtifactScanError, ArtifactScanReport, scan_artifact_once};
 pub use l1::diag::{DiagRegistry, DiagnosticQuery, DiagnosticRecord, SpawnPhase, StderrSnapshot};
+pub use liveness::{LivenessProbe, LivenessProbeKind, LivenessProbePoll};
 pub use plugin::{
     ErasedPlugin, HostInput, HostOutput, Plugin, PluginFactory, erase, erase_sendable,
 };
 pub use supervisor::{
-    RestartPolicy, RestartRecipe, RestoreOutcome, SupervisedId, SupervisionError, SupervisionEvent,
-    Supervisor,
+    FaultAttribution, HealthChannel, HealthStatus, MonitoredCommandError, OperationGate,
+    PluginUiActivity, RecoveryFailure, ResponsivenessPolicy, RestartPolicy, RestartRecipe,
+    RestoreOutcome, StatePreservation, SupervisedId, SupervisionError, SupervisionEvent,
+    Supervisor, TerminationMethod,
 };
 pub use video::{VideoHostCommand, VideoHostReply, VideoOutOfProcessSpec, VideoPluginHost};
 

@@ -38,8 +38,10 @@ use std::time::{Duration, Instant};
 
 use ruviform_plugin_core::{LifecycleState, ProcessConfig, wire};
 
+use crate::composite::command_handle;
 use crate::{
-    EndpointBounds, HostCommand, HostError, HostNotification, HostReply, PluginHandle, PluginHost,
+    EndpointBounds, HostCommand, HostError, HostNotification, HostReply, LivenessProbe,
+    LivenessProbeKind, LivenessProbePoll, PluginHandle, PluginHost, RunnerSharing,
 };
 
 /// Byte overhead one wire command frame adds around its payload —
@@ -82,6 +84,11 @@ pub struct Supervisor {
     /// is deliberately strict: moving the host value reads as a
     /// foreign host and is rejected, the safe direction.
     bound_host: Option<usize>,
+    /// Latest caller-supplied host UI heartbeat. `None` means no
+    /// heartbeat was ever observed; per-entry policy decides whether
+    /// that absence matters. GUI-less/non-GUI runners leave their
+    /// host-UI timeout disabled and are never required to supply one.
+    host_ui_heartbeat: Option<Instant>,
 }
 
 /// Opaque logical key for one watched instance — stable across the
@@ -190,6 +197,271 @@ impl RestartRecipe {
     }
 }
 
+/// Independent non-RT responsiveness policy for one watched L1
+/// instance. Monitoring is opt-in per entry; every deadline is
+/// evaluated only inside [`Supervisor::poll`], so the policy never
+/// owns a timer or runtime.
+///
+/// `plugin_ui_visible` is `None` for GUI-less instances. When `Some`,
+/// the value must describe the UI's current visibility so the
+/// `SetGuiVisibility` challenge is a no-op; update it through
+/// [`Supervisor::set_plugin_ui_probe_visibility`] when the caller
+/// deliberately changes visibility.
+#[derive(Clone, Debug)]
+pub struct ResponsivenessPolicy {
+    /// Minimum interval between probe starts for one channel.
+    pub probe_interval: Duration,
+    /// Answer latency at which a still-responsive channel is typed
+    /// slow/CPU-delayed rather than healthy.
+    pub slow_after: Duration,
+    /// Deadline after which an unanswered probe is expired. Modal or
+    /// initialization activity receives `busy_grace` instead of being
+    /// immediately attributed as a hang.
+    pub probe_timeout: Duration,
+    /// How long caller-declared modal/initialization activity may
+    /// suppress UI-hang attribution. After this bounded grace the same
+    /// unanswered probe expires explicitly instead of waiting forever.
+    pub busy_grace: Duration,
+    /// Audio-service stall deadline. `None` disables audio monitoring
+    /// (for non-audio or intentionally unobserved instances).
+    pub audio_timeout: Option<Duration>,
+    /// Host-UI heartbeat deadline. `None` means no host UI is required
+    /// — the correct shape for GUI-less runners and non-GUI hosts.
+    pub host_ui_timeout: Option<Duration>,
+    /// Current plugin-UI visibility used as the no-op pump challenge,
+    /// or `None` to disable plugin-UI monitoring.
+    pub plugin_ui_visible: Option<bool>,
+    /// Total bounded wait for the graceful lifecycle teardown sequence
+    /// before a forced runner kill may be considered. Unlike the normal
+    /// command timeout, exhausting this budget never converges or kills
+    /// the child by itself.
+    pub graceful_timeout: Duration,
+    /// Bounded wait for forced-death confirmation. This is a backstop
+    /// for host/driver failure; a kill request alone never satisfies it.
+    pub termination_timeout: Duration,
+}
+
+impl Default for ResponsivenessPolicy {
+    /// Conservative defaults: 1 s probe spacing, 250 ms slow typing,
+    /// 2 s probe expiry, 5 s modal/init grace, 500 ms audio stall,
+    /// no host-UI requirement, no plugin-UI probe, 2 s graceful teardown,
+    /// 5 s death backstop.
+    fn default() -> Self {
+        Self {
+            probe_interval: Duration::from_secs(1),
+            slow_after: Duration::from_millis(250),
+            probe_timeout: Duration::from_secs(2),
+            busy_grace: Duration::from_secs(5),
+            audio_timeout: Some(Duration::from_millis(500)),
+            host_ui_timeout: None,
+            plugin_ui_visible: None,
+            graceful_timeout: Duration::from_secs(2),
+            termination_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+/// Caller-declared plugin UI activity that can legitimately delay a
+/// pump challenge without being a hang.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginUiActivity {
+    /// The UI is loading or initializing.
+    Initializing,
+    /// The UI is inside a normal modal loop or modal dialog.
+    Modal,
+}
+
+/// Independent liveness channel vocabulary used by monitor outcomes.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthChannel {
+    /// Plugin UI pump challenge path.
+    PluginUi,
+    /// Child command serve loop.
+    CommandIpc,
+    /// Child audio block-service completions.
+    Audio,
+    /// Host UI heartbeat supplied by the caller.
+    HostUi,
+}
+
+/// The current typed health observation for one watched entry.
+/// Durations are evidence for diagnostics; event emission is
+/// transition-based and does not repeat merely because a duration
+/// increased.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthStatus {
+    /// Every enabled channel currently has healthy evidence.
+    Responsive,
+    /// A channel is answering, but slower than `slow_after` — the CPU
+    /// delay/loading-performance outcome rather than a hang.
+    Slow {
+        /// Channel whose evidence is slow.
+        channel: HealthChannel,
+        /// Observed age of the oldest pending or just-answered probe.
+        elapsed: Duration,
+    },
+    /// Caller-declared initialization/modal activity is suppressing
+    /// UI-hang attribution inside its bounded grace.
+    Busy {
+        /// Declared activity kind.
+        activity: PluginUiActivity,
+        /// Time since that activity was declared.
+        elapsed: Duration,
+    },
+    /// A probe/channel crossed its expiry deadline with enough
+    /// independent evidence to attribute it.
+    Unresponsive {
+        /// Expired channel.
+        channel: HealthChannel,
+        /// Time since the oldest outstanding evidence request started.
+        elapsed: Duration,
+    },
+    /// The caller-required host UI heartbeat is stale. This never
+    /// terminates the plugin by itself.
+    HostUiUnresponsive {
+        /// Time since the last heartbeat (or monitor start when none
+        /// was ever supplied).
+        elapsed: Duration,
+    },
+    /// Plugin UI evidence and host UI evidence are both absent, so the
+    /// monitor refuses to misattribute the cause to the plugin.
+    Indeterminate {
+        /// Channel whose attribution is indeterminate.
+        channel: HealthChannel,
+        /// Time since the oldest outstanding evidence request started.
+        elapsed: Duration,
+    },
+    /// The runner did not negotiate the mechanism needed for this
+    /// channel, so no liveness claim is made for it.
+    Unsupported {
+        /// Unobservable channel.
+        channel: HealthChannel,
+    },
+    /// The execution context carrying this channel converged or now
+    /// rejects even a probe challenge — process/transport evidence,
+    /// never a hang attribution: a wedged channel would still carry
+    /// the challenge, so this says nothing about any serve loop.
+    /// Recovery belongs to the death-notification path; this status
+    /// exists so the window before that notification never reports
+    /// `Responsive` (a lie) or `Unresponsive` (a misattribution).
+    TransportLost {
+        /// Channel whose transport evidence was lost.
+        channel: HealthChannel,
+        /// Time since the loss was first observed.
+        elapsed: Duration,
+    },
+}
+
+/// The independently attributed fault that started a recovery
+/// intervention.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultAttribution {
+    /// The plugin UI pump expired while command IPC remained responsive
+    /// and the host UI heartbeat was not stale.
+    PluginUi,
+    /// The child command serve loop expired.
+    CommandIpc,
+    /// Host audio callbacks kept submitting while child block
+    /// completions stopped.
+    Audio,
+}
+
+/// Whether the terminated instance had a caller-confirmed checkpoint
+/// available before recovery. `NoCheckpoint` makes unsaved-state loss
+/// explicit instead of silently presenting default state as restored.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatePreservation {
+    /// A checkpoint blob was registered for this logical entry.
+    CheckpointRegistered,
+    /// No checkpoint was registered; pre-termination state is lost.
+    NoCheckpoint,
+}
+
+/// How an intervention terminated the old instance.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminationMethod {
+    /// Lifecycle teardown plus `Destroy` completed without a forced
+    /// process kill.
+    GracefulDestroy,
+    /// The runner process was force-killed and its terminal/death
+    /// observation was confirmed before generation revocation.
+    ForcedRunnerKill,
+}
+
+/// Why recovery could not proceed to the normal restart replay.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryFailure {
+    /// Forced termination was requested but the process-terminal
+    /// observation needed before generation revocation did not arrive
+    /// inside `termination_timeout`.
+    TerminationUnconfirmed,
+    /// Neither graceful teardown nor the forced-kill request could be
+    /// issued against the watched handle.
+    TerminationRequestFailed,
+}
+
+/// Whether an entry currently accepts new non-teardown operations.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperationGate {
+    /// No intervention is active.
+    Open,
+    /// A fault intervention owns the instance; new operations are
+    /// restricted while bounded termination/death confirmation runs.
+    Restricted,
+}
+
+/// The defined rejections of [`Supervisor::execute_monitored`].
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy and stays `Copy` like [`SupervisionError`].
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonitoredCommandError {
+    /// The supervisor is bound to another host.
+    WrongHost,
+    /// The `SupervisedId` names no entry.
+    NotWatched,
+    /// The command is `Scan`/`Instantiate` or targets a handle other
+    /// than the entry's current handle.
+    InvalidCommand,
+    /// An active intervention restricts this non-teardown command.
+    Restricted,
+    /// The underlying host rejected the command.
+    Host(HostError),
+}
+
 /// The checkpoint application result echoed by
 /// [`SupervisionEvent::Restarted`]'s `restored` — emitted only on a
 /// successful attempt.
@@ -218,11 +490,13 @@ pub enum RestoreOutcome {
 /// fields stay additive for downstream matchers.
 ///
 /// A watched `InstanceFailed`'s `exit` is consumed but not echoed —
-/// the supervisor never branches on `ChildExit` (every supervised
-/// failure is a recovery candidate; the value is also ambiguous —
-/// see the design doc), so no variant carries it. The raw
-/// notification survives verbatim only on the `Unsupervised`
-/// pass-through — an intentional asymmetry.
+/// ordinary supervised failures never branch on `ChildExit` (every
+/// supervised failure is a recovery candidate; the value is also
+/// ambiguous — see the design doc), while a monitor-owned forced
+/// intervention uses an observed status only as internal death
+/// confirmation. No variant carries it. The raw notification survives
+/// verbatim only on the `Unsupervised` pass-through — an intentional
+/// asymmetry.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum SupervisionEvent {
@@ -258,6 +532,79 @@ pub enum SupervisionEvent {
         attempt: u32,
         /// Why the attempt failed — the first `Err` of the replay.
         error: HostError,
+    },
+    /// The typed health observation for a monitored entry changed
+    /// class. Duration-only progression inside the same class does
+    /// not re-emit; the event is a diagnostic fact, not a stream of
+    /// timer ticks.
+    #[non_exhaustive]
+    HealthChanged {
+        /// The entry's stable logical key.
+        id: SupervisedId,
+        /// New health classification.
+        status: HealthStatus,
+    },
+    /// A monitor-attributed fault started the ordered intervention:
+    /// new operations are restricted before teardown begins. `impact`
+    /// is the pre-termination runner-sharing snapshot and
+    /// `state_preservation` makes unsaved-state loss explicit.
+    #[non_exhaustive]
+    TerminationRequested {
+        /// The entry's stable logical key.
+        id: SupervisedId,
+        /// Independently attributed fault.
+        fault: FaultAttribution,
+        /// Runner-sharing impact snapshot.
+        impact: RunnerSharing,
+        /// Checkpoint availability before termination.
+        state_preservation: StatePreservation,
+    },
+    /// Graceful teardown could not retire the instance, so a
+    /// process-wide forced kill was requested. This is only a request;
+    /// death is reported separately after a reaped-exit notification.
+    #[non_exhaustive]
+    ForcedTerminationRequested {
+        /// The entry's stable logical key.
+        id: SupervisedId,
+        /// Runner-sharing impact snapshot — bundled co-residents are
+        /// sacrificed by this process-wide action.
+        impact: RunnerSharing,
+    },
+    /// The old instance's termination reached the point where its
+    /// generation could be revoked and recovery may proceed. For a
+    /// forced kill `process_death_confirmed` is always true; a graceful
+    /// bundled instance-level destroy intentionally reports false when
+    /// co-residents kept the shared runner alive.
+    #[non_exhaustive]
+    TerminationConfirmed {
+        /// The entry's stable logical key.
+        id: SupervisedId,
+        /// Independently attributed fault.
+        fault: FaultAttribution,
+        /// Runner-sharing impact snapshot.
+        impact: RunnerSharing,
+        /// Teardown path that completed.
+        method: TerminationMethod,
+        /// Checkpoint availability before termination.
+        state_preservation: StatePreservation,
+        /// Whether runner death was confirmed before revocation. A
+        /// graceful instance-only bundled destroy reports `false` by
+        /// design rather than pretending a process died.
+        process_death_confirmed: bool,
+    },
+    /// A monitor intervention itself failed before the ordinary
+    /// restart replay could begin. The entry is terminal (`GaveUp`)
+    /// unless a later event says otherwise.
+    #[non_exhaustive]
+    RecoveryFailed {
+        /// The entry's stable logical key.
+        id: SupervisedId,
+        /// Fault whose recovery failed.
+        fault: FaultAttribution,
+        /// Why recovery could not proceed.
+        failure: RecoveryFailure,
+        /// Runner-sharing impact snapshot.
+        impact: RunnerSharing,
     },
     /// The episode's attempt budget is exhausted — terminal until
     /// the caller `unwatch`es (entries are kept, never auto-removed).
@@ -356,7 +703,663 @@ impl fmt::Display for SupervisionError {
     }
 }
 
+impl fmt::Display for MonitoredCommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WrongHost => f.write_str("supervisor is bound to a different plugin host"),
+            Self::NotWatched => f.write_str("supervised id is not watched"),
+            Self::InvalidCommand => {
+                f.write_str("command is host-scoped or targets another instance")
+            }
+            Self::Restricted => f.write_str("operation is restricted by an active intervention"),
+            Self::Host(error) => write!(f, "host command failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for MonitoredCommandError {}
+
 impl std::error::Error for SupervisionError {}
+
+/// One in-flight liveness probe plus the evidence window it owns.
+struct TrackedProbe {
+    /// The non-blocking wire probe.
+    probe: LivenessProbe,
+    /// `poll`-clock start time.
+    started: Instant,
+}
+
+/// Host-side audio counter progress used to distinguish "the host
+/// audio callback stopped" from "the child stopped completing blocks".
+#[derive(Clone, Copy, Debug, Default)]
+struct AudioMonitorState {
+    /// Last observed `submitted_blocks + dropped_submits`.
+    activity: Option<u64>,
+    /// Last observed child completion count.
+    completed: Option<u64>,
+    /// First poll at which activity advanced without completion.
+    stall_since: Option<Instant>,
+}
+
+/// Death/termination bookkeeping for an intervention that could not
+/// finish synchronously as a graceful destroy.
+struct MonitorIntervention {
+    /// Fault whose recovery is in progress.
+    fault: FaultAttribution,
+    /// Runner impact captured before termination.
+    impact: RunnerSharing,
+    /// Checkpoint availability before termination.
+    state_preservation: StatePreservation,
+    /// When the forced kill was requested.
+    since: Instant,
+    /// The instance's one-shot failure notification carrying a reaped
+    /// exit status has arrived. Terminal convergence alone does not
+    /// set this: EOF/protocol classification can precede the driver's
+    /// process-status observation.
+    death_confirmed: bool,
+}
+
+/// Transition key for health events — deliberately drops durations so
+/// a pending probe does not spam one event per poll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HealthStatusKey {
+    Responsive,
+    Slow(HealthChannel),
+    Busy(PluginUiActivity),
+    Unresponsive(HealthChannel),
+    HostUiUnresponsive,
+    Indeterminate(HealthChannel),
+    Unsupported(HealthChannel),
+    TransportLost(HealthChannel),
+}
+
+fn health_key(status: HealthStatus) -> HealthStatusKey {
+    match status {
+        HealthStatus::Responsive => HealthStatusKey::Responsive,
+        HealthStatus::Slow { channel, .. } => HealthStatusKey::Slow(channel),
+        HealthStatus::Busy { activity, .. } => HealthStatusKey::Busy(activity),
+        HealthStatus::Unresponsive { channel, .. } => HealthStatusKey::Unresponsive(channel),
+        HealthStatus::HostUiUnresponsive { .. } => HealthStatusKey::HostUiUnresponsive,
+        HealthStatus::Indeterminate { channel, .. } => HealthStatusKey::Indeterminate(channel),
+        HealthStatus::Unsupported { channel } => HealthStatusKey::Unsupported(channel),
+        HealthStatus::TransportLost { channel, .. } => HealthStatusKey::TransportLost(channel),
+    }
+}
+
+/// Non-blocking probe evaluation for one poll. `Answered` and
+/// `TransportLost` retire that single-flight probe; `Expired` does
+/// not. A wedged-but-alive child neither replies nor converges, so a
+/// retired-but-unanswered probe would leave its waiter registered
+/// forever and every re-issue would add one more — an unbounded leak
+/// against a permanently `Indeterminate` UI. The outstanding probe is
+/// itself the re-challenge: it stays waiter-correlated inside L1, its
+/// late reply is exactly the recovery evidence (and can never be
+/// misattributed to a replacement probe, because none is issued while
+/// one is outstanding), and per channel at most one waiter exists per
+/// instance at any time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeObservation {
+    Idle,
+    Pending { elapsed: Duration },
+    Answered { elapsed: Duration },
+    Expired { elapsed: Duration },
+    TransportLost,
+}
+
+fn elapsed_since(now: Instant, since: Instant) -> Duration {
+    now.checked_duration_since(since).unwrap_or(Duration::ZERO)
+}
+
+fn observe_probe(
+    slot: &mut Option<TrackedProbe>,
+    now: Instant,
+    probe_timeout: Duration,
+    suppress_expiry: bool,
+) -> ProbeObservation {
+    let Some(tracked) = slot.as_ref() else {
+        return ProbeObservation::Idle;
+    };
+    let elapsed = elapsed_since(now, tracked.started);
+    match tracked.probe.poll() {
+        LivenessProbePoll::Pending if elapsed >= probe_timeout && !suppress_expiry => {
+            // Expiry is a continuing verdict about the outstanding
+            // challenge, not a reason to abandon it: the probe stays
+            // registered so its waiter is reclaimed by the reply,
+            // convergence, or instance reclamation that can remove it
+            // soundly, and no replacement probe is issued meanwhile (see
+            // the enum docs). When the confounder clears, this same
+            // challenge's late answer is the recovery evidence.
+            ProbeObservation::Expired { elapsed }
+        }
+        LivenessProbePoll::Pending => ProbeObservation::Pending { elapsed },
+        LivenessProbePoll::Answered => {
+            *slot = None;
+            ProbeObservation::Answered { elapsed }
+        }
+        LivenessProbePoll::TransportLost => {
+            *slot = None;
+            ProbeObservation::TransportLost
+        }
+    }
+}
+
+/// The independent observations gathered in one monitor tick.
+struct MonitorEvidence {
+    command_observation: ProbeObservation,
+    ui_observation: ProbeObservation,
+    /// A probe channel lost its transport: start rejections or
+    /// host-side convergence proved the challenge can no longer be
+    /// carried. Never a terminal verdict — the exactly-once failure
+    /// notification owns recovery for a dead execution context — and
+    /// never a hang attribution either: the evidence is convergence,
+    /// not an expired challenge.
+    transport_lost: Option<(HealthChannel, Duration)>,
+    audio_stall: Option<Duration>,
+    host_ui_stale: Option<Duration>,
+    busy: Option<(PluginUiActivity, Instant)>,
+    busy_active: bool,
+    unsupported: Option<HealthChannel>,
+}
+
+/// The health classification plus the terminal fault, if the evidence
+/// crossed an attribution threshold in this tick.
+struct MonitorEvaluation {
+    status: HealthStatus,
+    terminal: Option<(FaultAttribution, Duration)>,
+}
+
+fn start_due_probes(
+    host: &mut PluginHost,
+    monitor: &mut MonitorState,
+    handle: PluginHandle,
+    now: Instant,
+) {
+    let due = monitor.next_probe_at.is_none_or(|deadline| now >= deadline);
+    if !due {
+        return;
+    }
+    monitor.next_probe_at = Some(
+        now.checked_add(monitor.policy.probe_interval)
+            .unwrap_or(now),
+    );
+    if monitor.command_probe.is_none()
+        && !monitor.command_probe_unsupported
+        && monitor.command_transport_lost.is_none()
+    {
+        match host.begin_liveness_probe(handle, LivenessProbeKind::CommandIpc) {
+            Ok(probe) => {
+                monitor.command_probe = Some(TrackedProbe {
+                    probe,
+                    started: now,
+                });
+            }
+            Err(HostError::Unsupported) => monitor.command_probe_unsupported = true,
+            // Every other rejection is execution-context evidence
+            // (terminal convergence, a failed/removed instance, a dead
+            // driver channel): the transport layer can no longer carry
+            // even the challenge. Latching it keeps the break out of
+            // the `Responsive` classification; the death-notification
+            // path owns recovery, so this never starts an intervention.
+            Err(_) => {
+                monitor.command_transport_lost.get_or_insert(now);
+            }
+        }
+    }
+    if monitor.ui_probe.is_none()
+        && !monitor.ui_probe_unsupported
+        && monitor.ui_transport_lost.is_none()
+        && let Some(visible) = monitor.policy.plugin_ui_visible
+    {
+        match host.begin_liveness_probe(handle, LivenessProbeKind::PluginUiPump { visible }) {
+            Ok(probe) => {
+                monitor.ui_probe = Some(TrackedProbe {
+                    probe,
+                    started: now,
+                });
+            }
+            Err(HostError::Unsupported) => monitor.ui_probe_unsupported = true,
+            Err(_) => {
+                monitor.ui_transport_lost.get_or_insert(now);
+            }
+        }
+    }
+}
+
+fn audio_stall_elapsed(
+    host: &PluginHost,
+    monitor: &mut MonitorState,
+    handle: PluginHandle,
+    now: Instant,
+) -> Option<Duration> {
+    let timeout = monitor.policy.audio_timeout?;
+    if host.lifecycle_state(handle) != Some(LifecycleState::Processing) {
+        // An intentional processing stop freezes the comparison; it is
+        // host-audio inactivity, not child-service evidence.
+        monitor.audio.stall_since = None;
+        return None;
+    }
+    let counters = host.audio_counters(handle)?;
+    let activity = counters
+        .submitted_blocks
+        .saturating_add(counters.dropped_submits);
+    let completed = counters.completed_blocks;
+    if monitor.audio.activity.is_none() {
+        monitor.audio.activity = Some(activity);
+        monitor.audio.completed = Some(completed);
+        monitor.audio.stall_since = None;
+        return None;
+    }
+    let previous_activity = monitor.audio.activity.unwrap_or(activity);
+    let previous_completed = monitor.audio.completed.unwrap_or(completed);
+    let activity_advanced = activity > previous_activity;
+    if activity_advanced {
+        monitor.audio.activity = Some(activity);
+        if completed > previous_completed {
+            monitor.audio.completed = Some(completed);
+            monitor.audio.stall_since = None;
+        } else if monitor.audio.stall_since.is_none() {
+            monitor.audio.stall_since = Some(now);
+        }
+    } else if completed > previous_completed {
+        monitor.audio.completed = Some(completed);
+        monitor.audio.stall_since = None;
+    }
+    if activity_advanced
+        && let Some(since) = monitor.audio.stall_since
+        && deadline_passed(since, timeout, now)
+    {
+        Some(elapsed_since(now, since))
+    } else {
+        None
+    }
+}
+
+fn gather_monitor_evidence(
+    host: &mut PluginHost,
+    monitor: &mut MonitorState,
+    handle: PluginHandle,
+    now: Instant,
+    host_ui_heartbeat: Option<Instant>,
+) -> MonitorEvidence {
+    start_due_probes(host, monitor, handle, now);
+    let busy = monitor.ui_busy;
+    let busy_active =
+        busy.is_some_and(|(_, since)| !deadline_passed(since, monitor.policy.busy_grace, now));
+    let command_observation = observe_probe(
+        &mut monitor.command_probe,
+        now,
+        monitor.policy.probe_timeout,
+        false,
+    );
+    if matches!(command_observation, ProbeObservation::Answered { .. }) {
+        monitor.command_last_answered = Some(now);
+    }
+    if matches!(command_observation, ProbeObservation::TransportLost) {
+        monitor.command_transport_lost.get_or_insert(now);
+    }
+    let ui_observation = observe_probe(
+        &mut monitor.ui_probe,
+        now,
+        monitor.policy.probe_timeout,
+        busy_active,
+    );
+    if matches!(ui_observation, ProbeObservation::TransportLost) {
+        monitor.ui_transport_lost.get_or_insert(now);
+    }
+    let transport_lost = match (
+        monitor.command_transport_lost,
+        monitor.ui_transport_lost,
+        monitor.policy.plugin_ui_visible.is_some(),
+    ) {
+        (Some(since), ..) => Some((HealthChannel::CommandIpc, elapsed_since(now, since))),
+        (None, Some(since), true) => Some((HealthChannel::PluginUi, elapsed_since(now, since))),
+        _ => None,
+    };
+    // Host callback activity is `submitted + dropped`; child service
+    // progress is only `completed`. Pass-through/substituted output
+    // never counts as child work.
+    let audio_stall = audio_stall_elapsed(host, monitor, handle, now);
+    let host_ui_stale = monitor.policy.host_ui_timeout.and_then(|timeout| {
+        let baseline = *monitor.host_ui_baseline.get_or_insert(now);
+        let reference = host_ui_heartbeat.unwrap_or(baseline);
+        let elapsed = elapsed_since(now, reference);
+        (elapsed >= timeout).then_some(elapsed)
+    });
+    let unsupported = if monitor.command_probe_unsupported {
+        Some(HealthChannel::CommandIpc)
+    } else if monitor.ui_probe_unsupported && monitor.policy.plugin_ui_visible.is_some() {
+        Some(HealthChannel::PluginUi)
+    } else {
+        None
+    };
+    MonitorEvidence {
+        command_observation,
+        ui_observation,
+        transport_lost,
+        audio_stall,
+        host_ui_stale,
+        busy,
+        busy_active,
+        unsupported,
+    }
+}
+
+fn slow_observation(
+    channel: HealthChannel,
+    observation: ProbeObservation,
+    slow_after: Duration,
+) -> Option<(HealthChannel, Duration)> {
+    let (ProbeObservation::Pending { elapsed } | ProbeObservation::Answered { elapsed }) =
+        observation
+    else {
+        return None;
+    };
+    (elapsed >= slow_after).then_some((channel, elapsed))
+}
+
+fn classify_monitor_evidence(
+    monitor: &MonitorState,
+    evidence: &MonitorEvidence,
+    now: Instant,
+) -> MonitorEvaluation {
+    let mut terminal = None;
+    let mut terminal_elapsed = None;
+    let mut indeterminate = None;
+    if let ProbeObservation::Expired { elapsed } = evidence.command_observation {
+        terminal = Some((FaultAttribution::CommandIpc, elapsed));
+        terminal_elapsed = Some((HealthChannel::CommandIpc, elapsed));
+    }
+    if terminal.is_none()
+        && let Some(elapsed) = evidence.audio_stall
+    {
+        terminal = Some((FaultAttribution::Audio, elapsed));
+        terminal_elapsed = Some((HealthChannel::Audio, elapsed));
+    }
+    if terminal.is_none()
+        && let ProbeObservation::Expired { elapsed } = evidence.ui_observation
+    {
+        let command_fresh = !monitor.command_probe_unsupported
+            && monitor.command_last_answered.is_some_and(|answered| {
+                !deadline_passed(answered, monitor.policy.probe_timeout, now)
+            });
+        if evidence.host_ui_stale.is_none() && command_fresh {
+            terminal = Some((FaultAttribution::PluginUi, elapsed));
+            terminal_elapsed = Some((HealthChannel::PluginUi, elapsed));
+        } else {
+            indeterminate = Some((HealthChannel::PluginUi, elapsed));
+        }
+    }
+    let slow = slow_observation(
+        HealthChannel::CommandIpc,
+        evidence.command_observation,
+        monitor.policy.slow_after,
+    )
+    .or_else(|| {
+        slow_observation(
+            HealthChannel::PluginUi,
+            evidence.ui_observation,
+            monitor.policy.slow_after,
+        )
+    });
+    let status = if let Some((channel, elapsed)) = terminal_elapsed {
+        HealthStatus::Unresponsive { channel, elapsed }
+    } else if let Some((channel, elapsed)) = indeterminate {
+        HealthStatus::Indeterminate { channel, elapsed }
+    } else if let Some((channel, elapsed)) = evidence.transport_lost {
+        HealthStatus::TransportLost { channel, elapsed }
+    } else if let Some((activity, since)) = evidence.busy
+        && evidence.busy_active
+        && monitor.policy.plugin_ui_visible.is_some()
+    {
+        HealthStatus::Busy {
+            activity,
+            elapsed: elapsed_since(now, since),
+        }
+    } else if let Some(elapsed) = evidence.host_ui_stale {
+        HealthStatus::HostUiUnresponsive { elapsed }
+    } else if let Some((channel, elapsed)) = slow {
+        HealthStatus::Slow { channel, elapsed }
+    } else if let Some(channel) = evidence.unsupported {
+        HealthStatus::Unsupported { channel }
+    } else {
+        HealthStatus::Responsive
+    };
+    MonitorEvaluation { status, terminal }
+}
+
+fn evaluate_forced_intervention(
+    host: &mut PluginHost,
+    entry: &mut Entry,
+    id: SupervisedId,
+    now: Instant,
+    events: &mut Vec<SupervisionEvent>,
+) -> bool {
+    let EntryState::Live { handle, .. } = entry.state else {
+        return false;
+    };
+    let Some(monitor) = entry.monitor.as_mut() else {
+        return false;
+    };
+    if monitor.intervention.is_none() {
+        return false;
+    }
+    let death_confirmed = monitor
+        .intervention
+        .as_ref()
+        .is_some_and(|intervention| intervention.death_confirmed);
+    if death_confirmed {
+        let destroyed = matches!(
+            host.execute(HostCommand::Destroy { handle }),
+            Ok(_) | Err(HostError::InvalidHandle)
+        );
+        if destroyed {
+            let intervention = monitor
+                .intervention
+                .take()
+                .expect("intervention checked above");
+            entry.state = EntryState::Pending {
+                next_attempt_at: Some(now),
+                failed: handle,
+            };
+            events.push(SupervisionEvent::TerminationConfirmed {
+                id,
+                fault: intervention.fault,
+                impact: intervention.impact,
+                method: TerminationMethod::ForcedRunnerKill,
+                state_preservation: intervention.state_preservation,
+                process_death_confirmed: true,
+            });
+        }
+        return true;
+    }
+    let (since, timeout) = monitor
+        .intervention
+        .as_ref()
+        .map(|intervention| (intervention.since, monitor.policy.termination_timeout))
+        .expect("intervention checked above");
+    if deadline_passed(since, timeout, now) {
+        let intervention = monitor
+            .intervention
+            .take()
+            .expect("intervention checked above");
+        let orphan = Supervisor::store_lingering(host, entry, handle);
+        entry.state = EntryState::GaveUp;
+        if let Some(handle) = orphan {
+            events.push(SupervisionEvent::Orphaned { id, handle });
+        }
+        events.push(SupervisionEvent::RecoveryFailed {
+            id,
+            fault: intervention.fault,
+            failure: RecoveryFailure::TerminationUnconfirmed,
+            impact: intervention.impact,
+        });
+    }
+    true
+}
+
+fn begin_monitor_recovery(
+    host: &mut PluginHost,
+    entry: &mut Entry,
+    id: SupervisedId,
+    now: Instant,
+    fault: FaultAttribution,
+    events: &mut Vec<SupervisionEvent>,
+) {
+    let EntryState::Live { handle, .. } = entry.state else {
+        return;
+    };
+    let Some(monitor) = entry.monitor.as_mut() else {
+        return;
+    };
+    let state_preservation = if entry.checkpoint.is_some() {
+        StatePreservation::CheckpointRegistered
+    } else {
+        StatePreservation::NoCheckpoint
+    };
+    let Ok(impact) = host.runner_sharing(handle) else {
+        entry.state = EntryState::GaveUp;
+        events.push(SupervisionEvent::RecoveryFailed {
+            id,
+            fault,
+            failure: RecoveryFailure::TerminationRequestFailed,
+            impact: RunnerSharing::Dedicated,
+        });
+        return;
+    };
+    events.push(SupervisionEvent::TerminationRequested {
+        id,
+        fault,
+        impact,
+        state_preservation,
+    });
+    let graceful =
+        match Supervisor::cleanup_instance_monitored(host, handle, monitor.policy.graceful_timeout)
+        {
+            Ok(()) | Err(HostError::InvalidHandle) => true,
+            Err(_) => false,
+        };
+    if graceful {
+        let co_residents_alive = matches!(
+            impact,
+            RunnerSharing::Bundled { co_residents } if co_residents > 0
+        );
+        entry.state = EntryState::Pending {
+            next_attempt_at: Some(now),
+            failed: handle,
+        };
+        events.push(SupervisionEvent::TerminationConfirmed {
+            id,
+            fault,
+            impact,
+            method: TerminationMethod::GracefulDestroy,
+            state_preservation,
+            process_death_confirmed: !co_residents_alive
+                && !matches!(impact, RunnerSharing::InProcess),
+        });
+        return;
+    }
+    if let Ok(kill_impact) = host.force_kill_runner(handle) {
+        monitor.intervention = Some(MonitorIntervention {
+            fault,
+            impact: kill_impact,
+            state_preservation,
+            since: now,
+            death_confirmed: false,
+        });
+        events.push(SupervisionEvent::ForcedTerminationRequested {
+            id,
+            impact: kill_impact,
+        });
+    } else {
+        let orphan = Supervisor::store_lingering(host, entry, handle);
+        entry.state = EntryState::GaveUp;
+        if let Some(handle) = orphan {
+            events.push(SupervisionEvent::Orphaned { id, handle });
+        }
+        events.push(SupervisionEvent::RecoveryFailed {
+            id,
+            fault,
+            failure: RecoveryFailure::TerminationRequestFailed,
+            impact,
+        });
+    }
+}
+
+/// Per-entry monitor runtime. The policy survives restarts; probes,
+/// counter cursors and intervention state do not — a reminted instance
+/// must prove its own liveness from zero.
+struct MonitorState {
+    /// Caller-owned responsiveness policy.
+    policy: ResponsivenessPolicy,
+    command_probe: Option<TrackedProbe>,
+    ui_probe: Option<TrackedProbe>,
+    /// Most recent command-IPC acknowledgement — the independent
+    /// evidence needed before a UI timeout can be attributed to the UI.
+    command_last_answered: Option<Instant>,
+    command_probe_unsupported: bool,
+    ui_probe_unsupported: bool,
+    /// First poll at which command-channel transport evidence was lost
+    /// — a probe start rejected for execution-context reasons or a
+    /// probe ended by host-side convergence. Monotonic for the instance
+    /// lifetime: convergence and terminal state never reverse.
+    command_transport_lost: Option<Instant>,
+    /// Same loss latch for the plugin-UI channel.
+    ui_transport_lost: Option<Instant>,
+    /// Earliest next probe start; shared by both channels to keep the
+    /// independent oracles correlated in time.
+    next_probe_at: Option<Instant>,
+    /// Caller-declared modal/initialization activity and its start.
+    ui_busy: Option<(PluginUiActivity, Instant)>,
+    audio: AudioMonitorState,
+    status: HealthStatus,
+    status_key: HealthStatusKey,
+    intervention: Option<MonitorIntervention>,
+    /// First poll that evaluated host-UI evidence — the baseline when
+    /// no heartbeat has ever been supplied.
+    host_ui_baseline: Option<Instant>,
+}
+
+impl MonitorState {
+    fn new(policy: ResponsivenessPolicy) -> Self {
+        Self {
+            policy,
+            command_probe: None,
+            ui_probe: None,
+            command_last_answered: None,
+            command_probe_unsupported: false,
+            ui_probe_unsupported: false,
+            command_transport_lost: None,
+            ui_transport_lost: None,
+            next_probe_at: None,
+            ui_busy: None,
+            audio: AudioMonitorState::default(),
+            status: HealthStatus::Responsive,
+            status_key: HealthStatusKey::Responsive,
+            intervention: None,
+            host_ui_baseline: None,
+        }
+    }
+
+    /// Drops every old-instance observation while preserving policy.
+    /// Called on a successful remint so stale probe/counter evidence
+    /// cannot bless or condemn the replacement instance.
+    fn reset_runtime(&mut self) {
+        self.command_probe = None;
+        self.ui_probe = None;
+        self.command_last_answered = None;
+        self.command_probe_unsupported = false;
+        self.ui_probe_unsupported = false;
+        self.command_transport_lost = None;
+        self.ui_transport_lost = None;
+        self.next_probe_at = None;
+        self.ui_busy = None;
+        self.audio = AudioMonitorState::default();
+        self.status = HealthStatus::Responsive;
+        self.status_key = HealthStatusKey::Responsive;
+        self.intervention = None;
+        self.host_ui_baseline = None;
+    }
+}
 
 /// Per-entry bookkeeping shared by every state — the recipe the next
 /// attempt replays, the caller-pushed checkpoint, the episode
@@ -386,6 +1389,9 @@ struct Entry {
     /// first stays stuck leaves tracking and is reported as
     /// [`SupervisionEvent::Orphaned`] — see `store_lingering`.
     lingering: Option<PluginHandle>,
+    /// Optional independent health monitor. `None` is the pre-existing
+    /// crash-only supervision behavior.
+    monitor: Option<MonitorState>,
     /// The state machine position.
     state: EntryState,
 }
@@ -469,6 +1475,16 @@ fn attempt_delay(policy: &RestartPolicy, failures: u32) -> Duration {
         .map_or(policy.max_delay, |delay| delay.min(policy.max_delay))
 }
 
+/// Instance-command target extraction for [`Supervisor::execute_monitored`].
+/// `Scan`/`Instantiate` are host-scope commands and therefore invalid
+/// on the per-entry monitored surface.
+fn monitored_target(command: &HostCommand) -> Option<PluginHandle> {
+    match command {
+        HostCommand::Scan | HostCommand::Instantiate { .. } => None,
+        _ => Some(command_handle(command)),
+    }
+}
+
 impl Supervisor {
     /// Creates a supervisor under `policy`.
     ///
@@ -489,6 +1505,7 @@ impl Supervisor {
             next_id: 0,
             policy,
             bound_host: None,
+            host_ui_heartbeat: None,
         })
     }
 
@@ -533,6 +1550,39 @@ impl Supervisor {
         handle: PluginHandle,
         recipe: RestartRecipe,
     ) -> Result<SupervisedId, SupervisionError> {
+        self.watch_inner(host, handle, recipe, None)
+    }
+
+    /// [`Supervisor::watch`] plus independent non-RT responsiveness
+    /// monitoring. The monitor observes command IPC, audio completion
+    /// progress and optionally the plugin UI pump / host UI heartbeat;
+    /// process death remains the notification/terminal observation.
+    /// It is meaningful for L1 audio instances. L0 handles remain
+    /// legal but the probes answer `Unsupported` and no process exists
+    /// to terminate independently.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// Same validation as [`Supervisor::watch`].
+    pub fn watch_with_monitor(
+        &mut self,
+        host: &mut PluginHost,
+        handle: PluginHandle,
+        recipe: RestartRecipe,
+        policy: ResponsivenessPolicy,
+    ) -> Result<SupervisedId, SupervisionError> {
+        self.watch_inner(host, handle, recipe, Some(policy))
+    }
+
+    fn watch_inner(
+        &mut self,
+        host: &mut PluginHost,
+        handle: PluginHandle,
+        recipe: RestartRecipe,
+        monitor_policy: Option<ResponsivenessPolicy>,
+    ) -> Result<SupervisedId, SupervisionError> {
         self.bind_host(host)?;
         let state = host
             .lifecycle_state(handle)
@@ -568,6 +1618,7 @@ impl Supervisor {
                 failures: 0,
                 last_error: None,
                 lingering: None,
+                monitor: monitor_policy.map(MonitorState::new),
                 state,
             },
         );
@@ -687,8 +1738,175 @@ impl Supervisor {
         }
     }
 
+    /// Records one host UI heartbeat. Only callers that enable
+    /// `host_ui_timeout` need to call this; GUI-less runners and
+    /// non-GUI hosts are valid with no heartbeat at all.
+    ///
+    /// **RT contract:** non-RT only.
+    pub fn note_host_ui_heartbeat(&mut self, now: Instant) {
+        self.host_ui_heartbeat = Some(now);
+    }
+
+    /// Declares or clears plugin UI initialization/modal activity.
+    /// The declaration is evidence supplied by the host UI owner, not
+    /// a plugin-side proof; it suppresses UI-hang attribution only for
+    /// the policy's bounded `busy_grace`.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisionError::NotWatched`] for an unknown id.
+    pub fn note_plugin_ui_activity(
+        &mut self,
+        id: SupervisedId,
+        activity: Option<PluginUiActivity>,
+        now: Instant,
+    ) -> Result<(), SupervisionError> {
+        let entry = self
+            .entries
+            .get_mut(&id)
+            .ok_or(SupervisionError::NotWatched)?;
+        if let Some(monitor) = &mut entry.monitor {
+            monitor.ui_busy = activity.map(|kind| (kind, now));
+        }
+        Ok(())
+    }
+
+    /// Updates the visibility value used for the no-op UI pump
+    /// challenge. Call this after an intentional visibility change;
+    /// otherwise the probe itself could alter the UI and stop being a
+    /// pure challenge.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisionError::NotWatched`] for an unknown id.
+    pub fn set_plugin_ui_probe_visibility(
+        &mut self,
+        id: SupervisedId,
+        visible: bool,
+    ) -> Result<(), SupervisionError> {
+        let entry = self
+            .entries
+            .get_mut(&id)
+            .ok_or(SupervisionError::NotWatched)?;
+        if let Some(monitor) = &mut entry.monitor
+            && monitor.policy.plugin_ui_visible.is_some()
+        {
+            monitor.policy.plugin_ui_visible = Some(visible);
+        }
+        Ok(())
+    }
+
+    /// The latest typed health classification for a monitored entry —
+    /// `None` for an unknown or unmonitored id.
+    ///
+    /// **RT contract:** non-RT only.
+    #[must_use]
+    pub fn health_status(&self, id: SupervisedId) -> Option<HealthStatus> {
+        self.entries
+            .get(&id)
+            .and_then(|entry| entry.monitor.as_ref())
+            .map(|monitor| monitor.status)
+    }
+
+    /// Whether new non-teardown operations are currently restricted
+    /// by an active intervention — `None` for an unknown id.
+    ///
+    /// **RT contract:** non-RT only.
+    #[must_use]
+    pub fn operation_gate(&self, id: SupervisedId) -> Option<OperationGate> {
+        let entry = self.entries.get(&id)?;
+        Some(
+            if entry
+                .monitor
+                .as_ref()
+                .is_some_and(|monitor| monitor.intervention.is_some())
+            {
+                OperationGate::Restricted
+            } else {
+                OperationGate::Open
+            },
+        )
+    }
+
+    /// Executes one instance command under the entry's operation
+    /// gate. During a forced-death intervention only teardown verbs
+    /// (`StopProcessing`/`Deactivate`/`CloseGui`/`Destroy`) pass; new
+    /// work is rejected before it can enter a wedged runner. Host
+    /// scope commands and commands for another handle are rejected as
+    /// `InvalidCommand` so attribution cannot be laundered through the
+    /// wrong entry.
+    ///
+    /// This wrapper also keeps the monitor's UI-visibility challenge
+    /// state synchronized after successful visibility changes. Direct
+    /// `PluginHost::execute` remains available but bypasses both the
+    /// gate and that bookkeeping.
+    ///
+    /// **RT contract:** non-RT only — the underlying command may wait.
+    ///
+    /// # Errors
+    ///
+    /// [`MonitoredCommandError`] for binding, target, restriction or
+    /// underlying host failures.
+    pub fn execute_monitored(
+        &mut self,
+        host: &mut PluginHost,
+        id: SupervisedId,
+        command: HostCommand,
+    ) -> Result<HostReply, MonitoredCommandError> {
+        self.bind_host(host)
+            .map_err(|_| MonitoredCommandError::WrongHost)?;
+        let target = monitored_target(&command).ok_or(MonitoredCommandError::InvalidCommand)?;
+        let (current, restricted) = {
+            let entry = self
+                .entries
+                .get(&id)
+                .ok_or(MonitoredCommandError::NotWatched)?;
+            let EntryState::Live { handle, .. } = entry.state else {
+                return Err(MonitoredCommandError::InvalidCommand);
+            };
+            let restricted = entry
+                .monitor
+                .as_ref()
+                .is_some_and(|monitor| monitor.intervention.is_some());
+            (handle, restricted)
+        };
+        if target != current {
+            return Err(MonitoredCommandError::InvalidCommand);
+        }
+        let teardown = matches!(
+            command,
+            HostCommand::StopProcessing { .. }
+                | HostCommand::Deactivate { .. }
+                | HostCommand::CloseGui { .. }
+                | HostCommand::Destroy { .. }
+        );
+        if restricted && !teardown {
+            return Err(MonitoredCommandError::Restricted);
+        }
+        let visibility = match command {
+            HostCommand::SetGuiVisibility { visible, .. } => Some(visible),
+            _ => None,
+        };
+        let result = host.execute(command).map_err(MonitoredCommandError::Host)?;
+        if let Some(visible) = visibility
+            && let Some(monitor) = self
+                .entries
+                .get_mut(&id)
+                .and_then(|entry| entry.monitor.as_mut())
+            && monitor.policy.plugin_ui_visible.is_some()
+        {
+            monitor.policy.plugin_ui_visible = Some(visible);
+        }
+        Ok(result)
+    }
+
     /// One supervision tick: host-binding check → notification drain
-    /// → `stable_window` sweep + lingering cleanup retry → capped
+    /// → monitor observation/intervention → `stable_window` sweep +
+    /// lingering cleanup retry → capped
     /// attempt issuance, returning every [`SupervisionEvent`] raised.
     ///
     /// Inject `Instant::now()` (or a test value) from the caller's
@@ -730,6 +1948,10 @@ impl Supervisor {
                 events.push(event);
             }
         }
+        // Monitor phase — independent non-RT observation of live
+        // entries. A confirmed termination may move an entry to
+        // `Pending` before the normal attempt phase below.
+        self.evaluate_monitors(host, now, &mut events);
         // Phase 2 — `stable_window` sweep on `Live` entries + lingering
         // cleanup retry. The drain already applied the same reset
         // predicate to entries its notifications touched (a death
@@ -759,6 +1981,80 @@ impl Supervisor {
         // replay bookkeeping).
         self.issue_attempts(host, now, &mut events);
         events
+    }
+
+    /// Evaluates every monitored live entry. This is the non-RT
+    /// observer phase: probes are polled/started without blocking,
+    /// audio counter progress is compared, host-UI evidence is only a
+    /// confounding input, and an attributed fault enters the ordered
+    /// termination path. It runs on the same caller thread as the rest
+    /// of `poll`, never on a monitor-owned runtime.
+    fn evaluate_monitors(
+        &mut self,
+        host: &mut PluginHost,
+        now: Instant,
+        events: &mut Vec<SupervisionEvent>,
+    ) {
+        let ids: Vec<SupervisedId> = self
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                (matches!(entry.state, EntryState::Live { .. }) && entry.monitor.is_some())
+                    .then_some(*id)
+            })
+            .collect();
+        for id in ids {
+            self.evaluate_monitor(host, id, now, events);
+        }
+    }
+
+    fn evaluate_monitor(
+        &mut self,
+        host: &mut PluginHost,
+        id: SupervisedId,
+        now: Instant,
+        events: &mut Vec<SupervisionEvent>,
+    ) {
+        let host_ui_heartbeat = self.host_ui_heartbeat;
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let EntryState::Live { handle, .. } = entry.state else {
+            return;
+        };
+        if entry.monitor.is_none() {
+            return;
+        }
+
+        // A forced intervention never advances on the kill request
+        // or terminal convergence alone. Only the notification whose
+        // payload carries the driver's reaped exit status permits
+        // `Destroy`/generation revocation.
+        if evaluate_forced_intervention(host, entry, id, now, events) {
+            return;
+        }
+
+        let (evaluation, changed) = {
+            let Some(monitor) = entry.monitor.as_mut() else {
+                return;
+            };
+            let evidence = gather_monitor_evidence(host, monitor, handle, now, host_ui_heartbeat);
+            let evaluation = classify_monitor_evidence(monitor, &evidence, now);
+            let key = health_key(evaluation.status);
+            let changed = key != monitor.status_key;
+            monitor.status = evaluation.status;
+            monitor.status_key = key;
+            (evaluation, changed)
+        };
+        if changed {
+            events.push(SupervisionEvent::HealthChanged {
+                id,
+                status: evaluation.status,
+            });
+        }
+        if let Some((fault, _elapsed)) = evaluation.terminal {
+            begin_monitor_recovery(host, entry, id, now, fault, events);
+        }
     }
 
     /// Phase 3 of [`Supervisor::poll`] — ready `Pending` entries
@@ -821,6 +2117,9 @@ impl Supervisor {
                         handle: new,
                         healthy_since: Some(now),
                     };
+                    if let Some(monitor) = entry.monitor.as_mut() {
+                        monitor.reset_runtime();
+                    }
                     events.push(SupervisionEvent::Restarted {
                         id,
                         old: failed,
@@ -926,11 +2225,11 @@ impl Supervisor {
         // while `InstanceFailed` stays the sole variant — a future
         // variant makes the `else` live and must pass through as
         // `Unsupervised`, not break the build.
-        // `exit` is destructured away deliberately — watched failures
-        // never branch on `ChildExit` (design decision; the raw
-        // notification reaches the caller only via `Unsupervised`).
+        // Ordinary watched failures never branch on `ChildExit`; the
+        // monitor-owned path uses it because only a reaped status is
+        // death confirmation. A status-unknown flush is not.
         #[allow(irrefutable_let_patterns)]
-        let HostNotification::InstanceFailed { handle, .. } = notification else {
+        let HostNotification::InstanceFailed { handle, exit, .. } = notification else {
             return Some(SupervisionEvent::Unsupervised { notification });
         };
         let Some((id, kind)) = self.find_watched(handle) else {
@@ -938,11 +2237,25 @@ impl Supervisor {
             // point, so every notification must still reach someone.
             return Some(SupervisionEvent::Unsupervised { notification });
         };
-        // The failed/cleanup handle's slot is freed unconditionally —
-        // `Err` is absorbed: an external `Destroy` may already have
-        // freed it, and recovery is decided by the notification, not
-        // by this cleanup racing.
-        let _ = host.execute(HostCommand::Destroy { handle });
+        // A monitor-initiated forced termination owns this death:
+        // its entry must keep the slot valid until this notification's
+        // reaped-status evidence lets the monitor phase emit
+        // `TerminationConfirmed`. Ordinary crashes keep the existing
+        // immediate best-effort slot release.
+        let monitor_owned = kind == MatchKind::Current
+            && self.entries.get(&id).is_some_and(|entry| {
+                entry
+                    .monitor
+                    .as_ref()
+                    .is_some_and(|monitor| monitor.intervention.is_some())
+            });
+        if !monitor_owned {
+            // The failed/cleanup handle's slot is freed unconditionally —
+            // `Err` is absorbed: an external `Destroy` may already have
+            // freed it, and recovery is decided by the notification, not
+            // by this cleanup racing.
+            let _ = host.execute(HostCommand::Destroy { handle });
+        }
         let max_attempts = self.policy.max_attempts;
         let stable_window = self.policy.stable_window;
         let entry = self.entries.get_mut(&id)?;
@@ -951,6 +2264,17 @@ impl Supervisor {
                 let EntryState::Live { healthy_since, .. } = entry.state else {
                     return None; // unreachable — `Current` implies `Live`
                 };
+                if monitor_owned {
+                    if (exit.code.is_some() || exit.signal.is_some())
+                        && let Some(intervention) = entry
+                            .monitor
+                            .as_mut()
+                            .and_then(|monitor| monitor.intervention.as_mut())
+                    {
+                        intervention.death_confirmed = true;
+                    }
+                    return None;
+                }
                 // Episode reset runs BEFORE the give-up check — a
                 // sporadic crash landing past `stable_window` must not
                 // carry a stale episode's `failures` into `GaveUp`.
@@ -1073,6 +2397,38 @@ impl Supervisor {
         Ok((new, restored))
     }
 
+    /// Monitor-owned graceful teardown. Unlike
+    /// [`Self::cleanup_instance`], every wire wait is independent of the
+    /// destructive post-mint command timeout: exhausting the bounded
+    /// wait returns `Err` so the caller can make an explicit forced-kill
+    /// decision, instead of the timeout itself converging the child.
+    /// The whole stop/deactivate/destroy sequence shares one budget.
+    fn cleanup_instance_monitored(
+        host: &mut PluginHost,
+        handle: PluginHandle,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        let started = Instant::now();
+        let remaining = || {
+            timeout
+                .checked_sub(started.elapsed())
+                .unwrap_or(Duration::ZERO)
+        };
+        match host.lifecycle_state(handle) {
+            None | Some(LifecycleState::Destroyed) => return Ok(()),
+            Some(LifecycleState::Processing) => {
+                host.execute_l1_teardown_timed(handle, wire::Command::StopProcessing, remaining())?;
+                host.execute_l1_teardown_timed(handle, wire::Command::Deactivate, remaining())?;
+            }
+            Some(LifecycleState::Activated) => {
+                host.execute_l1_teardown_timed(handle, wire::Command::Deactivate, remaining())?;
+            }
+            Some(_) => {}
+        }
+        host.execute_l1_teardown_timed(handle, wire::Command::DestroyInstance, remaining())?;
+        host.destroy_after_wire_teardown(handle)
+    }
+
     /// Best-effort destroy of a minted handle after a failed attempt:
     /// the lifecycle mirror picks the unwind chain — `Processing`
     /// steps `StopProcessing` → `Deactivate` → `Destroy`, `Activated`
@@ -1160,6 +2516,7 @@ mod tests {
     use static_assertions::{assert_impl_all, assert_not_impl_any};
 
     use super::*;
+    use crate::l1::{L1Child, L1Instance};
     use crate::{ChildExit, ErasedPlugin, Plugin, PluginFactory, erase};
 
     // `Send`/`Sync` witnesses (test-spec §型・語彙 witness): the
@@ -1296,6 +2653,7 @@ mod tests {
         Entry {
             recipe: RestartRecipe::new(PID),
             checkpoint: None,
+            monitor: None,
             failures: 0,
             last_error: None,
             lingering: None,
@@ -1310,6 +2668,7 @@ mod tests {
         Entry {
             recipe: RestartRecipe::new(PID),
             checkpoint: None,
+            monitor: None,
             failures: 0,
             last_error: None,
             lingering: None,
@@ -2290,5 +3649,294 @@ mod tests {
         // minted handles (`Created`/`Initialized`/`Activated` at most),
         // whose unwind verbs (`Deactivate`/`Destroy`) carry no
         // fallible plugin hook on L0. That corner is L1 E2E territory.
+    }
+
+    /// Regression for the terminal-before-reap window: `Terminal::Failed`
+    /// alone must not revoke the generation, even when the forced kill was
+    /// already requested. Only the one-shot notification carrying a reaped
+    /// status may confirm death; a status-unknown flush cannot.
+    #[test]
+    fn monitor_terminal_without_reaped_exit_waits_for_death_notification() {
+        let child = L1Child::test_fixture(0);
+        let instance =
+            L1Instance::test_fixture_on(&child, 0, LifecycleState::Processing, Some(512));
+        let mut host = PluginHost::new();
+        let handle = host.mint_l1_fixture_for_test(instance);
+        let mut sup = supervisor();
+        let start = Instant::now();
+        let mut monitor = MonitorState::new(ResponsivenessPolicy {
+            termination_timeout: Duration::from_secs(60),
+            ..ResponsivenessPolicy::default()
+        });
+        monitor.intervention = Some(MonitorIntervention {
+            fault: FaultAttribution::CommandIpc,
+            impact: RunnerSharing::Dedicated,
+            state_preservation: StatePreservation::NoCheckpoint,
+            since: start,
+            death_confirmed: false,
+        });
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(monitor);
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+
+        // Terminal convergence is already visible, but no exit status has
+        // been reaped: no confirmation, no destroy, no recovery failure.
+        child.test_converge_without_exit();
+        assert!(child.is_terminal());
+        let events = sup.poll(&mut host, start + Duration::from_millis(1));
+        assert!(
+            events.is_empty(),
+            "terminal convergence alone must not start recovery: {events:?}"
+        );
+        assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Failed));
+
+        // The remove-instance backstop can flush a notification before the
+        // status is known. It is delivery of failure state, not process-death
+        // evidence, so it must not confirm either.
+        assert!(
+            sup.handle_notification(
+                &mut host,
+                start + Duration::from_millis(2),
+                HostNotification::InstanceFailed {
+                    handle,
+                    exit: ChildExit::default(),
+                    cause: FailureCause::Transport,
+                },
+            )
+            .is_none()
+        );
+        let events = sup.poll(&mut host, start + Duration::from_millis(3));
+        assert!(
+            events.is_empty(),
+            "a status-unknown flush must not start recovery: {events:?}"
+        );
+        assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Failed));
+
+        // Supplying the reaped status completes the pending notification;
+        // the next poll may destroy the dead instance and only then emit
+        // `process_death_confirmed: true`.
+        child.test_converge();
+        let events = sup.poll(&mut host, start + Duration::from_millis(4));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SupervisionEvent::TerminationConfirmed {
+                id: hit,
+                process_death_confirmed: true,
+                method: TerminationMethod::ForcedRunnerKill,
+                ..
+            } if *hit == id
+        )));
+        assert_eq!(host.lifecycle_state(handle), None);
+    }
+
+    /// Forced-death confirmation is a bounded backstop, not a kill
+    /// request: when no reaped-exit notification arrives inside the policy
+    /// deadline the intervention fails closed and is surfaced as
+    /// `RecoveryFailed` instead of revoking the generation or waiting
+    /// forever. The L0 host can never produce that notification, which makes
+    /// it a deterministic synthetic missing-confirmation oracle for this
+    /// internal state-machine transition.
+    #[test]
+    fn monitor_termination_unconfirmed_is_bounded_recovery_failure() {
+        let mut host = default_host();
+        let handle = instantiate(&mut host, PID);
+        let mut sup = supervisor();
+        let start = Instant::now();
+        let policy = ResponsivenessPolicy {
+            termination_timeout: Duration::from_millis(20),
+            ..ResponsivenessPolicy::default()
+        };
+        let mut monitor = MonitorState::new(policy);
+        monitor.intervention = Some(MonitorIntervention {
+            fault: FaultAttribution::CommandIpc,
+            impact: RunnerSharing::Dedicated,
+            state_preservation: StatePreservation::NoCheckpoint,
+            since: start,
+            death_confirmed: false,
+        });
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(monitor);
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+
+        let events = sup.poll(&mut host, start + Duration::from_millis(25));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SupervisionEvent::RecoveryFailed {
+                id: hit,
+                fault: FaultAttribution::CommandIpc,
+                failure: RecoveryFailure::TerminationUnconfirmed,
+                ..
+            } if *hit == id
+        )));
+        assert!(matches!(
+            sup.entries.get(&id).map(|entry| entry.state),
+            Some(EntryState::GaveUp)
+        ));
+    }
+
+    /// Regression for the unbounded waiter leak: an expired probe is
+    /// not retired while its challenge is still outstanding, so a
+    /// permanently wedged `Indeterminate` UI keeps exactly one waiter
+    /// registered instead of leaking one per probe interval forever.
+    #[test]
+    fn monitor_expired_ui_probe_stays_single_flight_waiters_bounded() {
+        let child = L1Child::test_fixture(0);
+        let _sink = child.test_install_sink_driver();
+        child.test_set_hello_capabilities(wire::WIRE_CAPABILITY_GUI_FLOATING);
+        let instance =
+            L1Instance::test_fixture_on(&child, 0, LifecycleState::Processing, Some(512));
+        let mut host = PluginHost::new();
+        let handle = host.mint_l1_fixture_for_test(instance);
+        let mut sup = supervisor();
+        let start = Instant::now();
+        let mut monitor = MonitorState::new(ResponsivenessPolicy {
+            probe_interval: Duration::from_millis(5),
+            probe_timeout: Duration::from_millis(10),
+            plugin_ui_visible: Some(false),
+            audio_timeout: None,
+            ..ResponsivenessPolicy::default()
+        });
+        // Isolate the UI channel: with no command-IPC oracle the wedged
+        // UI stays `Indeterminate` forever — the leak scenario.
+        monitor.command_probe_unsupported = true;
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(monitor);
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+
+        let mut events = Vec::new();
+        for step in 0..20u64 {
+            events.extend(sup.poll(&mut host, start + Duration::from_millis(5 * step)));
+        }
+        // Twenty poll ticks span several probe lifetimes: a re-issuing
+        // monitor would hold a dozen waiters by now; the single-flight
+        // monitor holds exactly the one outstanding challenge.
+        assert_eq!(child.test_waiter_count(), 1);
+        assert!(
+            sup.entries[&id]
+                .monitor
+                .as_ref()
+                .is_some_and(|monitor| monitor.ui_probe.is_some()),
+            "the expired probe must stay registered as the re-challenge"
+        );
+        assert_eq!(
+            sup.health_status(id),
+            Some(HealthStatus::Indeterminate {
+                channel: HealthChannel::PluginUi,
+                elapsed: Duration::from_millis(95),
+            })
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            SupervisionEvent::TerminationRequested { .. }
+                | SupervisionEvent::ForcedTerminationRequested { .. }
+        )));
+    }
+
+    /// Regression for the swallowed probe-start rejection: when the
+    /// transport can no longer carry even a challenge, the monitor must
+    /// classify the break instead of falling through to `Responsive`.
+    /// Recovery stays with the death-notification path, so no
+    /// intervention may start.
+    #[test]
+    fn monitor_probe_start_rejection_is_transport_lost_not_responsive() {
+        let child = L1Child::test_fixture(0);
+        let _sink = child.test_install_sink_driver();
+        let instance =
+            L1Instance::test_fixture_on(&child, 0, LifecycleState::Processing, Some(512));
+        let mut host = PluginHost::new();
+        let handle = host.mint_l1_fixture_for_test(instance);
+        let mut sup = supervisor();
+        let start = Instant::now();
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(MonitorState::new(ResponsivenessPolicy {
+            probe_interval: Duration::from_millis(5),
+            audio_timeout: None,
+            ..ResponsivenessPolicy::default()
+        }));
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+
+        // The EOF window: convergence already failed every instance,
+        // but no reaped status exists, so the notification stays
+        // pending and the entry is still `Live` for the monitor.
+        child.test_converge_without_exit();
+        let events = sup.poll(&mut host, start);
+        assert!(
+            matches!(
+                sup.health_status(id),
+                Some(HealthStatus::TransportLost {
+                    channel: HealthChannel::CommandIpc,
+                    ..
+                })
+            ),
+            "transport-lost must classify TransportLost, got {:?}",
+            sup.health_status(id)
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            SupervisionEvent::TerminationRequested { .. }
+                | SupervisionEvent::ForcedTerminationRequested { .. }
+        )));
+
+        // The latch is monotonic: later polls never decay back to
+        // `Responsive` while the execution context stays dead.
+        let _ = sup.poll(&mut host, start + Duration::from_millis(30));
+        assert!(matches!(
+            sup.health_status(id),
+            Some(HealthStatus::TransportLost {
+                channel: HealthChannel::CommandIpc,
+                ..
+            })
+        ));
+    }
+
+    /// The in-flight probe half of transport-loss evidence: a probe
+    /// ended by host-side convergence is `TransportLost` — process
+    /// evidence, never an acknowledgement — and must latch the same
+    /// non-`Responsive` classification as a rejected start.
+    #[test]
+    fn monitor_probe_convergence_is_transport_lost_not_responsive() {
+        let child = L1Child::test_fixture(0);
+        let _sink = child.test_install_sink_driver();
+        let instance =
+            L1Instance::test_fixture_on(&child, 0, LifecycleState::Processing, Some(512));
+        let mut host = PluginHost::new();
+        let handle = host.mint_l1_fixture_for_test(instance);
+        let mut sup = supervisor();
+        let start = Instant::now();
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(MonitorState::new(ResponsivenessPolicy {
+            probe_interval: Duration::from_millis(5),
+            probe_timeout: Duration::from_millis(10),
+            audio_timeout: None,
+            ..ResponsivenessPolicy::default()
+        }));
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+
+        // The probe starts and pends on the sink; convergence then ends
+        // it without a child-processed reply.
+        let _ = sup.poll(&mut host, start);
+        assert!(
+            sup.entries[&id]
+                .monitor
+                .as_ref()
+                .is_some_and(|monitor| monitor.command_probe.is_some())
+        );
+        child.test_converge_without_exit();
+        let _ = sup.poll(&mut host, start + Duration::from_millis(1));
+        assert!(matches!(
+            sup.health_status(id),
+            Some(HealthStatus::TransportLost {
+                channel: HealthChannel::CommandIpc,
+                ..
+            })
+        ));
+        // No waiters leak through the convergence path either: the
+        // converged waiter was drained by `converge_child` itself.
+        assert_eq!(child.test_waiter_count(), 0);
     }
 }

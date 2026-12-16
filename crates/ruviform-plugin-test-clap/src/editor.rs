@@ -111,6 +111,7 @@
 use core::fmt::Write as _;
 use std::cell::RefCell;
 use std::ffi::CStr;
+use std::sync::OnceLock;
 
 use clack_common::events::io::{InputEvents, OutputEvents};
 use clack_common::plugin::features;
@@ -169,6 +170,33 @@ const EMBEDDED_WIN32: GuiConfiguration<'static> = GuiConfiguration {
     api_type: GuiApiType::WIN32,
     is_floating: false,
 };
+
+/// `RVF_TEST_EDITOR_HANG_ON_KEYDOWN` — the `key_code` whose
+/// key-down delivery hangs the calling (editor/UI) thread forever,
+/// mirroring the VST3 `test_editor` C3.3 injection. `None` disables.
+static HANG_ON_KEYDOWN: OnceLock<Option<i16>> = OnceLock::new();
+
+/// The hang-trigger `key_code`, or `None` when unset/empty/
+/// unparseable. Accepts decimal or `0x`-prefixed hex.
+fn hang_on_keydown() -> Option<i16> {
+    *HANG_ON_KEYDOWN.get_or_init(|| {
+        let raw = std::env::var("RVF_TEST_EDITOR_HANG_ON_KEYDOWN").ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let digits = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"));
+        let parsed = match digits {
+            Some(hex) => i64::from_str_radix(hex, 16).ok(),
+            None => trimmed.parse::<i64>().ok(),
+        };
+        parsed
+            .and_then(|v| i16::try_from(v).ok())
+            .filter(|&vk| vk > 0)
+    })
+}
 
 /// Interior-mutable GUI state — every [`PluginGuiImpl`] method takes
 /// `&self`, so the fields live behind `RefCell` (the VST3
@@ -1146,6 +1174,14 @@ impl RuviformEditorOpsImpl for TestEditorMainThread<'_> {
             || modifiers > u32::from(u16::MAX)
         {
             return false;
+        }
+        // C3.3-mirror injection — hang the calling (editor/UI) thread
+        // inside the plugin hook. Never returns; the runner's wedge
+        // convergence is what the real-ABI lane measures.
+        if direction == EDITOR_OPS_KEY_DOWN && hang_on_keydown() == i16::try_from(key_code).ok() {
+            loop {
+                std::hint::spin_loop();
+            }
         }
         state.record(format!("{prefix}:{key:04x}:{key_code:04x}:{modifiers:04x}"));
         #[cfg(all(windows, feature = "c5-fixture"))]

@@ -49,9 +49,10 @@ use ruviform_audio_core::SampleRate;
 use ruviform_observability::source::ObservationRegistrar;
 use ruviform_plugin_core::wire;
 use ruviform_plugin_core::{
-    DirtyNotice, Event, EventList, FailureCause, LifecycleEvent, LifecycleState, ParamId,
-    ParamNotice, PlainParamValue, PluginDescriptor, PluginHostMode, PluginInstanceIdentity,
-    PrepareError, ProcessResult, ProvenanceField, TransportInfo, VideoProcessConfig,
+    DirtyNotice, Event, EventList, FailureCause, GuiKeyEvent, LifecycleEvent, LifecycleState,
+    ParamId, ParamNotice, PlainParamValue, PluginDescriptor, PluginHostMode,
+    PluginInstanceIdentity, PrepareError, ProcessResult, ProvenanceField, TransportInfo,
+    VideoProcessConfig,
 };
 
 use crate::endpoint::{
@@ -67,6 +68,7 @@ use crate::l1::diag::{DiagRegistry, DiagnosticQuery, DiagnosticRecord};
 use crate::l1::{
     AudioCounterReaders, ChildExit as L1ChildExit, L1Child, L1Instance, SpawnSpec, VideoL1Instance,
 };
+use crate::liveness::{LivenessProbe, LivenessProbeKind};
 use crate::video::{VideoHostCommand, VideoHostReply, VideoOutOfProcessSpec, VideoPluginHost};
 
 /// Bounded number of L1 endpoint detach receipts retained by one
@@ -122,6 +124,33 @@ pub enum OutOfProcessIsolation {
     /// this unpublished 0.1.0 API.
     #[default]
     Bundled,
+}
+
+/// The process-sharing fact a live handle currently occupies.
+///
+/// `Bundled::co_residents` counts other registered instances on the
+/// same child at query time. It is an impact-reporting input, not a
+/// guarantee that the count remains stable after the query.
+///
+/// The enum is `#[non_exhaustive]` per the unified public-enum API
+/// policy.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunnerSharing {
+    /// An in-process instance — there is no child runner to kill.
+    InProcess,
+    /// A dedicated audio child runner serving only this instance.
+    Dedicated,
+    /// A bundled audio child runner. Killing the runner is a
+    /// process-wide action even when the requesting supervisor only
+    /// names one instance.
+    Bundled {
+        /// Other registered instances on the same child.
+        co_residents: usize,
+    },
+    /// A video child runner. Video instances are dedicated-only by
+    /// construction.
+    VideoDedicated,
 }
 
 /// Spawn parameters for one out-of-process (L1) plugin route —
@@ -203,15 +232,17 @@ impl OutOfProcessSpec {
 
 /// How the child process behind an L1 instance ended — the `exit`
 /// payload of [`HostNotification::InstanceFailed`]. `signal` is
-/// `Some` only on unix.
+/// `Some` only on unix. When both fields are `None`, no exit status
+/// was observed before the instance left the registry; that
+/// status-unknown payload is failure evidence, not process-death
+/// confirmation.
 ///
 /// **RT contract:** RT-suitable — `Copy` value type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChildExit {
     /// Exit code, if the child exited with one (`None` when killed
-    /// by a signal on unix, or when the status was not yet observed
-    /// — the exit the driver later reaps completes the
-    /// notification).
+    /// by a signal on unix, or when the instance was removed before
+    /// the driver's reap supplied a status).
     pub code: Option<i32>,
     /// Terminating signal, unix only (`None` on Windows).
     pub signal: Option<i32>,
@@ -229,9 +260,12 @@ impl From<L1ChildExit> for ChildExit {
 /// Asynchronous instance event surfaced by
 /// [`PluginHost::try_recv_notification`]. L0 instances never emit
 /// notifications; the queue only carries L1 `Failed` transitions
-/// (exactly once while the instance is live, after the child's exit
-/// status is known — a notification still queued when `Destroy`
-/// frees the slot drops with it).
+/// (exactly once while the instance is live). Delivery normally
+/// follows the driver's reaped exit observation. If `Destroy` removes
+/// the instance while that reap is still pending, the exactly-once
+/// backstop flushes the notification with a status-unknown
+/// [`ChildExit`]; a notification still queued when `Destroy` frees
+/// the slot drops with it.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API
 /// policy — new notification kinds may be added without breaking
@@ -291,6 +325,14 @@ pub enum HostNotification {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AudioCounterSnapshot {
+    /// Doorbells accepted into the child submit channel — paired
+    /// with `dropped_submits`, the host-side audio callback activity
+    /// oracle. This is not proof the child rendered anything.
+    pub submitted_blocks: u64,
+    /// Reader-observed child block completions, including rejection
+    /// completions. Pass-through/substituted output never increments
+    /// this field.
+    pub completed_blocks: u64,
     /// Submits dropped (busy slot or full submit channel) — the
     /// aggregate of the two cause fields below.
     pub dropped_submits: u64,
@@ -311,6 +353,8 @@ pub struct AudioCounterSnapshot {
 impl From<AudioCounterReaders> for AudioCounterSnapshot {
     fn from(readers: AudioCounterReaders) -> Self {
         Self {
+            submitted_blocks: readers.submitted_blocks.read(),
+            completed_blocks: readers.completed_blocks.read(),
             dropped_submits: readers.dropped_submits.read(),
             dropped_submits_slot_busy: readers.dropped_submits_slot_busy.read(),
             dropped_submits_chan_full: readers.dropped_submits_chan_full.read(),
@@ -1994,6 +2038,189 @@ impl PluginHost {
         self.diag.record_for_handle(handle.slot())
     }
 
+    /// Starts a non-blocking liveness probe against an L1 audio
+    /// instance. `CommandIpc` probes the runner-level command serve
+    /// loop with the non-destructive `Scan` verb — instance-scoped
+    /// queries are correctly ordered behind an in-flight UI/control
+    /// marshal, so they cannot separate a wedged UI pump from the raw
+    /// command channel. `PluginUiPump`
+    /// probes the UI marshal/pump path with the caller-declared
+    /// no-op visibility value. Both are single commands: starting a
+    /// probe neither waits nor converges the child at a host-owned
+    /// timeout. The caller owns deadline policy and polls the
+    /// returned probe from its non-RT control loop.
+    ///
+    /// A probe reply of any kind — including `Unsupported` or
+    /// another defined rejection — is an acknowledgement. Lack of
+    /// the negotiated mechanism is rejected before the wire as
+    /// `Err(HostError::Unsupported)` and must not be treated as a
+    /// hang. L0 and video slots have no probe surface here.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::InvalidHandle`] for a stale/unknown handle;
+    /// [`HostError::Unsupported`] for an L0/video slot or a child
+    /// that did not negotiate the probed mechanism;
+    /// [`HostError::Failed`]/[`HostError::Ipc`] for the existing
+    /// execution-context rejections.
+    pub fn begin_liveness_probe(
+        &mut self,
+        handle: PluginHandle,
+        kind: LivenessProbeKind,
+    ) -> Result<LivenessProbe, HostError> {
+        let cmd = match kind {
+            LivenessProbeKind::CommandIpc => wire::Command::Scan,
+            LivenessProbeKind::PluginUiPump { visible } => wire::Command::SetGuiVisibility {
+                visible: u8::from(visible),
+            },
+        };
+        match self.slot_mut(handle)? {
+            Slot::InProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
+            Slot::OutOfProcess(instance) => {
+                let pending = match kind {
+                    LivenessProbeKind::CommandIpc => instance.begin_runner_probe(cmd)?,
+                    LivenessProbeKind::PluginUiPump { .. } => instance.begin_wire_probe(cmd)?,
+                };
+                Ok(LivenessProbe::new(kind, pending))
+            }
+        }
+    }
+
+    /// Sends one GUI key without waiting for its reply — **verification
+    /// support**, not a stable contract: real-ABI fault-injection lanes
+    /// use this to place a key whose plugin hook wedges the child UI
+    /// thread. The waiter remains registered until reply/convergence,
+    /// so the late or absent reply is still correlated to this command
+    /// rather than becoming a protocol violation. The caller receives
+    /// no completion and must treat the operation as fire-and-forget
+    /// fault injection only.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::InvalidHandle`] for a stale/unknown handle;
+    /// [`HostError::Unsupported`] for an L0/video slot or a child
+    /// without the negotiated GUI mechanism;
+    /// [`HostError::Failed`]/[`HostError::Ipc`] for the existing
+    /// execution-context rejections.
+    #[doc(hidden)]
+    pub fn send_gui_key_unobserved_for_test(
+        &mut self,
+        handle: PluginHandle,
+        event: GuiKeyEvent,
+    ) -> Result<(), HostError> {
+        match self.slot_mut(handle)? {
+            Slot::InProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
+            Slot::OutOfProcess(instance) => instance
+                .begin_wire_probe(wire::Command::SendGuiKey { event })
+                .map(drop),
+        }
+    }
+
+    /// Sends one teardown wire verb and waits for its correlated reply
+    /// without applying the normal command-timeout convergence. This
+    /// is monitor-recovery machinery only: a timeout must escalate to
+    /// an explicit runner kill decision, not silently destroy the child
+    /// inside the probe path. Any correlated reply — including a defined
+    /// rejection — proves the serve loop processed that teardown verb.
+    ///
+    /// **RT contract:** non-RT only; bounded by `timeout` plus one
+    /// polling granularity.
+    pub(crate) fn execute_l1_teardown_timed(
+        &self,
+        handle: PluginHandle,
+        cmd: wire::Command,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        let pending = match self.slot(handle)? {
+            Slot::InProcess(_) | Slot::OutOfProcessVideo(_) => return Err(HostError::Unsupported),
+            Slot::OutOfProcess(instance) => instance.begin_wire_probe(cmd)?,
+        };
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(result) = pending.try_recv_reply_once() {
+                return match result {
+                    Ok(wire::Reply::Ok) => Ok(()),
+                    Ok(_) => Err(HostError::Ipc),
+                    Err(error) => Err(error),
+                };
+            }
+            if started.elapsed() >= timeout {
+                return Err(HostError::Ipc);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Reports whether the handle currently shares its runner with
+    /// other instances. The bundled co-resident count is a snapshot
+    /// of registered instances, used for explicit impact reporting
+    /// before a process-wide forced termination.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::InvalidHandle`] for a stale/unknown handle.
+    pub fn runner_sharing(&self, handle: PluginHandle) -> Result<RunnerSharing, HostError> {
+        match self.slot(handle)? {
+            Slot::InProcess(_) => Ok(RunnerSharing::InProcess),
+            Slot::OutOfProcessVideo(_) => Ok(RunnerSharing::VideoDedicated),
+            Slot::OutOfProcess(instance) => {
+                let child = instance.child();
+                let co_residents = child.live_count().saturating_sub(1);
+                let bundled = self.routes.values().any(|route| {
+                    matches!(
+                        route,
+                        Route::OutOfProcess { pool, .. }
+                            if pool.iter().any(|pooled| Arc::ptr_eq(pooled, child))
+                    )
+                });
+                Ok(if bundled {
+                    RunnerSharing::Bundled { co_residents }
+                } else {
+                    RunnerSharing::Dedicated
+                })
+            }
+        }
+    }
+
+    /// Force-kills the child runner hosting `handle` and returns the
+    /// process-sharing impact snapshot taken before the request.
+    ///
+    /// This is a kill **request**, never death confirmation: callers
+    /// must wait for the instance's `HostNotification::InstanceFailed`
+    /// carrying an observed exit status (`code` or `signal`) before
+    /// revoking generations or treating state as recoverable. A
+    /// status-unknown flush is not death confirmation.
+    /// On a bundled child the same process-wide action fails every
+    /// co-resident instance, which is why the returned impact must be
+    /// surfaced rather than hidden.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::InvalidHandle`] for a stale/unknown handle;
+    /// [`HostError::Unsupported`] for an L0 slot, which has no child.
+    pub fn force_kill_runner(&mut self, handle: PluginHandle) -> Result<RunnerSharing, HostError> {
+        let impact = self.runner_sharing(handle)?;
+        match self.slot_mut(handle)? {
+            Slot::InProcess(_) => Err(HostError::Unsupported),
+            Slot::OutOfProcess(instance) => {
+                instance.kill();
+                Ok(impact)
+            }
+            Slot::OutOfProcessVideo(instance) => {
+                instance.kill();
+                Ok(impact)
+            }
+        }
+    }
+
     /// Force-kills an L1 instance's child process — **verification
     /// support**, not a stable contract: drives the crash paths
     /// (`Failed` convergence + `HostNotification::InstanceFailed`)
@@ -2146,6 +2373,47 @@ impl PluginHost {
         Ok(HostReply::Ok)
     }
 
+    /// Finalizes local slot reclamation after the monitor already
+    /// received a correlated `DestroyInstance` reply through
+    /// [`Self::execute_l1_teardown_timed`]. This deliberately skips the
+    /// composite lifecycle precheck: the non-blocking teardown verbs
+    /// advanced the child while the local mirror still names the
+    /// pre-teardown state, and the duplicate wire request would be both
+    /// redundant and another avoidable timeout hazard.
+    ///
+    /// **RT contract:** non-RT only.
+    pub(crate) fn destroy_after_wire_teardown(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<(), HostError> {
+        let index = handle.slot() as usize;
+        let (emptied, active_detach_token, accepted_detach_token) = match self.slot_mut(handle)? {
+            Slot::InProcess(_) | Slot::OutOfProcessVideo(_) => return Err(HostError::Unsupported),
+            Slot::OutOfProcess(instance) => {
+                let active_detach_token = instance.active_detach_token();
+                instance.destroy_after_wire_ack();
+                let accepted_detach_token = instance.accepted_detach_token();
+                (
+                    Arc::clone(instance.child()),
+                    active_detach_token,
+                    accepted_detach_token,
+                )
+            }
+        };
+        if let Some(token) = accepted_detach_token {
+            self.detach_receipts.note_leg_returned(token);
+        }
+        if let Some(token) = active_detach_token
+            && accepted_detach_token != Some(token)
+        {
+            self.detach_receipts.finalize_destroyed_before_return(token);
+        }
+        self.instances[index] = None;
+        self.free_slots.push(handle.slot());
+        self.evict_emptied_child(&emptied);
+        Ok(())
+    }
+
     /// The shutdown-on-empty half of L1 `Destroy`: the child whose
     /// registry just emptied is evicted from whichever route pool
     /// holds it — a `Dedicated` child was never pooled, so the scan
@@ -2247,6 +2515,18 @@ impl PluginHost {
         }
     }
 
+    /// The live slot a handle names — the immutable half of
+    /// [`PluginHost::slot_mut`]'s generation check.
+    fn slot(&self, handle: PluginHandle) -> Result<&Slot, HostError> {
+        let index = handle.slot() as usize;
+        let live = self.generations.get(index).copied() == Some(handle.generation());
+        self.instances
+            .get(index)
+            .and_then(Option::as_ref)
+            .filter(|_| live)
+            .ok_or(HostError::InvalidHandle)
+    }
+
     /// The live slot a handle names — generation-checked, so a stale
     /// handle is `Err(HostError::InvalidHandle)` before any routing:
     /// it can never cross-route onto a different layer's instance.
@@ -2276,6 +2556,14 @@ impl PluginHost {
             self.generations.push(0);
             PluginHandle::new(slot_index, 0)
         }
+    }
+
+    /// Test-only mint of an L1 fixture slot. Cross-module state-machine
+    /// tests need the same public-generation rules as production mints;
+    /// integration tests use real spawned routes instead.
+    #[cfg(test)]
+    pub(crate) fn mint_l1_fixture_for_test(&mut self, instance: L1Instance) -> PluginHandle {
+        self.mint(Slot::OutOfProcess(Box::new(instance)))
     }
 }
 
@@ -2391,7 +2679,7 @@ fn check_uniform_bounds(bounds: EndpointBounds) -> Result<(), HostError> {
 
 /// The `handle` every dispatchable command carries — `dispatch` is
 /// only reached by the handle verbs.
-fn command_handle(command: &HostCommand) -> PluginHandle {
+pub(crate) fn command_handle(command: &HostCommand) -> PluginHandle {
     match *command {
         HostCommand::Initialize { handle }
         | HostCommand::Activate { handle, .. }
@@ -4910,7 +5198,7 @@ mod tests {
             },
             HostCommand::SendGuiKey {
                 handle,
-                event: ruviform_plugin_core::GuiKeyEvent {
+                event: GuiKeyEvent {
                     direction: ruviform_plugin_core::GuiKeyDirection::Down,
                     key: 'a',
                     key_code: 0x41,
@@ -4957,7 +5245,7 @@ mod tests {
             width: 640.0,
             height: 480.0,
         };
-        let event = ruviform_plugin_core::GuiKeyEvent {
+        let event = GuiKeyEvent {
             direction: ruviform_plugin_core::GuiKeyDirection::Up,
             key: 'b',
             key_code: 0x42,

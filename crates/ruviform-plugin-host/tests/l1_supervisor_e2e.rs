@@ -32,10 +32,12 @@ use ruviform_plugin_core::{
     ProcessConfig, ProcessResult,
 };
 use ruviform_plugin_host::{
-    ChildExit, DiagnosticQuery, EndpointBounds, HostCommand, HostNotification, HostReply,
-    OutOfProcessIsolation, OutOfProcessSpec, PluginHandle, PluginHost, RestartPolicy,
-    RestartRecipe, RestoreOutcome, SpawnPhase, SupervisedId, SupervisionError, SupervisionEvent,
-    Supervisor,
+    ChildExit, DiagnosticQuery, EndpointBounds, FaultAttribution, HealthChannel, HealthStatus,
+    HostCommand, HostNotification, HostReply, MonitoredCommandError, OperationGate,
+    OutOfProcessIsolation, OutOfProcessSpec, PluginEndpoint, PluginHandle, PluginHost,
+    PluginUiActivity, ResponsivenessPolicy, RestartPolicy, RestartRecipe, RestoreOutcome,
+    RunnerSharing, SpawnPhase, StatePreservation, SupervisedId, SupervisionError, SupervisionEvent,
+    Supervisor, TerminationMethod,
 };
 use ruviform_rt::RtContext;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
@@ -1505,6 +1507,612 @@ fn inert_policy_rejected() {
         Supervisor::new(policy).err(),
         Some(SupervisionError::InertPolicy)
     );
+}
+
+/// A shortened command deadline for monitor tests. The production
+/// default is intentionally long (10 s); the ordered teardown path is
+/// still exercised, just without making every wedged-control test take
+/// that long.
+fn monitored_worker_host(args: &[&str], isolation: OutOfProcessIsolation) -> PluginHost {
+    let mut spec = worker_spec(args);
+    spec.isolation = isolation;
+    spec.command_timeout = Duration::from_millis(350);
+    let mut host = PluginHost::new();
+    host.register_out_of_process(spec).unwrap();
+    host
+}
+
+fn monitored_dedicated_host(args: &[&str]) -> PluginHost {
+    monitored_worker_host(args, OutOfProcessIsolation::Dedicated)
+}
+
+fn monitored_bundled_host(args: &[&str]) -> PluginHost {
+    monitored_worker_host(args, OutOfProcessIsolation::Bundled)
+}
+
+fn monitor_policy() -> ResponsivenessPolicy {
+    ResponsivenessPolicy {
+        probe_interval: Duration::from_millis(25),
+        slow_after: Duration::from_millis(40),
+        probe_timeout: Duration::from_millis(220),
+        busy_grace: Duration::from_millis(450),
+        audio_timeout: Some(Duration::from_millis(120)),
+        host_ui_timeout: None,
+        plugin_ui_visible: None,
+        graceful_timeout: Duration::from_millis(450),
+        termination_timeout: Duration::from_secs(2),
+    }
+}
+
+/// Monitor probes and child convergence are real asynchronous work,
+/// so monitor tests poll with the real clock rather than the frozen
+/// synthetic deadline clock the backoff tests use.
+fn poll_monitor_until_event(
+    sup: &mut Supervisor,
+    host: &mut PluginHost,
+    mut want: impl FnMut(&[SupervisionEvent]) -> bool,
+) -> Vec<SupervisionEvent> {
+    let deadline = Instant::now() + NOTIFY_TIMEOUT;
+    let mut events = Vec::new();
+    loop {
+        events.extend(sup.poll(host, Instant::now()));
+        if want(&events) {
+            return events;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "monitor events never arrived: {events:?}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn termination_requested(
+    events: &[SupervisionEvent],
+    id: SupervisedId,
+) -> Option<(FaultAttribution, RunnerSharing, StatePreservation)> {
+    events.iter().find_map(|event| match event {
+        SupervisionEvent::TerminationRequested {
+            id: hit,
+            fault,
+            impact,
+            state_preservation,
+            ..
+        } if *hit == id => Some((*fault, *impact, *state_preservation)),
+        _ => None,
+    })
+}
+
+fn termination_confirmed(
+    events: &[SupervisionEvent],
+    id: SupervisedId,
+) -> Option<(TerminationMethod, StatePreservation, bool)> {
+    events.iter().find_map(|event| match event {
+        SupervisionEvent::TerminationConfirmed {
+            id: hit,
+            method,
+            state_preservation,
+            process_death_confirmed,
+            ..
+        } if *hit == id => Some((*method, *state_preservation, *process_death_confirmed)),
+        _ => None,
+    })
+}
+
+fn forced_termination_requested(
+    events: &[SupervisionEvent],
+    id: SupervisedId,
+) -> Option<RunnerSharing> {
+    events.iter().find_map(|event| match event {
+        SupervisionEvent::ForcedTerminationRequested {
+            id: hit, impact, ..
+        } if *hit == id => Some(*impact),
+        _ => None,
+    })
+}
+
+fn health_events(events: &[SupervisionEvent], id: SupervisedId) -> Vec<HealthStatus> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            SupervisionEvent::HealthChanged {
+                id: hit, status, ..
+            } if *hit == id => Some(*status),
+            _ => None,
+        })
+        .collect()
+}
+
+fn process_gain_block(endpoint: &mut PluginEndpoint, ctx: &RtContext) -> [f32; 16] {
+    let mut slab = [1.0_f32; 16];
+    endpoint
+        .process_audio(
+            &mut AudioBufferViewMut::try_new(&mut slab, 2, 8).unwrap(),
+            EventList::empty(8),
+            None,
+            ctx,
+        )
+        .unwrap();
+    slab
+}
+
+/// Command-loop wedge: probes expire without destroying a merely slow
+/// child, the operation gate closes before teardown, the wedged child
+/// is force-terminated only after the bounded graceful attempt, death
+/// confirmation precedes generation revocation, and a stale required
+/// host-UI heartbeat does not stop that independent recovery.
+#[test]
+fn monitored_command_hang_recovers_dedicated_while_host_ui_is_stale() {
+    let mut host = monitored_dedicated_host(&["--hang-after-msgs=5"]);
+    let mut sup = Supervisor::new(RestartPolicy::default()).unwrap();
+    let h = instantiate(&mut host);
+    drive(&mut host, h, None, false);
+    let mut policy = monitor_policy();
+    policy.host_ui_timeout = Some(Duration::from_millis(100));
+    let id = sup
+        .watch_with_monitor(&mut host, h, minimal_recipe(), policy)
+        .unwrap();
+
+    let events = poll_monitor_until_event(&mut sup, &mut host, |evs| {
+        forced_termination_requested(evs, id).is_some()
+    });
+    assert_eq!(
+        termination_requested(&events, id),
+        Some((
+            FaultAttribution::CommandIpc,
+            RunnerSharing::Dedicated,
+            StatePreservation::NoCheckpoint
+        ))
+    );
+    assert!(
+        health_events(&events, id)
+            .iter()
+            .any(|status| matches!(status, HealthStatus::HostUiUnresponsive { .. }))
+    );
+    assert_eq!(sup.operation_gate(id), Some(OperationGate::Restricted));
+    assert_eq!(
+        sup.execute_monitored(
+            &mut host,
+            id,
+            HostCommand::GetParameterSnapshot { handle: h }
+        ),
+        Err(MonitoredCommandError::Restricted)
+    );
+
+    let events = poll_monitor_until_event(&mut sup, &mut host, |evs| restarted(evs, id).is_some());
+    assert_eq!(
+        termination_confirmed(&events, id),
+        Some((
+            TerminationMethod::ForcedRunnerKill,
+            StatePreservation::NoCheckpoint,
+            true
+        ))
+    );
+    let (old, new, ..) = restarted(&events, id).unwrap();
+    assert_eq!(old, h);
+    assert_eq!(host.lifecycle_state(old), None);
+    assert_eq!(host.lifecycle_state(new), Some(LifecycleState::Initialized));
+    assert_eq!(sup.operation_gate(id), Some(OperationGate::Open));
+    assert_eq!(sup.health_status(id), Some(HealthStatus::Responsive));
+
+    assert_eq!(sup.unwatch(id), Some(new));
+    destroy(&mut host, new);
+}
+
+/// Process death is crash evidence, not a probe-timeout hang: the
+/// existing notification/reaped-exit path restarts the instance without
+/// manufacturing a command/UI/audio fault or a monitor termination.
+#[test]
+fn monitored_process_death_recovers_without_hang_attribution() {
+    let mut host = monitored_dedicated_host(&[]);
+    let mut sup = Supervisor::new(RestartPolicy::default()).unwrap();
+    let h = instantiate(&mut host);
+    drive(&mut host, h, None, false);
+    let id = sup
+        .watch_with_monitor(&mut host, h, minimal_recipe(), monitor_policy())
+        .unwrap();
+
+    host.kill_child(h).unwrap();
+    wait_for_failed(&host, h);
+    let events = poll_monitor_until_event(&mut sup, &mut host, |evs| restarted(evs, id).is_some());
+    assert_eq!(termination_requested(&events, id), None);
+    assert_eq!(forced_termination_requested(&events, id), None);
+    assert_eq!(termination_confirmed(&events, id), None);
+    assert!(
+        !health_events(&events, id)
+            .iter()
+            .any(|status| matches!(status, HealthStatus::Unresponsive { .. }))
+    );
+    let (old, new, ..) = restarted(&events, id).unwrap();
+    assert_eq!(old, h);
+    assert_eq!(sup.unwatch(id), Some(new));
+    destroy(&mut host, new);
+}
+
+/// Audio-service wedge with command IPC still responsive: host-side
+/// submissions/drops continue while child completions stop, so the
+/// fault is typed `Audio`; graceful control-plane teardown succeeds,
+/// no forced kill is needed, and the last confirmed checkpoint is
+/// restored on recreation. The independent Dedicated sibling keeps
+/// producing transformed audio across the target's recovery.
+#[test]
+fn monitored_audio_hang_gracefully_recovers_checkpoint_and_preserves_dedicated_sibling_dsp() {
+    let args = ["--hang-blocks-after=16"];
+    let mut host = monitored_dedicated_host(&args);
+    let mut sup = Supervisor::new(RestartPolicy::default()).unwrap();
+    let h = instantiate(&mut host);
+    drive(&mut host, h, Some(config()), true);
+    let sibling = instantiate(&mut host);
+    drive(&mut host, sibling, Some(config()), true);
+    let mut sibling_endpoint = host.prepare_endpoint(sibling, bounds()).unwrap();
+    let ctx = RtContext::mint();
+
+    let id = sup
+        .watch_with_monitor(&mut host, h, processing_recipe(), monitor_policy())
+        .unwrap();
+    host.execute(HostCommand::RestoreState {
+        handle: h,
+        bytes: vec![0xA5, 0x5A],
+    })
+    .unwrap();
+    let HostReply::State { bytes } = host.execute(HostCommand::SaveState { handle: h }).unwrap()
+    else {
+        panic!("unexpected reply");
+    };
+    sup.set_checkpoint(id, bytes).unwrap();
+
+    let mut endpoint = host.prepare_endpoint(h, bounds()).unwrap();
+    // Five blocks still complete; later block doorbells wedge. Extra
+    // submits then become host-audio activity without child completion.
+    for _ in 0..8 {
+        let _ = process_gain_block(&mut endpoint, &ctx);
+        let _ = sup.poll(&mut host, Instant::now());
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Keep the host audio callback active while waiting: stopped host
+    // audio must not be misattributed as child-service failure, so the
+    // stall oracle needs continued submit/drop activity.
+    let deadline = Instant::now() + NOTIFY_TIMEOUT;
+    let mut events = Vec::new();
+    loop {
+        let _ = process_gain_block(&mut endpoint, &ctx);
+        events.extend(sup.poll(&mut host, Instant::now()));
+        if restarted(&events, id).is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "audio monitor events never arrived: {events:?}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        termination_requested(&events, id),
+        Some((
+            FaultAttribution::Audio,
+            RunnerSharing::Dedicated,
+            StatePreservation::CheckpointRegistered
+        ))
+    );
+    assert_eq!(forced_termination_requested(&events, id), None);
+    assert_eq!(
+        termination_confirmed(&events, id),
+        Some((
+            TerminationMethod::GracefulDestroy,
+            StatePreservation::CheckpointRegistered,
+            true
+        ))
+    );
+    let (_, new, _, restored) = restarted(&events, id).unwrap();
+    assert_eq!(restored, RestoreOutcome::Applied);
+    assert_eq!(
+        host.execute(HostCommand::SaveState { handle: new }),
+        Ok(HostReply::State {
+            bytes: vec![0xA5, 0x5A]
+        })
+    );
+
+    // The other Dedicated child is not even host-visible as impacted:
+    // its first blocks still complete and the worker's 0.5× transform
+    // reaches the output after the lookahead horizon.
+    let mut saw_transformed = false;
+    // Match the existing RT lane's scheduling headroom: warm the
+    // lookahead horizon instead of treating the first audible block as
+    // the continuity oracle.
+    for _ in 0..12 {
+        let output = process_gain_block(&mut sibling_endpoint, &ctx);
+        saw_transformed |= output.iter().any(|sample| sample_eq(*sample, 0.5));
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(saw_transformed, "dedicated sibling DSP did not continue");
+    assert_eq!(
+        host.lifecycle_state(sibling),
+        Some(LifecycleState::Processing)
+    );
+
+    assert_eq!(sup.unwatch(id), Some(new));
+    destroy(&mut host, new);
+    destroy(&mut host, sibling);
+}
+
+/// UI-pump wedge with command IPC responsive: the expired visibility
+/// challenge is attributed to `PluginUi`, not misattributed to the
+/// answering command loop. Control IPC remains healthy enough for a
+/// graceful close/recreate, so no process-wide forced kill is needed.
+#[test]
+fn monitored_ui_hang_is_independent_from_command_ipc() {
+    let mut host = monitored_dedicated_host(&["--gui-capable", "--hang-gui"]);
+    let mut sup = Supervisor::new(RestartPolicy::default()).unwrap();
+    let h = instantiate(&mut host);
+    drive(&mut host, h, None, false);
+    let mut policy = monitor_policy();
+    policy.plugin_ui_visible = Some(false);
+    let id = sup
+        .watch_with_monitor(&mut host, h, minimal_recipe(), policy)
+        .unwrap();
+
+    let events = poll_monitor_until_event(&mut sup, &mut host, |evs| restarted(evs, id).is_some());
+    assert_eq!(
+        termination_requested(&events, id),
+        Some((
+            FaultAttribution::PluginUi,
+            RunnerSharing::Dedicated,
+            StatePreservation::NoCheckpoint
+        ))
+    );
+    assert_eq!(forced_termination_requested(&events, id), None);
+    assert_eq!(
+        termination_confirmed(&events, id),
+        Some((
+            TerminationMethod::GracefulDestroy,
+            StatePreservation::NoCheckpoint,
+            true
+        ))
+    );
+    assert!(health_events(&events, id).iter().any(|status| matches!(
+        status,
+        HealthStatus::Unresponsive {
+            channel: HealthChannel::PluginUi,
+            ..
+        }
+    )));
+    let (_, new, ..) = restarted(&events, id).unwrap();
+    assert_eq!(sup.unwatch(id), Some(new));
+    destroy(&mut host, new);
+}
+
+/// A plugin-UI challenge that expires while the required host-UI
+/// heartbeat is also stale is indeterminate evidence, not a plugin
+/// fault. The outstanding challenge stays registered as its own
+/// re-challenge — its late answer is the recovery evidence — instead
+/// of terminating on a confounded observation.
+#[test]
+fn monitored_ui_expiry_with_stale_host_ui_is_indeterminate_not_plugin_fault() {
+    let mut host = monitored_dedicated_host(&["--gui-capable", "--hang-gui"]);
+    let mut sup = Supervisor::new(RestartPolicy::default()).unwrap();
+    let h = instantiate(&mut host);
+    drive(&mut host, h, None, false);
+    let mut policy = monitor_policy();
+    policy.plugin_ui_visible = Some(false);
+    policy.host_ui_timeout = Some(Duration::from_millis(60));
+    let id = sup
+        .watch_with_monitor(&mut host, h, minimal_recipe(), policy)
+        .unwrap();
+
+    let events = poll_monitor_until_event(&mut sup, &mut host, |evs| {
+        health_events(evs, id).iter().any(|status| {
+            matches!(
+                status,
+                HealthStatus::Indeterminate {
+                    channel: HealthChannel::PluginUi,
+                    ..
+                }
+            )
+        })
+    });
+    assert_eq!(termination_requested(&events, id), None);
+
+    // Keep observing past another probe cycle: the confounded verdict
+    // may repeat as fresh indeterminate evidence, but must never
+    // escalate into plugin-UI termination while host-UI evidence is
+    // stale.
+    let mut events = events;
+    let deadline = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < deadline {
+        events.extend(sup.poll(&mut host, Instant::now()));
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(termination_requested(&events, id), None);
+    assert_eq!(forced_termination_requested(&events, id), None);
+    assert_eq!(sup.operation_gate(id), Some(OperationGate::Open));
+    assert_eq!(sup.unwatch(id), Some(h));
+    destroy(&mut host, h);
+}
+
+/// A caller-declared modal loop is typed as legitimate bounded work,
+/// not a hang. Once that bounded declaration itself expires, the same
+/// unanswered challenge becomes an explicit UI hang rather than an
+/// unbounded wait.
+#[test]
+fn monitored_modal_activity_is_busy_then_bounded() {
+    let mut host = monitored_dedicated_host(&["--gui-capable", "--hang-gui"]);
+    let mut sup = Supervisor::new(RestartPolicy::default()).unwrap();
+    let h = instantiate(&mut host);
+    drive(&mut host, h, None, false);
+    let mut policy = monitor_policy();
+    policy.plugin_ui_visible = Some(false);
+    let id = sup
+        .watch_with_monitor(&mut host, h, minimal_recipe(), policy)
+        .unwrap();
+    sup.note_plugin_ui_activity(id, Some(PluginUiActivity::Modal), Instant::now())
+        .unwrap();
+
+    let events = poll_monitor_until_event(&mut sup, &mut host, |evs| {
+        health_events(evs, id)
+            .iter()
+            .any(|status| matches!(status, HealthStatus::Busy { .. }))
+    });
+    assert!(health_events(&events, id).iter().any(|status| matches!(
+        status,
+        HealthStatus::Busy {
+            activity: PluginUiActivity::Modal,
+            ..
+        }
+    )));
+    assert_eq!(termination_requested(&events, id), None);
+
+    let events = poll_monitor_until_event(&mut sup, &mut host, |evs| restarted(evs, id).is_some());
+    assert_eq!(
+        termination_requested(&events, id).map(|(fault, ..)| fault),
+        Some(FaultAttribution::PluginUi)
+    );
+    let (_, new, ..) = restarted(&events, id).unwrap();
+    assert_eq!(sup.unwatch(id), Some(new));
+    destroy(&mut host, new);
+}
+
+/// Bundled forced termination is never hidden as instance-scoped: the
+/// impact snapshot names the co-resident sacrificed with the shared
+/// child, the sibling failure remains visible, and only the watched
+/// logical instance is recovered through its recipe.
+#[test]
+fn monitored_bundled_impact_is_explicit() {
+    let mut host = monitored_bundled_host(&["--hang-after-msgs=30"]);
+    let mut sup = Supervisor::new(RestartPolicy::default()).unwrap();
+    let h = instantiate(&mut host);
+    drive(&mut host, h, None, false);
+    let sibling = instantiate(&mut host);
+    drive(&mut host, sibling, None, false);
+    let id = sup
+        .watch_with_monitor(&mut host, h, minimal_recipe(), monitor_policy())
+        .unwrap();
+
+    let events = poll_monitor_until_event(&mut sup, &mut host, |evs| restarted(evs, id).is_some());
+    assert_eq!(
+        termination_requested(&events, id),
+        Some((
+            FaultAttribution::CommandIpc,
+            RunnerSharing::Bundled { co_residents: 1 },
+            StatePreservation::NoCheckpoint
+        ))
+    );
+    assert_eq!(
+        forced_termination_requested(&events, id),
+        Some(RunnerSharing::Bundled { co_residents: 1 })
+    );
+    assert_eq!(
+        termination_confirmed(&events, id),
+        Some((
+            TerminationMethod::ForcedRunnerKill,
+            StatePreservation::NoCheckpoint,
+            true
+        ))
+    );
+    assert_eq!(host.lifecycle_state(sibling), Some(LifecycleState::Failed));
+    let (_, new, ..) = restarted(&events, id).unwrap();
+    // The reaped-status fan-out can make the sibling's exactly-once
+    // notification land in the same drain that confirmed the target's
+    // death. Accept that already-observed evidence; otherwise stop the
+    // fixture loop and wait for the drain here. The replacement inherits
+    // the same wedge argv and would otherwise recover repeatedly.
+    let mut sibling_events = events.clone();
+    let sibling_already_surfaced = unsupervised_failures(&events)
+        .iter()
+        .any(|(handle, ..)| *handle == sibling);
+    assert_eq!(sup.unwatch(id), Some(new));
+    if !sibling_already_surfaced {
+        sibling_events.extend(poll_monitor_until_event(&mut sup, &mut host, |evs| {
+            unsupervised_failures(evs)
+                .iter()
+                .any(|(handle, ..)| *handle == sibling)
+        }));
+    }
+    assert!(
+        unsupervised_failures(&sibling_events)
+            .iter()
+            .any(|(handle, ..)| *handle == sibling),
+        "bundled sibling sacrifice was not surfaced: {sibling_events:?}"
+    );
+    destroy(&mut host, new);
+    host.execute(HostCommand::Destroy { handle: sibling })
+        .unwrap();
+}
+
+/// A slow-but-answering command loop is typed `Slow` and is not
+/// terminated: probe timeout, not CPU delay alone, is the hang oracle.
+#[test]
+fn monitored_slow_command_ipc_is_not_terminated() {
+    let mut host = monitored_dedicated_host(&["--probe-delay-ms=80"]);
+    let mut sup = Supervisor::new(RestartPolicy::default()).unwrap();
+    let h = instantiate(&mut host);
+    drive(&mut host, h, None, false);
+    let id = sup
+        .watch_with_monitor(&mut host, h, minimal_recipe(), monitor_policy())
+        .unwrap();
+
+    let events = poll_monitor_until_event(&mut sup, &mut host, |evs| {
+        health_events(evs, id).iter().any(|status| {
+            matches!(
+                status,
+                HealthStatus::Slow {
+                    channel: HealthChannel::CommandIpc,
+                    ..
+                }
+            )
+        })
+    });
+    assert_eq!(termination_requested(&events, id), None);
+    assert_eq!(sup.operation_gate(id), Some(OperationGate::Open));
+    assert_eq!(sup.unwatch(id), Some(h));
+    destroy(&mut host, h);
+}
+
+/// GUI-less runners are valid monitor subjects: no host heartbeat or
+/// plugin UI challenge is required, and an unsupported UI mechanism is
+/// reported as unsupported evidence rather than as a hang.
+#[test]
+fn monitor_does_not_require_ui_heartbeats_for_gui_less_runner() {
+    let mut host = monitored_dedicated_host(&[]);
+    let mut sup = Supervisor::new(RestartPolicy::default()).unwrap();
+    let h = instantiate(&mut host);
+    drive(&mut host, h, None, false);
+    let id = sup
+        .watch_with_monitor(&mut host, h, minimal_recipe(), monitor_policy())
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let mut events = Vec::new();
+    while Instant::now() < deadline {
+        events.extend(sup.poll(&mut host, Instant::now()));
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(termination_requested(&events, id), None);
+    assert_eq!(sup.health_status(id), Some(HealthStatus::Responsive));
+    assert_eq!(sup.unwatch(id), Some(h));
+
+    // Opting into a plugin-UI probe on a runner that negotiated no GUI
+    // capability yields typed unsupported evidence, never a false hang.
+    let h2 = instantiate(&mut host);
+    drive(&mut host, h2, None, false);
+    let mut policy = monitor_policy();
+    policy.plugin_ui_visible = Some(false);
+    let id2 = sup
+        .watch_with_monitor(&mut host, h2, minimal_recipe(), policy)
+        .unwrap();
+    let events = poll_monitor_until_event(&mut sup, &mut host, |evs| {
+        health_events(evs, id2).iter().any(|status| {
+            matches!(
+                status,
+                HealthStatus::Unsupported {
+                    channel: HealthChannel::PluginUi
+                }
+            )
+        })
+    });
+    assert_eq!(termination_requested(&events, id2), None);
+    assert_eq!(sup.unwatch(id2), Some(h2));
+    destroy(&mut host, h);
+    destroy(&mut host, h2);
 }
 
 /// RT lane (Issue #22 shape): the recovered instance's endpoint —
