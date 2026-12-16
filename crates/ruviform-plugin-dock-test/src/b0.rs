@@ -47,16 +47,17 @@ use ruviform_plugin_host::{
     AttachMode, AudioCounterSnapshot, EditorOpError, EditorSessionError, EditorSessionOps,
     EditorSize, EndpointBounds, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
     GuiPopupKind, HostCommand, HostError, HostNotification, HostReply, InProcessEditorOps,
-    InProcessHost, L1EditorOps, OutOfProcessIsolation, OutOfProcessSpec, ParentLease,
-    ParentSlotLease, PluginEditorSessionId, PluginEditorSessions, PluginEndpoint, PluginHandle,
-    PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
-    ProcessOutcomeUnobservability,
+    InProcessHost, L1EditorOps, MonitoredCommandError, OutOfProcessIsolation, OutOfProcessSpec,
+    ParentLease, ParentSlotLease, PluginEditorSessionId, PluginEditorSessions, PluginEndpoint,
+    PluginHandle, PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
+    ProcessOutcomeUnobservability, ResponsivenessPolicy, RestartPolicy, RestartRecipe,
+    SupervisedId, SupervisionEvent,
 };
 use ruviform_plugin_vst3::host::Vst3Library;
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::native_slot::{
-    LogicalRect, SlotCapabilities, SlotGeometry, SlotLease, SlotSpec, SlotVisibility, Support,
-    SurfaceSlotId,
+    LeaseRetirementOutcome, LogicalRect, SlotCapabilities, SlotGeometry, SlotLease, SlotSpec,
+    SlotVisibility, Support, SurfaceSlotId,
 };
 use ruviform_ui::view::{AttachEpochAllocator, ComponentKey, ViewHost};
 use ruviform_ui::{LogicalPosition, WindowId, WindowSpec};
@@ -188,6 +189,10 @@ pub enum Arm {
     /// dedicated non-RT dispatcher thread owning the host object graph;
     /// the orchestrator never blocks inside open/resize/focus/close.
     B2,
+    /// RF#1731 B3: the B2 dispatcher plus independent supervisor
+    /// monitoring, operation gating, generation-checked retirement, and
+    /// bounded checkpointed recovery.
+    B3,
 }
 
 impl Arm {
@@ -198,22 +203,23 @@ impl Arm {
             Self::B0 => "b0-l1-direct",
             Self::B1 => "b1-l1-detach-input",
             Self::B2 => "b2-l1-async-dispatch",
+            Self::B3 => "b3-l1-supervised-recovery",
         }
     }
 
     fn mode(self) -> AttachMode {
         match self {
-            Self::A0 | Self::B0 | Self::B1 | Self::B2 => AttachMode::Docked,
+            Self::A0 | Self::B0 | Self::B1 | Self::B2 | Self::B3 => AttachMode::Docked,
             Self::Floating => AttachMode::Floating,
         }
     }
 
     fn uses_b0_runner(self) -> bool {
-        matches!(self, Self::B0 | Self::B1 | Self::B2)
+        matches!(self, Self::B0 | Self::B1 | Self::B2 | Self::B3)
     }
 
     fn is_direct_cross_process(self) -> bool {
-        matches!(self, Self::B0 | Self::B1 | Self::B2)
+        matches!(self, Self::B0 | Self::B1 | Self::B2 | Self::B3)
     }
 }
 
@@ -248,7 +254,7 @@ impl Default for Options {
             controls: true,
             controls_only: false,
             abis: vec![Abi::Vst3, Abi::Clap],
-            arms: vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2],
+            arms: vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2, Arm::B3],
             physical_input: false,
         }
     }
@@ -304,14 +310,15 @@ impl Options {
                     i += 1;
                     let value = args
                         .get(i)
-                        .ok_or_else(|| "--arm requires a0|floating|b0|b1|b2|all".to_string())?;
+                        .ok_or_else(|| "--arm requires a0|floating|b0|b1|b2|b3|all".to_string())?;
                     options.arms = match value.as_str() {
                         "a0" => vec![Arm::A0],
                         "floating" | "d" => vec![Arm::Floating],
                         "b0" => vec![Arm::B0],
                         "b1" => vec![Arm::B1],
                         "b2" => vec![Arm::B2],
-                        "all" => vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2],
+                        "b3" => vec![Arm::B3],
+                        "all" => vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2, Arm::B3],
                         other => return Err(format!("unknown --arm {other}")),
                     };
                 }
@@ -2058,8 +2065,8 @@ fn wait_editor_child(
     }
 }
 
-fn wait_window_gone(hwnd: u64) -> bool {
-    let deadline = Instant::now() + WINDOW_WAIT;
+fn wait_window_gone_within(hwnd: u64, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if !win32::is_window(hwnd) {
             return true;
@@ -2067,6 +2074,10 @@ fn wait_window_gone(hwnd: u64) -> bool {
         settle(40);
     }
     !win32::is_window(hwnd)
+}
+
+fn wait_window_gone(hwnd: u64) -> bool {
+    wait_window_gone_within(hwnd, WINDOW_WAIT)
 }
 
 fn capture_editor_color(hwnd: u64, abi: Abi) -> Value {
@@ -2268,7 +2279,7 @@ fn exercise_editor<O: EditorSessionOps>(
         let class = abi.editor_class();
         let (parent, require_same_pid) = match arm {
             Arm::A0 => (container_hwnd, true),
-            Arm::B0 | Arm::B1 | Arm::B2 => (container_hwnd, false),
+            Arm::B0 | Arm::B1 | Arm::B2 | Arm::B3 => (container_hwnd, false),
             Arm::Floating => {
                 let container = expected_child_pid.and_then(win32::container).unwrap_or(0);
                 (container, true)
@@ -2469,7 +2480,7 @@ fn run_editor_arm(
             fixture.library.register_l0(&mut host);
             Backend::L0(host)
         }
-        Arm::B2 => unreachable!("B2 runs through run_editor_arm_b2"),
+        Arm::B2 | Arm::B3 => unreachable!("B2/B3 run through the async dispatcher lane"),
         Arm::Floating | Arm::B0 | Arm::B1 => {
             let stem = if arm.uses_b0_runner() {
                 B0_RUNNER_STEM
@@ -2506,7 +2517,9 @@ fn run_editor_arm(
     let runner_name = match arm {
         Arm::A0 => None,
         Arm::Floating => Some(abi.production_runner_file()),
-        Arm::B0 | Arm::B1 | Arm::B2 => Some(format!("{B0_RUNNER_STEM}{}", env::consts::EXE_SUFFIX)),
+        Arm::B0 | Arm::B1 | Arm::B2 | Arm::B3 => {
+            Some(format!("{B0_RUNNER_STEM}{}", env::consts::EXE_SUFFIX))
+        }
     };
     let mut env_vars = spawn_env.to_vec();
     if arm.uses_b0_runner() {
@@ -2865,7 +2878,7 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                 for arm in &options.arms {
                     let case = format!("normal-{}-{}", abi.name(), arm.name());
                     let spawn_env = vec![];
-                    let (metrics, cleanup) = if *arm == Arm::B2 {
+                    let (metrics, cleanup) = if matches!(*arm, Arm::B2 | Arm::B3) {
                         (
                             run_editor_arm_b2(
                                 gui,
@@ -3820,7 +3833,18 @@ fn run_fault_matrix(
 ) {
     // The UI-stop fixture hook is implemented only by the VST3 editor.
     if abi == Abi::Vst3 {
-        if arm == Arm::B2 {
+        if arm == Arm::B3 {
+            run_fault_case_b3(
+                recorder,
+                gui,
+                window,
+                view,
+                abi,
+                fixture,
+                input_log,
+                FaultKind::UiStop,
+            );
+        } else if arm == Arm::B2 {
             run_fault_case_b2(
                 recorder,
                 gui,
@@ -3857,7 +3881,9 @@ fn run_fault_matrix(
         );
     }
     for kind in [FaultKind::ProcessHang, FaultKind::ProcessAbort] {
-        if arm == Arm::B2 {
+        if arm == Arm::B3 {
+            run_fault_case_b3(recorder, gui, window, view, abi, fixture, input_log, kind);
+        } else if arm == Arm::B2 {
             run_fault_case_b2(recorder, gui, window, view, abi, fixture, input_log, kind);
         } else {
             run_fault_case(
@@ -3983,7 +4009,7 @@ fn open_l1_session(
     settle(GUI_SETTLE.as_millis() as u64);
     let class = abi.editor_class();
     let (parent, require_same_pid) = match arm {
-        Arm::B0 | Arm::B1 | Arm::B2 => (container_hwnd, false),
+        Arm::B0 | Arm::B1 | Arm::B2 | Arm::B3 => (container_hwnd, false),
         Arm::Floating => (child_pid.and_then(win32::container).unwrap_or(0), true),
         Arm::A0 => (container_hwnd, true),
     };
@@ -5321,6 +5347,128 @@ struct B2Lane {
     harvest_count: u64,
 }
 
+fn b3_supervision_event_json(event: &SupervisionEvent) -> Value {
+    match event {
+        SupervisionEvent::Restarted {
+            id,
+            old,
+            new,
+            bounds,
+            restored,
+            ..
+        } => json!({
+            "kind": "Restarted",
+            "id": format!("{id:?}"),
+            "old": format!("{old:?}"),
+            "new": format!("{new:?}"),
+            "new_handle": format!("{new:?}"),
+            "bounds": format!("{bounds:?}"),
+            "restored": format!("{restored:?}"),
+        }),
+        SupervisionEvent::AttemptFailed {
+            id, attempt, error, ..
+        } => json!({
+            "kind": "AttemptFailed",
+            "id": format!("{id:?}"),
+            "attempt": attempt,
+            "error": format!("{error}"),
+        }),
+        SupervisionEvent::HealthChanged { id, status, .. } => json!({
+            "kind": "HealthChanged",
+            "id": format!("{id:?}"),
+            "status": format!("{status:?}"),
+        }),
+        SupervisionEvent::TerminationRequested {
+            id,
+            fault,
+            impact,
+            state_preservation,
+            ..
+        } => json!({
+            "kind": "TerminationRequested",
+            "id": format!("{id:?}"),
+            "fault": format!("{fault:?}"),
+            "impact": format!("{impact:?}"),
+            "state_preservation": format!("{state_preservation:?}"),
+        }),
+        SupervisionEvent::ForcedTerminationRequested { id, impact, .. } => json!({
+            "kind": "ForcedTerminationRequested",
+            "id": format!("{id:?}"),
+            "impact": format!("{impact:?}"),
+        }),
+        SupervisionEvent::TerminationConfirmed {
+            id,
+            fault,
+            impact,
+            method,
+            state_preservation,
+            process_death_confirmed,
+            ..
+        } => json!({
+            "kind": "TerminationConfirmed",
+            "id": format!("{id:?}"),
+            "fault": format!("{fault:?}"),
+            "impact": format!("{impact:?}"),
+            "method": format!("{method:?}"),
+            "state_preservation": format!("{state_preservation:?}"),
+            "process_death_confirmed": process_death_confirmed,
+        }),
+        SupervisionEvent::RecoveryFailed {
+            id,
+            fault,
+            failure,
+            impact,
+            ..
+        } => json!({
+            "kind": "RecoveryFailed",
+            "id": format!("{id:?}"),
+            "fault": format!("{fault:?}"),
+            "failure": format!("{failure:?}"),
+            "impact": format!("{impact:?}"),
+        }),
+        SupervisionEvent::GaveUp {
+            id,
+            attempts,
+            last_error,
+            ..
+        } => json!({
+            "kind": "GaveUp",
+            "id": format!("{id:?}"),
+            "attempts": attempts,
+            "last_error": last_error.map(|error| format!("{error}")),
+        }),
+        SupervisionEvent::Orphaned { id, handle, .. } => json!({
+            "kind": "Orphaned",
+            "id": format!("{id:?}"),
+            "handle": format!("{handle:?}"),
+        }),
+        SupervisionEvent::Unsupervised { notification, .. } => json!({
+            "kind": "Unsupervised",
+            "notification": format!("{notification:?}"),
+        }),
+        SupervisionEvent::WrongHost => json!({"kind": "WrongHost"}),
+        other => json!({"kind": "Unknown", "debug": format!("{other:?}")}),
+    }
+}
+
+fn b3_drive_summary(report: &crate::b2_host::B3DriveReport) -> Value {
+    let events: Vec<Value> = report
+        .events
+        .iter()
+        .map(b3_supervision_event_json)
+        .collect();
+    json!({
+        "events": events,
+        "polls": report.polls,
+        "elapsed_ms": report.elapsed_ms,
+        "gate": report.gate.map(|gate| format!("{gate:?}")),
+        "health": report.health.map(|health| format!("{health:?}")),
+        "current_handle": report.current_handle.map(|handle| format!("{handle:?}")),
+        "stopped_on_restricted": report.stopped_on_restricted,
+        "stopped_on_terminal": report.stopped_on_terminal,
+    })
+}
+
 fn b2_output_summary(output: &B2Output) -> Value {
     match output {
         B2Output::Host(result) => json!({
@@ -5371,6 +5519,25 @@ fn b2_output_summary(output: &B2Output) -> Value {
         B2Output::WaitFailed(evidence) => json!({
             "kind": "wait-failed",
             "failed": evidence["failed"],
+        }),
+        B2Output::B3Watch(result) => match result {
+            Ok(id) => json!({"kind": "b3-watch", "status": "ok", "id": format!("{id:?}")}),
+            Err(error) => json!({"kind": "b3-watch", "status": "error", "error": error}),
+        },
+        B2Output::B3Unwatch(handle) => json!({
+            "kind": "b3-unwatch",
+            "handle": handle.map(|handle| format!("{handle:?}")),
+            "watch_removed": handle.is_some(),
+        }),
+        B2Output::B3MonitoredHost(result) => json!({
+            "kind": "b3-monitored-host",
+            "status": status(result.as_ref()),
+            "restricted": matches!(result, Err(MonitoredCommandError::Restricted)),
+            "error": result.as_ref().err().map(|error| format!("{error}")),
+        }),
+        B2Output::B3Drive(report) => json!({
+            "kind": "b3-drive",
+            "report": b3_drive_summary(report),
         }),
     }
 }
@@ -5424,8 +5591,8 @@ impl B2Lane {
             descriptor: fixture.descriptor,
             program: program.into_os_string(),
             command_timeout: Duration::from_millis(500),
+            abi: abi.name(),
         };
-        let _ = abi;
         Ok(Self {
             dispatcher: Dispatcher::spawn(B2_QUEUE_CAPACITY, move || B2HostBackend::new(config)),
             orchestrator_tid: win32::current_thread_id(),
@@ -5852,6 +6019,245 @@ fn b2_destroy_instance(lane: &mut B2Lane, handle: PluginHandle) -> Value {
         "destroy_error": destroy.err(),
         "slot_freed": slot_freed,
     })
+}
+
+fn b3_process_config() -> Result<ProcessConfig, String> {
+    let rate = SampleRate::new(48_000).map_err(|e| format!("sample rate: {e}"))?;
+    ProcessConfig::new(rate, 1, BLOCK_FRAMES_U32).map_err(|e| format!("ProcessConfig: {e}"))
+}
+
+fn b3_endpoint_bounds() -> EndpointBounds {
+    EndpointBounds {
+        max_frames: BLOCK_FRAMES_U32,
+        channels: 2,
+    }
+}
+
+/// Creates the pre-fault checkpoint and registers the affected instance
+/// with the worker-owned independent supervisor. The checkpoint itself is
+/// push-only by design: the supervisor never asks a failed child for state.
+fn b3_checkpoint_and_watch(
+    lane: &mut B2Lane,
+    fixture: &Fixture,
+    handle: PluginHandle,
+    abi: Abi,
+) -> Result<(SupervisedId, Vec<u8>, Value), String> {
+    let restore_bytes = match abi {
+        Abi::Vst3 => encode_vst3_inert_state(0.5),
+        Abi::Clap => encode_clap_bookmark(0x00B0_1731),
+    };
+    let restore = lane.control_host(
+        "b3-checkpoint-restore",
+        HostCommand::RestoreState {
+            handle,
+            bytes: restore_bytes.clone(),
+        },
+    );
+    let save = lane.control_host("b3-checkpoint-save", HostCommand::SaveState { handle });
+    let checkpoint = match &save {
+        Ok(HostReply::State { bytes }) => bytes.clone(),
+        Ok(other) => return Err(format!("b3-checkpoint-save replied {other:?}")),
+        Err(error) => return Err(format!("b3-checkpoint-save: {error}")),
+    };
+    let checkpoint_matches = checkpoint == restore_bytes;
+    let evidence = json!({
+        "restore": if restore.is_ok() { "ok" } else { "error" },
+        "restore_error": restore.as_ref().err().cloned(),
+        "save_len": checkpoint.len(),
+        "save_hex_prefix": hex_prefix(&checkpoint),
+        "checkpoint_matches_restored_bytes": checkpoint_matches,
+    });
+    if !checkpoint_matches {
+        return Err(format!(
+            "b3 checkpoint did not round-trip the restored fixture bytes: {evidence}"
+        ));
+    }
+    let config = b3_process_config()?;
+    let mut recipe = RestartRecipe::new(fixture.descriptor.id.to_string());
+    recipe.config = Some(config);
+    recipe.start_processing = true;
+    recipe.endpoint_bounds = Some(b3_endpoint_bounds());
+    let restart_policy = RestartPolicy {
+        max_attempts: 2,
+        base_delay: Duration::from_millis(50),
+        max_delay: Duration::from_millis(250),
+        stable_window: Duration::from_secs(5),
+        max_attempts_per_poll: 1,
+    };
+    let monitor_policy = ResponsivenessPolicy {
+        probe_interval: Duration::from_millis(100),
+        slow_after: Duration::from_millis(150),
+        probe_timeout: Duration::from_millis(500),
+        busy_grace: Duration::from_secs(1),
+        audio_timeout: Some(Duration::from_millis(450)),
+        host_ui_timeout: None,
+        plugin_ui_visible: Some(true),
+        detach_window: Duration::from_millis(600),
+        graceful_timeout: Duration::from_millis(700),
+        termination_timeout: Duration::from_millis(1_500),
+    };
+    let output = lane.control(
+        "b3-watch",
+        B2Op::B3Watch {
+            handle,
+            restart_policy,
+            recipe,
+            policy: Box::new(monitor_policy),
+            checkpoint: checkpoint.clone(),
+        },
+    )?;
+    let id = match output {
+        B2Output::B3Watch(Ok(id)) => id,
+        B2Output::B3Watch(Err(error)) => return Err(format!("b3-watch: {error}")),
+        _ => return Err("b3-watch: unexpected output variant".to_string()),
+    };
+    Ok((id, checkpoint, evidence))
+}
+
+fn b3_drive_lane(
+    lane: &mut B2Lane,
+    label: &str,
+    id: SupervisedId,
+    budget_ms: u64,
+    stop_on_restricted: bool,
+) -> Result<crate::b2_host::B3DriveReport, String> {
+    match lane.control(
+        label,
+        B2Op::B3Drive {
+            id,
+            budget_ms,
+            stop_on_restricted,
+        },
+    )? {
+        B2Output::B3Drive(report) => Ok(report),
+        _ => Err(format!("{label}: unexpected output variant")),
+    }
+}
+
+fn b3_unwatch_lane(lane: &mut B2Lane, id: SupervisedId) -> Result<Option<PluginHandle>, String> {
+    match lane.control("b3-unwatch", B2Op::B3Unwatch { id })? {
+        B2Output::B3Unwatch(handle) => Ok(handle),
+        _ => Err("b3-unwatch: unexpected output variant".to_string()),
+    }
+}
+
+fn b3_monitored_host_command(
+    lane: &mut B2Lane,
+    label: &str,
+    id: SupervisedId,
+    command: HostCommand,
+) -> Result<Result<HostReply, MonitoredCommandError>, String> {
+    match lane.control(label, B2Op::B3MonitoredHost { id, command })? {
+        B2Output::B3MonitoredHost(result) => Ok(result),
+        _ => Err(format!("{label}: unexpected output variant")),
+    }
+}
+
+/// The B3 host-side retirement sequence. When detection has restricted
+/// new work the lease is revoked behind that gate; when death-path recovery
+/// wins first the same sequence is only a best-effort teardown probe. The
+/// plugin `CloseGui` detach attempt runs through the operation gate on the
+/// non-UI dispatcher worker. Detach success is evidence, never a
+/// precondition for the later bounded termination path.
+fn b3_attempt_retirement(
+    gui: &RealOsGuiTest,
+    lane: &mut B2Lane,
+    id: SupervisedId,
+    handle: PluginHandle,
+    lease_raw: u64,
+    editor_hwnd: u64,
+    restricted_detected: bool,
+) -> Value {
+    let ordering = if restricted_detected {
+        "supervisor detection restricted the operation gate first; begin_native_retirement revoked the lease; CloseGui ran through execute_monitored on the non-UI dispatcher worker; completion did not wait for detach success"
+    } else {
+        "no monitor-attributed restricted gate appeared; begin_native_retirement revoked the lease and CloseGui ran as a best-effort teardown probe on the non-UI dispatcher worker; completion did not wait for detach success"
+    };
+    let retirement = match gui.begin_native_retirement(SlotLease::new(lease_raw)) {
+        Ok(retirement) => retirement,
+        Err(error) => {
+            return json!({
+                "begin": {"ok": false, "error": error.to_string()},
+                "ordering": ordering,
+                "gate_was_restricted": restricted_detected,
+            });
+        }
+    };
+    let close = b3_monitored_host_command(
+        lane,
+        "b3-detach-close-gui",
+        id,
+        HostCommand::CloseGui { handle },
+    );
+    let close_inner = close.as_ref().ok().and_then(|inner| inner.as_ref().err());
+    let close_restricted = matches!(close_inner, Some(MonitoredCommandError::Restricted));
+    let close_admitted = matches!(close, Ok(Ok(_)))
+        || matches!(
+            close_inner,
+            Some(MonitoredCommandError::Host(_) | MonitoredCommandError::InvalidCommand)
+        );
+    let close_ok = matches!(close, Ok(Ok(_)));
+    let editor_destroyed =
+        editor_hwnd != 0 && wait_window_gone_within(editor_hwnd, Duration::from_millis(150));
+    let detached = close_ok && !close_restricted && editor_destroyed;
+    let outcome = if detached {
+        LeaseRetirementOutcome::Detached
+    } else {
+        LeaseRetirementOutcome::Timeout
+    };
+    let complete = gui.complete_native_retirement(retirement, outcome);
+    let duplicate_rejected = gui.complete_native_retirement(retirement, outcome).is_err();
+    json!({
+        "ordering": ordering,
+        "gate_was_restricted": restricted_detected,
+        "begin": {"ok": true, "request": retirement.request()},
+        "close_gui": {
+            "submission": close.as_ref().map(|_| "completed").map_err(String::as_str),
+            "result": close.as_ref().map(|inner| match inner {
+                Ok(reply) => json!({"ok": true, "reply": format!("{reply:?}")}),
+                Err(error) => json!({"ok": false, "error": error.to_string()}),
+            }),
+            "gate_admitted_teardown": close_admitted && !close_restricted,
+            "unexpectedly_restricted": close_restricted,
+        },
+        "editor_hwnd": editor_hwnd,
+        "editor_destroyed_within_150ms": editor_destroyed,
+        "detach_confirmed": detached,
+        "outcome": format!("{outcome:?}"),
+        "complete": match &complete {
+            Ok(report) => json!({
+                "ok": true,
+                "outcome": format!("{:?}", report.outcome),
+                "resource": format!("{:?}", report.resource),
+            }),
+            Err(error) => json!({"ok": false, "error": error.to_string()}),
+        },
+        "duplicate_ack_rejected": duplicate_rejected,
+        "retirement_consumed_lease": complete.is_ok(),
+    })
+}
+
+fn release_native_slot_after_retirement(
+    gui: &RealOsGuiTest,
+    window: WindowId,
+    lease: &NativeLease,
+) -> Value {
+    let key = ComponentKey(PLUGIN_DOCK_SLOT_KEY.to_string());
+    let unbind = gui.unbind_native_slot(window, key);
+    let release_slot = gui.release_native_slot(lease.slot);
+    json!({
+        "unbind_native_slot": status(unbind.as_ref()),
+        "unbind_error": unbind.err().map(|e| e.to_string()),
+        "release_native_lease": "consumed-by-retirement",
+        "release_native_slot": status(release_slot.as_ref()),
+        "release_slot_error": release_slot.err().map(|e| e.to_string()),
+    })
+}
+
+fn retired_native_slot_release_ok(release: &Value) -> bool {
+    release["unbind_native_slot"].as_str() == Some("ok")
+        && release["release_native_lease"].as_str() == Some("consumed-by-retirement")
+        && release["release_native_slot"].as_str() == Some("ok")
 }
 
 /// Acceptance gate every verdict-critical checkpoint must pass before a
@@ -7075,6 +7481,521 @@ fn run_fault_case_b2(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
+fn run_fault_case_b3(
+    recorder: &mut Recorder,
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    view: ViewInstanceId,
+    abi: Abi,
+    fixture: &Fixture,
+    input_log: &Path,
+    kind: FaultKind,
+) {
+    let arm = Arm::B3;
+    let case = format!("fault-{}-{}-{}", kind.name(), abi.name(), arm.name());
+    let native_lease = match lease_native_slot(gui, window, view) {
+        Ok(native_lease) => native_lease,
+        Err(error) => {
+            for verdict_kind in ["isolation", "recovery"] {
+                recorder.row(
+                    &format!("{case}-{verdict_kind}"),
+                    "Fail",
+                    json!({
+                        "abi": abi.name(),
+                        "arm": arm.name(),
+                        "verdict_kind": verdict_kind,
+                        "runtime_outcome": error,
+                    }),
+                );
+            }
+            return;
+        }
+    };
+    let parent_slot_lease = native_lease.session;
+    let container_hwnd = native_lease.container;
+    let host_root = win32::root_ancestor(container_hwnd);
+    let lease_raw = parent_slot_lease.raw();
+    let mut lane_opt = None::<B2Lane>;
+    let mut retirement_consumed = false;
+    let mut isolation_pass = false;
+    let mut recovery_pass = false;
+    let mut metrics = (|| -> Result<Value, String> {
+        let mut lane = B2Lane::spawn(abi, fixture)?;
+        let affected_env: Vec<(&str, String)> = match kind {
+            FaultKind::UiStop => vec![
+                ("RVF_TEST_EDITOR_HANG_ON_KEYDOWN", format!("0x{KEY_X:02x}")),
+                ("RVF_B0_PLUGIN_ABI", abi.name().to_string()),
+            ],
+            _ => vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())],
+        };
+        let sibling_env: Vec<(&str, String)> = vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())];
+        let affected = b2_instantiate(&mut lane, fixture, &affected_env)?;
+        let sibling = b2_instantiate(&mut lane, fixture, &sibling_env)?;
+        b2_drive_to_processing(&mut lane, affected.handle)?;
+        b2_drive_to_processing(&mut lane, sibling.handle)?;
+        let (opened_editor, attach_metrics) = b2_open_fault_editor(
+            &mut lane,
+            affected.handle,
+            lease_raw,
+            abi,
+            affected.child_pid,
+            container_hwnd,
+            host_root,
+        )?;
+        let affected_endpoint = b2_prepare_endpoint(&mut lane, affected.handle)?;
+        let sibling_endpoint = b2_prepare_endpoint(&mut lane, sibling.handle)?;
+        let affected_pump = start_pump(affected_endpoint);
+        let sibling_pump = start_pump(sibling_endpoint);
+        settle(400);
+        let observer_path = input_log
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(format!("observer-{case}.jsonl"));
+        let mut observer = spawn_observer(
+            &observer_path,
+            host_root,
+            opened_editor,
+            affected.child_pid,
+            Duration::from_millis(7_000),
+        )?;
+        let affected_lookahead_blocks = infer_lookahead_blocks(&affected_pump.all_samples())
+            .ok_or("affected pump did not expose a complete initial latency-warmup prefix")?;
+        let affected_mark = affected_pump.mark();
+        let sibling_mark = sibling_pump.mark();
+        let (supervised, checkpoint, checkpoint_evidence) =
+            b3_checkpoint_and_watch(&mut lane, fixture, affected.handle, abi)?;
+        let trigger_start = Instant::now();
+        let (trigger, mut affected_fault_submissions) = match kind {
+            FaultKind::UiStop => {
+                let before = lane.requests.len();
+                let trigger_id = lane.submit_gui(
+                    "trigger-wire-key-x-down",
+                    B2Op::EditorKey {
+                        handle: affected.handle,
+                        key: key_x(GuiKeyDirection::Down),
+                    },
+                );
+                let submission = lane.requests.get(before).map(|request| {
+                    json!({
+                        "id": trigger_id,
+                        "submit_elapsed_ms": request.submit_elapsed_ms,
+                        "submission": request.submission,
+                    })
+                });
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "wire SendGuiKey VK_X to the VST3 editor submitted through the B2/B3 dispatcher; the fixture's editor thread enters its explicit wedge hook",
+                        "provenance": "host-wire synthetic key; no physical input",
+                        "submission": submission,
+                    }),
+                    Vec::new(),
+                )
+            }
+            FaultKind::ProcessHang => {
+                let submissions = controlled_fault_submissions_b2(
+                    &mut lane,
+                    affected.handle,
+                    &affected_pump,
+                    FAULT_HANG,
+                    affected_lookahead_blocks,
+                )?;
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "shared fixture fault parameter plain 0.375 through one RT audio event",
+                        "provenance": "endpoint-submitted synthetic ParamValue event",
+                    }),
+                    submissions,
+                )
+            }
+            FaultKind::ProcessAbort => {
+                let submissions = controlled_fault_submissions_b2(
+                    &mut lane,
+                    affected.handle,
+                    &affected_pump,
+                    FAULT_ABORT,
+                    affected_lookahead_blocks,
+                )?;
+                (
+                    json!({
+                        "kind": kind.name(),
+                        "mechanism": "shared fixture fault parameter plain 0.125 through one RT audio event",
+                        "provenance": "endpoint-submitted synthetic ParamValue event",
+                    }),
+                    submissions,
+                )
+            }
+        };
+
+        let detection = b3_drive_lane(
+            &mut lane,
+            "b3-drive-until-restricted",
+            supervised,
+            2_200,
+            true,
+        )?;
+        let restricted_detected = detection.stopped_on_restricted;
+        let mut new_operation_restricted = false;
+        let gate_probe = if restricted_detected {
+            match b3_monitored_host_command(
+                &mut lane,
+                "b3-restricted-save-state-probe",
+                supervised,
+                HostCommand::SaveState {
+                    handle: affected.handle,
+                },
+            ) {
+                Ok(inner) => {
+                    new_operation_restricted =
+                        matches!(inner, Err(MonitoredCommandError::Restricted));
+                    json!({
+                        "attempted": true,
+                        "result": match &inner {
+                            Ok(reply) => json!({"ok": true, "reply": format!("{reply:?}")}),
+                            Err(error) => json!({"ok": false, "error": error.to_string()}),
+                        },
+                        "restricted": new_operation_restricted,
+                    })
+                }
+                Err(error) => json!({"attempted": true, "submission_error": error}),
+            }
+        } else {
+            json!({
+                "attempted": false,
+                "reason": "no monitor-attributed restricted gate appeared before a terminal recovery outcome; crash death can recover through the notification path without a detach intervention",
+            })
+        };
+
+        let retirement = b3_attempt_retirement(
+            gui,
+            &mut lane,
+            supervised,
+            affected.handle,
+            lease_raw,
+            opened_editor,
+            restricted_detected,
+        );
+        retirement_consumed = retirement["retirement_consumed_lease"].as_bool() == Some(true);
+
+        let recovery_budget = if detection.stopped_on_terminal {
+            150
+        } else {
+            2_400
+        };
+        let recovery_drive = b3_drive_lane(
+            &mut lane,
+            "b3-drive-recovery",
+            supervised,
+            recovery_budget,
+            false,
+        )?;
+        lane.dispatcher.bump_generation();
+        lane.harvest();
+        let trigger_elapsed_ms = trigger_start.elapsed().as_secs_f64() * 1000.0;
+        let affected_samples = affected_pump.all_samples();
+        for submission in &mut affected_fault_submissions {
+            submission.horizon_dropped = evaluate_fault_submission_horizon(
+                &affected_samples,
+                submission.seq,
+                affected_lookahead_blocks,
+            );
+        }
+        let (affected_before, affected_after) = affected_pump.snapshot_since(affected_mark, 4);
+        let (sibling_before, sibling_after) = sibling_pump.snapshot_since(sibling_mark, 4);
+        let affected_pump_joined = affected_pump.stop();
+        let sibling_pump_joined = sibling_pump.stop();
+        let observer_status = observer.wait().is_ok_and(|status| status.success());
+        let observer_summary = summarize_observer_file(&observer_path);
+
+        let restarted = detection
+            .events
+            .iter()
+            .chain(recovery_drive.events.iter())
+            .find_map(|event| match event {
+                SupervisionEvent::Restarted { new, restored, .. } => {
+                    Some((*new, format!("{restored:?}")))
+                }
+                _ => None,
+            });
+        let recovery = if let Some((recovered_handle, ref restored)) = restarted {
+            let post_save = lane.control_host(
+                "b3-recovered-save-state",
+                HostCommand::SaveState {
+                    handle: recovered_handle,
+                },
+            );
+            let state_matches = matches!(
+                &post_save,
+                Ok(HostReply::State { bytes }) if *bytes == checkpoint
+            );
+            let audio = b2_endpoint_audio_series(&mut lane, recovered_handle, 8);
+            json!({
+                "restarted": true,
+                "recovered_handle": format!("{recovered_handle:?}"),
+                "restored": restored,
+                "state": {
+                    "save": match &post_save {
+                        Ok(HostReply::State { bytes }) => json!({"ok": true, "len": bytes.len(), "hex_prefix": hex_prefix(bytes)}),
+                        Ok(other) => json!({"ok": false, "unexpected_reply": format!("{other:?}")}),
+                        Err(error) => json!({"ok": false, "error": error}),
+                    },
+                    "matches_checkpoint": state_matches,
+                    "checkpoint_len": checkpoint.len(),
+                },
+                "audio": audio,
+                "recovery_ui": {
+                    "created": false,
+                    "foreign_owner_relationship": false,
+                    "note": "B3 recovers the DSP instance only; no separate recovery UI is created, so the recovery UI cannot acquire a foreign owner relationship",
+                },
+            })
+        } else {
+            json!({"restarted": false})
+        };
+        let unwatched_handle = b3_unwatch_lane(&mut lane, supervised)?;
+        let teardown_handle = unwatched_handle.or_else(|| restarted.map(|(handle, _)| handle));
+        let affected_destroy = teardown_handle.map_or_else(
+            || json!({"attempted": false, "reason": "unwatch returned no live or lingering handle"}),
+            |handle| b2_destroy_instance(&mut lane, handle),
+        );
+        let sibling_destroy = b2_destroy_instance(&mut lane, sibling.handle);
+        let distinct_dedicated_children = match (affected.child_pid, sibling.child_pid) {
+            (Some(affected_pid), Some(sibling_pid)) => affected_pid != sibling_pid,
+            _ => false,
+        };
+        let dropped_fault_submissions = affected_fault_submissions
+            .iter()
+            .filter(|submission| submission.counter_dropped)
+            .count();
+        let delivered_fault_submissions = affected_fault_submissions
+            .iter()
+            .filter(|submission| submission.delivered)
+            .count();
+        let fault_horizon_consistent = affected_fault_submissions
+            .iter()
+            .all(fault_horizon_consistent);
+        let fault_submit_complete = match kind {
+            FaultKind::UiStop => true,
+            FaultKind::ProcessHang => {
+                delivered_fault_submissions == 1
+                    && affected_fault_submissions.iter().any(|submission| {
+                        submission.delivered && submission.value.to_bits() == FAULT_HANG.to_bits()
+                    })
+                    && fault_horizon_consistent
+            }
+            FaultKind::ProcessAbort => {
+                delivered_fault_submissions == 1
+                    && affected_fault_submissions.iter().any(|submission| {
+                        submission.delivered && submission.value.to_bits() == FAULT_ABORT.to_bits()
+                    })
+                    && fault_horizon_consistent
+            }
+        };
+        let first_delivered_fault_seq = affected_fault_submissions
+            .iter()
+            .find_map(|submission| submission.delivered.then_some(submission.seq));
+        let observed_after_delivered_fault_grace =
+            first_delivered_fault_seq.map_or(usize::MAX, |fault_seq| {
+                affected_after
+                    .iter()
+                    .filter(|sample| sample.seq > fault_seq.saturating_add(8) && sample.observed)
+                    .count()
+            });
+        let process_hang_audio_ceased = kind != FaultKind::ProcessHang
+            || (first_delivered_fault_seq.is_some() && observed_after_delivered_fault_grace == 0);
+        let sibling_continued = sibling_after
+            .iter()
+            .any(|sample| sample.observed && sample.exact)
+            && sibling_after.iter().all(|sample| sample.error.is_none());
+        let retirement_complete = retirement["complete"]["ok"].as_bool() == Some(true)
+            && retirement["duplicate_ack_rejected"].as_bool() == Some(true);
+        let termination_events: Vec<Value> = detection
+            .events
+            .iter()
+            .chain(recovery_drive.events.iter())
+            .filter(|event| {
+                matches!(
+                    event,
+                    SupervisionEvent::TerminationRequested { .. }
+                        | SupervisionEvent::ForcedTerminationRequested { .. }
+                        | SupervisionEvent::TerminationConfirmed { .. }
+                        | SupervisionEvent::RecoveryFailed { .. }
+                        | SupervisionEvent::GaveUp { .. }
+                )
+            })
+            .map(b3_supervision_event_json)
+            .collect();
+        let event_log: Vec<Value> = detection
+            .events
+            .iter()
+            .chain(recovery_drive.events.iter())
+            .map(b3_supervision_event_json)
+            .collect();
+        isolation_pass = observer_summary["ok"].as_bool() == Some(true)
+            && observer_status
+            && distinct_dedicated_children
+            && sibling_continued
+            && fault_submit_complete
+            && process_hang_audio_ceased
+            && retirement_complete
+            && (kind == FaultKind::ProcessAbort || restricted_detected)
+            && (kind == FaultKind::ProcessAbort || new_operation_restricted);
+        recovery_pass = recovery["restarted"].as_bool() == Some(true)
+            && recovery["restored"].as_str() == Some("Applied")
+            && recovery["state"]["matches_checkpoint"].as_bool() == Some(true)
+            && recovery["audio"]["observed_exact_pass_through_blocks"]
+                .as_u64()
+                .is_some_and(|count| count > 0)
+            && recovery["audio"]["errors"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+            && affected_destroy["slot_freed"].as_bool() == Some(true)
+            && sibling_destroy["slot_freed"].as_bool() == Some(true);
+        lane.harvest();
+        let dispatch = lane.evidence_json();
+        lane_opt = Some(lane);
+        Ok(json!({
+            "lease": {
+                "raw": parent_slot_lease.raw(),
+                "slot_index": (parent_slot_lease.raw() >> 32) as u32,
+                "sequence": (parent_slot_lease.raw() & 0xffff_ffff) as u32,
+                "container_hwnd": container_hwnd,
+                "container_facts": hwnd_facts(container_hwnd),
+                "host_root": host_root,
+                "host_root_facts": hwnd_facts(host_root),
+            },
+            "artifact": fixture.evidence,
+            "instances": {
+                "affected": {"handle": format!("{:?}", affected.handle), "child_pid": affected.child_pid},
+                "sibling": {"handle": format!("{:?}", sibling.handle), "child_pid": sibling.child_pid},
+                "distinct_dedicated_children": distinct_dedicated_children,
+            },
+            "attach": attach_metrics,
+            "checkpoint": checkpoint_evidence,
+            "supervision": {
+                "detection": b3_drive_summary(&detection),
+                "recovery_drive": b3_drive_summary(&recovery_drive),
+                "events": event_log,
+                "termination_events": termination_events,
+                "execution_boundary": "the Supervisor object and every poll execute inside the B2/B3 dispatcher worker, independent of the host UI and plugin RT/UI threads; poll is the sole host-notification drain in this lane",
+            },
+            "operation_gate": {
+                "restricted_detected": restricted_detected,
+                "new_save_state_probe": gate_probe,
+                "new_operation_restricted": new_operation_restricted,
+            },
+            "retirement": retirement,
+            "trigger": trigger,
+            "trigger_elapsed_ms": trigger_elapsed_ms,
+            "audio": {
+                "measurement_model": "independent RT endpoint pump threads; exact input bit identity plus ProcessOutcomeProvenance separate real child renders from bounded fallback output; sibling continuation and affected DSP termination are separate evidence",
+                "affected_before": summarize_samples(&affected_before),
+                "affected_after": summarize_samples(&affected_after),
+                "affected_fault_submissions": affected_fault_submissions
+                    .iter()
+                    .map(fault_submission_json)
+                    .collect::<Vec<_>>(),
+                "affected_fault_submit_dropped_attempts": dropped_fault_submissions,
+                "affected_fault_delivered_submissions": delivered_fault_submissions,
+                "affected_fault_horizon_consistent": fault_horizon_consistent,
+                "affected_fault_submit_complete": fault_submit_complete,
+                "first_delivered_fault_seq": first_delivered_fault_seq,
+                "observed_after_delivered_fault_grace": observed_after_delivered_fault_grace,
+                "process_hang_audio_ceased": process_hang_audio_ceased,
+                "sibling_before": summarize_samples(&sibling_before),
+                "sibling_after": summarize_samples(&sibling_after),
+                "sibling_continued": sibling_continued,
+                "affected_pump_joined": affected_pump_joined,
+                "sibling_pump_joined": sibling_pump_joined,
+                "affected_lookahead_blocks": affected_lookahead_blocks,
+            },
+            "host_ui": {
+                "observer": observer_summary,
+                "observer_process_success": observer_status,
+                "probe_provenance": "independent observer process using SendMessageTimeoutW(WM_NULL); query-only window/process reads",
+            },
+            "cleanup": {
+                "unwatched_handle": unwatched_handle.map(|handle| format!("{handle:?}")),
+                "affected_destroy": affected_destroy,
+                "sibling_destroy": sibling_destroy,
+                "lease_release": Value::Null,
+            },
+            "recovery": recovery,
+            "b2_dispatch": dispatch,
+        }))
+    })();
+    if let Some(mut lane) = lane_opt.take() {
+        lane.dispatcher.shutdown();
+    }
+    let lease_release = if retirement_consumed {
+        release_native_slot_after_retirement(gui, window, &native_lease)
+    } else {
+        release_native_slot(gui, window, &native_lease)
+    };
+    let lease_ok = if retirement_consumed {
+        retired_native_slot_release_ok(&lease_release)
+    } else {
+        native_slot_release_ok(&lease_release)
+    };
+    isolation_pass = isolation_pass && lease_ok;
+    recovery_pass = recovery_pass && lease_ok;
+    if let Ok(metrics) = metrics.as_mut() {
+        metrics["cleanup"]["lease_release"] = lease_release.clone();
+        metrics["verdicts"] = json!({
+            "isolation_pass_before_lease_cleanup": isolation_pass,
+            "recovery_pass_before_lease_cleanup": recovery_pass,
+            "lease_cleanup_ok": lease_ok,
+        });
+    }
+
+    match metrics {
+        Ok(metrics) => {
+            for (verdict_kind, pass, requirement) in [
+                (
+                    "isolation",
+                    isolation_pass,
+                    "host UI responsiveness and sibling Dedicated Plugin DSP continuation while the affected DSP is stopped; retirement/resource cleanup measured independently",
+                ),
+                (
+                    "recovery",
+                    recovery_pass,
+                    "bounded termination/death confirmation, restart, checkpoint state restoration, and recovered DSP audio for the affected logical instance",
+                ),
+            ] {
+                recorder.row(
+                    &format!("{case}-{verdict_kind}"),
+                    if pass { "Pass" } else { "Fail" },
+                    json!({
+                        "abi": abi.name(),
+                        "arm": arm.name(),
+                        "verdict_kind": verdict_kind,
+                        "requirement": requirement,
+                        "metrics": metrics,
+                        "lease_cleanup": lease_release,
+                    }),
+                );
+            }
+        }
+        Err(error) => {
+            for verdict_kind in ["isolation", "recovery"] {
+                recorder.row(
+                    &format!("{case}-{verdict_kind}"),
+                    "Fail",
+                    json!({
+                        "abi": abi.name(),
+                        "arm": arm.name(),
+                        "verdict_kind": verdict_kind,
+                        "runtime_outcome": error,
+                        "lease_cleanup": lease_release,
+                    }),
+                );
+            }
+        }
+    }
+}
+
 /// Positive control for the Win32 Adapter prototype: runs the disposable
 /// dangerous-family selftest on the dispatcher thread and verifies the
 /// executing thread id is the worker's, never the orchestrator's.
@@ -7268,7 +8189,7 @@ mod tests {
         let all = Options::parse(&["--arm".into(), "all".into()]).expect("parse all");
         assert_eq!(
             all.arms,
-            vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2]
+            vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2, Arm::B3]
         );
         let b2 = Options::parse(&["--arm".into(), "b2".into()]).expect("parse b2");
         assert_eq!(b2.arms, vec![Arm::B2]);

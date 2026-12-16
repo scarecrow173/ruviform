@@ -231,6 +231,13 @@ pub struct ResponsivenessPolicy {
     /// Current plugin-UI visibility used as the no-op pump challenge,
     /// or `None` to disable plugin-UI monitoring.
     pub plugin_ui_visible: Option<bool>,
+    /// Bounded post-detection window during which the operation gate is
+    /// already restricted but lifecycle teardown has not started, so the
+    /// host UI owner can attempt a safe detach/retirement outside the
+    /// supervisor. The window never waits for detach success: once it
+    /// expires the normal bounded graceful/forced termination sequence
+    /// proceeds regardless. `0` preserves the immediate-teardown shape.
+    pub detach_window: Duration,
     /// Total bounded wait for the graceful lifecycle teardown sequence
     /// before a forced runner kill may be considered. Unlike the normal
     /// command timeout, exhausting this budget never converges or kills
@@ -244,8 +251,8 @@ pub struct ResponsivenessPolicy {
 impl Default for ResponsivenessPolicy {
     /// Conservative defaults: 1 s probe spacing, 250 ms slow typing,
     /// 2 s probe expiry, 5 s modal/init grace, 500 ms audio stall,
-    /// no host-UI requirement, no plugin-UI probe, 2 s graceful teardown,
-    /// 5 s death backstop.
+    /// no host-UI requirement, no plugin-UI probe, no detach window,
+    /// 2 s graceful teardown, 5 s death backstop.
     fn default() -> Self {
         Self {
             probe_interval: Duration::from_secs(1),
@@ -255,6 +262,7 @@ impl Default for ResponsivenessPolicy {
             audio_timeout: Some(Duration::from_millis(500)),
             host_ui_timeout: None,
             plugin_ui_visible: None,
+            detach_window: Duration::ZERO,
             graceful_timeout: Duration::from_secs(2),
             termination_timeout: Duration::from_secs(5),
         }
@@ -741,8 +749,32 @@ struct AudioMonitorState {
     stall_since: Option<Instant>,
 }
 
-/// Death/termination bookkeeping for an intervention that could not
-/// finish synchronously as a graceful destroy.
+/// The intervention phase after independent fault attribution.
+/// `DetachWindow` is the bounded integration seam in which the host UI
+/// owner may attempt retirement while new work is already restricted;
+/// `ForcedTermination` is the reaped-exit confirmation phase after the
+/// process kill request.
+#[derive(Clone, Copy, Debug)]
+enum InterventionPhase {
+    /// Teardown has not started yet; the window started at `since`.
+    DetachWindow {
+        /// Window start time on the caller's poll clock.
+        since: Instant,
+    },
+    /// A forced runner kill was requested at `since`; only a reaped
+    /// exit notification may set `death_confirmed`.
+    ForcedTermination {
+        /// Kill-request time on the caller's poll clock.
+        since: Instant,
+        /// The instance's one-shot failure notification carrying a
+        /// reaped exit status has arrived. Terminal convergence alone
+        /// does not set this: EOF/protocol classification can precede
+        /// the driver's process-status observation.
+        death_confirmed: bool,
+    },
+}
+
+/// Termination bookkeeping for an attributed monitor intervention.
 struct MonitorIntervention {
     /// Fault whose recovery is in progress.
     fault: FaultAttribution,
@@ -750,13 +782,8 @@ struct MonitorIntervention {
     impact: RunnerSharing,
     /// Checkpoint availability before termination.
     state_preservation: StatePreservation,
-    /// When the forced kill was requested.
-    since: Instant,
-    /// The instance's one-shot failure notification carrying a reaped
-    /// exit status has arrived. Terminal convergence alone does not
-    /// set this: EOF/protocol classification can precede the driver's
-    /// process-status observation.
-    death_confirmed: bool,
+    /// Current termination phase.
+    phase: InterventionPhase,
 }
 
 /// Transition key for health events — deliberately drops durations so
@@ -1127,7 +1154,7 @@ fn classify_monitor_evidence(
     MonitorEvaluation { status, terminal }
 }
 
-fn evaluate_forced_intervention(
+fn evaluate_intervention(
     host: &mut PluginHost,
     entry: &mut Entry,
     id: SupervisedId,
@@ -1137,51 +1164,153 @@ fn evaluate_forced_intervention(
     let EntryState::Live { handle, .. } = entry.state else {
         return false;
     };
-    let Some(monitor) = entry.monitor.as_mut() else {
+    let Some((phase, detach_window, termination_timeout)) =
+        entry.monitor.as_ref().and_then(|monitor| {
+            monitor.intervention.as_ref().map(|intervention| {
+                (
+                    intervention.phase,
+                    monitor.policy.detach_window,
+                    monitor.policy.termination_timeout,
+                )
+            })
+        })
+    else {
         return false;
     };
-    if monitor.intervention.is_none() {
-        return false;
-    }
-    let death_confirmed = monitor
-        .intervention
-        .as_ref()
-        .is_some_and(|intervention| intervention.death_confirmed);
-    if death_confirmed {
-        let destroyed = matches!(
-            host.execute(HostCommand::Destroy { handle }),
-            Ok(_) | Err(HostError::InvalidHandle)
-        );
-        if destroyed {
-            let intervention = monitor
-                .intervention
-                .take()
-                .expect("intervention checked above");
-            entry.state = EntryState::Pending {
-                next_attempt_at: Some(now),
-                failed: handle,
-            };
-            events.push(SupervisionEvent::TerminationConfirmed {
-                id,
-                fault: intervention.fault,
-                impact: intervention.impact,
-                method: TerminationMethod::ForcedRunnerKill,
-                state_preservation: intervention.state_preservation,
-                process_death_confirmed: true,
-            });
+
+    match phase {
+        InterventionPhase::DetachWindow { since } => {
+            if deadline_passed(since, detach_window, now) {
+                continue_monitor_termination(host, entry, id, now, events);
+            }
         }
-        return true;
+        InterventionPhase::ForcedTermination {
+            since,
+            death_confirmed,
+        } => {
+            if death_confirmed {
+                let destroyed = matches!(
+                    host.execute(HostCommand::Destroy { handle }),
+                    Ok(_) | Err(HostError::InvalidHandle)
+                );
+                if destroyed {
+                    let intervention = entry
+                        .monitor
+                        .as_mut()
+                        .and_then(|monitor| monitor.intervention.take())
+                        .expect("intervention checked above");
+                    entry.state = EntryState::Pending {
+                        next_attempt_at: Some(now),
+                        failed: handle,
+                    };
+                    events.push(SupervisionEvent::TerminationConfirmed {
+                        id,
+                        fault: intervention.fault,
+                        impact: intervention.impact,
+                        method: TerminationMethod::ForcedRunnerKill,
+                        state_preservation: intervention.state_preservation,
+                        process_death_confirmed: true,
+                    });
+                }
+            } else if deadline_passed(since, termination_timeout, now) {
+                let intervention = entry
+                    .monitor
+                    .as_mut()
+                    .and_then(|monitor| monitor.intervention.take())
+                    .expect("intervention checked above");
+                let orphan = Supervisor::store_lingering(host, entry, handle);
+                entry.state = EntryState::GaveUp;
+                if let Some(handle) = orphan {
+                    events.push(SupervisionEvent::Orphaned { id, handle });
+                }
+                events.push(SupervisionEvent::RecoveryFailed {
+                    id,
+                    fault: intervention.fault,
+                    failure: RecoveryFailure::TerminationUnconfirmed,
+                    impact: intervention.impact,
+                });
+            }
+        }
     }
-    let (since, timeout) = monitor
-        .intervention
-        .as_ref()
-        .map(|intervention| (intervention.since, monitor.policy.termination_timeout))
-        .expect("intervention checked above");
-    if deadline_passed(since, timeout, now) {
-        let intervention = monitor
-            .intervention
-            .take()
-            .expect("intervention checked above");
+    true
+}
+
+/// Runs the graceful-then-forced termination sequence after the
+/// detach-integration window (immediately when that window is zero).
+/// Graceful success clears the intervention; a forced kill moves the same
+/// intervention into the reaped-exit confirmation phase instead of
+/// revoking the generation on the kill request alone.
+fn continue_monitor_termination(
+    host: &mut PluginHost,
+    entry: &mut Entry,
+    id: SupervisedId,
+    now: Instant,
+    events: &mut Vec<SupervisionEvent>,
+) {
+    let EntryState::Live { handle, .. } = entry.state else {
+        return;
+    };
+    let Some((fault, impact, state_preservation, graceful_timeout)) =
+        entry.monitor.as_ref().and_then(|monitor| {
+            monitor.intervention.as_ref().map(|intervention| {
+                (
+                    intervention.fault,
+                    intervention.impact,
+                    intervention.state_preservation,
+                    monitor.policy.graceful_timeout,
+                )
+            })
+        })
+    else {
+        return;
+    };
+    let graceful = match Supervisor::cleanup_instance_monitored(host, handle, graceful_timeout) {
+        Ok(()) | Err(HostError::InvalidHandle) => true,
+        Err(_) => false,
+    };
+    if graceful {
+        if let Some(monitor) = entry.monitor.as_mut() {
+            monitor.intervention = None;
+        }
+        let co_residents_alive = matches!(
+            impact,
+            RunnerSharing::Bundled { co_residents } if co_residents > 0
+        );
+        entry.state = EntryState::Pending {
+            next_attempt_at: Some(now),
+            failed: handle,
+        };
+        events.push(SupervisionEvent::TerminationConfirmed {
+            id,
+            fault,
+            impact,
+            method: TerminationMethod::GracefulDestroy,
+            state_preservation,
+            process_death_confirmed: !co_residents_alive
+                && !matches!(impact, RunnerSharing::InProcess),
+        });
+        return;
+    }
+    if let Ok(kill_impact) = host.force_kill_runner(handle) {
+        if let Some(intervention) = entry
+            .monitor
+            .as_mut()
+            .and_then(|monitor| monitor.intervention.as_mut())
+        {
+            intervention.impact = kill_impact;
+            intervention.phase = InterventionPhase::ForcedTermination {
+                since: now,
+                death_confirmed: false,
+            };
+        }
+        events.push(SupervisionEvent::ForcedTerminationRequested {
+            id,
+            impact: kill_impact,
+        });
+    } else {
+        if let Some(monitor) = entry.monitor.as_mut() {
+            monitor.intervention = None;
+        }
         let orphan = Supervisor::store_lingering(host, entry, handle);
         entry.state = EntryState::GaveUp;
         if let Some(handle) = orphan {
@@ -1189,12 +1318,11 @@ fn evaluate_forced_intervention(
         }
         events.push(SupervisionEvent::RecoveryFailed {
             id,
-            fault: intervention.fault,
-            failure: RecoveryFailure::TerminationUnconfirmed,
-            impact: intervention.impact,
+            fault,
+            failure: RecoveryFailure::TerminationRequestFailed,
+            impact,
         });
     }
-    true
 }
 
 fn begin_monitor_recovery(
@@ -1232,56 +1360,15 @@ fn begin_monitor_recovery(
         impact,
         state_preservation,
     });
-    let graceful =
-        match Supervisor::cleanup_instance_monitored(host, handle, monitor.policy.graceful_timeout)
-        {
-            Ok(()) | Err(HostError::InvalidHandle) => true,
-            Err(_) => false,
-        };
-    if graceful {
-        let co_residents_alive = matches!(
-            impact,
-            RunnerSharing::Bundled { co_residents } if co_residents > 0
-        );
-        entry.state = EntryState::Pending {
-            next_attempt_at: Some(now),
-            failed: handle,
-        };
-        events.push(SupervisionEvent::TerminationConfirmed {
-            id,
-            fault,
-            impact,
-            method: TerminationMethod::GracefulDestroy,
-            state_preservation,
-            process_death_confirmed: !co_residents_alive
-                && !matches!(impact, RunnerSharing::InProcess),
-        });
-        return;
-    }
-    if let Ok(kill_impact) = host.force_kill_runner(handle) {
-        monitor.intervention = Some(MonitorIntervention {
-            fault,
-            impact: kill_impact,
-            state_preservation,
-            since: now,
-            death_confirmed: false,
-        });
-        events.push(SupervisionEvent::ForcedTerminationRequested {
-            id,
-            impact: kill_impact,
-        });
-    } else {
-        let orphan = Supervisor::store_lingering(host, entry, handle);
-        entry.state = EntryState::GaveUp;
-        if let Some(handle) = orphan {
-            events.push(SupervisionEvent::Orphaned { id, handle });
-        }
-        events.push(SupervisionEvent::RecoveryFailed {
-            id,
-            fault,
-            failure: RecoveryFailure::TerminationRequestFailed,
-            impact,
-        });
+    let detach_window = monitor.policy.detach_window;
+    monitor.intervention = Some(MonitorIntervention {
+        fault,
+        impact,
+        state_preservation,
+        phase: InterventionPhase::DetachWindow { since: now },
+    });
+    if detach_window.is_zero() {
+        continue_monitor_termination(host, entry, id, now, events);
     }
 }
 
@@ -1833,7 +1920,7 @@ impl Supervisor {
     }
 
     /// Executes one instance command under the entry's operation
-    /// gate. During a forced-death intervention only teardown verbs
+    /// gate. During an active intervention only teardown verbs
     /// (`StopProcessing`/`Deactivate`/`CloseGui`/`Destroy`) pass; new
     /// work is rejected before it can enter a wedged runner. Host
     /// scope commands and commands for another handle are rejected as
@@ -2030,7 +2117,7 @@ impl Supervisor {
         // or terminal convergence alone. Only the notification whose
         // payload carries the driver's reaped exit status permits
         // `Destroy`/generation revocation.
-        if evaluate_forced_intervention(host, entry, id, now, events) {
+        if evaluate_intervention(host, entry, id, now, events) {
             return;
         }
 
@@ -2244,10 +2331,14 @@ impl Supervisor {
         // immediate best-effort slot release.
         let monitor_owned = kind == MatchKind::Current
             && self.entries.get(&id).is_some_and(|entry| {
-                entry
-                    .monitor
-                    .as_ref()
-                    .is_some_and(|monitor| monitor.intervention.is_some())
+                entry.monitor.as_ref().is_some_and(|monitor| {
+                    monitor.intervention.as_ref().is_some_and(|intervention| {
+                        matches!(
+                            intervention.phase,
+                            InterventionPhase::ForcedTermination { .. }
+                        )
+                    })
+                })
             });
         if !monitor_owned {
             // The failed/cleanup handle's slot is freed unconditionally —
@@ -2270,8 +2361,11 @@ impl Supervisor {
                             .monitor
                             .as_mut()
                             .and_then(|monitor| monitor.intervention.as_mut())
+                        && let InterventionPhase::ForcedTermination {
+                            death_confirmed, ..
+                        } = &mut intervention.phase
                     {
-                        intervention.death_confirmed = true;
+                        *death_confirmed = true;
                     }
                     return None;
                 }
@@ -3651,6 +3745,65 @@ mod tests {
         // fallible plugin hook on L0. That corner is L1 E2E territory.
     }
 
+    /// The B3 integration seam: fault attribution already restricts new
+    /// work, but the bounded detach window must not start lifecycle
+    /// teardown early. Once that window expires the ordinary graceful
+    /// sequence runs without waiting for a detach ACK.
+    #[test]
+    fn monitor_detach_window_delays_lifecycle_teardown_until_deadline() {
+        let mut host = default_host();
+        let handle = instantiate(&mut host, PID);
+        let mut sup = supervisor();
+        let start = Instant::now();
+        let policy = ResponsivenessPolicy {
+            detach_window: Duration::from_millis(50),
+            termination_timeout: Duration::from_secs(60),
+            ..ResponsivenessPolicy::default()
+        };
+        let mut monitor = MonitorState::new(policy);
+        monitor.intervention = Some(MonitorIntervention {
+            fault: FaultAttribution::PluginUi,
+            impact: RunnerSharing::Dedicated,
+            state_preservation: StatePreservation::CheckpointRegistered,
+            phase: InterventionPhase::DetachWindow { since: start },
+        });
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(monitor);
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+
+        let events = sup.poll(&mut host, start + Duration::from_millis(10));
+        assert!(
+            events.is_empty(),
+            "detach window must not start teardown early: {events:?}"
+        );
+        assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Created));
+        assert_eq!(sup.operation_gate(id), Some(OperationGate::Restricted));
+
+        let events = sup.poll(&mut host, start + Duration::from_millis(60));
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                SupervisionEvent::RecoveryFailed {
+                    failure: RecoveryFailure::TerminationRequestFailed,
+                    ..
+                }
+            )),
+            "window expiry must start the bounded termination sequence: {events:?}"
+        );
+        assert!(
+            !matches!(
+                sup.entries[&id]
+                    .monitor
+                    .as_ref()
+                    .and_then(|monitor| monitor.intervention.as_ref())
+                    .map(|intervention| intervention.phase),
+                Some(InterventionPhase::DetachWindow { .. })
+            ),
+            "expiry must advance out of DetachWindow"
+        );
+    }
+
     /// Regression for the terminal-before-reap window: `Terminal::Failed`
     /// alone must not revoke the generation, even when the forced kill was
     /// already requested. Only the one-shot notification carrying a reaped
@@ -3672,8 +3825,10 @@ mod tests {
             fault: FaultAttribution::CommandIpc,
             impact: RunnerSharing::Dedicated,
             state_preservation: StatePreservation::NoCheckpoint,
-            since: start,
-            death_confirmed: false,
+            phase: InterventionPhase::ForcedTermination {
+                since: start,
+                death_confirmed: false,
+            },
         });
         let mut entry = live_entry(handle);
         entry.monitor = Some(monitor);
@@ -3752,8 +3907,10 @@ mod tests {
             fault: FaultAttribution::CommandIpc,
             impact: RunnerSharing::Dedicated,
             state_preservation: StatePreservation::NoCheckpoint,
-            since: start,
-            death_confirmed: false,
+            phase: InterventionPhase::ForcedTermination {
+                since: start,
+                death_confirmed: false,
+            },
         });
         let mut entry = live_entry(handle);
         entry.monitor = Some(monitor);
