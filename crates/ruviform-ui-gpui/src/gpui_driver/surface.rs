@@ -210,6 +210,17 @@ struct Binding {
     z: i32,
 }
 
+/// Slot state needed to resolve a host-popup surface anchor (Issue
+/// #1729): the live registry spec plus the adapter-owned clip, which the
+/// registry ledger deliberately does not store.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct SurfaceAnchorState {
+    /// Live slot specification (geometry and visibility included).
+    pub(crate) spec: SlotSpec,
+    /// Explicit clip in owner-window logical coordinates.
+    pub(crate) clip: Option<LogicalRect>,
+}
+
 /// Default deadline for a retirement ACK before forced cleanup —
 /// typed [`LeaseRetirementOutcome::Timeout`], never counted as a
 /// confirmed detach. Long enough for an in-process editor's close
@@ -297,6 +308,40 @@ impl GpuiSurfaceAdapter {
             released: BTreeSet::new(),
             retiring: BTreeMap::new(),
             retirement_timeout: DEFAULT_RETIREMENT_TIMEOUT,
+        }
+    }
+
+    /// Live state needed to resolve host-popup surface anchors.
+    ///
+    /// # Errors
+    /// The same generation-aware slot errors as the mutating port
+    /// operations.
+    pub(crate) fn anchor_state(
+        &self,
+        slot: SurfaceSlotId,
+    ) -> Result<SurfaceAnchorState, SlotError> {
+        let binding = match self.bindings.get(&slot.index()) {
+            Some(binding) if binding.id == slot => binding,
+            Some(_) => return Err(SlotError::StaleGeneration),
+            None => return Err(self.dead_slot_error(slot)),
+        };
+        let spec = self
+            .registry
+            .spec(slot)
+            .copied()
+            .ok_or(SlotError::UnknownSlot)?;
+        Ok(SurfaceAnchorState {
+            spec,
+            clip: binding.clip,
+        })
+    }
+
+    /// Queues popup-anchor resynchronization for `window` when the driver
+    /// state is immediately available. A skipped queue is safe: the next
+    /// owner geometry/drain pass resynchronizes again.
+    fn queue_popup_sync(&self, window: WindowId) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.ops.push_back(super::Op::SyncPopups { owner: window });
         }
     }
 
@@ -897,10 +942,14 @@ impl NativeSurfaceSlot for GpuiSurfaceAdapter {
         // surface outlives its lease.
         self.registry.release_slot(slot)?;
         self.released.insert(index);
+        let owner = self.bindings.get(&index).map(|binding| binding.window);
         // Dropping the removed binding drops its container — the
         // container's `Drop` destroys the OS surface, so no surface
         // outlives its lease (a no-op where no backend exists).
         self.bindings.remove(&index);
+        if let Some(owner) = owner {
+            self.queue_popup_sync(owner);
+        }
         Ok(())
     }
 
@@ -924,6 +973,9 @@ impl NativeSurfaceSlot for GpuiSurfaceAdapter {
                 container.set_clip(clip_local(binding.clip, geometry))?;
             }
         }
+        if let Some(binding) = self.bindings.get(&slot.index()) {
+            self.queue_popup_sync(binding.window);
+        }
         Ok(())
     }
 
@@ -938,6 +990,9 @@ impl NativeSurfaceSlot for GpuiSurfaceAdapter {
             && let Some(container) = &binding.container
         {
             container.set_visible(matches!(visibility, SlotVisibility::Visible));
+        }
+        if let Some(binding) = self.bindings.get(&slot.index()) {
+            self.queue_popup_sync(binding.window);
         }
         Ok(())
     }
@@ -975,6 +1030,8 @@ impl NativeSurfaceSlot for GpuiSurfaceAdapter {
             container.set_clip(clip_local(clip, geometry))?;
         }
         binding.clip = clip;
+        let owner = binding.window;
+        self.queue_popup_sync(owner);
         Ok(())
     }
 
@@ -1269,6 +1326,15 @@ impl SharedSurface {
     /// [`GpuiSurfaceAdapter::container_token`]
     pub fn container_token(&self, slot: SurfaceSlotId) -> Result<Option<u64>, SlotError> {
         Ok(self.read()?.container_token(slot))
+    }
+
+    /// [`GpuiSurfaceAdapter::anchor_state`] — internal host-popup anchor
+    /// resolution seam (Issue #1729).
+    pub(crate) fn anchor_state(
+        &self,
+        slot: SurfaceSlotId,
+    ) -> Result<SurfaceAnchorState, SlotError> {
+        self.read()?.anchor_state(slot)
     }
 
     /// The explicit clip recorded for `slot` — test visibility into

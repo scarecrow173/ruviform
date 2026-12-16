@@ -85,9 +85,10 @@ use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::ipc::Event;
 use ruviform_ui::view::{AttachEpoch, ComponentKey, ComponentSnapshot, ViewSpec};
 use ruviform_ui::{
-    CloseDecision, DriverEvent, Intent, LeaseInfo, LeaseRetirement, LeaseRetirementOutcome,
-    LeaseRetirementReport, SlotError, SlotLease, SlotSpec, SlotState, SurfaceSlotId, UiError,
-    WindowDriver, WindowId, WindowLifecycle, WindowSpec,
+    CloseDecision, DriverEvent, HostPopupEvent, HostPopupId, HostPopupSpec, Intent, LeaseInfo,
+    LeaseRetirement, LeaseRetirementOutcome, LeaseRetirementReport, PopupPlacement, SlotError,
+    SlotLease, SlotSpec, SlotState, SurfaceSlotId, UiError, WindowDriver, WindowId,
+    WindowLifecycle, WindowSpec,
 };
 use ruviform_ui_test::golden::RgbaImage;
 use ruviform_ui_test::scenario::inspect::{InspectGuiTest, SemanticTree};
@@ -186,6 +187,15 @@ pub enum WindowLifecycleEvent {
     /// answered through [`RealOsGuiTest::arm_close_response`] /
     /// [`RealOsGuiTest::respond_close`].
     CloseRequested,
+    /// Owner-scoped host-popup transition. The window carrying this
+    /// event is the owner; the popup backend window itself is never a
+    /// consumer window.
+    HostPopup {
+        /// Stable popup id within the driver session.
+        popup: HostPopupId,
+        /// Typed popup transition.
+        event: HostPopupEvent,
+    },
     /// `WindowLifecycle::Destroyed` — terminal; the id is retired
     /// and never reused.
     Destroyed,
@@ -210,6 +220,10 @@ impl WindowLifecycleEvent {
                 Self::ScaleFactorChanged { factor: *factor }
             }
             WindowLifecycle::CloseRequested => Self::CloseRequested,
+            WindowLifecycle::HostPopup { popup, event } => Self::HostPopup {
+                popup: *popup,
+                event: *event,
+            },
             WindowLifecycle::Destroyed => Self::Destroyed,
             _ => return None,
         })
@@ -1981,6 +1995,83 @@ impl RealOsGuiTest {
                 let _ = reply.send(Ok(result));
             })
         })?
+    }
+
+    /// Opens a host-owned popup through the canonical driver contract
+    /// (Issue #1729). The mount crosses the same `UiJob` boundary as the
+    /// initial window mounts; opening itself executes on the UI thread.
+    ///
+    /// # Errors
+    /// [`ScenarioError::Driver`] for the driver's typed unsupported/host
+    /// refusal or a broken session.
+    pub fn open_host_popup(
+        &self,
+        spec: HostPopupSpec,
+        mount: ViewMount,
+    ) -> Result<HostPopupId, ScenarioError> {
+        self.call(move |reply| {
+            Box::new(move |_inner, driver, _cx| {
+                let mut driver = driver.clone();
+                let _ = reply.send(
+                    driver
+                        .open_host_popup(spec, mount)
+                        .map_err(ScenarioError::from),
+                );
+            })
+        })
+    }
+
+    /// Closes a live host popup through the canonical driver contract.
+    ///
+    /// # Errors
+    /// [`ScenarioError::Driver`] when the popup is unknown or the session
+    /// is broken.
+    pub fn close_host_popup(&self, popup: HostPopupId) -> Result<(), ScenarioError> {
+        self.call(move |reply| {
+            Box::new(move |_inner, driver, _cx| {
+                let mut driver = driver.clone();
+                let _ = reply.send(driver.close_host_popup(popup).map_err(ScenarioError::from));
+            })
+        })
+    }
+
+    /// Raw OS handle of the internal backing window for `popup`, when the
+    /// backend exposes one. This is observation-only evidence plumbing for
+    /// the real-scenario lane; the popup remains owner-scoped and is not a
+    /// consumer window id.
+    ///
+    /// # Errors
+    /// [`ScenarioError`] when the session is broken.
+    pub fn host_popup_raw_handle(&self, popup: HostPopupId) -> Result<Option<u64>, ScenarioError> {
+        self.call(move |reply| {
+            Box::new(move |inner, _driver, _cx| {
+                let raw = {
+                    let guard = inner.borrow();
+                    guard.popups.get(&popup).and_then(|state| {
+                        guard
+                            .windows
+                            .get(&state.window)
+                            .and_then(|slot| slot.raw_parent.map(|raw| raw as u64))
+                    })
+                };
+                let _ = reply.send(Ok(raw));
+            })
+        })
+    }
+
+    /// Last measured host-popup placement, if the popup is open.
+    ///
+    /// # Errors
+    /// [`ScenarioError`] when the session is broken.
+    pub fn host_popup_placement(
+        &self,
+        popup: HostPopupId,
+    ) -> Result<Option<PopupPlacement>, ScenarioError> {
+        self.call(move |reply| {
+            Box::new(move |_inner, driver, _cx| {
+                let _ = reply.send(Ok(driver.host_popup_placement(popup)));
+            })
+        })
     }
 
     /// Declares `spec` on the canonical surface ledger — see

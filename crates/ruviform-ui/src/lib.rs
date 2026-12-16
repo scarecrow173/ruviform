@@ -46,6 +46,7 @@ pub mod dock;
 pub mod driver;
 pub mod error;
 pub mod event;
+pub mod host_popup;
 pub mod ipc;
 pub mod native_slot;
 pub mod render;
@@ -75,6 +76,12 @@ pub use driver::{
 };
 pub use error::UiError;
 pub use event::{HostEvent, HostHandle};
+pub use host_popup::{
+    HostPopupAnchor, HostPopupEvent, HostPopupId, HostPopupSpec, PhysicalRect, PopupActivation,
+    PopupAnchorPoint, PopupAnchorVisibility, PopupClipPolicy, PopupCloseReason, PopupGravity,
+    PopupOffset, PopupOwnerScope, PopupPlacement, PopupPlacementError, PopupPlacementFrame,
+    PopupTransientLifecycle, place_host_popup,
+};
 pub use ipc::{
     ErrorBody, Event, Intent, JobState, LifecycleState, MAX_INTENT_BYTES, SCHEMA_VERSION, codes,
     parse_intent, valid_op,

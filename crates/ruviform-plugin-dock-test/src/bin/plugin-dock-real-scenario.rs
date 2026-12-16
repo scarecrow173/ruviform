@@ -8,6 +8,10 @@
 //! header line followed by one `case` line per [`ScenarioReport`].
 //! Output goes to `--out <path>` or stdout.
 //!
+//! `--case <case-id>` restricts execution to one catalog row for focused
+//! manual verification; the emitted JSONL then honestly contains only that
+//! row. Omit it for the canonical full-catalog lane.
+//!
 //! `--format vst3|clap` (default `vst3`) selects the Issue #630 AC4
 //! leg: `vst3` runs the canonical `rf631.plugin-dock-real` catalog
 //! against `ruviform_plugin_test_vst3.dll`; `clap` runs the
@@ -63,15 +67,24 @@ use ruviform_plugin_dock_test::LaneEnvironment;
 use ruviform_plugin_dock_test::jsonl::{render_jsonl_with_path_env, repo_sha};
 use ruviform_plugin_dock_test::real_dock::{
     PluginFormat, blocked_probe_violations_with_format, blocked_probe_with_format,
-    run_all_with_format,
+    run_selected_with_format,
 };
 use ruviform_ui_test::ScenarioVerdict;
 
-fn main() -> ExitCode {
+struct Cli {
+    out: Option<PathBuf>,
+    pixel_artifacts: Option<PathBuf>,
+    blocked_probe_mode: bool,
+    format: PluginFormat,
+    case: Option<String>,
+}
+
+fn parse_args() -> Result<Cli, String> {
     let mut out: Option<PathBuf> = None;
     let mut pixel_artifacts: Option<PathBuf> = None;
     let mut blocked_probe_mode = false;
     let mut format = PluginFormat::Vst3;
+    let mut case: Option<String> = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -79,67 +92,88 @@ fn main() -> ExitCode {
                 if let Some(path) = args.next() {
                     out = Some(PathBuf::from(path));
                 } else {
-                    eprintln!("plugin-dock-real-scenario: --out requires a path");
-                    return ExitCode::from(2);
+                    return Err("--out requires a path".to_string());
                 }
             }
             "--pixel-artifacts" => {
                 if let Some(path) = args.next() {
                     pixel_artifacts = Some(PathBuf::from(path));
                 } else {
-                    eprintln!("plugin-dock-real-scenario: --pixel-artifacts requires a path");
-                    return ExitCode::from(2);
+                    return Err("--pixel-artifacts requires a path".to_string());
+                }
+            }
+            "--case" => {
+                if let Some(id) = args.next() {
+                    case = Some(id);
+                } else {
+                    return Err("--case requires a case id".to_string());
                 }
             }
             "--format" => match args.next().as_deref() {
                 Some("vst3") => format = PluginFormat::Vst3,
                 Some("clap") => format = PluginFormat::Clap,
                 Some(other) => {
-                    eprintln!(
-                        "plugin-dock-real-scenario: unknown format `{other}` \
-                             (expected vst3|clap)"
-                    );
-                    return ExitCode::from(2);
+                    return Err(format!("unknown format `{other}` (expected vst3|clap)"));
                 }
                 None => {
-                    eprintln!("plugin-dock-real-scenario: --format requires vst3|clap");
-                    return ExitCode::from(2);
+                    return Err("--format requires vst3|clap".to_string());
                 }
             },
             "--blocked-probe" => {
                 blocked_probe_mode = true;
             }
             other => {
-                eprintln!("plugin-dock-real-scenario: unknown argument `{other}`");
-                return ExitCode::from(2);
+                return Err(format!("unknown argument `{other}`"));
             }
         }
     }
+    Ok(Cli {
+        out,
+        pixel_artifacts,
+        blocked_probe_mode,
+        format,
+        case,
+    })
+}
+
+fn main() -> ExitCode {
+    let cli = match parse_args() {
+        Ok(cli) => cli,
+        Err(error) => {
+            eprintln!("plugin-dock-real-scenario: {error}");
+            return ExitCode::from(2);
+        }
+    };
 
     let environment = LaneEnvironment {
         repo_sha: repo_sha(),
-        plugin_path: env::var_os(format.path_env()).map(PathBuf::from),
+        plugin_path: env::var_os(cli.format.path_env()).map(PathBuf::from),
     };
-    let (reports, lane) = if blocked_probe_mode {
+    let (reports, lane) = if cli.blocked_probe_mode {
         (
-            blocked_probe_with_format(&environment, format),
+            blocked_probe_with_format(&environment, cli.format),
             "test-ui-plugin-dock-real-headless",
         )
     } else {
         (
-            run_all_with_format(&environment, pixel_artifacts.as_deref(), format),
+            run_selected_with_format(
+                &environment,
+                cli.pixel_artifacts.as_deref(),
+                cli.format,
+                cli.case.as_deref(),
+            ),
             "test-ui-plugin-dock-real",
         )
     };
     let jsonl = render_jsonl_with_path_env(
-        format.run_id(),
+        cli.format.run_id(),
         lane,
         environment.repo_sha.as_deref(),
-        format.path_env(),
+        cli.format.path_env(),
         &reports,
     );
 
-    let write_result = if let Some(path) = &out {
+    let write_result = if let Some(path) = &cli.out {
         std::fs::write(path, &jsonl).map_err(|e| format!("{}: {e}", path.display()))
     } else {
         print!("{jsonl}");
@@ -150,8 +184,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if blocked_probe_mode {
-        let violations = blocked_probe_violations_with_format(&reports, format);
+    if cli.blocked_probe_mode {
+        let violations = blocked_probe_violations_with_format(&reports, cli.format);
         if !violations.is_empty() {
             for violation in &violations {
                 eprintln!("plugin-dock-real-scenario: blocked-probe violation: {violation}");

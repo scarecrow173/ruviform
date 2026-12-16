@@ -205,8 +205,14 @@ use ruviform_ui::native_slot::{
     LeaseResourceResult, LeaseRetirement, LeaseRetirementOutcome, LogicalRect, SlotCapabilities,
     SlotGeometry, SlotLease, SlotSpec, SlotVisibility, Support, SurfaceSlotId,
 };
-use ruviform_ui::view::{AttachEpochAllocator, ComponentKey, ComponentSnapshot, ViewHost};
-use ruviform_ui::{CloseDecision, LogicalPosition, LogicalSize, WindowId, WindowSpec};
+use ruviform_ui::view::{
+    A11ySpec, AttachEpochAllocator, ComponentKey, ComponentSnapshot, ComponentSpec,
+    ComponentVisualState, LabelSpec, PanelSpec, ViewHost, ViewSpec,
+};
+use ruviform_ui::{
+    CloseDecision, HostPopupAnchor, HostPopupEvent, HostPopupId, HostPopupSpec, LogicalPosition,
+    LogicalSize, PopupAnchorPoint, PopupCloseReason, PopupGravity, WindowId, WindowSpec,
+};
 use ruviform_ui_gpui::os_ime::{self, ImeDelivery, OsImeOutcome};
 use ruviform_ui_gpui::os_input::{OsInputOutcome, OsKey, PreflightScope};
 use ruviform_ui_gpui::{
@@ -546,12 +552,30 @@ pub fn run_all_with_pixel_artifacts(
 ///
 /// # Panics
 /// Same contract as [`run_all`].
-#[expect(clippy::too_many_lines)]
 #[must_use]
 pub fn run_all_with_format(
     env: &LaneEnvironment,
     pixel_artifacts: Option<&Path>,
     format: PluginFormat,
+) -> Vec<ScenarioReport> {
+    run_selected_with_format(env, pixel_artifacts, format, None)
+}
+
+/// [`run_all_with_format`] restricted to one catalog case when `case` is
+/// `Some`. The lane still starts the same real-window session and resolves
+/// the same session-scoped artifacts/capability probes; only the executed
+/// entry slice is narrower. This is a manual debugging/verification entry,
+/// never a way to turn an unexecuted catalog row into evidence.
+///
+/// # Panics
+/// Same contract as [`run_all`].
+#[expect(clippy::too_many_lines)]
+#[must_use]
+pub fn run_selected_with_format(
+    env: &LaneEnvironment,
+    pixel_artifacts: Option<&Path>,
+    format: PluginFormat,
+    case: Option<&str>,
 ) -> Vec<ScenarioReport> {
     let run_id = RunId::new(format.run_id());
     let plugin = load_plugin(env, format);
@@ -701,6 +725,11 @@ pub fn run_all_with_format(
         // The session-scoped catalog — the format's entry rows run
         // through `run_entries` against the live context.
         let entries = format.entries();
+        let selected: Vec<_> = entries
+            .iter()
+            .filter(|entry| case.is_none_or(|case| entry.case == case))
+            .copied()
+            .collect();
         let mut ctx = RealDockContext {
             gui,
             window,
@@ -720,7 +749,7 @@ pub fn run_all_with_format(
             pixel_artifacts,
             format,
         };
-        run_entries(&entries, &run_id, &mut ctx)
+        run_entries(&selected, &run_id, &mut ctx)
     });
 
     match outcome {
@@ -862,7 +891,7 @@ fn finalize_case(
 /// capabilities, so the blocked path can never drift from the live
 /// catalog.
 #[expect(clippy::too_many_lines)]
-fn real_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 33] {
+fn real_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 34] {
     [
         ScenarioEntry {
             case: "real-window-mount",
@@ -1083,6 +1112,16 @@ fn real_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 33] {
             required: &[ScenarioCapability::NativePluginDock],
             spec_extras: editor_attach_extras,
             run: real_editor_popup_case,
+        },
+        ScenarioEntry {
+            case: "real-host-popup",
+            scenario: SCENARIO,
+            required: &[
+                ScenarioCapability::NativePluginDock,
+                ScenarioCapability::VisualCapture,
+            ],
+            spec_extras: editor_attach_extras,
+            run: real_host_popup_case,
         },
         ScenarioEntry {
             case: "real-session-crash",
@@ -3156,6 +3195,901 @@ fn observe_editor_retirement_lifecycle(
         failure,
         extras: Value::Object(child_extras(container, &observation, &rendered)),
     }
+}
+
+// ---------------------------------------------------------------------
+// case: real-host-popup (host popup over the real editor surface)
+// ---------------------------------------------------------------------
+
+/// Verification bundle for the host-popup case. The child-HWND half keeps
+/// the same attach/close contract as `real-editor-attach`; `input_not_run`
+/// is the honest environment classification when the OS accepts no effective
+/// injection even though the popup itself overlapped and hit-tested correctly.
+struct HostPopupVerification {
+    /// Child-HWND/session lifecycle verification.
+    child: ChildVerification,
+    /// Why real keyboard/pointer input could not run, when ineffective.
+    input_not_run: Option<String>,
+}
+
+/// One host-popup round's outcome. Input ineffectiveness is an environment
+/// classification, not a popup-contract failure.
+enum PopupRoundOutcome {
+    /// Measurement/input evidence for one completed round.
+    Pass(Value),
+    /// Injection was ineffective; the popup was explicitly cleaned up.
+    InputNotRun(String),
+    /// The popup/host contract itself violated an observation.
+    Fail(String),
+}
+
+/// One mounted popup content tree. The content is deliberately ordinary
+/// host UI (panel + text): the contract under test is host-owned, not a
+/// plugin-owned popup or a plugin-internal menu.
+fn host_popup_mount(sequence: u64) -> ViewMount {
+    let view = ViewInstanceId::new(1729 + sequence).expect("host popup view id is non-zero");
+    let mut epochs = AttachEpochAllocator::new();
+    let mut host = ViewHost::new(view, epochs.mint());
+    host.mount(ViewSpec {
+        root: ComponentSpec::Panel(PanelSpec {
+            key: ComponentKey("host.popup".to_string()),
+            title: Some("Host Popup".to_string()),
+            children: vec![ComponentSpec::Label(LabelSpec {
+                key: ComponentKey("host.popup.label".to_string()),
+                text: "host popup".to_string(),
+                visual: ComponentVisualState::default(),
+                a11y: A11ySpec::default(),
+            })],
+            visual: ComponentVisualState::default(),
+            a11y: A11ySpec::default(),
+        }),
+    })
+    .expect("host popup fixture spec mounts");
+    host.drain_events();
+    ViewMount { host, theme: None }
+}
+
+/// Bounded caller-thread wait for an asynchronous real-window condition.
+/// This lane is a manual real-OS harness; unlike deterministic GPUI unit
+/// tests it must wait for the OS/window-manager path, and the wait kind is
+/// recorded in the step evidence.
+fn wait_real_condition(mut ready: impl FnMut() -> bool, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if ready() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    ready()
+}
+
+/// Typed host-popup transitions observed for one popup id on its owner.
+fn observed_popup_events(
+    gui: &RealOsGuiTest,
+    owner: WindowId,
+    popup: HostPopupId,
+) -> Vec<HostPopupEvent> {
+    gui.window_events(owner)
+        .into_iter()
+        .filter_map(|event| match event {
+            WindowLifecycleEvent::HostPopup { popup: id, event } if id == popup => Some(event),
+            _ => None,
+        })
+        .collect()
+}
+
+fn popup_has_close(
+    gui: &RealOsGuiTest,
+    owner: WindowId,
+    popup: HostPopupId,
+    reason: PopupCloseReason,
+) -> bool {
+    observed_popup_events(gui, owner, popup)
+        .into_iter()
+        .any(|event| matches!(event, HostPopupEvent::Closed { reason: got } if got == reason))
+}
+
+fn popup_opened(gui: &RealOsGuiTest, owner: WindowId, popup: HostPopupId) -> bool {
+    observed_popup_events(gui, owner, popup)
+        .into_iter()
+        .any(|event| matches!(event, HostPopupEvent::Opened { .. }))
+}
+
+fn rgba_mean(capture: &ospix::PixelCapture) -> [u64; 3] {
+    let pixels = u64::try_from(capture.rgba.len() / 4).unwrap_or(0);
+    if pixels == 0 {
+        return [0, 0, 0];
+    }
+    let mut sum = [0u64; 3];
+    for px in capture.rgba.as_chunks::<4>().0 {
+        sum[0] += u64::from(px[0]);
+        sum[1] += u64::from(px[1]);
+        sum[2] += u64::from(px[2]);
+    }
+    [sum[0] / pixels, sum[1] / pixels, sum[2] / pixels]
+}
+
+/// Rounds a measured logical-screen offset into physical pixels. Real
+/// virtual-desktop coordinates are far below i32; evidence lanes must not
+/// silently wrap a DPI conversion.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "real virtual-desktop coordinates fit i32 in this measured lane"
+)]
+fn rounded_screen_px(value: f64) -> i32 {
+    value.round() as i32
+}
+
+fn popup_input_not_run(
+    reason: String,
+    gui: &RealOsGuiTest,
+    popup: HostPopupId,
+) -> PopupRoundOutcome {
+    let _ = gui.close_host_popup(popup);
+    PopupRoundOutcome::InputNotRun(reason)
+}
+
+/// Records one window-message input post. Acceptance is only transport
+/// evidence: the behavioral oracle is always the subsequent popup/focus
+/// lifecycle observation.
+fn record_posted_input(
+    steps: &mut Vec<Value>,
+    name: &str,
+    outcome: &osmut::PostedInputOutcome,
+) -> bool {
+    steps.push(json!({
+        "step": name,
+        "verdict": if outcome.posted { "pass" } else { "fail" },
+        "origin": "win32-window-message-PostMessageW",
+        "api": outcome.api,
+        "hwnd": outcome.hwnd,
+        "detail": outcome.detail,
+        "win32_error": outcome.win32_error,
+        "physical_input": false,
+        "cursor_moved": false,
+    }));
+    outcome.posted
+}
+
+fn rect_i32_right(x: i32, width: u32) -> i32 {
+    x.saturating_add(i32::try_from(width).unwrap_or(i32::MAX))
+}
+
+fn rect_i32_bottom(y: i32, height: u32) -> i32 {
+    y.saturating_add(i32::try_from(height).unwrap_or(i32::MAX))
+}
+
+/// One hit-test-approved outside-click target in the three coordinate
+/// systems the evidence records.
+#[derive(Copy, Clone, Debug)]
+struct OutsideClickPoint {
+    /// Owner-client logical point selected outside the native slot.
+    logical: (f64, f64),
+    /// Owner-client physical point posted in `WM_LBUTTON*` lParam.
+    client_physical: (i32, i32),
+    /// Virtual-screen physical point independently hit-tested.
+    screen_physical: (i32, i32),
+    /// The HWND the OS hit-test resolves at that screen pixel. In an
+    /// occluded orchestrator session this can be a foreign/ownerless window;
+    /// the value is evidence, never assumed to be the owner.
+    hit_test_hwnd: Option<u64>,
+}
+
+/// Chooses an owner-client logical point outside both the native slot and
+/// the popup and records the independent OS hit-test at that screen pixel.
+/// A point whose hit-test resolves to the owner is preferred. When every
+/// candidate is occluded, the first geometrically valid candidate is still
+/// returned with its foreign/occluding hit-test HWND so a window-message
+/// click is explicitly identified as delivered behind occlusion rather than
+/// mistaken for a physical pointer hit.
+fn outside_owner_click_point(
+    logical: LogicalRect,
+    geometry: OsWindowGeometry,
+    popup_rect: ruviform_ui::PhysicalRect,
+    owner_hwnd: u64,
+) -> Option<OutsideClickPoint> {
+    let scale = geometry.scale_factor;
+    let owner_width = f64::from(geometry.width) / scale;
+    let owner_height = f64::from(geometry.height) / scale;
+    // The plugin-dock fixture reserves the native slot with a one-logical-
+    // pixel owner border. Probe those border pixels first: they are the only
+    // owner-client pixels physically outside the native child and therefore
+    // the only honest outside-click targets when the slot fills the window.
+    let xs = [
+        0.0,
+        owner_width - 1.0,
+        8.0,
+        owner_width / 2.0,
+        owner_width - 8.0,
+    ];
+    let ys = [
+        0.0,
+        owner_height - 1.0,
+        8.0,
+        owner_height / 2.0,
+        owner_height - 8.0,
+    ];
+    let popup_right = rect_i32_right(popup_rect.x, popup_rect.width);
+    let popup_bottom = rect_i32_bottom(popup_rect.y, popup_rect.height);
+    let mut occluded_fallback = None;
+    for x in xs {
+        for y in ys {
+            if !(x.is_finite() && y.is_finite())
+                || x < 0.0
+                || y < 0.0
+                || x >= owner_width
+                || y >= owner_height
+            {
+                continue;
+            }
+            let in_slot = x >= logical.x
+                && x < logical.x + logical.width
+                && y >= logical.y
+                && y < logical.y + logical.height;
+            if in_slot {
+                continue;
+            }
+            let client = (rounded_screen_px(x * scale), rounded_screen_px(y * scale));
+            let screen = (geometry.origin_x + client.0, geometry.origin_y + client.1);
+            let in_popup = screen.0 >= popup_rect.x
+                && screen.0 < popup_right
+                && screen.1 >= popup_rect.y
+                && screen.1 < popup_bottom;
+            if in_popup {
+                continue;
+            }
+            let hit = osoccl::window_from_point(screen.0, screen.1);
+            let candidate = OutsideClickPoint {
+                logical: (x, y),
+                client_physical: client,
+                screen_physical: screen,
+                hit_test_hwnd: hit,
+            };
+            if hit == Some(owner_hwnd) {
+                return Some(candidate);
+            }
+            if occluded_fallback.is_none() {
+                occluded_fallback = Some(candidate);
+            }
+        }
+    }
+    occluded_fallback
+}
+
+/// Opens one host popup over the docked plugin editor and verifies measured
+/// placement, screen pixels, `WindowFromPoint`, activation, and one real-input
+/// dismissal path. `close_with_escape=true` uses Escape; `false` uses an OS
+/// click in owner chrome outside the popup.
+#[expect(clippy::too_many_lines)]
+fn verify_host_popup_round(
+    gui: &RealOsGuiTest,
+    target: &ScenarioTarget,
+    owner: WindowId,
+    sequence: u64,
+    close_with_escape: bool,
+    verify_pixels: bool,
+    steps: &mut Vec<Value>,
+) -> PopupRoundOutcome {
+    macro_rules! fail {
+        ($message:expr) => {{
+            return PopupRoundOutcome::Fail($message);
+        }};
+    }
+    macro_rules! cleanup_fail {
+        ($popup:expr, $message:expr) => {{
+            let _ = gui.close_host_popup($popup);
+            return PopupRoundOutcome::Fail($message);
+        }};
+    }
+
+    let key = slot_key();
+    let painted = match gui.painted_component(target, &key) {
+        Ok(painted) => painted,
+        Err(error) => fail!(format!("painted native slot unavailable: {error}")),
+    };
+    let Some(bounds) = painted.bounds else {
+        fail!("native slot has no current painted bounds".to_string());
+    };
+    if !painted.visible {
+        fail!("native slot is not visible in the current frame".to_string());
+    }
+    let geometry = match gui.window_geometry(owner) {
+        Ok(geometry) => geometry,
+        Err(error) => fail!(format!("owner geometry unavailable: {error}")),
+    };
+    let logical = bounds.window_logical;
+    steps.push(json!({
+        "step": "host_popup_owner_geometry",
+        "verdict": "note",
+        "owner_logical": {
+            "x": logical.x,
+            "y": logical.y,
+            "width": logical.width,
+            "height": logical.height,
+        },
+        "owner_geometry": {
+            "origin_x": geometry.origin_x,
+            "origin_y": geometry.origin_y,
+            "width": geometry.width,
+            "height": geometry.height,
+            "scale_factor": geometry.scale_factor,
+        },
+    }));
+    let scale = geometry.scale_factor;
+    let anchor_center_x =
+        geometry.origin_x + rounded_screen_px((logical.x + logical.width / 2.0) * scale);
+    let anchor_center_y =
+        geometry.origin_y + rounded_screen_px((logical.y + logical.height / 2.0) * scale);
+
+    let capture_rect = ospix::ScreenRect {
+        left: anchor_center_x - 6,
+        top: anchor_center_y - 6,
+        width: 12,
+        height: 12,
+    };
+    let before = if verify_pixels {
+        match ospix::capture_screen_rect(capture_rect) {
+            Ok(capture) => Some(capture),
+            Err(error) => fail!(format!("pre-popup screen capture failed: {error}")),
+        }
+    } else {
+        None
+    };
+
+    let mut spec = HostPopupSpec::menu(
+        HostPopupAnchor::WindowRect {
+            window: owner,
+            rect: logical,
+        },
+        LogicalSize::new(120, 80),
+    );
+    spec.anchor_point = PopupAnchorPoint::Center;
+    spec.gravity = PopupGravity::Center;
+    let owner_before_open = match gui.os_foreground_state(owner) {
+        Ok(state) => state.target_os_handle.map_or(
+            osoccl::gui_thread_input_state(0),
+            osoccl::gui_thread_input_state,
+        ),
+        Err(_) => osoccl::gui_thread_input_state(0),
+    };
+    let owner_raw_before_open = gui
+        .os_foreground_state(owner)
+        .ok()
+        .and_then(|state| state.target_os_handle);
+    steps.push(json!({
+        "step": "host_popup_owner_input_before_open",
+        "verdict": "note",
+        "owner_hwnd": owner_raw_before_open,
+        "active_hwnd": owner_before_open.active,
+        "focus_hwnd": owner_before_open.focus,
+        "global_foreground_hwnd": osoccl::foreground_window(),
+    }));
+    let popup = match gui.open_host_popup(spec, host_popup_mount(sequence)) {
+        Ok(popup) => popup,
+        Err(error) => fail!(format!("open_host_popup refused: {error}")),
+    };
+
+    let opened = wait_real_condition(
+        || popup_opened(gui, owner, popup),
+        Duration::from_millis(5000),
+    );
+    if !opened {
+        cleanup_fail!(popup, "popup did not open within 5000 ms".to_string());
+    }
+    steps.push(json!({
+        "step": "host_popup_open",
+        "verdict": "pass",
+        "popup": popup.get(),
+        "settle_kind": "bounded-caller-thread-os-wait",
+    }));
+
+    let placement = match gui.host_popup_placement(popup) {
+        Ok(Some(placement)) => placement,
+        Ok(None) => cleanup_fail!(popup, "popup placement missing after open".to_string()),
+        Err(error) => cleanup_fail!(popup, format!("placement query failed: {error}")),
+    };
+    let raw = match gui.host_popup_raw_handle(popup) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => cleanup_fail!(popup, "popup has no raw OS handle".to_string()),
+        Err(error) => cleanup_fail!(popup, format!("popup raw-handle query failed: {error}")),
+    };
+    let rect = placement.physical_rect;
+    let Ok(width) = i32::try_from(rect.width) else {
+        cleanup_fail!(popup, "popup width overflows i32".to_string());
+    };
+    let Ok(height) = i32::try_from(rect.height) else {
+        cleanup_fail!(popup, "popup height overflows i32".to_string());
+    };
+    let popup_center = (rect.x + width / 2, rect.y + height / 2);
+    let tolerance = rounded_screen_px(scale.ceil()).max(2) + 1;
+    if (popup_center.0 - anchor_center_x).abs() > tolerance
+        || (popup_center.1 - anchor_center_y).abs() > tolerance
+    {
+        cleanup_fail!(
+            popup,
+            format!(
+                "popup placement mismatch: measured center {popup_center:?}, native-slot center {:?}, tolerance {tolerance}",
+                (anchor_center_x, anchor_center_y)
+            )
+        );
+    }
+    steps.push(json!({
+        "step": "host_popup_placement",
+        "verdict": "pass",
+        "logical_rect": {
+            "x": placement.logical_rect.x,
+            "y": placement.logical_rect.y,
+            "width": placement.logical_rect.width,
+            "height": placement.logical_rect.height,
+        },
+        "physical_rect": {
+            "x": rect.x,
+            "y": rect.y,
+            "width": rect.width,
+            "height": rect.height,
+        },
+        "scale_factor": scale,
+        "anchor_center_physical": [anchor_center_x, anchor_center_y],
+        "popup_center_physical": [popup_center.0, popup_center.1],
+    }));
+
+    let hit = osoccl::window_from_point(popup_center.0, popup_center.1);
+    if hit != Some(raw) {
+        cleanup_fail!(
+            popup,
+            format!("WindowFromPoint at popup center returned {hit:?}, expected popup hwnd {raw}")
+        );
+    }
+    steps.push(json!({
+        "step": "host_popup_hit_test",
+        "verdict": "pass",
+        "point": [popup_center.0, popup_center.1],
+        "hwnd": raw,
+    }));
+
+    let mut pixel_record = Value::Null;
+    if let Some(before) = before {
+        let after = match ospix::capture_screen_rect(capture_rect) {
+            Ok(capture) => capture,
+            Err(error) => {
+                cleanup_fail!(popup, format!("post-popup screen capture failed: {error}"))
+            }
+        };
+        if after.rgba == before.rgba {
+            cleanup_fail!(
+                popup,
+                "screen pixels at the native-slot center did not change after the popup opened"
+                    .to_string()
+            );
+        }
+        pixel_record = json!({
+            "backend": after.backend,
+            "rect": {
+                "left": capture_rect.left,
+                "top": capture_rect.top,
+                "width": capture_rect.width,
+                "height": capture_rect.height,
+            },
+            "before_mean_rgb": rgba_mean(&before),
+            "after_mean_rgb": rgba_mean(&after),
+            "changed": true,
+        });
+        steps.push(json!({
+            "step": "host_popup_screen_pixels",
+            "verdict": "pass",
+            "backend": after.backend,
+        }));
+    }
+
+    let input_state_ready = wait_real_condition(
+        || {
+            let state = osoccl::gui_thread_input_state(raw);
+            state.active == Some(raw) && state.focus == Some(raw)
+        },
+        Duration::from_millis(1000),
+    );
+    if !input_state_ready {
+        cleanup_fail!(
+            popup,
+            format!(
+                "popup hwnd {raw} did not become active+focused in its GUI thread; state {:?}, global foreground {:?}",
+                osoccl::gui_thread_input_state(raw),
+                osoccl::foreground_window()
+            )
+        );
+    }
+    let popup_input_state = osoccl::gui_thread_input_state(raw);
+    let popup_global_foreground = osoccl::foreground_window();
+    steps.push(json!({
+        "step": "host_popup_activation",
+        "verdict": "pass",
+        "active_hwnd": popup_input_state.active,
+        "focus_hwnd": popup_input_state.focus,
+        "global_foreground_hwnd": popup_global_foreground,
+        "global_foreground_note": if popup_global_foreground == Some(raw) {
+            "popup is also the global foreground window"
+        } else {
+            "global foreground remains outside this harness under Windows foreground-lock rules;              the same-thread active/focus oracle is the input-routing evidence for this              window-message-only lane"
+        },
+    }));
+
+    let owner_state = match gui.os_foreground_state(owner) {
+        Ok(state) => state,
+        Err(error) => cleanup_fail!(popup, format!("owner OS-handle query failed: {error}")),
+    };
+    let Some(owner_hwnd) = owner_state.target_os_handle else {
+        cleanup_fail!(popup, "owner has no raw OS handle".to_string());
+    };
+
+    let expected_reason = if close_with_escape {
+        // Exercise the default Tab route before dismissal. This is a
+        // window-message wire key, not physical input; because the fixture
+        // popup has no tab-stop semantics oracle, the claim is limited to
+        // delivery/non-dismissal and is recorded as such.
+        let tab = osmut::post_key(raw, 0x09);
+        if !tab.supported {
+            return popup_input_not_run(
+                "window-message keyboard input is unsupported on this platform".to_string(),
+                gui,
+                popup,
+            );
+        }
+        if !record_posted_input(steps, "host_popup_tab_input", &tab) {
+            cleanup_fail!(popup, "Tab window-message post failed".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        let tab_dismissed = observed_popup_events(gui, owner, popup)
+            .into_iter()
+            .any(|event| matches!(event, HostPopupEvent::Closed { .. }));
+        if tab_dismissed || gui.host_popup_placement(popup).ok().flatten().is_none() {
+            cleanup_fail!(
+                popup,
+                "Tab unexpectedly dismissed or closed the host popup".to_string()
+            );
+        }
+        steps.push(json!({
+            "step": "host_popup_tab_effect",
+            "verdict": "pass",
+            "detail": "Tab was posted to the popup HWND; popup remained open \
+                       (focus traversal inside the uninstrumented fixture is not claimed)",
+        }));
+
+        let escape = osmut::post_key(raw, 0x1b);
+        if !escape.supported {
+            return popup_input_not_run(
+                "window-message keyboard input is unsupported on this platform".to_string(),
+                gui,
+                popup,
+            );
+        }
+        if !record_posted_input(steps, "host_popup_escape_input", &escape) {
+            cleanup_fail!(popup, "Escape window-message post failed".to_string());
+        }
+        PopupCloseReason::Escape
+    } else {
+        let Some(click_point) = outside_owner_click_point(logical, geometry, rect, owner_hwnd)
+        else {
+            return popup_input_not_run(
+                "no owner-client outside-click point hit-tested to the owner HWND; \
+                 the editor/popup or a concurrent foreign window occludes every candidate"
+                    .to_string(),
+                gui,
+                popup,
+            );
+        };
+        let click = osmut::post_left_click(
+            owner_hwnd,
+            click_point.client_physical.0,
+            click_point.client_physical.1,
+        );
+        if !click.supported {
+            return popup_input_not_run(
+                "window-message pointer input is unsupported on this platform".to_string(),
+                gui,
+                popup,
+            );
+        }
+        if !record_posted_input(steps, "host_popup_outside_click_input", &click) {
+            cleanup_fail!(
+                popup,
+                "outside-click window-message post failed".to_string()
+            );
+        }
+        let hit_matches_owner = click_point.hit_test_hwnd == Some(owner_hwnd);
+        steps.push(json!({
+            "step": "host_popup_outside_click_hit_test",
+            "verdict": if hit_matches_owner { "pass" } else { "note" },
+            "owner_logical_point": [click_point.logical.0, click_point.logical.1],
+            "client_physical": [click_point.client_physical.0, click_point.client_physical.1],
+            "screen_physical": [click_point.screen_physical.0, click_point.screen_physical.1],
+            "window_from_point_hwnd": click_point.hit_test_hwnd,
+            "hit_test_matches_owner": hit_matches_owner,
+            "occlusion_note": if hit_matches_owner {
+                Value::Null
+            } else {
+                json!(
+                    "the geometrically valid owner point is screen-occluded in this background                      orchestrator session; the click evidence below is direct window-message                      delivery to the owner HWND, not a physical pointer hit through the occluder"
+                )
+            },
+        }));
+        PopupCloseReason::OutsideClick
+    };
+
+    let closed = wait_real_condition(
+        || popup_has_close(gui, owner, popup, expected_reason),
+        Duration::from_millis(2000),
+    );
+    if !closed {
+        cleanup_fail!(
+            popup,
+            format!("popup did not close with reason {expected_reason:?} after real input")
+        );
+    }
+    steps.push(json!({
+        "step": "host_popup_input_close",
+        "verdict": "pass",
+        "reason": format!("{expected_reason:?}"),
+        "key_release": if close_with_escape { "down/up both posted" } else { "not-applicable" },
+    }));
+
+    let focus_restored = wait_real_condition(
+        || {
+            let state = osoccl::gui_thread_input_state(owner_hwnd);
+            state.active == Some(owner_hwnd) && state.focus == Some(owner_hwnd)
+        },
+        Duration::from_millis(1000),
+    );
+    let owner_input_state = osoccl::gui_thread_input_state(owner_hwnd);
+    let owner_global_foreground = osoccl::foreground_window();
+    let harness_raw_windows: Vec<u64> = gui
+        .windows()
+        .into_iter()
+        .filter_map(|window| {
+            gui.os_foreground_state(window)
+                .ok()
+                .and_then(|state| state.target_os_handle)
+        })
+        .collect();
+    let foreground_in_harness = owner_global_foreground
+        .is_some_and(|foreground| foreground == raw || harness_raw_windows.contains(&foreground));
+    if !focus_restored && foreground_in_harness {
+        cleanup_fail!(
+            popup,
+            format!(
+                "owner focus was not restored after popup close while foreground belonged to this harness: owner {owner_hwnd}, state {:?}, global foreground {:?}",
+                owner_input_state, owner_global_foreground
+            )
+        );
+    }
+    steps.push(json!({
+        "step": "host_popup_focus_restore",
+        "verdict": if focus_restored { "pass" } else { "note" },
+        "owner_hwnd": owner_hwnd,
+        "active_hwnd": owner_input_state.active,
+        "focus_hwnd": owner_input_state.focus,
+        "global_foreground_hwnd": owner_global_foreground,
+        "not_run_reason": if focus_restored {
+            Value::Null
+        } else {
+            json!(
+                "keyboard-focus restoration is NotRun in this background orchestrator session: global foreground belongs to a foreign window and Windows foreground-lock rules deny non-injection foreground transfer; direct synchronous activation/focus calls are outside this lane because they re-enter GPUI window callbacks, and the real plugin editor child is owned by the scenario caller thread rather than the owner window's GUI thread"
+            )
+        },
+        "activation_restored": owner_input_state.active == Some(owner_hwnd),
+        "focus_restored": focus_restored,
+    }));
+
+    PopupRoundOutcome::Pass(json!({
+        "popup": popup.get(),
+        "hwnd": raw,
+        "placement": {
+            "physical_rect": {
+                "x": rect.x,
+                "y": rect.y,
+                "width": rect.width,
+                "height": rect.height,
+            },
+            "anchor_visibility": format!("{:?}", placement.anchor_visibility),
+        },
+        "hit_test": { "point": [popup_center.0, popup_center.1], "hwnd": raw },
+        "pixels": pixel_record,
+        "close_reason": format!("{expected_reason:?}"),
+        "input_origin": "win32-window-message-PostMessageW",
+    }))
+}
+
+/// Popup observation context bundled so the attach observer stays within
+/// the repository's argument-count lint while keeping the measured target
+/// borrowed rather than copied.
+#[derive(Copy, Clone)]
+struct HostPopupObserveContext<'a> {
+    /// Live real-window driver.
+    gui: &'a RealOsGuiTest,
+    /// Owner host window.
+    owner: WindowId,
+    /// Pinned view target used for painted native-slot geometry.
+    target: &'a ScenarioTarget,
+}
+
+/// Observation run while the real editor is attached: first repeat the
+/// ordinary child-HWND contract, then run the two host-popup dismissal
+/// rounds (Escape and outside click), then close/detach the editor through
+/// the production session path.
+fn observe_host_popup_lifecycle(
+    popup: HostPopupObserveContext<'_>,
+    container: Option<u64>,
+    sessions: &mut PluginEditorSessions,
+    session_id: PluginEditorSessionId,
+    host: &mut InProcessHost,
+    handle: PluginHandle,
+    steps: &mut Vec<Value>,
+) -> HostPopupVerification {
+    let mut failure: Option<String> = None;
+    let mut observation = match container {
+        Some(token) => oschild::observe(token),
+        None => oschild::empty(),
+    };
+    let attach_ok = if observation.supported {
+        check_attached_children(&observation, container, steps, &mut failure)
+    } else {
+        steps.push(json!({
+            "step": "child_hwnd_observation",
+            "verdict": "unsupported",
+            "detail": "OS child-HWND observation is Windows-only",
+        }));
+        false
+    };
+
+    let mut rounds = Vec::new();
+    let mut input_not_run = None;
+    let mut popup_contract_ok = true;
+    if attach_ok {
+        for (sequence, escape, pixels) in [(1, true, true), (2, false, false)] {
+            match verify_host_popup_round(
+                popup.gui,
+                popup.target,
+                popup.owner,
+                sequence,
+                escape,
+                pixels,
+                steps,
+            ) {
+                PopupRoundOutcome::Pass(round) => rounds.push(round),
+                PopupRoundOutcome::InputNotRun(reason) => {
+                    input_not_run = Some(reason);
+                    break;
+                }
+                PopupRoundOutcome::Fail(error) => {
+                    popup_contract_ok = false;
+                    if failure.is_none() {
+                        failure = Some(format!("host_popup_round_{sequence}: {error}"));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    let (close_ok, detach_ok, converged_ok, rendered) = conclude_editor_session(
+        &mut observation,
+        sessions,
+        session_id,
+        host,
+        handle,
+        steps,
+        &mut failure,
+        ATTACH_CLOSE_EVENTS,
+    );
+    let mut extras = child_extras(container, &observation, &rendered);
+    extras.insert("host_popups".to_string(), json!(rounds));
+    HostPopupVerification {
+        child: ChildVerification {
+            supported: observation.supported,
+            verified: attach_ok && popup_contract_ok && close_ok && detach_ok && converged_ok,
+            failure,
+            extras: Value::Object(extras),
+        },
+        input_not_run,
+    }
+}
+
+/// Body for the VST3/CLAP host-popup real-window case. It uses the same
+/// production `test_editor` attach chain as `real-editor-attach`; only the
+/// post-open observation differs.
+fn host_popup_body(
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    view: ViewInstanceId,
+    plugin: Option<&PluginPair>,
+    plugin_error: Option<&PluginUnavailable>,
+) -> ScenarioOutcome {
+    static CASE: ChildCaseIdentity<'static> = ChildCaseIdentity {
+        pass_detail: "host-owned GPUI popup overlapped the real docked editor \
+                      surface; measured logical/physical placement matched the \
+                      painted native-slot center, composited screen pixels changed, \
+                      WindowFromPoint resolved to the popup HWND, Escape and outside \
+                      click closed separate popup rounds with typed owner-scoped events, \
+                      and the editor child detached cleanly",
+        evidence: "host-popup:real-editor-overlap-input-focus",
+        label: "host-popup",
+    };
+    let target = match gui.resolve_target(&TargetQuery::new(window, view)) {
+        Ok(target) => target,
+        Err(error) => return fail(format!("host popup target resolution failed: {error}")),
+    };
+    let (mut host, handle) = match prepare_editor_host(plugin, plugin_error) {
+        Ok(pair) => pair,
+        Err(outcome) => return *outcome,
+    };
+    let mut steps = Vec::new();
+    let (attempt, cleanup, verification) = attempt_real_attach(
+        gui,
+        window,
+        view,
+        &mut host,
+        handle,
+        &mut steps,
+        AttachDrive {
+            drive_open: drive_open_docked,
+            observe_open: |gui: &RealOsGuiTest,
+                           container: Option<u64>,
+                           _lease_raw: u64,
+                           sessions: &mut PluginEditorSessions,
+                           session_id: PluginEditorSessionId,
+                           host: &mut InProcessHost,
+                           handle: PluginHandle,
+                           steps: &mut Vec<Value>| {
+                observe_host_popup_lifecycle(
+                    HostPopupObserveContext {
+                        gui,
+                        owner: window,
+                        target: &target,
+                    },
+                    container,
+                    sessions,
+                    session_id,
+                    host,
+                    handle,
+                    steps,
+                )
+            },
+        },
+    );
+
+    let child = verification
+        .as_ref()
+        .map(|verification| &verification.child);
+    let mut outcome = child_attempt_outcome(&attempt, child, &CASE, &steps, &cleanup);
+    if matches!(outcome.verdict, ScenarioVerdict::Pass)
+        && let Some(reason) = verification
+            .as_ref()
+            .and_then(|verification| verification.input_not_run.as_ref())
+    {
+        outcome.verdict = ScenarioVerdict::NotRun;
+        outcome.evidence.clear();
+        outcome.detail = Some(reason.clone());
+    }
+    outcome
+}
+
+/// `real-host-popup` / `real-clap-host-popup` case entry point.
+fn real_host_popup_case(ctx: &mut RealDockContext<'_>, spec: &ScenarioSpec) -> ScenarioReport {
+    let window = ctx.window;
+    let view = ctx.view;
+    let plugin = ctx.plugin;
+    let plugin_error = ctx.plugin_error;
+    let artifact = ctx.artifact;
+    let report = run_scenario(&mut *ctx.gui, spec, |gui| {
+        Ok(host_popup_body(gui, window, view, plugin, plugin_error))
+    });
+    finalize_case(
+        report,
+        ctx,
+        EnvironmentKind::RealWindow,
+        artifact,
+        Map::new(),
+    )
 }
 
 // ---------------------------------------------------------------------
@@ -18871,7 +19805,7 @@ fn real_clap_session_hang_case(
 /// catalog/entries agreement test asserts the two never drift).
 /// Fourteen rows mirroring the CLAP catalog in run order.
 #[expect(clippy::too_many_lines)]
-fn real_clap_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 15] {
+fn real_clap_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 16] {
     use ScenarioCapability as C;
     [
         ScenarioEntry {
@@ -18936,6 +19870,13 @@ fn real_clap_entries<'a>() -> [ScenarioEntry<RealDockContext<'a>>; 15] {
             required: &[C::NativePluginDock],
             spec_extras: editor_attach_extras,
             run: real_clap_editor_popup_case,
+        },
+        ScenarioEntry {
+            case: "real-clap-host-popup",
+            scenario: CLAP_SCENARIO,
+            required: &[C::NativePluginDock, C::VisualCapture],
+            spec_extras: editor_attach_extras,
+            run: real_host_popup_case,
         },
         ScenarioEntry {
             case: "real-clap-session-terminate",
@@ -19065,11 +20006,11 @@ mod tests {
         let env = LaneEnvironment::default();
         let run_id = RunId::new(RUN_ID);
         let reports = blocked_reports(&run_id, &env, None, "test: no session", PluginFormat::Vst3);
-        assert_eq!(reports.len(), 33, "thirty-three real-dock cases");
+        assert_eq!(reports.len(), 34, "thirty-four real-dock cases");
 
         // The blocked path reads the same catalog rows — case ids
         // and required caps must match exactly.
-        let entries: [ScenarioEntry<RealDockContext<'static>>; 33] = real_entries();
+        let entries: [ScenarioEntry<RealDockContext<'static>>; 34] = real_entries();
         assert_eq!(reports.len(), entries.len());
         for (entry, report) in entries.iter().zip(reports.iter()) {
             assert_eq!(report.case.as_ref().map(CaseId::as_str), Some(entry.case));
@@ -19102,7 +20043,7 @@ mod tests {
     /// here, not in evidence review.
     #[test]
     fn real_catalog_matches_entries() {
-        let entries: [ScenarioEntry<RealDockContext<'static>>; 33] = real_entries();
+        let entries: [ScenarioEntry<RealDockContext<'static>>; 34] = real_entries();
         assert_eq!(entries.len(), REAL_CATALOG.len(), "catalog row count");
         for (entry, row) in entries.iter().zip(REAL_CATALOG.iter()) {
             assert_eq!(entry.case, row.case, "case id drift");
@@ -19122,7 +20063,7 @@ mod tests {
     /// lane.
     #[test]
     fn real_clap_catalog_matches_entries() {
-        let entries: [ScenarioEntry<RealDockContext<'static>>; 15] = real_clap_entries();
+        let entries: [ScenarioEntry<RealDockContext<'static>>; 16] = real_clap_entries();
         assert_eq!(
             entries.len(),
             REAL_CLAP_CATALOG.len(),

@@ -65,6 +65,15 @@ mod gpui_driver {
     /// verification (Issue #313 — `SendInput` on Windows,
     /// `Unsupported` elsewhere).
     pub mod os_input;
+    /// Host-owned popup OS ownership/placement glue (Issue #1729).
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "unit tests use the explicit in-memory backend seam"
+        )
+    )]
+    pub(super) mod popup;
     /// Real-window [`ruviform_ui_test::scenario::SemanticGuiTest`] +
     /// [`ruviform_ui_test::scenario::visual::VisualGuiTest`] adapter
     /// (Issue #314 slice 4) — `real-scenario` feature. Real OS windows
@@ -97,9 +106,11 @@ mod gpui_driver {
     use ruviform_ui::dialog::LocalDialogError;
     use ruviform_ui::view::{ComponentKey, ViewSpec};
     use ruviform_ui::{
-        Capability, CloseDecision, DriverEvent, Event, Intent, LogicalRect, LogicalSize,
-        MonitorInfo, SlotState, SurfaceSlotId, UiError, WindowCapabilities, WindowDriver, WindowId,
-        WindowLifecycle, WindowSpec,
+        Capability, CloseDecision, DriverEvent, Event, HostPopupAnchor, HostPopupEvent,
+        HostPopupId, HostPopupSpec, Intent, LogicalRect, LogicalSize, MonitorInfo, PhysicalRect,
+        PopupActivation, PopupAnchorVisibility, PopupClipPolicy, PopupCloseReason, PopupOwnerScope,
+        PopupPlacement, PopupPlacementFrame, SlotState, SlotVisibility, SurfaceSlotId, UiError,
+        WindowCapabilities, WindowDriver, WindowId, WindowLifecycle, WindowSpec, place_host_popup,
     };
 
     /// Default periodic tick (`DriverEvent::Tick` cadence) when the
@@ -174,6 +185,18 @@ mod gpui_driver {
             id: WindowId,
             spec: WindowSpec,
             mount: Option<Box<ViewContent>>,
+        },
+        CreatePopup {
+            id: WindowId,
+            popup: HostPopupId,
+            spec: HostPopupSpec,
+            mount: Box<ViewContent>,
+        },
+        ClosePopup {
+            popup: HostPopupId,
+        },
+        SyncPopups {
+            owner: WindowId,
         },
         Resize {
             id: WindowId,
@@ -276,6 +299,10 @@ mod gpui_driver {
         /// real-OS input targeting (Issue #313). `None` for windows
         /// opened without a mounted view.
         component_bounds: Option<crate::painted::ComponentBounds>,
+        /// Host-popup identity when this slot is the backend window of a
+        /// popup. Consumer-visible window lists hide these slots; their
+        /// lifecycle is reported on the owner window instead.
+        popup: Option<PopupSlotLink>,
         ready: bool,
         pending_focus: Option<bool>,
         scale_factor: f32,
@@ -287,11 +314,39 @@ mod gpui_driver {
         close: CloseState,
     }
 
+    /// Link stored on a popup's internal window slot.
+    #[derive(Copy, Clone, Debug)]
+    struct PopupSlotLink {
+        popup: HostPopupId,
+        owner: WindowId,
+    }
+
+    /// Driver-side state of one host popup. `window` is the internal GPUI
+    /// window id; consumers only ever see `id` plus events on `owner`.
+    #[derive(Debug)]
+    struct PopupState {
+        id: HostPopupId,
+        window: WindowId,
+        owner: WindowId,
+        spec: HostPopupSpec,
+        placement: Option<PopupPlacement>,
+        close_reason: Option<PopupCloseReason>,
+        became_active: bool,
+    }
+
     struct Inner {
         dock: Rc<dock_drag::Router>,
         ops: VecDeque<Op>,
         events: VecDeque<DriverEvent>,
         windows: BTreeMap<WindowId, Slot>,
+        popups: BTreeMap<HostPopupId, PopupState>,
+        next_popup: u64,
+        /// Unit-test-only measured owner frames. `gpui-test` windows have
+        /// no OS handle; production and integration consumers never see
+        /// this override because it is compiled only for this crate's own
+        /// unit tests.
+        #[cfg(test)]
+        popup_geometry_override: BTreeMap<WindowId, capture::OsWindowGeometry>,
         active_local_dialog: Option<local_dialog::ActiveLocalDialog>,
         /// Retired window ids — append-only for the driver's
         /// lifetime: the surface adapter's owner-death detection
@@ -382,6 +437,10 @@ mod gpui_driver {
                 ops: VecDeque::new(),
                 events: VecDeque::new(),
                 windows: BTreeMap::new(),
+                popups: BTreeMap::new(),
+                next_popup: 1,
+                #[cfg(test)]
+                popup_geometry_override: BTreeMap::new(),
                 active_local_dialog: None,
                 destroyed: BTreeSet::new(),
                 monitors: Vec::new(),
@@ -611,6 +670,59 @@ mod gpui_driver {
                 spec,
                 Some(Box::new(ViewContent::Follow { host, themes })),
             ))
+        }
+
+        /// Opens a host-owned transient popup whose root is the consumer's
+        /// [`ViewSpec`] renderer (Issue #1729).
+        ///
+        /// The popup id is reserved immediately. Its internal GPUI window is
+        /// not a consumer window: lifecycle, focus, and placement are reported
+        /// as [`WindowLifecycle::HostPopup`] events on the owner window. The
+        /// anchor owner must be a live normal host window; surface anchors
+        /// additionally require a live declared surface slot. Plugin-owned
+        /// popup windows are outside this contract and are never reparented
+        /// or hooked.
+        ///
+        /// # Errors
+        /// [`UiError::Unsupported`] on platforms without an owned-popup
+        /// backend; [`UiError::Host`] for an invalid anchor, unknown owner,
+        /// stale surface slot, or an owner that is itself a popup backend
+        /// window.
+        pub fn open_host_popup(
+            &mut self,
+            spec: HostPopupSpec,
+            mount: ViewMount,
+        ) -> Result<HostPopupId, UiError> {
+            let owner = validate_host_popup_spec(self, &spec)?;
+            Ok(reserve_popup_with_owner(
+                &self.inner,
+                owner,
+                spec,
+                Box::new(ViewContent::Fixed(mount)),
+            ))
+        }
+
+        /// Closes a live host popup. Closing is idempotent while the close
+        /// is already in flight; an unknown or fully retired id is an error.
+        ///
+        /// # Errors
+        /// [`UiError::Host`] when `popup` is unknown.
+        pub fn close_host_popup(&mut self, popup: HostPopupId) -> Result<(), UiError> {
+            let mut inner = self.inner.borrow_mut();
+            let Some(state) = inner.popups.get_mut(&popup) else {
+                return Err(UiError::host(format!("unknown host popup {}", popup.get())));
+            };
+            if state.close_reason.is_none() {
+                state.close_reason = Some(PopupCloseReason::Explicit);
+                inner.ops.push_back(Op::ClosePopup { popup });
+            }
+            Ok(())
+        }
+
+        /// Last measured placement of `popup`, if open.
+        #[must_use]
+        pub fn host_popup_placement(&self, popup: HostPopupId) -> Option<PopupPlacement> {
+            self.inner.borrow().popups.get(&popup)?.placement
         }
 
         /// Replaces the mounted [`ViewSpec`] of `window` — the consumer
@@ -1022,7 +1134,12 @@ mod gpui_driver {
 
         fn windows(&self) -> Vec<WindowId> {
             let inner = self.inner.borrow();
-            inner.windows.keys().copied().collect()
+            inner
+                .windows
+                .iter()
+                .filter(|(_, slot)| slot.popup.is_none())
+                .map(|(id, _)| *id)
+                .collect()
         }
 
         fn monitors(&self) -> Vec<MonitorInfo> {
@@ -1059,6 +1176,7 @@ mod gpui_driver {
                 inbox: Rc::new(RefCell::new(Vec::new())),
                 surface_bindings: Rc::new(RefCell::new(BTreeMap::new())),
                 component_bounds: None,
+                popup: None,
                 ready: false,
                 pending_focus: None,
                 scale_factor: 1.0,
@@ -1073,6 +1191,564 @@ mod gpui_driver {
             mount,
         });
         id
+    }
+
+    /// `f64` logical coordinate → gpui `f32` pixel — exact for realistic
+    /// window coordinates.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "logical window coordinates stay far below the f32 exact-integer range"
+    )]
+    fn f32_f64(v: f64) -> f32 {
+        v as f32
+    }
+
+    fn valid_anchor_rect(rect: LogicalRect) -> bool {
+        rect.x.is_finite()
+            && rect.y.is_finite()
+            && rect.width.is_finite()
+            && rect.height.is_finite()
+            && rect.width >= 0.0
+            && rect.height >= 0.0
+    }
+
+    /// Validates the synchronously knowable parts of a popup spec and
+    /// resolves its owner window. Geometry/DPI resolution itself is
+    /// deferred to the drain because GPUI window creation also happens
+    /// there.
+    fn validate_host_popup_spec(
+        driver: &GpuiDriver,
+        spec: &HostPopupSpec,
+    ) -> Result<WindowId, UiError> {
+        if !popup::BACKEND_AVAILABLE && !cfg!(test) {
+            return Err(UiError::unsupported(
+                "host_popup",
+                "owned host popups are implemented only on Windows in this slice",
+            ));
+        }
+        match spec.owner_scope {
+            PopupOwnerScope::SameProcessOwnerWindow => {}
+            _ => {
+                return Err(UiError::unsupported(
+                    "host_popup",
+                    "popup owner scope is not implemented by this driver",
+                ));
+            }
+        }
+        if spec.size.width == 0 || spec.size.height == 0 {
+            return Err(UiError::host("host popup size must be non-zero"));
+        }
+        if !spec.offset.x.is_finite() || !spec.offset.y.is_finite() {
+            return Err(UiError::host("host popup offset must be finite"));
+        }
+        let owner = match spec.anchor {
+            HostPopupAnchor::WindowRect { window, rect } => {
+                if !valid_anchor_rect(rect) {
+                    return Err(UiError::host("host popup window anchor rect is invalid"));
+                }
+                window
+            }
+            HostPopupAnchor::SurfaceSlot { slot, rect } => {
+                if rect.is_some_and(|rect| !valid_anchor_rect(rect)) {
+                    return Err(UiError::host("host popup surface anchor rect is invalid"));
+                }
+                let slot_spec = driver
+                    .surface
+                    .spec(slot)
+                    .map_err(|_| UiError::host("surface adapter is busy"))?
+                    .ok_or_else(|| UiError::host(format!("unknown surface slot {slot:?}")))?;
+                slot_spec.window
+            }
+            _ => {
+                return Err(UiError::unsupported(
+                    "host_popup",
+                    "popup anchor kind is not implemented by this driver",
+                ));
+            }
+        };
+        let inner = driver.inner.borrow();
+        let Some(slot) = inner.windows.get(&owner) else {
+            return Err(UiError::host(format!("no window {owner}")));
+        };
+        if slot.popup.is_some() {
+            return Err(UiError::host(
+                "host popups cannot be owned by another popup backend window",
+            ));
+        }
+        Ok(owner)
+    }
+
+    /// Reserves the consumer popup id plus its internal GPUI window slot.
+    fn reserve_popup_with_owner(
+        inner: &Rc<RefCell<Inner>>,
+        owner: WindowId,
+        spec: HostPopupSpec,
+        mount: Box<ViewContent>,
+    ) -> HostPopupId {
+        let mut inner = inner.borrow_mut();
+        let window = WindowId::new(inner.next).expect("counter nonzero");
+        inner.next += 1;
+        let popup = HostPopupId::new(inner.next_popup).expect("counter nonzero");
+        inner.next_popup += 1;
+        inner.windows.insert(
+            window,
+            Slot {
+                handle: None,
+                raw_parent: None,
+                root: None,
+                view: None,
+                inbox: Rc::new(RefCell::new(Vec::new())),
+                surface_bindings: Rc::new(RefCell::new(BTreeMap::new())),
+                component_bounds: None,
+                popup: Some(PopupSlotLink { popup, owner }),
+                ready: false,
+                pending_focus: None,
+                scale_factor: 1.0,
+                last_size: None,
+                last_pos: None,
+                close: CloseState::default(),
+            },
+        );
+        inner.popups.insert(
+            popup,
+            PopupState {
+                id: popup,
+                window,
+                owner,
+                spec,
+                placement: None,
+                close_reason: None,
+                became_active: false,
+            },
+        );
+        inner.ops.push_back(Op::CreatePopup {
+            id: window,
+            popup,
+            spec,
+            mount,
+        });
+        popup
+    }
+
+    /// Queues outside-click dismissal for every transient popup owned by
+    /// `owner`. The callback is installed only on owner windows; popup
+    /// backend windows do not dismiss themselves through their own root.
+    fn close_outside_host_popups(inner: &Rc<RefCell<Inner>>, owner: WindowId) {
+        let popups: Vec<HostPopupId> = inner
+            .borrow()
+            .popups
+            .values()
+            .filter(|state| {
+                state.owner == owner
+                    && state.close_reason.is_none()
+                    && state.spec.lifecycle.close_on_outside_click
+            })
+            .map(|state| state.id)
+            .collect();
+        for popup in popups {
+            queue_host_popup_close(inner, popup, PopupCloseReason::OutsideClick);
+        }
+    }
+
+    fn push_host_popup_event(
+        inner: &Rc<RefCell<Inner>>,
+        owner: WindowId,
+        popup: HostPopupId,
+        event: HostPopupEvent,
+    ) {
+        inner.borrow_mut().events.push_back(DriverEvent::Windowed {
+            window: owner,
+            event: WindowLifecycle::HostPopup { popup, event },
+        });
+    }
+
+    fn queue_host_popup_close(
+        inner: &Rc<RefCell<Inner>>,
+        popup: HostPopupId,
+        reason: PopupCloseReason,
+    ) {
+        let mut guard = inner.borrow_mut();
+        let Some(state) = guard.popups.get_mut(&popup) else {
+            return;
+        };
+        if state.close_reason.is_none() {
+            state.close_reason = Some(reason);
+            guard.ops.push_back(Op::ClosePopup { popup });
+        }
+    }
+
+    struct PopupResolveError {
+        anchor_gone: bool,
+    }
+
+    impl PopupResolveError {
+        fn backend(_error: UiError) -> Self {
+            Self { anchor_gone: false }
+        }
+
+        fn gone(_error: UiError) -> Self {
+            Self { anchor_gone: true }
+        }
+    }
+
+    fn intersect_or_empty(a: LogicalRect, b: LogicalRect) -> LogicalRect {
+        let x = a.x.max(b.x);
+        let y = a.y.max(b.y);
+        let right = (a.x + a.width).min(b.x + b.width);
+        let bottom = (a.y + a.height).min(b.y + b.height);
+        LogicalRect {
+            x,
+            y,
+            width: (right - x).max(0.0),
+            height: (bottom - y).max(0.0),
+        }
+    }
+
+    /// Owner frame source for popup placement. Production always uses the
+    /// measured OS client geometry. This crate's unit tests may install an
+    /// explicit virtual frame because gpui-test windows intentionally have
+    /// no OS handle; the override is `cfg(test)` and cannot affect shipped
+    /// driver behavior or serve as real-OS evidence.
+    fn popup_owner_geometry(
+        driver: &GpuiDriver,
+        owner: WindowId,
+    ) -> Result<capture::OsWindowGeometry, UiError> {
+        #[cfg(test)]
+        if let Some(geometry) = driver
+            .inner
+            .borrow()
+            .popup_geometry_override
+            .get(&owner)
+            .copied()
+        {
+            return Ok(geometry);
+        }
+        driver.window_geometry(owner)
+    }
+
+    /// Applies popup ownership/placement through the OS backend. Unit tests
+    /// run on gpui's in-memory window platform, where there is no HWND to
+    /// own; the no-op is `cfg(test)` only and never substitutes for the real
+    /// Windows lane's ownership evidence.
+    #[cfg(test)]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the test seam must match the fallible production OS-backend signature"
+    )]
+    fn apply_owned_popup_backend(
+        _owner: usize,
+        _popup: usize,
+        rect: PhysicalRect,
+        _activation: PopupActivation,
+    ) -> Result<PhysicalRect, UiError> {
+        Ok(rect)
+    }
+
+    /// Applies popup ownership/placement through the OS backend.
+    #[cfg(not(test))]
+    fn apply_owned_popup_backend(
+        owner: usize,
+        popup: usize,
+        rect: PhysicalRect,
+        activation: PopupActivation,
+    ) -> Result<PhysicalRect, UiError> {
+        popup::apply_owned_popup(owner, popup, rect, activation)
+    }
+
+    /// Resolves the owner/anchor into a measured placement. This reads the
+    /// owner client rect in physical screen pixels — the same measurement
+    /// real input targeting uses — rather than deriving screen DPI from
+    /// logical window bounds.
+    fn resolve_popup_placement(
+        driver: &GpuiDriver,
+        spec: &HostPopupSpec,
+    ) -> Result<(WindowId, PopupPlacement), PopupResolveError> {
+        let owner = match validate_host_popup_spec(driver, spec) {
+            Ok(owner) => owner,
+            Err(error) => return Err(PopupResolveError::gone(error)),
+        };
+        let geometry = popup_owner_geometry(driver, owner).map_err(PopupResolveError::backend)?;
+        let scale = geometry.scale_factor;
+        let owner_clip = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(geometry.width) / scale,
+            height: f64::from(geometry.height) / scale,
+        };
+        let (anchor, clip) = match spec.anchor {
+            HostPopupAnchor::WindowRect { rect, .. } => (rect, Some(owner_clip)),
+            HostPopupAnchor::SurfaceSlot { slot, rect } => {
+                let state = driver.surface.anchor_state(slot).map_err(|error| {
+                    let gone = matches!(
+                        error,
+                        ruviform_ui::SlotError::UnknownSlot
+                            | ruviform_ui::SlotError::StaleGeneration
+                            | ruviform_ui::SlotError::Released
+                    );
+                    let ui = UiError::host(format!("surface popup anchor unavailable: {error}"));
+                    if gone {
+                        PopupResolveError::gone(ui)
+                    } else {
+                        PopupResolveError::backend(ui)
+                    }
+                })?;
+                if state.spec.window != owner {
+                    return Err(PopupResolveError::gone(UiError::host(
+                        "surface popup anchor changed owner window",
+                    )));
+                }
+                let slot_rect = state.spec.geometry.rect;
+                let local = rect.unwrap_or(LogicalRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: slot_rect.width,
+                    height: slot_rect.height,
+                });
+                let anchor = LogicalRect {
+                    x: slot_rect.x + local.x,
+                    y: slot_rect.y + local.y,
+                    width: local.width,
+                    height: local.height,
+                };
+                let clip = if matches!(state.spec.visibility, SlotVisibility::Visible) {
+                    let visible = state.clip.unwrap_or(owner_clip);
+                    Some(intersect_or_empty(visible, owner_clip))
+                } else {
+                    Some(LogicalRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 0.0,
+                        height: 0.0,
+                    })
+                };
+                (anchor, clip)
+            }
+            _ => {
+                return Err(PopupResolveError::backend(UiError::unsupported(
+                    "host_popup",
+                    "popup anchor kind is not implemented by this driver",
+                )));
+            }
+        };
+        let placement = place_host_popup(
+            spec,
+            PopupPlacementFrame {
+                owner_physical_rect: PhysicalRect {
+                    x: geometry.origin_x,
+                    y: geometry.origin_y,
+                    width: geometry.width,
+                    height: geometry.height,
+                },
+                scale_factor: scale,
+            },
+            anchor,
+            clip,
+        )
+        .map_err(|error| {
+            PopupResolveError::backend(UiError::host(format!(
+                "host popup placement failed: {error:?}"
+            )))
+        })?;
+        Ok((owner, placement))
+    }
+
+    /// Borderless GPUI popup creation options. The initial logical rect is
+    /// already the resolved placement; the physical rect is reapplied after
+    /// the raw HWND exists because DPI is sampled at creation position.
+    fn popup_options(spec: &HostPopupSpec, placement: PopupPlacement) -> WindowOptions {
+        let rect = placement.logical_rect;
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(f32_f64(rect.x)), px(f32_f64(rect.y))),
+                size: size(px(f32_f64(rect.width)), px(f32_f64(rect.height))),
+            })),
+            titlebar: None,
+            focus: matches!(spec.activation, PopupActivation::Activate),
+            show: true,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            display_id: None,
+            window_background: WindowBackgroundAppearance::Opaque,
+            app_id: None,
+            window_min_size: None,
+            window_decorations: None,
+            tabbing_identifier: None,
+            ..WindowOptions::default()
+        }
+    }
+
+    /// Opens the internal GPUI window for a host popup. All fallible
+    /// anchor/DPI resolution happens before creation; failure retires the
+    /// internal window through the normal popup terminal path.
+    fn open_popup(
+        inner: &Rc<RefCell<Inner>>,
+        driver: &GpuiDriver,
+        cx: &mut App,
+        id: WindowId,
+        popup: HostPopupId,
+        spec: HostPopupSpec,
+        mount: Box<ViewContent>,
+    ) {
+        let resolved = resolve_popup_placement(driver, &spec);
+        let Ok((owner, placement)) = resolved else {
+            queue_host_popup_close(inner, popup, PopupCloseReason::OpenFailed);
+            apply_destroy(inner, id, cx);
+            return;
+        };
+        if placement.anchor_visibility == PopupAnchorVisibility::FullyClipped
+            && matches!(spec.clip, PopupClipPolicy::CloseWhenAnchorHidden)
+        {
+            queue_host_popup_close(inner, popup, PopupCloseReason::AnchorHidden);
+            apply_destroy(inner, id, cx);
+            return;
+        }
+        {
+            let mut guard = inner.borrow_mut();
+            if let Some(state) = guard.popups.get_mut(&popup) {
+                state.owner = owner;
+                state.placement = Some(placement);
+            }
+            if let Some(slot) = guard.windows.get_mut(&id) {
+                slot.popup = Some(PopupSlotLink { popup, owner });
+            }
+        }
+
+        let options = popup_options(&spec, placement);
+        let inner2 = inner.clone();
+        let driver2 = driver.clone();
+        let inbox = inner
+            .borrow()
+            .windows
+            .get(&id)
+            .map_or_default(|s| s.inbox.clone());
+        let created = cx.open_window(options, move |window, cx| {
+            let scale = window.scale_factor();
+            {
+                let mut guard = inner2.borrow_mut();
+                if let Some(slot) = guard.windows.get_mut(&id) {
+                    slot.scale_factor = scale;
+                    slot.raw_parent = capture_raw_parent(window);
+                }
+            }
+            let (view, bounds) = mount_view(&inner2, &driver2, id, *mount, inbox, window, cx);
+            let entity = cx.new(|cx| {
+                AppRoot::new(id, view.clone().into(), inner2.clone(), driver2, window, cx)
+            });
+            {
+                let mut guard = inner2.borrow_mut();
+                if let Some(slot) = guard.windows.get_mut(&id) {
+                    slot.root = Some(entity.clone());
+                    slot.view = Some(view);
+                    slot.component_bounds = Some(bounds);
+                }
+            }
+            entity
+        });
+        let inner = inner.clone();
+        let driver = driver.clone();
+        cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+            let handle = created.await.ok().map(Into::into);
+            let popup_backend = if handle.is_some() {
+                let link = { inner.borrow().windows.get(&id).and_then(|slot| slot.popup) };
+                link.map(|link| (link, apply_popup_open_backend(&inner, id, link)))
+            } else {
+                None
+            };
+            cx.update(|cx| {
+                finish_open(&inner, id, handle, popup_backend, cx);
+                flush_events(&inner, &driver);
+            });
+        })
+        .detach();
+    }
+
+    /// Recomputes and applies placements for live popups owned by `owner`.
+    /// Anchor loss and full clipping close through their typed lifecycle
+    /// reasons; transient backend read failures leave the last good physical
+    /// placement in place rather than producing a stale claimed position.
+    fn sync_popups(inner: &Rc<RefCell<Inner>>, driver: &GpuiDriver, cx: &mut App, owner: WindowId) {
+        let popups: Vec<(HostPopupId, WindowId, HostPopupSpec)> = inner
+            .borrow()
+            .popups
+            .values()
+            .filter(|state| state.owner == owner && state.close_reason.is_none())
+            .map(|state| (state.id, state.window, state.spec))
+            .collect();
+        for (popup, window, spec) in popups {
+            let (_, placement) = match resolve_popup_placement(driver, &spec) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    if error.anchor_gone {
+                        queue_host_popup_close(inner, popup, PopupCloseReason::AnchorHidden);
+                        apply_destroy(inner, window, cx);
+                    }
+                    continue;
+                }
+            };
+            if placement.anchor_visibility == PopupAnchorVisibility::FullyClipped
+                && matches!(spec.clip, PopupClipPolicy::CloseWhenAnchorHidden)
+            {
+                queue_host_popup_close(inner, popup, PopupCloseReason::AnchorHidden);
+                apply_destroy(inner, window, cx);
+                continue;
+            }
+            if !spec.lifecycle.follow_anchor {
+                continue;
+            }
+            let (old, owner_raw, popup_raw, handle_open) = {
+                let guard = inner.borrow();
+                let state = guard.popups.get(&popup);
+                let popup_slot = guard.windows.get(&window);
+                let owner_slot = guard.windows.get(&owner);
+                (
+                    state.and_then(|state| state.placement),
+                    owner_slot.and_then(|slot| slot.raw_parent),
+                    popup_slot.and_then(|slot| slot.raw_parent),
+                    popup_slot.is_some_and(|slot| slot.handle.is_some()),
+                )
+            };
+            if !handle_open || old == Some(placement) {
+                continue;
+            }
+            let (Some(owner_raw), Some(popup_raw)) = (owner_raw, popup_raw) else {
+                continue;
+            };
+            if let Ok(measured) = apply_owned_popup_backend(
+                owner_raw,
+                popup_raw,
+                placement.physical_rect,
+                spec.activation,
+            ) {
+                let measured_placement = PopupPlacement {
+                    physical_rect: measured,
+                    ..placement
+                };
+                {
+                    let mut guard = inner.borrow_mut();
+                    if let Some(state) = guard.popups.get_mut(&popup) {
+                        state.placement = Some(measured_placement);
+                    }
+                }
+                push_host_popup_event(
+                    inner,
+                    owner,
+                    popup,
+                    HostPopupEvent::PlacementChanged {
+                        placement: measured_placement,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Applies a popup close op through the internal window destroy path.
+    fn apply_close_popup(inner: &Rc<RefCell<Inner>>, popup: HostPopupId, cx: &mut App) {
+        let window = inner.borrow().popups.get(&popup).map(|state| state.window);
+        if let Some(window) = window {
+            apply_destroy(inner, window, cx);
+        }
     }
 
     /// Delivers queued driver→consumer events to the handler.
@@ -1135,7 +1811,29 @@ mod gpui_driver {
         if inner.borrow().focus_nav_wired {
             return;
         }
-        let sub = cx.observe_keystrokes(|event, window, cx| {
+        let popup_inner = inner.clone();
+        let sub = cx.observe_keystrokes(move |event, window, cx| {
+            if event.keystroke.key == "escape" {
+                let popup = {
+                    let guard = popup_inner.borrow();
+                    let handle = window.window_handle();
+                    guard.windows.values().find_map(|slot| {
+                        if slot.handle == Some(handle) && slot.popup.is_some() {
+                            slot.popup.and_then(|link| {
+                                guard.popups.get(&link.popup).and_then(|state| {
+                                    state.spec.lifecycle.close_on_escape.then_some(link.popup)
+                                })
+                            })
+                        } else {
+                            None
+                        }
+                    })
+                };
+                if let Some(popup) = popup {
+                    queue_host_popup_close(&popup_inner, popup, PopupCloseReason::Escape);
+                }
+                return;
+            }
             if event.keystroke.key != "tab" {
                 return;
             }
@@ -1168,6 +1866,54 @@ mod gpui_driver {
         }
     }
 
+    /// Queues the user/programmatic close request and applies its
+    /// default approval on the next drain when no observer answers.
+    fn apply_request_close(
+        inner: &Rc<RefCell<Inner>>,
+        driver: &GpuiDriver,
+        id: WindowId,
+        cx: &mut App,
+    ) {
+        // Programmatic close request = the same
+        // veto-able `CloseRequested` the user close
+        // button produces; the unanswered default is
+        // Approve for this window only. Dead windows are
+        // dropped silently — same as `post_event`.
+        let known = {
+            let mut guard = inner.borrow_mut();
+            match guard.windows.get_mut(&id) {
+                Some(slot) => {
+                    slot.close.pending = true;
+                    slot.close.awaiting_response = true;
+                    guard.events.push_back(DriverEvent::Windowed {
+                        window: id,
+                        event: WindowLifecycle::CloseRequested,
+                    });
+                    true
+                }
+                None => false,
+            }
+        };
+        if !known {
+            return;
+        }
+        flush_events(inner, driver);
+        let approved = {
+            let mut guard = inner.borrow_mut();
+            match guard.windows.get_mut(&id) {
+                Some(slot) if slot.close.awaiting_response => {
+                    slot.close.approved = true;
+                    true
+                }
+                Some(slot) => slot.close.approved,
+                None => false,
+            }
+        };
+        if approved {
+            apply_destroy(inner, id, cx);
+        }
+    }
+
     /// Applies queued [`Op`]s inside `App` context — window ops
     /// cannot run without `cx`, so `WindowDriver` calls defer here.
     ///
@@ -1187,6 +1933,16 @@ mod gpui_driver {
                 Op::Create { id, spec, mount } => {
                     open_window(inner, driver, cx, id, &spec, mount);
                 }
+                Op::CreatePopup {
+                    id,
+                    popup,
+                    spec,
+                    mount,
+                } => {
+                    open_popup(inner, driver, cx, id, popup, spec, mount);
+                }
+                Op::ClosePopup { popup } => apply_close_popup(inner, popup, cx),
+                Op::SyncPopups { owner } => sync_popups(inner, driver, cx, owner),
                 Op::Resize { id, size } => {
                     let handle = inner.borrow().windows.get(&id).and_then(|s| s.handle);
                     if let Some(h) = handle {
@@ -1215,46 +1971,7 @@ mod gpui_driver {
                         });
                     }
                 }
-                Op::RequestClose { id } => {
-                    // Programmatic close request = the same
-                    // veto-able `CloseRequested` the user close
-                    // button produces; the unanswered default is
-                    // Approve for this window only. Dead windows are
-                    // dropped silently — same as `post_event`.
-                    let known = {
-                        let mut guard = inner.borrow_mut();
-                        match guard.windows.get_mut(&id) {
-                            Some(slot) => {
-                                slot.close.pending = true;
-                                slot.close.awaiting_response = true;
-                                guard.events.push_back(DriverEvent::Windowed {
-                                    window: id,
-                                    event: WindowLifecycle::CloseRequested,
-                                });
-                                true
-                            }
-                            None => false,
-                        }
-                    };
-                    if !known {
-                        continue;
-                    }
-                    flush_events(inner, driver);
-                    let approved = {
-                        let mut guard = inner.borrow_mut();
-                        match guard.windows.get_mut(&id) {
-                            Some(slot) if slot.close.awaiting_response => {
-                                slot.close.approved = true;
-                                true
-                            }
-                            Some(slot) => slot.close.approved,
-                            None => false,
-                        }
-                    };
-                    if approved {
-                        apply_destroy(inner, id, cx);
-                    }
-                }
+                Op::RequestClose { id } => apply_request_close(inner, driver, id, cx),
                 Op::Destroy { id } => apply_destroy(inner, id, cx),
                 Op::PostEvent { id, event } => {
                     let (root, inbox) = {
@@ -1286,7 +2003,13 @@ mod gpui_driver {
         dock_drag::Router::repaint(inner, cx);
         // ResolveTarget must not see an incompletely mounted view.
         #[cfg(any(feature = "real-scenario", feature = "uitest"))]
-        if inner.borrow().windows.values().all(|slot| slot.ready) {
+        if inner
+            .borrow()
+            .windows
+            .values()
+            .filter(|slot| slot.popup.is_none())
+            .all(|slot| slot.ready)
+        {
             drain_ui_jobs(inner, driver, cx);
         }
     }
@@ -1375,9 +2098,15 @@ mod gpui_driver {
         Entity<crate::render::RvfView>,
         crate::painted::ComponentBounds,
     ) {
+        let intent_window = inner
+            .borrow()
+            .windows
+            .get(&id)
+            .and_then(|slot| slot.popup)
+            .map_or(id, |link| link.owner);
         let sink = IntentSink {
             inner: inner.clone(),
-            window: id,
+            window: intent_window,
         };
         let slots = crate::render::SlotMount {
             adapter: driver.surface.clone(),
@@ -1390,6 +2119,17 @@ mod gpui_driver {
         let bounds: crate::painted::ComponentBounds =
             Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default()));
         let view_bounds = bounds.clone();
+        let outside_host_popups = {
+            let is_owner_window = inner
+                .borrow()
+                .windows
+                .get(&id)
+                .is_some_and(|slot| slot.popup.is_none());
+            is_owner_window.then(|| {
+                let inner = inner.clone();
+                Rc::new(move || close_outside_host_popups(&inner, id)) as Rc<dyn Fn()>
+            })
+        };
         let view = cx.new(|cx| {
             let (host, fixed, follow) = match mount {
                 ViewContent::Fixed(m) => (m.host, m.theme, None),
@@ -1403,6 +2143,7 @@ mod gpui_driver {
                     inbox,
                     slots,
                     bounds: view_bounds,
+                    outside_host_popups,
                 },
                 window,
                 cx,
@@ -1577,7 +2318,7 @@ mod gpui_driver {
         cx.spawn(async move |cx: &mut gpui::AsyncApp| {
             let handle = created.await.ok().map(Into::into);
             cx.update(|cx| {
-                finish_open(&inner, id, handle, cx);
+                finish_open(&inner, id, handle, None, cx);
                 flush_events(&inner, &driver);
             });
         })
@@ -1593,13 +2334,62 @@ mod gpui_driver {
                 .any(|op| matches!(op, Op::Destroy { id: other } if *other == id))
     }
 
+    /// Applies the host-owned popup's owner, z-order, placement, and
+    /// activation policy after its backing GPUI window exists.
+    fn apply_popup_open_backend(
+        inner: &Rc<RefCell<Inner>>,
+        id: WindowId,
+        link: PopupSlotLink,
+    ) -> Result<PhysicalRect, UiError> {
+        let prepared = {
+            let guard = inner.borrow();
+            let popup_state = guard.popups.get(&link.popup);
+            let placement = popup_state.and_then(|state| state.placement);
+            let activation = popup_state.map(|state| state.spec.activation);
+            let owner_raw = guard
+                .windows
+                .get(&link.owner)
+                .and_then(|slot| slot.raw_parent);
+            let popup_raw = guard.windows.get(&id).and_then(|slot| slot.raw_parent);
+            (placement, owner_raw, popup_raw, activation)
+        };
+        #[cfg(test)]
+        let prepared = {
+            let (placement, owner_raw, popup_raw, activation) = prepared;
+            (
+                placement,
+                owner_raw.or(Some(1)),
+                popup_raw.or(Some(1)),
+                activation,
+            )
+        };
+        match prepared {
+            (Some(placement), Some(owner_raw), Some(popup_raw), Some(activation)) => {
+                apply_owned_popup_backend(owner_raw, popup_raw, placement.physical_rect, activation)
+            }
+            _ => Err(UiError::host("host popup handles are not available")),
+        }
+    }
+
     fn finish_open(
         inner: &Rc<RefCell<Inner>>,
         id: WindowId,
         handle: Option<AnyWindowHandle>,
+        popup_backend: Option<(PopupSlotLink, Result<PhysicalRect, UiError>)>,
         cx: &mut App,
     ) {
         let Some(handle) = handle else {
+            let popup = {
+                inner
+                    .borrow()
+                    .windows
+                    .get(&id)
+                    .and_then(|slot| slot.popup)
+                    .map(|link| link.popup)
+            };
+            if let Some(popup) = popup {
+                queue_host_popup_close(inner, popup, PopupCloseReason::OpenFailed);
+            }
             retire(inner, id);
             return;
         };
@@ -1610,6 +2400,22 @@ mod gpui_driver {
             retire(inner, id);
             return;
         }
+        if let Some((link, result)) = popup_backend {
+            if result.is_err() {
+                queue_host_popup_close(inner, link.popup, PopupCloseReason::OpenFailed);
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                retire(inner, id);
+                return;
+            }
+            if let Ok(measured) = result {
+                let mut guard = inner.borrow_mut();
+                if let Some(state) = guard.popups.get_mut(&link.popup)
+                    && let Some(placement) = state.placement.as_mut()
+                {
+                    placement.physical_rect = measured;
+                }
+            }
+        }
         let ready = inner.clone();
         if handle
             .update(cx, |_, window, cx| {
@@ -1617,10 +2423,26 @@ mod gpui_driver {
                     let mut guard = inner.borrow_mut();
                     if let Some(slot) = guard.windows.get_mut(&id) {
                         slot.handle = Some(handle);
-                        guard.events.push_back(DriverEvent::Windowed {
-                            window: id,
-                            event: WindowLifecycle::Created,
-                        });
+                        if let Some(link) = slot.popup {
+                            if let Some(placement) = guard
+                                .popups
+                                .get(&link.popup)
+                                .and_then(|state| state.placement)
+                            {
+                                guard.events.push_back(DriverEvent::Windowed {
+                                    window: link.owner,
+                                    event: WindowLifecycle::HostPopup {
+                                        popup: link.popup,
+                                        event: HostPopupEvent::Opened { placement },
+                                    },
+                                });
+                            }
+                        } else {
+                            guard.events.push_back(DriverEvent::Windowed {
+                                window: id,
+                                event: WindowLifecycle::Created,
+                            });
+                        }
                     }
                 }
                 window.defer(cx, move |window, _cx| {
@@ -1638,10 +2460,12 @@ mod gpui_driver {
                         slot.ready = true;
                         slot.scale_factor = window.scale_factor();
                         let focus = slot.pending_focus.take();
-                        guard.events.push_back(DriverEvent::Windowed {
-                            window: id,
-                            event: WindowLifecycle::Ready,
-                        });
+                        if slot.popup.is_none() {
+                            guard.events.push_back(DriverEvent::Windowed {
+                                window: id,
+                                event: WindowLifecycle::Ready,
+                            });
+                        }
                         focus
                     };
                     if focus == Some(true) {
@@ -1700,8 +2524,8 @@ mod gpui_driver {
             let id = driver.create_window(&WindowSpec::default()).unwrap();
             driver.inner.borrow_mut().ops.clear();
             cx.update(|app| {
-                finish_open(&driver.inner, id, None, app);
-                finish_open(&driver.inner, id, None, app);
+                finish_open(&driver.inner, id, None, None, app);
+                finish_open(&driver.inner, id, None, None, app);
             });
             let state = driver.inner.borrow();
             assert!(state.windows.is_empty());
@@ -1711,13 +2535,287 @@ mod gpui_driver {
         }
     }
 
+    #[cfg(all(test, feature = "gpui-test"))]
+    mod host_popup_tests {
+        use super::*;
+        use gpui::TestAppContext;
+        use ruviform_ui::dock::ViewInstanceId;
+        use ruviform_ui::view::{
+            A11ySpec, AttachEpoch, ComponentKey, ComponentSpec, ComponentVisualState, PanelSpec,
+            ViewHost, ViewSpec,
+        };
+        use ruviform_ui::{
+            HostPopupAnchor, LogicalRect, LogicalSize, PhysicalRect, PopupActivation,
+            PopupAnchorPoint, PopupGravity, PopupOffset, PopupTransientLifecycle,
+        };
+
+        fn empty_mount(id: u64) -> ViewMount {
+            let mut host = ViewHost::new(
+                ViewInstanceId::new(id).expect("nonzero"),
+                AttachEpoch::new(1),
+            );
+            host.mount(ViewSpec {
+                root: ComponentSpec::Panel(PanelSpec {
+                    key: ComponentKey(format!("popup-root-{id}")),
+                    title: None,
+                    children: vec![],
+                    visual: ComponentVisualState::default(),
+                    a11y: A11ySpec::default(),
+                }),
+            })
+            .expect("mount empty popup view");
+            host.drain_events();
+            ViewMount { host, theme: None }
+        }
+
+        fn open_owner(driver: &mut GpuiDriver, cx: &mut TestAppContext) -> WindowId {
+            let owner = driver
+                .create_window(&WindowSpec::default())
+                .expect("reserve owner");
+            driver.settle_turn(cx, |_, _| {});
+            driver.inner.borrow_mut().popup_geometry_override.insert(
+                owner,
+                capture::OsWindowGeometry {
+                    origin_x: 100,
+                    origin_y: 200,
+                    width: 600,
+                    height: 450,
+                    scale_factor: 1.0,
+                },
+            );
+            owner
+        }
+
+        fn popup_spec(owner: WindowId) -> HostPopupSpec {
+            HostPopupSpec {
+                anchor: HostPopupAnchor::WindowRect {
+                    window: owner,
+                    rect: LogicalRect {
+                        x: 10.0,
+                        y: 20.0,
+                        width: 40.0,
+                        height: 10.0,
+                    },
+                },
+                size: LogicalSize {
+                    width: 100,
+                    height: 50,
+                },
+                anchor_point: PopupAnchorPoint::Bottom,
+                gravity: PopupGravity::Bottom,
+                offset: PopupOffset { x: 0.0, y: 0.0 },
+                activation: PopupActivation::Activate,
+                owner_scope: PopupOwnerScope::SameProcessOwnerWindow,
+                clip: PopupClipPolicy::CloseWhenAnchorHidden,
+                lifecycle: PopupTransientLifecycle::menu(),
+            }
+        }
+
+        #[test]
+        fn host_popup_opens_and_closes_with_owner_scoped_events() {
+            let mut cx = TestAppContext::single();
+            let mut driver = GpuiDriver::new();
+            let owner = open_owner(&mut driver, &mut cx);
+            let popup = driver
+                .open_host_popup(popup_spec(owner), empty_mount(901))
+                .expect("open host popup");
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let seen = events.clone();
+            driver.settle_turn(&mut cx, move |event, _| {
+                seen.borrow_mut().push(event);
+            });
+
+            assert_eq!(driver.windows(), vec![owner]);
+            assert!(driver.host_popup_placement(popup).is_some());
+            assert!(events.borrow().iter().any(|event| matches!(
+                event,
+                DriverEvent::Windowed {
+                    window,
+                    event: WindowLifecycle::HostPopup {
+                        popup: id,
+                        event: HostPopupEvent::Opened { placement },
+                    },
+                } if *window == owner
+                    && *id == popup
+                    && placement.physical_rect
+                        == PhysicalRect {
+                            x: 80,
+                            y: 230,
+                            width: 100,
+                            height: 50,
+                        }
+            )));
+
+            driver.close_host_popup(popup).expect("close popup");
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let seen = events.clone();
+            driver.settle_turn(&mut cx, move |event, _| {
+                seen.borrow_mut().push(event);
+            });
+            driver.settle_turn(&mut cx, |_, _| {});
+            assert!(driver.host_popup_placement(popup).is_none());
+            assert!(events.borrow().iter().any(|event| matches!(
+                event,
+                DriverEvent::Windowed {
+                    window,
+                    event: WindowLifecycle::HostPopup {
+                        popup: id,
+                        event: HostPopupEvent::Closed {
+                            reason: PopupCloseReason::Explicit,
+                        },
+                    },
+                } if *window == owner && *id == popup
+            )));
+        }
+
+        #[test]
+        fn owner_destroy_closes_popup_before_owner_destroyed() {
+            let mut cx = TestAppContext::single();
+            let mut driver = GpuiDriver::new();
+            let owner = open_owner(&mut driver, &mut cx);
+            let popup = driver
+                .open_host_popup(popup_spec(owner), empty_mount(902))
+                .expect("open host popup");
+            driver.settle_turn(&mut cx, |_, _| {});
+            assert!(driver.host_popup_placement(popup).is_some());
+
+            driver.destroy_window(owner).expect("destroy owner");
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let seen = events.clone();
+            driver.settle_turn(&mut cx, move |event, _| {
+                seen.borrow_mut().push(event);
+            });
+            driver.settle_turn(&mut cx, |_, _| {});
+            let events = events.borrow();
+            let closed = events.iter().position(|event| {
+                matches!(
+                    event,
+                    DriverEvent::Windowed {
+                        window,
+                        event: WindowLifecycle::HostPopup {
+                            popup: id,
+                            event: HostPopupEvent::Closed {
+                                reason: PopupCloseReason::OwnerDestroyed,
+                            },
+                        },
+                    } if *window == owner && *id == popup
+                )
+            });
+            let destroyed = events.iter().position(|event| {
+                matches!(
+                    event,
+                    DriverEvent::Windowed {
+                        window,
+                        event: WindowLifecycle::Destroyed,
+                    } if *window == owner
+                )
+            });
+            assert!(closed.is_some(), "popup close event missing: {events:?}");
+            assert!(destroyed.is_some(), "owner destroyed missing: {events:?}");
+            assert!(closed < destroyed);
+        }
+
+        #[test]
+        fn hidden_surface_anchor_closes_popup_instead_of_leaving_stale_anchor() {
+            let mut cx = TestAppContext::single();
+            let mut driver = GpuiDriver::new();
+            let owner = open_owner(&mut driver, &mut cx);
+            let surface = driver.surface.clone();
+            let slot = surface
+                .declare_slot(ruviform_ui::SlotSpec {
+                    window: owner,
+                    view: ViewInstanceId::new(910).expect("nonzero"),
+                    geometry: ruviform_ui::SlotGeometry {
+                        rect: LogicalRect {
+                            x: 10.0,
+                            y: 20.0,
+                            width: 40.0,
+                            height: 10.0,
+                        },
+                        scale_factor: 1.0,
+                    },
+                    visibility: SlotVisibility::Visible,
+                    capabilities: ruviform_ui::SlotCapabilities {
+                        hide_show: ruviform_ui::Support::Supported,
+                        ..ruviform_ui::SlotCapabilities::default()
+                    },
+                })
+                .expect("declare surface slot");
+            let mut spec = popup_spec(owner);
+            spec.anchor = HostPopupAnchor::SurfaceSlot { slot, rect: None };
+            let popup = driver
+                .open_host_popup(spec, empty_mount(903))
+                .expect("open surface popup");
+            driver.settle_turn(&mut cx, |_, _| {});
+            assert!(driver.host_popup_placement(popup).is_some());
+
+            surface
+                .set_visibility(slot, SlotVisibility::Hidden)
+                .expect("hide surface");
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let seen = events.clone();
+            driver.settle_turn(&mut cx, move |event, _| {
+                seen.borrow_mut().push(event);
+            });
+            driver.settle_turn(&mut cx, |_, _| {});
+            assert!(driver.host_popup_placement(popup).is_none());
+            assert!(events.borrow().iter().any(|event| matches!(
+                event,
+                DriverEvent::Windowed {
+                    window,
+                    event: WindowLifecycle::HostPopup {
+                        popup: id,
+                        event: HostPopupEvent::Closed {
+                            reason: PopupCloseReason::AnchorHidden,
+                        },
+                    },
+                } if *window == owner && *id == popup
+            )));
+        }
+    }
+
     /// Applies a destroy op inside `App` context: removes the OS
     /// window; the resulting `on_window_closed` (or the next
     /// `sweep_destroyed`) then retires the slot and emits
     /// `Destroyed`. If the handle update fails the window is
     /// already gone — retire inline.
     fn apply_destroy(inner: &Rc<RefCell<Inner>>, id: WindowId, cx: &mut App) {
-        let handle = inner.borrow().windows.get(&id).and_then(|s| s.handle);
+        // Owned popups must not outlive their owner. Close them before the
+        // owner so focus restoration and typed close events still have a
+        // live owner handle to refer to.
+        let dependents: Vec<WindowId> = {
+            let guard = inner.borrow();
+            if guard
+                .windows
+                .get(&id)
+                .is_some_and(|slot| slot.popup.is_none())
+            {
+                guard
+                    .popups
+                    .values()
+                    .filter(|state| state.owner == id)
+                    .map(|state| state.window)
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        for dependent in dependents {
+            let popup = {
+                inner
+                    .borrow()
+                    .windows
+                    .get(&dependent)
+                    .and_then(|slot| slot.popup)
+                    .map(|link| link.popup)
+            };
+            if let Some(popup) = popup {
+                queue_host_popup_close(inner, popup, PopupCloseReason::OwnerDestroyed);
+            }
+            apply_destroy(inner, dependent, cx);
+        }
+
+        let handle = inner.borrow().windows.get(&id).and_then(|slot| slot.handle);
         match handle {
             Some(h) => {
                 if h.update(cx, |_, window, _| window.remove_window()).is_err() {
@@ -1733,17 +2831,63 @@ mod gpui_driver {
     /// observer, failed updates, and failed creation.
     fn retire(inner: &Rc<RefCell<Inner>>, id: WindowId) {
         let mut guard = inner.borrow_mut();
-        if guard.windows.remove(&id).is_some() {
-            if let Some(active) = &mut guard.active_local_dialog {
-                active.retire(id, LocalDialogError::WindowUnavailable);
-            }
-            guard.dock.remove(id);
-            guard.destroyed.insert(id);
-            guard.events.push_back(DriverEvent::Windowed {
-                window: id,
-                event: WindowLifecycle::Destroyed,
-            });
+        let Some(slot) = guard.windows.remove(&id) else {
+            return;
+        };
+        if let Some(active) = &mut guard.active_local_dialog {
+            active.retire(id, LocalDialogError::WindowUnavailable);
         }
+        guard.dock.remove(id);
+        guard.destroyed.insert(id);
+        if let Some(link) = slot.popup {
+            // Popup backend windows are internal. Their terminal lifecycle
+            // is a typed `HostPopupEvent::Closed` on the owner, never a
+            // synthetic owner-window `Destroyed` and never a consumer-visible
+            // window id.
+            if let Some(state) = guard.popups.remove(&link.popup) {
+                let reason = state.close_reason.unwrap_or(PopupCloseReason::Backend);
+                guard.events.push_back(DriverEvent::Windowed {
+                    window: link.owner,
+                    event: WindowLifecycle::HostPopup {
+                        popup: link.popup,
+                        event: HostPopupEvent::Closed { reason },
+                    },
+                });
+            }
+            return;
+        }
+
+        // Backend teardown can destroy owned popup HWNDs together with the
+        // owner before their individual GPUI close callbacks have run.
+        // Retire those internal windows here so no popup lifecycle outlives
+        // its owner in driver state.
+        let dependents: Vec<(HostPopupId, WindowId, WindowId, Option<PopupCloseReason>)> = guard
+            .popups
+            .values()
+            .filter(|state| state.owner == id)
+            .map(|state| (state.id, state.window, state.owner, state.close_reason))
+            .collect();
+        for (popup, popup_window, owner, close_reason) in dependents {
+            if guard.windows.remove(&popup_window).is_some() {
+                guard.dock.remove(popup_window);
+                guard.destroyed.insert(popup_window);
+            }
+            if guard.popups.remove(&popup).is_some() {
+                guard.events.push_back(DriverEvent::Windowed {
+                    window: owner,
+                    event: WindowLifecycle::HostPopup {
+                        popup,
+                        event: HostPopupEvent::Closed {
+                            reason: close_reason.unwrap_or(PopupCloseReason::OwnerDestroyed),
+                        },
+                    },
+                });
+            }
+        }
+        guard.events.push_back(DriverEvent::Windowed {
+            window: id,
+            event: WindowLifecycle::Destroyed,
+        });
     }
 
     fn refresh_monitors(inner: &Rc<RefCell<Inner>>, cx: &App) {
@@ -1785,11 +2929,12 @@ mod gpui_driver {
         // legacy contract does not emit a `Resized` for a pure move.
         // Slot state is mutated under the borrow, events pushed
         // after it ends.
-        let (scale, size, pos) = {
+        let (scale, size, pos, is_popup) = {
             let mut guard = inner.borrow_mut();
             let Some(slot) = guard.windows.get_mut(&id) else {
                 return;
             };
+            let is_popup = slot.popup.is_some();
             let scale = ((slot.scale_factor - sf).abs() > f32::EPSILON).then(|| {
                 slot.scale_factor = sf;
                 f64::from(sf)
@@ -1810,7 +2955,7 @@ mod gpui_driver {
                 slot.last_pos = Some(pos);
                 pos
             });
-            (scale, size, pos)
+            (scale, size, pos, is_popup)
         };
         let mut guard = inner.borrow_mut();
         if scale.is_some() || size.is_some() || pos.is_some() {
@@ -1833,6 +2978,9 @@ mod gpui_driver {
                 window: id,
                 event: WindowLifecycle::Moved { x, y },
             });
+        }
+        if !is_popup && (scale.is_some() || size.is_some() || pos.is_some()) {
+            guard.ops.push_back(Op::SyncPopups { owner: id });
         }
     }
 
@@ -1865,13 +3013,41 @@ mod gpui_driver {
                 }),
                 cx.observe_window_activation(window, |this, window, _cx| {
                     let active = window.is_window_active();
-                    this.inner
-                        .borrow_mut()
-                        .events
-                        .push_back(DriverEvent::Windowed {
-                            window: this.rvf_id,
-                            event: WindowLifecycle::Focused(active),
-                        });
+                    let mut close_popup = None;
+                    {
+                        let mut guard = this.inner.borrow_mut();
+                        if let Some(link) =
+                            guard.windows.get(&this.rvf_id).and_then(|slot| slot.popup)
+                        {
+                            if let Some(state) = guard.popups.get_mut(&link.popup) {
+                                if active {
+                                    state.became_active = true;
+                                }
+                                if !active
+                                    && state.became_active
+                                    && state.spec.lifecycle.close_on_outside_click
+                                    && state.close_reason.is_none()
+                                {
+                                    close_popup = Some(link.popup);
+                                }
+                            }
+                            guard.events.push_back(DriverEvent::Windowed {
+                                window: link.owner,
+                                event: WindowLifecycle::HostPopup {
+                                    popup: link.popup,
+                                    event: HostPopupEvent::FocusChanged { active },
+                                },
+                            });
+                        } else {
+                            guard.events.push_back(DriverEvent::Windowed {
+                                window: this.rvf_id,
+                                event: WindowLifecycle::Focused(active),
+                            });
+                        }
+                    }
+                    if let Some(popup) = close_popup {
+                        queue_host_popup_close(&this.inner, popup, PopupCloseReason::OutsideClick);
+                    }
                     flush_events(&this.inner, &this.driver);
                 }),
             ];
