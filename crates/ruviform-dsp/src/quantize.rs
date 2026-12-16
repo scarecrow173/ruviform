@@ -1,6 +1,8 @@
 //! Explicit final-output quantization; never used by the default WAV conversion.
 use ruviform_media_core::{Error, Result};
 
+use crate::counter_mix::{mix64 as mix, unit_f64 as uniform};
+
 /// Counts are per interleaved sample, not per frame. They may overlap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QuantizeCounts {
@@ -13,20 +15,6 @@ pub struct QuantizeCounts {
 /// and the same channel order and count for every block of a render.
 #[derive(Clone, Copy, Debug)]
 pub struct TpdfS16V1(u64);
-
-fn mix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "only the top 53 bits enter the conversion"
-)]
-fn uniform(z: u64) -> f64 {
-    (mix(z) >> 11) as f64 * (1. / 9_007_199_254_740_992.)
-}
 
 impl TpdfS16V1 {
     #[must_use]
