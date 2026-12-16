@@ -2,8 +2,9 @@
 //! independent observer executable.
 //!
 //! Normal mode opens one real GPUI main-window dock, runs the A0/L0 dock,
-//! production L1 floating, and explicit B0 direct-attach arms, and writes
-//! JSONL evidence. `--observer` is the machine-generated subprocess mode used
+//! production L1 floating, explicit B0 direct-attach, and B1 input-queue
+//! detach comparison arms, and writes JSONL evidence. `--observer` is the
+//! machine-generated subprocess mode used
 //! for independent host/editor responsiveness measurements; it is not a user
 //! interface.
 

@@ -52,12 +52,13 @@ c5-clap = ["c2-poc", "dep:ruviform-plugin-clap"]
 c4-device = ["c2-poc", "dep:windows", "windows-sys/Win32_UI_Controls"]
 # Passive query of the actual WGC Context D3D11 device, never a reset.
 c3-loss-probe = ["c2-poc", "dep:wgc-device-abi"]
-# `b0-poc` (RF#1726): the isolated Futureboard-style direct
-# cross-process attach experiment. It composes the real GPUI dock
-# surface (`real-dock`) with the existing Win32/WGC-independent
-# observation helpers (`c2-poc`) and builds two explicit test-only
-# binaries: the orchestrator/observer and the patched-copy L1 runner.
-# The production runner and capability contract are untouched.
+# `b0-poc` (RF#1726/RF#1731): the isolated Futureboard-style direct
+# cross-process attach experiment plus the B1 input-queue detach arm.
+# It composes the real GPUI dock surface (`real-dock`) with the existing
+# Win32/WGC-independent observation helpers (`c2-poc`) and builds two
+# explicit test-only binaries: the orchestrator/observer and the
+# patched-copy L1 runner. The production runner and capability contract
+# are untouched.
 b0-poc = [
     "real-dock",
     "c2-poc",

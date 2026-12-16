@@ -1047,6 +1047,27 @@ pub(crate) fn attach_thread_input(tid: u32, attach: bool) -> bool {
     unsafe { AttachThreadInput(GetCurrentThreadId(), tid, i32::from(attach)) != 0 }
 }
 
+/// Attaches or detaches an explicit pair of input queues and captures
+/// the immediate `GetLastError` value. `AttachThreadInput` takes both
+/// thread ids as parameters; the caller need not be either thread.
+/// The returned BOOL is raw OS evidence only — callers must still
+/// test the resulting behavior because success is not a proof that an
+/// implicit parent/owner attachment stayed detached.
+pub(crate) fn attach_thread_input_pair(
+    id_attach: u32,
+    id_attach_to: u32,
+    attach: bool,
+) -> (bool, u32) {
+    // SAFETY: thread ids are opaque OS identifiers supplied by the
+    // caller. `SetLastError(0)` makes the post-call error readout
+    // meaningful when the API returns FALSE.
+    unsafe {
+        windows_sys::Win32::Foundation::SetLastError(0);
+        let ok = AttachThreadInput(id_attach, id_attach_to, i32::from(attach)) != 0;
+        (ok, windows_sys::Win32::Foundation::GetLastError())
+    }
+}
+
 /// This thread's focused window (0 = none).
 pub(crate) fn get_focus() -> u64 {
     // SAFETY: pure query.
