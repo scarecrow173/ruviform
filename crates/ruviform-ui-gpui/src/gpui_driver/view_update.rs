@@ -3,11 +3,11 @@
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 
-use gpui::App;
+use gpui::{AnyWindowHandle, App, Entity};
 use ruviform_ui::view::{AttachEpoch, ViewError, ViewSpec};
 use ruviform_ui::{ViewInstanceId, WindowId};
 
-use super::{GpuiDriver, Op, cancelled};
+use super::{GpuiDriver, Inner, Op, cancelled};
 
 /// The identity of one mounted view in a driver session.
 ///
@@ -122,7 +122,19 @@ impl GpuiDriver {
         spec: ViewSpec,
         cx: &mut App,
     ) -> Result<(), ViewUpdateError> {
-        let view = {
+        let (_, view) = self.pinned_view(pin, cx)?;
+        view.update(cx, |view, cx| {
+            view.update_spec(spec, cx)
+                .map_err(ViewUpdateError::Rejected)
+        })
+    }
+
+    pub(super) fn pinned_view(
+        &self,
+        pin: ViewMountPin,
+        cx: &App,
+    ) -> Result<(AnyWindowHandle, Entity<crate::render::RvfView>), ViewUpdateError> {
+        let (handle, view) = {
             let inner = self.inner.borrow();
             if inner.exited {
                 return Err(ViewUpdateError::DriverStopped);
@@ -134,34 +146,39 @@ impl GpuiDriver {
                 .windows
                 .get(&pin.window)
                 .ok_or(ViewUpdateError::WindowUnavailable)?;
-            if slot.close.pending
-                || slot.close.approved
-                || inner
-                    .ops
-                    .iter()
-                    .any(|op| matches!(op, Op::RequestClose { id } if *id == pin.window))
-            {
+            if close_in_progress(&inner, pin.window) {
                 return Err(ViewUpdateError::WindowClosing);
             }
-            if !slot.ready || slot.handle.is_none() {
+            if !slot.ready {
                 return Err(ViewUpdateError::ViewNotMounted);
             }
-            slot.view.clone().ok_or(ViewUpdateError::ViewNotMounted)?
+            (
+                slot.handle.ok_or(ViewUpdateError::ViewNotMounted)?,
+                slot.view.clone().ok_or(ViewUpdateError::ViewNotMounted)?,
+            )
         };
-        view.update(cx, |view, cx| {
-            let host = view.host();
-            if host.spec().is_none() {
-                return Err(ViewUpdateError::ViewNotMounted);
-            }
-            if (host.view_id(), host.attach_epoch(), host.generation())
-                != (pin.view, pin.attach_epoch, pin.generation)
-            {
-                return Err(ViewUpdateError::MountMismatch);
-            }
-            view.update_spec(spec, cx)
-                .map_err(ViewUpdateError::Rejected)
-        })
+        let host = view.read(cx).host();
+        if host.spec().is_none() {
+            return Err(ViewUpdateError::ViewNotMounted);
+        }
+        if (host.view_id(), host.attach_epoch(), host.generation())
+            != (pin.view, pin.attach_epoch, pin.generation)
+        {
+            return Err(ViewUpdateError::MountMismatch);
+        }
+        Ok((handle, view))
     }
+}
+
+pub(super) fn close_in_progress(inner: &Inner, window: WindowId) -> bool {
+    inner
+        .windows
+        .get(&window)
+        .is_some_and(|slot| slot.close.pending || slot.close.approved)
+        || inner
+            .ops
+            .iter()
+            .any(|op| matches!(op, Op::RequestClose { id } if *id == window))
 }
 
 #[cfg(all(test, feature = "gpui-test"))]

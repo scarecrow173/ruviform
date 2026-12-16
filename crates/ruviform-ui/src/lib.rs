@@ -41,6 +41,7 @@ pub mod behavior;
 pub mod data;
 pub mod demo;
 pub mod detect;
+pub mod dialog;
 pub mod dock;
 pub mod driver;
 pub mod error;
