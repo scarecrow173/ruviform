@@ -231,13 +231,6 @@ pub struct ResponsivenessPolicy {
     /// Current plugin-UI visibility used as the no-op pump challenge,
     /// or `None` to disable plugin-UI monitoring.
     pub plugin_ui_visible: Option<bool>,
-    /// Bounded post-detection window during which the operation gate is
-    /// already restricted but lifecycle teardown has not started, so the
-    /// host UI owner can attempt a safe detach/retirement outside the
-    /// supervisor. The window never waits for detach success: once it
-    /// expires the normal bounded graceful/forced termination sequence
-    /// proceeds regardless. `0` preserves the immediate-teardown shape.
-    pub detach_window: Duration,
     /// Total bounded wait for the graceful lifecycle teardown sequence
     /// before a forced runner kill may be considered. Unlike the normal
     /// command timeout, exhausting this budget never converges or kills
@@ -251,8 +244,8 @@ pub struct ResponsivenessPolicy {
 impl Default for ResponsivenessPolicy {
     /// Conservative defaults: 1 s probe spacing, 250 ms slow typing,
     /// 2 s probe expiry, 5 s modal/init grace, 500 ms audio stall,
-    /// no host-UI requirement, no plugin-UI probe, no detach window,
-    /// 2 s graceful teardown, 5 s death backstop.
+    /// no host-UI requirement, no plugin-UI probe, 2 s graceful teardown,
+    /// 5 s death backstop.
     fn default() -> Self {
         Self {
             probe_interval: Duration::from_secs(1),
@@ -262,7 +255,6 @@ impl Default for ResponsivenessPolicy {
             audio_timeout: Some(Duration::from_millis(500)),
             host_ui_timeout: None,
             plugin_ui_visible: None,
-            detach_window: Duration::ZERO,
             graceful_timeout: Duration::from_secs(2),
             termination_timeout: Duration::from_secs(5),
         }
@@ -1169,7 +1161,7 @@ fn evaluate_intervention(
             monitor.intervention.as_ref().map(|intervention| {
                 (
                     intervention.phase,
-                    monitor.policy.detach_window,
+                    monitor.detach_window,
                     monitor.policy.termination_timeout,
                 )
             })
@@ -1360,7 +1352,7 @@ fn begin_monitor_recovery(
         impact,
         state_preservation,
     });
-    let detach_window = monitor.policy.detach_window;
+    let detach_window = monitor.detach_window;
     monitor.intervention = Some(MonitorIntervention {
         fault,
         impact,
@@ -1378,6 +1370,9 @@ fn begin_monitor_recovery(
 struct MonitorState {
     /// Caller-owned responsiveness policy.
     policy: ResponsivenessPolicy,
+    /// Bounded post-detection window in which the host UI owner may
+    /// attempt detach/retirement before lifecycle teardown starts.
+    detach_window: Duration,
     command_probe: Option<TrackedProbe>,
     ui_probe: Option<TrackedProbe>,
     /// Most recent command-IPC acknowledgement — the independent
@@ -1407,9 +1402,10 @@ struct MonitorState {
 }
 
 impl MonitorState {
-    fn new(policy: ResponsivenessPolicy) -> Self {
+    fn new(policy: ResponsivenessPolicy, detach_window: Duration) -> Self {
         Self {
             policy,
+            detach_window,
             command_probe: None,
             ui_probe: None,
             command_last_answered: None,
@@ -1660,7 +1656,31 @@ impl Supervisor {
         recipe: RestartRecipe,
         policy: ResponsivenessPolicy,
     ) -> Result<SupervisedId, SupervisionError> {
-        self.watch_inner(host, handle, recipe, Some(policy))
+        self.watch_with_monitor_and_detach_window(host, handle, recipe, policy, Duration::ZERO)
+    }
+
+    /// [`Supervisor::watch_with_monitor`] plus a bounded post-detection
+    /// window during which the operation gate is already restricted but
+    /// lifecycle teardown has not started. The host UI owner can use that
+    /// window to attempt a safe detach/retirement outside the supervisor.
+    /// The window never waits for detach success: once it expires the
+    /// normal bounded graceful/forced termination sequence proceeds
+    /// regardless. `0` is exactly [`Supervisor::watch_with_monitor`].
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// Same validation as [`Supervisor::watch`].
+    pub fn watch_with_monitor_and_detach_window(
+        &mut self,
+        host: &mut PluginHost,
+        handle: PluginHandle,
+        recipe: RestartRecipe,
+        policy: ResponsivenessPolicy,
+        detach_window: Duration,
+    ) -> Result<SupervisedId, SupervisionError> {
+        self.watch_inner(host, handle, recipe, Some((policy, detach_window)))
     }
 
     fn watch_inner(
@@ -1668,7 +1688,7 @@ impl Supervisor {
         host: &mut PluginHost,
         handle: PluginHandle,
         recipe: RestartRecipe,
-        monitor_policy: Option<ResponsivenessPolicy>,
+        monitor_policy: Option<(ResponsivenessPolicy, Duration)>,
     ) -> Result<SupervisedId, SupervisionError> {
         self.bind_host(host)?;
         let state = host
@@ -1705,7 +1725,8 @@ impl Supervisor {
                 failures: 0,
                 last_error: None,
                 lingering: None,
-                monitor: monitor_policy.map(MonitorState::new),
+                monitor: monitor_policy
+                    .map(|(policy, detach_window)| MonitorState::new(policy, detach_window)),
                 state,
             },
         );
@@ -3756,11 +3777,10 @@ mod tests {
         let mut sup = supervisor();
         let start = Instant::now();
         let policy = ResponsivenessPolicy {
-            detach_window: Duration::from_millis(50),
             termination_timeout: Duration::from_secs(60),
             ..ResponsivenessPolicy::default()
         };
-        let mut monitor = MonitorState::new(policy);
+        let mut monitor = MonitorState::new(policy, Duration::from_millis(50));
         monitor.intervention = Some(MonitorIntervention {
             fault: FaultAttribution::PluginUi,
             impact: RunnerSharing::Dedicated,
@@ -3817,10 +3837,13 @@ mod tests {
         let handle = host.mint_l1_fixture_for_test(instance);
         let mut sup = supervisor();
         let start = Instant::now();
-        let mut monitor = MonitorState::new(ResponsivenessPolicy {
-            termination_timeout: Duration::from_secs(60),
-            ..ResponsivenessPolicy::default()
-        });
+        let mut monitor = MonitorState::new(
+            ResponsivenessPolicy {
+                termination_timeout: Duration::from_secs(60),
+                ..ResponsivenessPolicy::default()
+            },
+            Duration::ZERO,
+        );
         monitor.intervention = Some(MonitorIntervention {
             fault: FaultAttribution::CommandIpc,
             impact: RunnerSharing::Dedicated,
@@ -3902,7 +3925,7 @@ mod tests {
             termination_timeout: Duration::from_millis(20),
             ..ResponsivenessPolicy::default()
         };
-        let mut monitor = MonitorState::new(policy);
+        let mut monitor = MonitorState::new(policy, Duration::ZERO);
         monitor.intervention = Some(MonitorIntervention {
             fault: FaultAttribution::CommandIpc,
             impact: RunnerSharing::Dedicated,
@@ -3948,13 +3971,16 @@ mod tests {
         let handle = host.mint_l1_fixture_for_test(instance);
         let mut sup = supervisor();
         let start = Instant::now();
-        let mut monitor = MonitorState::new(ResponsivenessPolicy {
-            probe_interval: Duration::from_millis(5),
-            probe_timeout: Duration::from_millis(10),
-            plugin_ui_visible: Some(false),
-            audio_timeout: None,
-            ..ResponsivenessPolicy::default()
-        });
+        let mut monitor = MonitorState::new(
+            ResponsivenessPolicy {
+                probe_interval: Duration::from_millis(5),
+                probe_timeout: Duration::from_millis(10),
+                plugin_ui_visible: Some(false),
+                audio_timeout: None,
+                ..ResponsivenessPolicy::default()
+            },
+            Duration::ZERO,
+        );
         // Isolate the UI channel: with no command-IPC oracle the wedged
         // UI stays `Indeterminate` forever — the leak scenario.
         monitor.command_probe_unsupported = true;
@@ -4008,11 +4034,14 @@ mod tests {
         let mut sup = supervisor();
         let start = Instant::now();
         let mut entry = live_entry(handle);
-        entry.monitor = Some(MonitorState::new(ResponsivenessPolicy {
-            probe_interval: Duration::from_millis(5),
-            audio_timeout: None,
-            ..ResponsivenessPolicy::default()
-        }));
+        entry.monitor = Some(MonitorState::new(
+            ResponsivenessPolicy {
+                probe_interval: Duration::from_millis(5),
+                audio_timeout: None,
+                ..ResponsivenessPolicy::default()
+            },
+            Duration::ZERO,
+        ));
         let id = SupervisedId(0);
         sup.entries.insert(id, entry);
 
@@ -4065,12 +4094,15 @@ mod tests {
         let mut sup = supervisor();
         let start = Instant::now();
         let mut entry = live_entry(handle);
-        entry.monitor = Some(MonitorState::new(ResponsivenessPolicy {
-            probe_interval: Duration::from_millis(5),
-            probe_timeout: Duration::from_millis(10),
-            audio_timeout: None,
-            ..ResponsivenessPolicy::default()
-        }));
+        entry.monitor = Some(MonitorState::new(
+            ResponsivenessPolicy {
+                probe_interval: Duration::from_millis(5),
+                probe_timeout: Duration::from_millis(10),
+                audio_timeout: None,
+                ..ResponsivenessPolicy::default()
+            },
+            Duration::ZERO,
+        ));
         let id = SupervisedId(0);
         sup.entries.insert(id, entry);
 

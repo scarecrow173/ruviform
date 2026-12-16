@@ -1539,7 +1539,6 @@ fn monitor_policy() -> ResponsivenessPolicy {
         audio_timeout: Some(Duration::from_millis(120)),
         host_ui_timeout: None,
         plugin_ui_visible: None,
-        detach_window: Duration::ZERO,
         graceful_timeout: Duration::from_millis(450),
         termination_timeout: Duration::from_secs(2),
     }

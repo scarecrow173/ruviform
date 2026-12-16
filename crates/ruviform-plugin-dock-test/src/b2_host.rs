@@ -209,6 +209,8 @@ pub(crate) enum B2Op {
         recipe: RestartRecipe,
         /// Independent responsiveness policy.
         policy: Box<ResponsivenessPolicy>,
+        /// Bounded post-detection detach/retirement window.
+        detach_window: Duration,
         /// Pre-failure `SaveState` bytes.
         checkpoint: Vec<u8>,
     },
@@ -637,6 +639,7 @@ impl B2HostBackend {
         restart_policy: RestartPolicy,
         recipe: RestartRecipe,
         policy: ResponsivenessPolicy,
+        detach_window: Duration,
         checkpoint: Vec<u8>,
     ) -> Result<SupervisedId, String> {
         self.registered()?;
@@ -651,8 +654,14 @@ impl B2HostBackend {
             .as_mut()
             .expect("supervisor initialized above");
         let id = supervisor
-            .watch_with_monitor(&mut self.host, handle, recipe, policy)
-            .map_err(|error| format!("watch_with_monitor: {error}"))?;
+            .watch_with_monitor_and_detach_window(
+                &mut self.host,
+                handle,
+                recipe,
+                policy,
+                detach_window,
+            )
+            .map_err(|error| format!("watch_with_monitor_and_detach_window: {error}"))?;
         supervisor
             .set_checkpoint(id, checkpoint)
             .map_err(|error| format!("set_checkpoint: {error}"))?;
@@ -1035,12 +1044,14 @@ impl Execute<B2Op> for B2HostBackend {
                 restart_policy,
                 recipe,
                 policy,
+                detach_window,
                 checkpoint,
             } => B2Output::B3Watch(self.b3_watch(
                 handle,
                 restart_policy,
                 recipe,
                 *policy,
+                detach_window,
                 checkpoint,
             )),
             B2Op::B3Unwatch { id } => B2Output::B3Unwatch(self.b3_unwatch(id)),

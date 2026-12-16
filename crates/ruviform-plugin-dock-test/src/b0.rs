@@ -6092,7 +6092,6 @@ fn b3_checkpoint_and_watch(
         audio_timeout: Some(Duration::from_millis(450)),
         host_ui_timeout: None,
         plugin_ui_visible: Some(true),
-        detach_window: Duration::from_millis(600),
         graceful_timeout: Duration::from_millis(700),
         termination_timeout: Duration::from_millis(1_500),
     };
@@ -6103,6 +6102,7 @@ fn b3_checkpoint_and_watch(
             restart_policy,
             recipe,
             policy: Box::new(monitor_policy),
+            detach_window: Duration::from_millis(600),
             checkpoint: checkpoint.clone(),
         },
     )?;
@@ -7939,13 +7939,15 @@ fn run_fault_case_b3(
     } else {
         native_slot_release_ok(&lease_release)
     };
+    let isolation_pass_before_lease_cleanup = isolation_pass;
+    let recovery_pass_before_lease_cleanup = recovery_pass;
     isolation_pass = isolation_pass && lease_ok;
     recovery_pass = recovery_pass && lease_ok;
     if let Ok(metrics) = metrics.as_mut() {
         metrics["cleanup"]["lease_release"] = lease_release.clone();
         metrics["verdicts"] = json!({
-            "isolation_pass_before_lease_cleanup": isolation_pass,
-            "recovery_pass_before_lease_cleanup": recovery_pass,
+            "isolation_pass_before_lease_cleanup": isolation_pass_before_lease_cleanup,
+            "recovery_pass_before_lease_cleanup": recovery_pass_before_lease_cleanup,
             "lease_cleanup_ok": lease_ok,
         });
     }
