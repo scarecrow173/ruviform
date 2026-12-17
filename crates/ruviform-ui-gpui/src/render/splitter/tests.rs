@@ -88,7 +88,7 @@ fn fixture(cx: &mut TestAppContext, axis: Axis, minimum: f64) -> Fixture<'_> {
             w,
             cx,
         );
-        v.intent_handler = Box::new(move |i| pipe.borrow_mut().push(i));
+        v.intent_handler = Box::new(move |i| pipe.borrow_mut().push(i.into_wire()));
         v
     });
     view.update_in(cx, |_, w, _| w.activate_window());
