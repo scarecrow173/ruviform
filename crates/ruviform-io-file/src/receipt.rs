@@ -7,7 +7,7 @@
 //! `RecoveryHandle` is the *owned resource* needed to inspect and
 //! clean a retained temp: it is held by [`PublishFailure`] and by
 //! [`PublishReceipt`] when post-publish cleanup could not finish, and
-//! its `Drop` never deletes anything.
+//! its `Drop` never unlinks a name. An anonymous stage is released on last close.
 
 use crate::error::FileError;
 use crate::outcome::{DurabilityEvidence, OperationId, TempState};
@@ -117,9 +117,9 @@ impl RecoveryObservation {
 ///
 /// Obtained from [`PublishFailure::take_recovery_handle`] or
 /// [`PublishReceipt::take_recovery_handle`], or returned inside
-/// [`CleanupFailure`] for retry. `Drop` **never** deletes the temp
-/// file — indeterminate leftovers are removed only by an explicit
-/// [`cleanup`](Self::cleanup) call.
+/// [`CleanupFailure`] for retry. `Drop` never unlinks a named stage or
+/// a destination. Named leftovers require explicit [`cleanup`](Self::cleanup);
+/// an unnamed stage is released when its last descriptor closes.
 ///
 /// **RT contract:** non-RT only — filesystem I/O.
 ///

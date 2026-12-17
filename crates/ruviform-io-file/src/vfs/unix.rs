@@ -154,7 +154,7 @@ fn cstring(name: &OsStr) -> io::Result<CString> {
 /// Opens a path-level directory (trusted path only — whether links
 /// may be resolved on this path is the caller's trust boundary).
 #[expect(unsafe_code, reason = "open(2) is libc FFI; see SAFETY comment")]
-fn open_dir_at(path: &Path) -> io::Result<File> {
+pub(super) fn open_dir_at(path: &Path) -> io::Result<File> {
     let c = cstring(path.as_os_str())?;
     loop {
         // SAFETY: `c` is a valid NUL-terminated C string that outlives

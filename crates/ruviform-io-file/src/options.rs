@@ -18,10 +18,16 @@ use std::fmt;
 pub enum PublishMode {
     /// Publish only when the destination does not already exist.
     ///
-    /// An existing destination is refused (the publish reports
+    /// This operation does not replace an existing destination.
+    /// A definite existing-destination refusal, as with the path-based
+    /// adapter, reports
     /// [`PublishFailureKind::DestinationExists`](crate::PublishFailureKind::DestinationExists)
-    /// with [`PublishEffect::NotPublished`](crate::PublishEffect::NotPublished));
-    /// the existing destination stays byte-for-byte untouched.
+    /// with [`PublishEffect::NotPublished`](crate::PublishEffect::NotPublished).
+    /// The opt-in [`PublishParent`](crate::PublishParent) adapter instead
+    /// reports an error from the native publication attempt as
+    /// [`PublishEffect::Indeterminate`](crate::PublishEffect::Indeterminate),
+    /// even when the OS diagnostic is a collision. The no-replace
+    /// requirement is unchanged.
     ///
     /// This must be implemented with a genuinely atomic
     /// no-replace primitive by the platform adapter —

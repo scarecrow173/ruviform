@@ -68,9 +68,10 @@ pub enum PublishEffect {
     Published,
     /// The outcome cannot be determined (e.g. the OS publish call
     /// reported an ambiguous error or its result is unknowable).
-    /// Leftovers are **not** automatically deleted in this state;
-    /// inspect and clean up through the attached
-    /// [`RecoveryHandle`](crate::RecoveryHandle).
+    /// Dropping the result never unlinks a named stage or destination.
+    /// Inspect or clean up the stage while the attached
+    /// [`RecoveryHandle`](crate::RecoveryHandle) is available.
+    /// An anonymous unlinked stage can disappear on last close.
     Indeterminate,
 }
 
@@ -227,7 +228,9 @@ impl fmt::Display for PublishFailureKind {
 /// is a non-destructive [`RecoveryInfo`] snapshot and
 /// [`take_recovery_handle`](Self::take_recovery_handle) moves out the
 /// [`RecoveryHandle`] needed to inspect or clean the staged temp.
-/// Dropping a `PublishFailure` never deletes the temp file.
+/// Dropping a `PublishFailure` never unlinks a named stage or destination.
+/// An anonymous unlinked stage is retained only while a descriptor remains
+/// open; this is not a persistent recovery guarantee.
 ///
 /// **RT contract:** non-RT only — may allocate and perform
 /// filesystem I/O through the recovery handle.

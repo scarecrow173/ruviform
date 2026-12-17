@@ -1,0 +1,423 @@
+//! Strict single-leaf publication to a separately selected parent.
+
+use crate::rooted::RelativePath;
+use crate::{FileError, FileErrorKind, StagedFile};
+use std::ffi::OsStr;
+use std::fmt;
+use std::num::NonZeroU64;
+use std::path::Path;
+
+/// A selected directory for strict, non-replacing staged publication.
+///
+/// The caller supplies an approved path for initial acquisition. Later
+/// operations address that held directory object, not the current
+/// interpretation of the path. This is not a store lock or a guarantee
+/// about subsequent changes by other writers. No path-based fallback is used.
+///
+/// After a native publication attempt, an error (including an OS collision)
+/// yields [`PublishEffect::Indeterminate`](crate::PublishEffect::Indeterminate).
+/// The raw error is diagnostic, not proof of the effect. This differs from
+/// the path-based API's definite existing-destination refusal. This adapter
+/// does not retry or remove the final leaf on failure.
+///
+/// Non-RT only.
+pub struct PublishParent {
+    #[cfg(target_os = "linux")]
+    inner: linux::Parent,
+    #[cfg(not(target_os = "linux"))]
+    _unavailable: (),
+}
+
+impl fmt::Debug for PublishParent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PublishParent").finish_non_exhaustive()
+    }
+}
+
+impl PublishParent {
+    /// Acquires the selected directory once.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileErrorKind::Unsupported`] on platforms and filesystem
+    /// families outside the implementation's scope. Other acquisition
+    /// errors are returned without creating a staged object.
+    pub fn open_selected(path: &Path) -> Result<Self, FileError> {
+        #[cfg(target_os = "linux")]
+        {
+            Ok(Self {
+                inner: linux::Parent::open(path).map_err(FileError::from_ops_error)?,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            Err(FileError::from_kind(FileErrorKind::Unsupported))
+        }
+    }
+
+    /// Starts an anonymous stage of at most `max_bytes` for a single
+    /// portable leaf. The limit is a logical extent and must fit in a
+    /// signed 64-bit offset. Publish with `CreateNew`, atomic visibility and
+    /// `FileAndDirectorySync`; other options are refused before publication.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid leaf names and out-of-range byte limits before
+    /// touching the held directory. Reports unsupported primitives and other
+    /// staging I/O failures.
+    pub fn stage_create_new(
+        &self,
+        leaf: &OsStr,
+        max_bytes: NonZeroU64,
+    ) -> Result<StagedFile, FileError> {
+        let leaf = portable_leaf(leaf)?;
+        if max_bytes.get() > i64::MAX.unsigned_abs() {
+            return Err(FileError::from_kind(FileErrorKind::InvalidInput));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.inner
+                .stage(leaf, max_bytes)
+                .map_err(FileError::from_ops_error)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (leaf, max_bytes);
+            Err(FileError::from_kind(FileErrorKind::Unsupported))
+        }
+    }
+}
+
+fn portable_leaf(name: &OsStr) -> Result<&str, FileError> {
+    let name = name
+        .to_str()
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .ok_or_else(|| FileError::from_kind(FileErrorKind::InvalidInput))?;
+    // Validate the whole path grammar as well as our single-leaf constraint.
+    // from_component alone does not apply all of RelativePath::new's checks.
+    RelativePath::new(name)?;
+    Ok(name)
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use crate::platform::{
+        ApplyOutcome, CleanupAttempt, PlatformFileOps, PublishAttempt, ReadSeek, TempDisposition,
+    };
+    use crate::{Durability, PublishMode, PublishOptions, StagedFile, VisibilityRequirement};
+    use std::ffi::{CStr, CString};
+    use std::fs::File;
+    use std::io::{self, Seek, SeekFrom, Write};
+    use std::mem::MaybeUninit;
+    use std::num::NonZeroU64;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    pub(super) struct Parent {
+        dir: Arc<File>,
+        diagnostic: PathBuf,
+    }
+
+    impl Parent {
+        pub(super) fn open(path: &Path) -> io::Result<Self> {
+            let diagnostic = std::path::absolute(path)?;
+            let dir = crate::vfs::open_selected_publish_parent(&diagnostic)?;
+            require_local_family(&dir)?;
+            Ok(Self {
+                dir: Arc::new(dir),
+                diagnostic,
+            })
+        }
+
+        pub(super) fn stage(&self, leaf: &str, max_bytes: NonZeroU64) -> io::Result<StagedFile> {
+            let name = CString::new(leaf)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            let file = open_anonymous(&self.dir).map_err(classify_unavailable)?;
+            Ok(StagedFile::anonymous(
+                Box::new(Anonymous {
+                    dir: Arc::clone(&self.dir),
+                    name,
+                    file: Some(file),
+                    max_bytes,
+                }),
+                self.diagnostic.join(leaf),
+            ))
+        }
+    }
+
+    struct Anonymous {
+        dir: Arc<File>,
+        name: CString,
+        file: Option<File>,
+        max_bytes: NonZeroU64,
+    }
+
+    impl Anonymous {
+        fn file(&mut self) -> io::Result<&mut File> {
+            self.file
+                .as_mut()
+                .ok_or_else(|| io::Error::other("staged handle is closed"))
+        }
+
+        fn bound(&self, position: Option<u64>) -> io::Result<u64> {
+            position
+                .filter(|position| *position <= self.max_bytes.get())
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "staged byte limit exceeded")
+                })
+        }
+    }
+
+    impl PlatformFileOps for Anonymous {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let position = self.file()?.stream_position()?;
+            self.bound(
+                u64::try_from(buf.len())
+                    .ok()
+                    .and_then(|len| position.checked_add(len)),
+            )?;
+            self.file()?.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file()?.flush()
+        }
+
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            let next = match position {
+                SeekFrom::Start(offset) => Some(offset),
+                SeekFrom::Current(offset) => {
+                    self.file()?.stream_position()?.checked_add_signed(offset)
+                }
+                SeekFrom::End(offset) => self.file()?.metadata()?.len().checked_add_signed(offset),
+            };
+            let offset = self.bound(next)?;
+            self.file()?.seek(SeekFrom::Start(offset))
+        }
+
+        fn open_readback(&mut self) -> io::Result<&mut dyn ReadSeek> {
+            let file = self.file()?;
+            file.seek(SeekFrom::Start(0))?;
+            Ok(file)
+        }
+
+        fn validate_publish(&self, options: PublishOptions) -> io::Result<()> {
+            if options.mode == PublishMode::CreateNew
+                && options.visibility == VisibilityRequirement::RequireAtomic
+                && options.durability == Durability::FileAndDirectorySync
+            {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "held-parent publication requires strict atomic CreateNew",
+                ))
+            }
+        }
+
+        fn sync_file(&mut self) -> io::Result<()> {
+            self.file()?.sync_all()
+        }
+
+        fn prepare_for_publish(&mut self) -> io::Result<()> {
+            // Publication consumes the staged type, not this needed descriptor.
+            Ok(())
+        }
+
+        fn publish(&mut self, mode: PublishMode) -> PublishAttempt {
+            let (PublishMode::CreateNew, Some(file)) = (mode, self.file.as_ref()) else {
+                return PublishAttempt {
+                    effect: ApplyOutcome::NotApplied,
+                    temp: self.temp_disposition(),
+                    error: Some(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "no eligible held staged file",
+                    )),
+                };
+            };
+            observed_link_result(
+                bind_leaf(file, &self.dir, &self.name),
+                self.temp_disposition(),
+            )
+        }
+
+        fn sync_directory(&mut self) -> io::Result<()> {
+            self.dir.sync_all()
+        }
+
+        fn cleanup_temp(&mut self) -> CleanupAttempt {
+            drop(self.file.take());
+            CleanupAttempt {
+                temp: TempDisposition::Removed,
+                error: None,
+            }
+        }
+
+        fn inspect_temp(&self) -> io::Result<TempDisposition> {
+            Ok(self.temp_disposition())
+        }
+
+        fn temp_path(&self) -> Option<&Path> {
+            None
+        }
+    }
+
+    impl Anonymous {
+        fn temp_disposition(&self) -> TempDisposition {
+            if self.file.is_some() {
+                TempDisposition::Retained
+            } else {
+                TempDisposition::Removed
+            }
+        }
+    }
+
+    fn classify_unavailable(error: io::Error) -> io::Error {
+        match error.raw_os_error() {
+            Some(libc::ENOSYS | libc::EOPNOTSUPP) => {
+                io::Error::new(io::ErrorKind::Unsupported, error)
+            }
+            _ => error,
+        }
+    }
+
+    fn observed_link_result(result: io::Result<()>, temp: TempDisposition) -> PublishAttempt {
+        match result {
+            Ok(()) => PublishAttempt {
+                effect: ApplyOutcome::Applied,
+                temp,
+                error: None,
+            },
+            Err(error) => PublishAttempt {
+                // Journaled links can report errors after a metadata change;
+                // even EEXIST need not identify the first internal attempt.
+                effect: ApplyOutcome::Unknown,
+                temp,
+                error: Some(error),
+            },
+        }
+    }
+
+    // Narrow v1 scope: Linux's ext-family superblock type and tmpfs.
+    // This is an admission filter, not proof of sync support or physical durability.
+    #[expect(
+        unsafe_code,
+        reason = "fstatfs fills libc statfs on success; see SAFETY"
+    )]
+    fn require_local_family(dir: &File) -> io::Result<()> {
+        let mut info = MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: dir is live; info points to writable storage of the required type.
+        if unsafe { libc::fstatfs(dir.as_raw_fd(), info.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: successful fstatfs initialized info.
+        let ty = unsafe { info.assume_init() }.f_type;
+        if ty == 0x0000_EF53 || ty == 0x0102_1994 {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "filesystem family outside the held-parent adapter scope",
+            ))
+        }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "openat creates the owned unnamed fd; see SAFETY"
+    )]
+    fn open_anonymous(dir: &File) -> io::Result<File> {
+        // SAFETY: dir is live, the leaf is a C string, mode_t is passed for O_TMPFILE.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                c".".as_ptr(),
+                libc::O_TMPFILE | libc::O_CLOEXEC | libc::O_RDWR,
+                0o600 as libc::mode_t,
+            )
+        };
+        if fd < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            // SAFETY: a successful openat returns a fresh owned descriptor.
+            Ok(unsafe { File::from_raw_fd(fd) })
+        }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Linux descriptor-only linkat syscall; see SAFETY"
+    )]
+    fn bind_leaf(staged: &File, parent: &File, leaf: &CStr) -> io::Result<()> {
+        // SAFETY: both descriptors and both C strings remain live for the syscall.
+        let status = unsafe {
+            libc::syscall(
+                libc::SYS_linkat,
+                staged.as_raw_fd(),
+                c"".as_ptr(),
+                parent.as_raw_fd(),
+                leaf.as_ptr(),
+                libc::AT_EMPTY_PATH,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn native_link_errors_preserve_uncertainty_and_owned_stage() {
+            for raw in [
+                libc::EEXIST,
+                libc::EROFS,
+                libc::ENOSPC,
+                libc::EDQUOT,
+                libc::EIO,
+                libc::ENOENT,
+                libc::EPERM,
+                libc::EOPNOTSUPP,
+                libc::ENOSYS,
+            ] {
+                let attempt = observed_link_result(
+                    Err(io::Error::from_raw_os_error(raw)),
+                    TempDisposition::Retained,
+                );
+                assert_eq!(attempt.effect, ApplyOutcome::Unknown, "errno {raw}");
+                assert_eq!(attempt.temp, TempDisposition::Retained);
+                assert_eq!(attempt.error.unwrap().raw_os_error(), Some(raw));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_names_never_reach_the_selected_parent() {
+        for name in ["", ".", "a/", "a/b", "a\\b", "a:b", "a\0b", "CON", "a."] {
+            let error = portable_leaf(OsStr::new(name)).expect_err("not a single portable leaf");
+            assert_eq!(error.kind(), FileErrorKind::InvalidInput, "{name:?}");
+        }
+        assert_eq!(
+            portable_leaf(OsStr::new("clip-01.wav")).unwrap(),
+            "clip-01.wav"
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn other_platform_refuses_before_path_access() {
+        let err = PublishParent::open_selected(Path::new("")).expect_err("no backend");
+        assert_eq!(err.kind(), FileErrorKind::Unsupported);
+    }
+}
