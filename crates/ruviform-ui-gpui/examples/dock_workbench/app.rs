@@ -154,7 +154,7 @@ impl Clients {
                 .map_err(DockRelocationError::Driver)?;
             if next.is_some() {
                 #[cfg(windows)]
-                driver.enable_primary_dock_floating(WindowSpec {
+                driver.enable_measured_dock_floating(WindowSpec {
                     title: "Ruviform / Floating".into(),
                     logical_size: LogicalSize::new(480, 320),
                     ..WindowSpec::default()
