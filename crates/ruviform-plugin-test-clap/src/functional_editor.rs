@@ -12,12 +12,15 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::Input::{
     GetCurrentInputMessageSource, IMDT_MOUSE, IMDT_UNAVAILABLE, IMO_HARDWARE, IMO_UNAVAILABLE,
-    INPUT_MESSAGE_SOURCE, KeyboardAndMouse::GetFocus,
+    INPUT_MESSAGE_SOURCE,
+    KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture, SetCapture},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GA_ROOT, GWLP_WNDPROC, GetAncestor, GetForegroundWindow, GetWindowLongPtrW,
     KillTimer, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_TIMER,
+    WM_CAPTURECHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_PAINT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
 };
 
 #[link(name = "kernel32")]
@@ -41,7 +44,23 @@ struct Editor {
     marker: State,
     log: std::fs::File,
     popup: usize,
+    /// The active capture-test attempt id, stamped onto every journal
+    /// record so the orchestrator can reject foreign contamination
+    /// inside the measurement interval. Zero means no test is open.
+    attempt: u64,
+    /// Sticky journal fault: once a write fails, every later record
+    /// carries the flag and the measurement is inconclusive — degraded
+    /// journals never silently pass as complete ones.
+    fault: bool,
 }
+
+/// Capture-test protocol messages (`WM_APP` range), posted by the
+/// orchestrator with the attempt id in `wParam`. The editor's own
+/// window proc answers them with start/end journal records — proof the
+/// editor thread pumped the message — carrying the thread's
+/// `GetCapture` observation at that instant.
+const CAPTURE_TEST_START_MSG: u32 = 0x8040;
+const CAPTURE_TEST_END_MSG: u32 = 0x8041;
 
 fn qpc() -> Option<i64> {
     let mut value = 0;
@@ -60,8 +79,13 @@ pub(super) fn install(hwnd: HWND) -> bool {
         (None, None) => return true,
         (Some(_), Some(_)) => return false,
     };
+    // The dedicated production runner and the Issue #1732 test-only B0
+    // direct-attach copy are the two runner identities this journal may
+    // install in. Arbitrary hosts loading the cdylib never match.
     if !std::env::current_exe().is_ok_and(|p| {
-        p.file_stem() == Some(std::ffi::OsStr::new("ruviform-plugin-test-clap-l1-runner"))
+        let stem = p.file_stem();
+        stem == Some(std::ffi::OsStr::new("ruviform-plugin-test-clap-l1-runner"))
+            || stem == Some(std::ffi::OsStr::new("plugin-dock-b0-l1-runner"))
     }) {
         return false;
     }
@@ -96,6 +120,8 @@ pub(super) fn install(hwnd: HWND) -> bool {
             },
             log,
             popup: 0,
+            attempt: 0,
+            fault: false,
         });
         // SAFETY: message timer for the currently owned HWND, no callback.
         unsafe { SetTimer(hwnd, TIMER, 16, None) != 0 }
@@ -111,7 +137,21 @@ fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
         let mut source = INPUT_MESSAGE_SOURCE::default();
         // SAFETY: ownership was checked above; no raw handles leave the
         // child except its own IDs and one bounded current message record.
-        let pointer = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE);
+        let pointer = matches!(
+            msg,
+            WM_MOUSEMOVE
+                | WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_LBUTTONDBLCLK
+                | WM_RBUTTONDOWN
+                | WM_RBUTTONUP
+                | WM_RBUTTONDBLCLK
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONUP
+                | WM_MBUTTONDBLCLK
+                | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL
+        );
         let (hardware, origin_id, device_type, root, foreground) = unsafe {
             let root = GetAncestor(hwnd as HWND, GA_ROOT);
             let foreground = GetForegroundWindow();
@@ -124,18 +164,92 @@ fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
                 if foreground == root { foreground as usize } else { 0 },
             )
         };
-        // Commit an event only after its child-side observation is recorded.
-        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"origin_id\":{origin_id},\"device_type\":{device_type},\"root\":{root},\"foreground\":{foreground}}}",
-            ed.marker.generation, lp.cast_unsigned() & 0xffff_ffff).is_ok()
+        // `GetCapture` is meaningful only on the thread that owns the
+        // capture — exactly this thread — so the per-record value is the
+        // honest capture owner at the moment the message was dispatched.
+        // SAFETY: no arguments; queries this thread's capture state.
+        let capture = if pointer { unsafe { GetCapture() as usize } } else { 0 };
+        // Pre-write numbering: the sequence is committed before the
+        // write, so a failed write leaves a visible gap instead of
+        // renumbering later records — the orchestrator's completeness
+        // oracle depends on exactly this.
+        ed.marker.event = event;
+        ed.marker.kind = kind;
+        let attempt = ed.attempt;
+        let fault = ed.fault;
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"seq\":{event},\"attempt\":{attempt},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"origin_id\":{origin_id},\"device_type\":{device_type},\"root\":{root},\"foreground\":{foreground},\"capture\":{capture},\"journal_fault\":{fault}}}",
+            ed.marker.generation, lp.cast_unsigned() & 0xffff_ffff).is_err()
         {
-            ed.marker.event = event;
-            ed.marker.kind = kind;
+            ed.fault = true;
         }
     });
 }
 
 pub(super) fn control(hwnd: usize, kind: u8) {
     record(hwnd, kind, 0, 0, 0);
+}
+
+/// Appends one capture-transition marker line so the orchestrator can
+/// sequence the fixture's own `SetCapture`/`ReleaseCapture` against the
+/// wire-injected message stream.
+fn record_capture_transition(hwnd: usize, event: &str) {
+    TRACK.with_borrow_mut(|maybe| {
+        let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) else { return; };
+        let Some(stamp) = qpc() else { return; };
+        let Some(seq) = ed.marker.event.checked_add(1) else { return; };
+        ed.marker.event = seq;
+        // SAFETY: no arguments; queries this thread's capture state.
+        let capture = unsafe { GetCapture() as usize };
+        let pid = std::process::id();
+        let attempt = ed.attempt;
+        let fault = ed.fault;
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"seq\":{seq},\"attempt\":{attempt},\"capture_event\":\"{event}\",\"capture\":{capture},\"qpc\":{stamp},\"journal_fault\":{fault}}}").is_err() {
+            ed.fault = true;
+        }
+    });
+}
+
+/// Journals one capture-test protocol marker (start/end) inside the
+/// editor's window proc — the same-thread confirmation the measurement
+/// uses to prove the marker was pumped, with `GetCapture` at that
+/// instant. The marker consumes the same pre-write sequence as every
+/// other record so the interval stays gap-checkable.
+fn record_capture_test_marker(hwnd: usize, phase: &str) {
+    TRACK.with_borrow_mut(|maybe| {
+        let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) else { return; };
+        let Some(stamp) = qpc() else { return; };
+        let Some(seq) = ed.marker.event.checked_add(1) else { return; };
+        ed.marker.event = seq;
+        // SAFETY: no arguments; queries this thread's capture state.
+        let capture = unsafe { GetCapture() as usize };
+        let pid = std::process::id();
+        let attempt = ed.attempt;
+        let fault = ed.fault;
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"seq\":{seq},\"attempt\":{attempt},\"capture_test\":\"{phase}\",\"capture\":{capture},\"qpc\":{stamp},\"journal_fault\":{fault}}}").is_err() {
+            ed.fault = true;
+        }
+    });
+}
+
+/// Handles one capture-test protocol message: start opens the attempt
+/// (its id lands in `wParam`), end closes it, and both journal the
+/// same-thread confirmation. Returns true when the message belonged to
+/// the protocol.
+fn on_capture_test_message(hwnd: usize, msg: u32, wparam: usize) -> bool {
+    let phase = match msg {
+        CAPTURE_TEST_START_MSG => "start",
+        CAPTURE_TEST_END_MSG => "end",
+        _ => return false,
+    };
+    if msg == CAPTURE_TEST_START_MSG {
+        TRACK.with_borrow_mut(|maybe| {
+            if let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) {
+                ed.attempt = wparam as u64;
+            }
+        });
+    }
+    record_capture_test_marker(hwnd, phase);
+    true
 }
 
 pub(super) fn focus(hwnd: usize) {
@@ -209,8 +323,31 @@ unsafe extern "system" fn popup_wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_LBUTTONDOWN | WM_LBUTTONUP => record(hwnd as usize, 3, msg, wp, lp),
-        WM_MOUSEMOVE if wp == 1 => record(hwnd as usize, 3, msg, wp, lp),
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP
+        | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK | WM_MOUSEWHEEL
+        | WM_MOUSEHWHEEL | WM_MOUSEMOVE => {
+            record(hwnd as usize, 3, msg, wp, lp);
+            // Plugin-owned mouse capture, the same pattern a real editor
+            // uses to keep a drag alive outside its client bounds:
+            // capture on left button down, release on up. A missing
+            // out-of-bounds delivery with capture held proves the
+            // delivery path is capture-blind rather than proving that
+            // nobody captured.
+            if msg == WM_LBUTTONDOWN {
+                // SAFETY: `hwnd` is this thread's own live editor window.
+                unsafe { SetCapture(hwnd) };
+                record_capture_transition(hwnd as usize, "set");
+            } else if msg == WM_LBUTTONUP {
+                // SAFETY: releasing this thread's own capture is always safe.
+                unsafe { ReleaseCapture() };
+                record_capture_transition(hwnd as usize, "release");
+            }
+        }
+        WM_CAPTURECHANGED => record(hwnd as usize, 3, msg, wp, lp),
+        CAPTURE_TEST_START_MSG | CAPTURE_TEST_END_MSG => {
+            on_capture_test_message(hwnd as usize, msg, wp);
+            return 0;
+        }
         WM_TIMER if wp == TIMER => {
             // SAFETY: valid HWND and static local-region rectangle.
             unsafe { InvalidateRect(hwnd, &raw const BOX, 0) };

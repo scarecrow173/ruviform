@@ -103,7 +103,7 @@ fn list_emits_headless_projection_without_verdicts() {
     }
 }
 
-/// `--list --include-real` appends the thirty-three real-lane rows marked
+/// `--list --include-real` appends the thirty-four real-lane rows marked
 /// `session_required`/`lane` — metadata only, `runnable`/`missing`
 /// null, no execution claim. Requires the `real-dock` feature; the
 /// refusal path is covered by `include_real_refused_without_feature`.
@@ -117,7 +117,7 @@ fn list_include_real_appends_real_lane_rows() {
         String::from_utf8_lossy(&output.stderr)
     );
     let rows = stdout_lines(&output);
-    assert_eq!(rows.len(), 42, "9 headless + 33 real rows");
+    assert_eq!(rows.len(), 43, "9 headless + 34 real rows");
     let real: Vec<&Value> = rows.iter().skip(9).collect();
     let expected = [
         "real-window-mount",
@@ -148,6 +148,7 @@ fn list_include_real_appends_real_lane_rows() {
         "real-editor-input",
         "real-editor-focus",
         "real-editor-popup",
+        "real-host-popup",
         "real-session-crash",
         "real-session-hang",
         "real-session-rt-samethread",

@@ -302,12 +302,10 @@ fn child_msgs_decoded(ctx: &Ctx, hwnd: u64, mark: usize) -> Vec<ChildMouseMsg> {
 }
 
 /// `MAKELPARAM` decode — signed client x in the low word, signed
-/// client y in the high word.
+/// client y in the high word. Shared with the B0 wire-pointer probe
+/// through [`crate::input_lp`].
 fn lp_xy(lp: u32) -> (i32, i32) {
-    fn word(bits: u32) -> i32 {
-        i32::from((bits as u16).cast_signed())
-    }
-    (word(lp), word(lp >> 16))
+    crate::input_lp::lp_xy(lp)
 }
 
 /// Decode the `lp=0x…` payload of one dock journal line
@@ -1572,16 +1570,14 @@ fn case_c2_2_mouse(ctx: &mut Ctx) -> bool {
 /// in `msgs` in order; records the OS or plugin posts on its own are
 /// tolerated between them.
 fn ordered_subsequence(msgs: &[ChildMouseMsg], expected: &[&str]) -> bool {
-    let mut rest = msgs.iter();
-    expected.iter().all(|name| rest.any(|m| m.msg == *name))
+    crate::input_lp::ordered_subsequence(msgs, expected, |m| m.msg.as_str())
 }
 
 /// `lParam` point within `tol` px of `expected` on both axes — the
 /// wire→HWND coordinate round-trip's honest tolerance (rounding plus
 /// any unmodeled non-client offset).
 fn lp_near(lp: u32, expected: (f64, f64), tol: i32) -> bool {
-    let (x, y) = lp_xy(lp);
-    (x - expected.0.round() as i32).abs() <= tol && (y - expected.1.round() as i32).abs() <= tol
+    crate::input_lp::lp_near(lp, expected, tol)
 }
 
 fn msgs_json(msgs: &[ChildMouseMsg]) -> serde_json::Value {

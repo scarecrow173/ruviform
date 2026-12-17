@@ -1140,10 +1140,23 @@ run = "cargo run -p ruviform-poc-native-dock --features gpui,vst3"
 # routing, and DockWorkspace detach→reattach 2-phase against the real
 # editor. Each check is a `[poc] check=… result=pass|fail` line. Set
 # RVF_POC_VST3_PATH for the real module and RVF_POC_EVIDENCE_DIR for
-# window screenshots.
+# window screenshots. The key/click stages inject physical input
+# (SendInput-class), so they are manual-interactive-only evidence; the
+# `-no-input` variant below is the evaluation-approved form.
 [tasks.poc-native-dock-windowing]
 description = "Run the RF388 native-dock windowing scenario (clip/focus/redock) on the real OS session (manual lane; Windows only)"
 env = { RVF_POC_SCENARIO = "dock-windowing" }
+run = "cargo run -p ruviform-poc-native-dock --features gpui,vst3"
+
+# Evaluation-approved form of the windowing lane: the physical-input
+# key/click stages are skipped and recorded honestly as
+# `result=notrun reason=physical-input-prohibited` while every check
+# that needs no injection (clip/overhang, focus_container, redock)
+# still runs and measures. Focus attribution beyond the surface-API
+# check is NotRun in this mode by design, not hidden.
+[tasks.poc-native-dock-windowing-no-input]
+description = "Run the native-dock windowing scenario without physical input injection (approved evaluation form; Windows only)"
+env = { RVF_POC_SCENARIO = "dock-windowing", RVF_POC_NO_PHYSICAL_INPUT = "1" }
 run = "cargo run -p ruviform-poc-native-dock --features gpui,vst3"
 
 # UI npm dependency install tasks (Issue #330): each ui/* package's

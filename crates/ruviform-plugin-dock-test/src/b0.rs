@@ -46,27 +46,28 @@ use ruviform_plugin_core::{
 use ruviform_plugin_host::{
     AttachMode, AudioCounterSnapshot, EditorOpError, EditorSessionError, EditorSessionOps,
     EditorSize, EndpointBounds, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
-    GuiPopupKind, HostCommand, HostError, HostNotification, HostReply, InProcessEditorOps,
-    InProcessHost, L1EditorOps, MonitoredCommandError, OutOfProcessIsolation, OutOfProcessSpec,
-    ParentLease, ParentSlotLease, PluginEditorSessionId, PluginEditorSessions, PluginEndpoint,
-    PluginHandle, PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
-    ProcessOutcomeUnobservability, ResponsivenessPolicy, RestartPolicy, RestartRecipe,
-    SupervisedId, SupervisionEvent,
+    GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiPopupKind, HostCommand, HostError,
+    HostNotification, HostReply, InProcessEditorOps, InProcessHost, L1EditorOps,
+    MonitoredCommandError, OutOfProcessIsolation, OutOfProcessSpec, ParentLease, ParentSlotLease,
+    PluginEditorSessionId, PluginEditorSessions, PluginEndpoint, PluginHandle, PluginHost,
+    ProcessOutcomeProvenance, ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
+    ResponsivenessPolicy, RestartPolicy, RestartRecipe, SupervisedId, SupervisionEvent,
 };
 use ruviform_plugin_vst3::host::Vst3Library;
-use ruviform_ui::dock::ViewInstanceId;
+use ruviform_ui::dock::{Axis, ViewInstanceId};
 use ruviform_ui::native_slot::{
     LeaseRetirementOutcome, LogicalRect, SlotCapabilities, SlotGeometry, SlotLease, SlotSpec,
     SlotVisibility, Support, SurfaceSlotId,
 };
-use ruviform_ui::view::{AttachEpochAllocator, ComponentKey, ViewHost};
+use ruviform_ui::view::{
+    A11ySpec, AttachEpochAllocator, ComponentKey, ComponentSpec, ComponentVisualState,
+    NativeSlotSpec, PanelSpec, SplitSpec, TabSpec, TabsSpec, ViewHost, ViewSpec,
+};
 use ruviform_ui::{LogicalPosition, WindowId, WindowSpec};
 use ruviform_ui_gpui::{
     OsForegroundState, RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount,
 };
-use ruviform_ui_test::scenario::plugin_dock::{
-    PLUGIN_DOCK_SLOT_KEY, PluginArtifactEvidence, plugin_dock_view_spec,
-};
+use ruviform_ui_test::scenario::plugin_dock::{PLUGIN_DOCK_SLOT_KEY, PluginArtifactEvidence};
 use ruviform_ui_test::{SemanticGuiTest, try_settle_until};
 use serde_json::{Value, json};
 
@@ -2227,6 +2228,943 @@ fn physical_input_probe(editor: u64, abi: Abi, input_log: &Path) -> Value {
     })
 }
 
+/// One decoded raw window-message journal record relevant to pointer
+/// delivery. The VST3 recorder stores names and hex strings; the CLAP c5
+/// recorder stores numeric message/wparam/lparam fields. Both shapes are
+/// normalized here rather than treated as interchangeable text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RawInputMsg {
+    msg_id: u32,
+    msg: String,
+    wp: u32,
+    lp: u32,
+}
+
+fn parse_hex_u32(value: &str) -> Option<u32> {
+    u32::from_str_radix(value.strip_prefix("0x")?, 16).ok()
+}
+
+fn raw_input_msgs(path: &Path, abi: Abi, hwnd: u64, mark: usize) -> Vec<RawInputMsg> {
+    let Ok(log) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    log.lines()
+        .skip(mark)
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| record["hwnd"].as_u64() == Some(hwnd))
+        .filter_map(|record| {
+            let (msg_id, msg) = match abi {
+                Abi::Vst3 => {
+                    let msg = record["msg"].as_str()?.to_string();
+                    let msg_id =
+                        u32::from_str_radix(record["msg_id"].as_str()?.strip_prefix("0x")?, 16)
+                            .ok()?;
+                    (msg_id, msg)
+                }
+                Abi::Clap => {
+                    let msg_id = u32::try_from(record["msg"].as_u64()?).ok()?;
+                    (
+                        msg_id,
+                        crate::input_lp::mouse_message_name(msg_id)?.to_string(),
+                    )
+                }
+            };
+            let wp = match abi {
+                Abi::Vst3 => parse_hex_u32(record["wp"].as_str()?)?,
+                Abi::Clap => u32::try_from(record["wp"].as_u64()?).ok()?,
+            };
+            let lp = match abi {
+                Abi::Vst3 => parse_hex_u32(record["lp"].as_str()?)?,
+                Abi::Clap => u32::try_from(record["lp"].as_u64()?).ok()?,
+            };
+            Some(RawInputMsg {
+                msg_id,
+                msg,
+                wp,
+                lp,
+            })
+        })
+        .collect()
+}
+
+fn input_log_mark(path: &Path) -> usize {
+    std::fs::read_to_string(path).map_or(0, |log| log.lines().count())
+}
+
+/// Signed `MAKELPARAM` client coordinates packed into one mouse-message
+/// `lParam` — low word x, high word y. Shared decode lives in
+/// [`crate::input_lp`]; the `mouse_lp_*` names stay as thin aliases so
+/// the probe call sites read in this lane's vocabulary.
+fn mouse_lp_xy(lp: u32) -> (i32, i32) {
+    crate::input_lp::lp_xy(lp)
+}
+
+fn mouse_lp_near(lp: u32, expected: (f64, f64), tolerance: i32) -> bool {
+    crate::input_lp::lp_near(lp, expected, tolerance)
+}
+
+fn ordered_input_subsequence(msgs: &[RawInputMsg], expected: &[&str]) -> bool {
+    crate::input_lp::ordered_subsequence(msgs, expected, |msg| msg.msg.as_str())
+}
+
+fn raw_input_msgs_json(msgs: &[RawInputMsg]) -> Value {
+    json!(
+        msgs.iter()
+            .map(|msg| json!({
+                "msg": msg.msg,
+                "msg_id": format!("0x{:04x}", msg.msg_id),
+                "wp": format!("0x{:08x}", msg.wp),
+                "lp": format!("0x{:08x}", msg.lp),
+                "lp_xy": mouse_lp_xy(msg.lp),
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn raw_input_summary(
+    msgs: &[RawInputMsg],
+    expected: &[&str],
+    extra_pass: impl Fn(&[RawInputMsg]) -> bool,
+) -> Value {
+    json!({
+        "pass": ordered_input_subsequence(msgs, expected) && extra_pass(msgs),
+        "expected_ordered_messages": expected,
+        "records": raw_input_msgs_json(msgs),
+    })
+}
+
+fn b2_send_wire_pointer(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    kind: GuiPointerKind,
+    x: f64,
+    y: f64,
+    modifiers: GuiModifiers,
+) -> Result<(), String> {
+    lane.control_host(
+        "wire-pointer",
+        HostCommand::SendGuiPointer {
+            handle,
+            event: GuiPointerEvent {
+                kind,
+                x,
+                y,
+                modifiers,
+            },
+        },
+    )
+    .map(|_| ())
+}
+
+/// Raw journal records for `hwnd` after `mark` lines — undecoded JSON,
+/// so fixture-owned marker lines that are not window messages (capture
+/// transitions) survive alongside the decoded message stream.
+fn raw_journal_lines(path: &Path, hwnd: u64, mark: usize) -> Vec<Value> {
+    let Ok(log) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    log.lines()
+        .skip(mark)
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| record["hwnd"].as_u64() == Some(hwnd))
+        .collect()
+}
+
+/// Capture-test protocol message ids (`WM_APP` range) — the same
+/// values both fixtures implement. `wParam` carries the attempt id.
+static ATTEMPT_COUNTER: AtomicU64 = AtomicU64::new(0);
+const CAPTURE_TEST_START_MSG: u32 = 0x8040;
+const CAPTURE_TEST_END_MSG: u32 = 0x8041;
+
+/// Polls the fixture journal after `mark` for one record matching
+/// `matches`, pumping this thread's messages while waiting. This is
+/// the positive-confirmation primitive of the capture-test protocol:
+/// no step completes on a synchronous send or a sleep alone — every
+/// one waits for the editor thread's own journal record.
+fn wait_journal_record(
+    path: &Path,
+    mark: usize,
+    timeout_ms: u64,
+    matches: impl Fn(&Value) -> bool,
+) -> Option<Value> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let _ = win32::pump_messages();
+        if let Ok(log) = std::fs::read_to_string(path) {
+            for line in log.lines().skip(mark) {
+                if let Some(record) = serde_json::from_str::<Value>(line)
+                    .ok()
+                    .filter(|record| matches(record))
+                {
+                    return Some(record);
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// One consistent read of the fixture journal at the measurement's
+/// snapshot moment: the raw lines after `mark` — unparseable lines
+/// preserved as explicit corruption, the interval validator's
+/// completeness oracle needs the distinction — plus the byte/line
+/// coordinates of the window, so the evidence can prove exactly which
+/// bytes the verdict was computed from. The snapshot is taken before
+/// any subsequent operation starts, so everything inside it belongs to
+/// this measurement by construction and later probe traffic is outside
+/// it structurally, never by coordinate filtering.
+fn journal_snapshot(
+    path: &Path,
+    mark: usize,
+) -> (Vec<crate::drag_classify::RawJournalLine>, usize, u64, u64) {
+    let Ok(log) = std::fs::read_to_string(path) else {
+        return (Vec::new(), mark, 0, 0);
+    };
+    let mut start_offset = log.len() as u64;
+    let mut offset = 0u64;
+    for (index, chunk) in log.split_inclusive('\n').enumerate() {
+        if index == mark {
+            start_offset = offset;
+            break;
+        }
+        offset += chunk.len() as u64;
+    }
+    let end_line = log.lines().count();
+    let end_offset = log.len() as u64;
+    let lines = log
+        .lines()
+        .skip(mark)
+        .map(|line| match serde_json::from_str::<Value>(line) {
+            Ok(value) => crate::drag_classify::RawJournalLine::Record(value),
+            Err(_) => crate::drag_classify::RawJournalLine::Corrupt,
+        })
+        .collect();
+    (lines, end_line, start_offset, end_offset)
+}
+
+/// The round-4 interactive outside-drag capture measurement. Protocol:
+///
+/// 1. Post the start marker with a fresh attempt id; the editor
+///    thread's own start record is the same-thread confirmation that
+///    the section is open. No confirmation, no measurement.
+/// 2. Wire the button-down at the editor center, then wait for the
+///    fixture's set marker *confirming editor ownership* — only then
+///    are the outside move and up sent, so a capture that never took
+///    cannot fake a delivery absence.
+/// 3. After the up, wait briefly for any delivery (the pass path),
+///    then post the end marker onto the same queue. The end record —
+///    with the processing thread's `GetCapture` and sequence number —
+///    closes the interval before any cleanup happens.
+/// 4. The raw window goes through `validate_capture_interval` (gaps,
+///    corruption, foreign records, write faults all inconclusive) and
+///    the pure `classify_drag` state machine — every verdict branch is
+///    the one the table-driven tests pin.
+#[expect(clippy::too_many_arguments)]
+fn b2_outside_drag_capture(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    editor: u64,
+    input_log: &Path,
+    center: (f64, f64),
+    outside: (f64, f64),
+    outside_editor_space: (f64, f64),
+    premise_valid: bool,
+    premise: &Value,
+) -> Value {
+    if !premise_valid {
+        let (verdict, reason, capture_blind_proven) = crate::drag_classify::final_outcome(
+            false,
+            false,
+            crate::drag_classify::DragVerdict::Inconclusive,
+            "premise-invalid",
+        );
+        return json!({
+            "pass": false,
+            "verdict": verdict,
+            "reason": reason,
+            "property": "a held drag must continue to the capturing editor outside its client bounds",
+            "premise": premise,
+            "capture_blind_proven": capture_blind_proven,
+        });
+    }
+    let none = GuiModifiers::NONE;
+    // Attempt ids never reuse: nanosecond clock mixed with a process
+    // counter, so back-to-back lanes in the same millisecond still
+    // differ.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let attempt =
+        (u64::from(nanos) ^ (ATTEMPT_COUNTER.fetch_add(1, Ordering::Relaxed) << 20)) as u32 | 1;
+    let mark = input_log_mark(input_log);
+    let attempt_match =
+        move |record: &Value| record["attempt"].as_u64() == Some(u64::from(attempt));
+
+    let mut protocol = json!({
+        "attempt": attempt,
+        "start_posted": false,
+        "start_confirmed": false,
+        "down_sent": false,
+        "set_confirmed_editor": false,
+        "move_up_sent": false,
+        "end_posted": false,
+        "end_confirmed": false,
+    });
+    let mut wire_send_error = false;
+
+    let posted_start = win32::post_message(editor, CAPTURE_TEST_START_MSG, attempt as usize, 0);
+    protocol["start_posted"] = json!(posted_start);
+    let start_record = posted_start.then(|| {
+        wait_journal_record(input_log, mark, 3_000, |record| {
+            record["capture_test"].as_str() == Some("start") && attempt_match(record)
+        })
+    });
+    protocol["start_confirmed"] = json!(start_record.is_some());
+
+    if start_record.is_some() {
+        if b2_send_wire_pointer(
+            lane,
+            handle,
+            GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+            center.0,
+            center.1,
+            none,
+        )
+        .is_err()
+        {
+            wire_send_error = true;
+        }
+        protocol["down_sent"] = json!(!wire_send_error);
+        // Confirm the editor-owned set before any outside traffic:
+        // the measurement is only meaningful with capture provably
+        // in place first.
+        let set_record = wait_journal_record(input_log, mark, 3_000, |record| {
+            let event = record["event"]
+                .as_str()
+                .or_else(|| record["capture_event"].as_str());
+            event == Some("set") && attempt_match(record)
+        });
+        let set_owner_editor = set_record
+            .as_ref()
+            .is_some_and(|record| record["capture"].as_u64() == Some(editor));
+        protocol["set_confirmed_editor"] = json!(set_owner_editor);
+        if set_owner_editor {
+            let move_sent = b2_send_wire_pointer(
+                lane,
+                handle,
+                GuiPointerKind::Move,
+                outside.0,
+                outside.1,
+                none,
+            )
+            .is_ok();
+            let up_sent = b2_send_wire_pointer(
+                lane,
+                handle,
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                outside.0,
+                outside.1,
+                none,
+            )
+            .is_ok();
+            wire_send_error |= !(move_sent && up_sent);
+            protocol["move_up_sent"] = json!(move_sent && up_sent);
+            // Positive-ordering wait for the pass path: when a delivery
+            // does arrive it lands before the end marker in journal
+            // order because the end is only posted after this wait.
+            // The blind path simply pays the bound — non-delivery can
+            // never be confirmed in zero time, and the end marker plus
+            // the post-end late-delivery scan below keep the negative
+            // honest.
+            let _ = wait_journal_record(input_log, mark, 1_500, |record| {
+                let msg = record["msg"].as_str().unwrap_or("");
+                (msg == "WM_MOUSEMOVE"
+                    || msg == "WM_LBUTTONUP"
+                    || record["msg"].as_u64() == Some(0x0200)
+                    || record["msg"].as_u64() == Some(0x0202))
+                    && attempt_match(record)
+            });
+        }
+    }
+
+    let posted_end = win32::post_message(editor, CAPTURE_TEST_END_MSG, attempt as usize, 0);
+    protocol["end_posted"] = json!(posted_end);
+    let end_record = posted_end.then(|| {
+        wait_journal_record(input_log, mark, 3_000, |record| {
+            record["capture_test"].as_str() == Some("end") && attempt_match(record)
+        })
+    });
+    protocol["end_confirmed"] = json!(end_record.is_some());
+
+    // Late-delivery scan window: anything the wire trickles in after
+    // the end record still lands in the raw window and invalidates the
+    // interval timing rather than faking a proof. The snapshot is the
+    // boundary — it is read before the next operation starts, so the
+    // probes that follow never mix into it, and every post-end move/up
+    // inside it belongs to this measurement whatever its coordinates.
+    settle(250);
+    let (window, end_line, start_offset, end_offset) = journal_snapshot(input_log, mark);
+    let journal_evidence = json!({
+        "attempt": attempt,
+        "start_line": mark,
+        "end_line": end_line,
+        "window_lines": end_line.saturating_sub(mark),
+        "start_offset_bytes": start_offset,
+        "end_offset_bytes": end_offset,
+        "boundary": "single snapshot read before any subsequent operation starts; later probe traffic is outside this window by construction",
+    });
+    let validation = crate::drag_classify::validate_capture_interval(&window, attempt, editor);
+    let signed_outside = (
+        outside_editor_space.0.round() as i32,
+        outside_editor_space.1.round() as i32,
+    );
+    // A delivery that arrived only after the end record means the
+    // interval timing — not the wire — failed; never a proof in either
+    // direction.
+    let late_delivery = crate::drag_classify::late_delivery_after_end(&window, attempt);
+    match validation {
+        Err(fault) => {
+            let (verdict, reason, capture_blind_proven) = crate::drag_classify::final_outcome(
+                wire_send_error,
+                late_delivery,
+                crate::drag_classify::DragVerdict::Inconclusive,
+                fault.reason(),
+            );
+            json!({
+                "pass": verdict == "Pass",
+                "verdict": verdict,
+                "reason": reason,
+                "property": "a held drag must continue to the capturing editor outside its client bounds",
+                "premise": premise,
+                "protocol": protocol,
+                "journal_window": journal_evidence,
+                "capture_blind_proven": capture_blind_proven,
+            })
+        }
+        Ok((trace, meta)) => {
+            let classification =
+                crate::drag_classify::classify_drag(&trace, editor, signed_outside, 5);
+            let (verdict, reason, capture_blind_proven) = crate::drag_classify::final_outcome(
+                wire_send_error,
+                late_delivery,
+                classification.verdict,
+                classification.reason,
+            );
+            json!({
+                "pass": verdict == "Pass",
+                "verdict": verdict,
+                "reason": reason,
+                "property": "a held drag must continue to the capturing editor outside its client bounds",
+                "premise": premise,
+                "protocol": protocol,
+                "journal_window": journal_evidence,
+                "interval": {
+                    "start_seq": meta.start_seq,
+                    "end_seq": meta.end_seq,
+                    "records": meta.records,
+                    "complete": true,
+                },
+                "classification": {
+                    "raw_moves": classification.raw_moves,
+                    "raw_ups": classification.raw_ups,
+                    "end_owner": classification.end_owner,
+                    "end_owner_is_editor": classification.end_owner == editor,
+                    "late_delivery_after_end": late_delivery,
+                    "delivery_match": "WM_MOUSEMOVE/WM_LBUTTONUP at the outside point in signed editor client coordinates (tolerance 5px), editor-owned, MK_LBUTTON held for the move and released for the up",
+                },
+                "capture_blind_proven": capture_blind_proven,
+                "mechanism_note": "the current runner hit-tests every SendGuiPointer independently and never consults GetCapture, so a capture-owning editor cannot receive out-of-bounds drag continuation",
+            })
+        }
+    }
+}
+
+fn b2_wire_pointer_sequence_raw(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    abi: Abi,
+    editor: u64,
+    input_log: &Path,
+    steps: &[(GuiPointerKind, f64, f64, GuiModifiers)],
+) -> Result<(Vec<RawInputMsg>, Vec<Value>), String> {
+    let mark = input_log_mark(input_log);
+    for &(kind, x, y, modifiers) in steps {
+        b2_send_wire_pointer(lane, handle, kind, x, y, modifiers)?;
+    }
+    settle(300);
+    Ok((
+        raw_input_msgs(input_log, abi, editor, mark),
+        raw_journal_lines(input_log, editor, mark),
+    ))
+}
+
+fn b2_wire_pointer_sequence(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    abi: Abi,
+    editor: u64,
+    input_log: &Path,
+    steps: &[(GuiPointerKind, f64, f64, GuiModifiers)],
+) -> Result<Vec<RawInputMsg>, String> {
+    b2_wire_pointer_sequence_raw(lane, handle, abi, editor, input_log, steps).map(|(msgs, _)| msgs)
+}
+
+const WIRE_MK_LBUTTON: u32 = 0x0001;
+const WIRE_MK_SHIFT: u32 = 0x0004;
+const WIRE_MK_CONTROL: u32 = 0x0008;
+
+/// Measures the B-arm wire-v17 pointer path against the fixture's own
+/// raw Win32-message journal. This is deliberately not OS focus/input
+/// evidence: every event is a host-wire `SendGuiPointer` delivered by
+/// the child runner through `PostMessageW` after its container-local hit
+/// test. Coordinate units are the runner's documented logical-unit≈device
+/// pixel surface units at the measured DPI, so the result is a 96-DPI
+/// baseline unless the window facts say otherwise.
+#[expect(clippy::too_many_lines)]
+fn b2_wire_pointer_probe(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    abi: Abi,
+    container: u64,
+    editor: u64,
+    vst3_input_log: &Path,
+) -> Value {
+    let input_log = match abi {
+        Abi::Vst3 => vst3_input_log.to_path_buf(),
+        Abi::Clap => vst3_input_log
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("clap-input-os-messages.jsonl"),
+    };
+    if editor == 0 {
+        return json!({"pass": false, "verdict": "NotRun", "reason": "editor HWND unavailable"});
+    }
+    if abi == Abi::Clap && !input_log.exists() {
+        return json!({
+            "pass": false,
+            "verdict": "Unsupported",
+            "reason": "CLAP input journal absent; build ruviform-plugin-test-clap with --features c5-fixture",
+            "journal": input_log.display().to_string(),
+        });
+    }
+    let (editor_client, editor_rect) = match (
+        win32::client_rect(editor),
+        win32::client_screen_rect(editor),
+    ) {
+        (Ok(client), Ok(screen)) => (client, screen),
+        (Err(error), _) | (_, Err(error)) => {
+            return json!({"pass": false, "verdict": "NotRun", "reason": error});
+        }
+    };
+    let Some(origin) = win32::screen_to_client(container, editor_rect.left, editor_rect.top) else {
+        return json!({"pass": false, "verdict": "NotRun", "reason": "editor origin did not map into container client coordinates"});
+    };
+    let child_center = (
+        f64::from(editor_client.width()) / 2.0,
+        f64::from(editor_client.height()) / 2.0,
+    );
+    let point = (
+        f64::from(origin.0) + child_center.0,
+        f64::from(origin.1) + child_center.1,
+    );
+    let none = GuiModifiers::NONE;
+    let mut observations = json!({});
+    let mut wire_errors: Vec<String> = Vec::new();
+
+    macro_rules! run_probe {
+        ($name:literal, $steps:expr, $expected:expr, $extra:expr) => {{
+            let result =
+                b2_wire_pointer_sequence(lane, handle, abi, editor, &input_log, $steps);
+            match result {
+                Ok(msgs) => observations[$name] = raw_input_summary(&msgs, $expected, $extra),
+                Err(error) => {
+                    wire_errors.push(format!("{}: {}", $name, error));
+                    observations[$name] = json!({"pass": false, "wire_error": error});
+                }
+            }
+        }};
+    }
+
+    run_probe!(
+        "move",
+        &[(GuiPointerKind::Move, point.0, point.1, none)],
+        &["WM_MOUSEMOVE"],
+        |msgs: &[RawInputMsg]| {
+            msgs.iter()
+                .find(|msg| msg.msg == "WM_MOUSEMOVE")
+                .is_some_and(|msg| mouse_lp_near(msg.lp, child_center, 4))
+        }
+    );
+    run_probe!(
+        "left_click",
+        &[
+            (
+                GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+                point.0,
+                point.1,
+                none,
+            ),
+            (
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                point.0,
+                point.1,
+                none,
+            ),
+        ],
+        &["WM_LBUTTONDOWN", "WM_LBUTTONUP"],
+        |msgs: &[RawInputMsg]| {
+            msgs.iter()
+                .find(|msg| msg.msg == "WM_LBUTTONDOWN")
+                .is_some_and(|msg| {
+                    msg.wp & WIRE_MK_LBUTTON != 0 && mouse_lp_near(msg.lp, child_center, 4)
+                })
+                && msgs
+                    .iter()
+                    .find(|msg| msg.msg == "WM_LBUTTONUP")
+                    .is_some_and(|msg| msg.wp & WIRE_MK_LBUTTON == 0)
+        }
+    );
+
+    let drag_point = (point.0 + 20.0, point.1 + 12.0);
+    let drag_child = (child_center.0 + 20.0, child_center.1 + 12.0);
+    run_probe!(
+        "drag_inside",
+        &[
+            (
+                GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+                point.0,
+                point.1,
+                none,
+            ),
+            (GuiPointerKind::Move, drag_point.0, drag_point.1, none),
+            (
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                drag_point.0,
+                drag_point.1,
+                none,
+            ),
+        ],
+        &["WM_LBUTTONDOWN", "WM_MOUSEMOVE", "WM_LBUTTONUP"],
+        |msgs: &[RawInputMsg]| {
+            msgs.iter()
+                .find(|msg| msg.msg == "WM_MOUSEMOVE")
+                .is_some_and(|msg| {
+                    msg.wp & WIRE_MK_LBUTTON != 0 && mouse_lp_near(msg.lp, drag_child, 5)
+                })
+        }
+    );
+
+    // Capture honesty probe — the round-4 interactive protocol. After
+    // the button goes down inside the editor, the outside move/up are
+    // sent only once the fixture's editor-owned `SetCapture` is
+    // journal-confirmed; a start/end marker pair posted onto the same
+    // queue brackets the measurement interval, and the pure
+    // `classify_drag` state machine decides the verdict from the
+    // validated trace. 24 px past the editor's right edge but
+    // ordinarily still inside the host-owned slot container (the
+    // editor no longer fills it after the resize storm) — inside
+    // container / outside editor is the exact condition a captured
+    // drag must still deliver.
+    let outside = (
+        point.0 + f64::from(editor_client.width()) / 2.0 + 24.0,
+        point.1,
+    );
+    // Premise proof, geometric in container client coordinates: the
+    // outside point must be inside the container's client area yet
+    // outside the editor's client area, otherwise the sequence does not
+    // measure the capture condition at all and the row is NotRun.
+    let container_client = win32::client_rect(container).ok();
+    let outside_in_container = container_client.as_ref().is_some_and(|rect| {
+        outside.0 >= 0.0
+            && outside.1 >= 0.0
+            && outside.0 < f64::from(rect.right)
+            && outside.1 < f64::from(rect.bottom)
+    });
+    let outside_editor_space = (
+        outside.0 - f64::from(origin.0),
+        outside.1 - f64::from(origin.1),
+    );
+    let outside_in_editor = outside_editor_space.0 >= 0.0
+        && outside_editor_space.1 >= 0.0
+        && outside_editor_space.0 < f64::from(editor_client.width())
+        && outside_editor_space.1 < f64::from(editor_client.height());
+    let premise_valid = outside_in_container && !outside_in_editor;
+    let premise = json!({
+        "valid": premise_valid,
+        "outside_point_container_client": [outside.0, outside.1],
+        "outside_point_inside_container_client": outside_in_container,
+        "outside_point_editor_space": [outside_editor_space.0, outside_editor_space.1],
+        "outside_point_inside_editor_client": outside_in_editor,
+        "container_client_rect": container_client.map(|rect| json!({"width": rect.right, "height": rect.bottom})),
+    });
+    observations["outside_drag_capture"] = b2_outside_drag_capture(
+        lane,
+        handle,
+        editor,
+        &input_log,
+        point,
+        outside,
+        outside_editor_space,
+        premise_valid,
+        &premise,
+    );
+
+    run_probe!(
+        "wheel",
+        &[(GuiPointerKind::Wheel { delta: 120 }, point.0, point.1, none,)],
+        &["WM_MOUSEWHEEL"],
+        |msgs: &[RawInputMsg]| {
+            msgs.iter()
+                .find(|msg| msg.msg == "WM_MOUSEWHEEL")
+                .is_some_and(|msg| ((msg.wp >> 16) as u16).cast_signed() == 120)
+        }
+    );
+    run_probe!(
+        "modifiers",
+        &[(
+            GuiPointerKind::Move,
+            point.0,
+            point.1,
+            GuiModifiers::SHIFT
+                .union(GuiModifiers::COMMAND)
+                .union(GuiModifiers::ALTERNATE),
+        )],
+        &["WM_MOUSEMOVE"],
+        |msgs: &[RawInputMsg]| {
+            msgs.iter()
+                .find(|msg| msg.msg == "WM_MOUSEMOVE")
+                .is_some_and(|msg| msg.wp & WIRE_MK_SHIFT != 0 && msg.wp & WIRE_MK_CONTROL != 0)
+        }
+    );
+
+    let oob_result = b2_wire_pointer_sequence(
+        lane,
+        handle,
+        abi,
+        editor,
+        &input_log,
+        &[(
+            GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+            -8.0,
+            point.1,
+            none,
+        )],
+    );
+    match oob_result {
+        Ok(msgs) => {
+            observations["negative_coordinate_drop"] = json!({
+                "pass": msgs.is_empty(),
+                "property": "out-of-container negative coordinates are a defined drop, never clamped into the editor",
+                "records": raw_input_msgs_json(&msgs),
+            });
+        }
+        Err(error) => {
+            wire_errors.push(format!("negative_coordinate_drop: {error}"));
+            observations["negative_coordinate_drop"] = json!({"pass": false, "wire_error": error});
+        }
+    }
+
+    let pass_names = [
+        "move",
+        "left_click",
+        "drag_inside",
+        "outside_drag_capture",
+        "wheel",
+        "modifiers",
+        "negative_coordinate_drop",
+    ];
+    // Three-state composition: a sub-case that could not measure its
+    // property (invalid premise, capture never established or lost
+    // mid-sequence) is NotRun and makes the row inconclusive — Pass
+    // requires every Required sub-case measured and passing, and Fail
+    // is reserved for measured violations.
+    let sub_verdict = |name: &str| -> &str {
+        let obs = &observations[name];
+        if let Some(verdict) = obs["verdict"].as_str() {
+            return match verdict {
+                "Pass" | "Fail" | "NotRun" | "Unsupported" => verdict,
+                _ => "Fail",
+            };
+        }
+        if obs["pass"].as_bool() == Some(true) {
+            "Pass"
+        } else {
+            "Fail"
+        }
+    };
+    let pass = wire_errors.is_empty()
+        && pass_names
+            .iter()
+            .all(|name| observations[name]["pass"].as_bool() == Some(true));
+    let any_fail =
+        !wire_errors.is_empty() || pass_names.iter().any(|name| sub_verdict(name) == "Fail");
+    let any_not_run = pass_names
+        .iter()
+        .any(|name| sub_verdict(name) == "NotRun" || sub_verdict(name) == "Unsupported");
+    let verdict = if any_fail {
+        "Fail"
+    } else if any_not_run {
+        "NotRun"
+    } else if pass {
+        "Pass"
+    } else {
+        "Fail"
+    };
+    json!({
+        "pass": pass,
+        "verdict": verdict,
+        "provenance": "host-wire SendGuiPointer through the B2/B3 dispatcher; child-runner container hit-test plus PostMessageW synthesis; independent fixture raw-window-message journal; no SendInput or physical input",
+        "journal": input_log.display().to_string(),
+        "coordinate_space": {
+            "wire_xy": "container-client logical units, currently mapped 1:1 to device pixels by the runner",
+            "editor_client_center": child_center,
+            "editor_origin_in_container": origin,
+            "wire_point": point,
+            "window_dpi": hwnd_facts(editor)["window_dpi"],
+        },
+        "observations": observations,
+        "wire_errors": wire_errors,
+    })
+}
+
+/// GPUI Dock layout behavior against the live cross-process editor:
+/// split-geometry projection, tab-away suppression, and tab-back
+/// restore. The oracle is the port-side slot spec plus independent
+/// Win32 visibility reads of the real container and the foreign-process
+/// editor child — never a screenshot-only claim. Clip/overhang of the
+/// layout itself is measured by the poc-native-dock windowing lane; this
+/// probe records the B-arm wiring underneath the same mechanism.
+fn b0_gpui_dock_probe(
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    slot: SurfaceSlotId,
+    editor: u64,
+    container: u64,
+) -> Value {
+    let initial_spec = gui.native_slot_spec(slot).ok().flatten();
+    let host_geometry = gui.window_geometry(window).ok();
+    let scale = initial_spec
+        .as_ref()
+        .map_or(1.0, |s| s.geometry.scale_factor);
+    let initial_rect = initial_spec.as_ref().map(|s| {
+        json!({
+            "x": s.geometry.rect.x,
+            "y": s.geometry.rect.y,
+            "width": s.geometry.rect.width,
+            "height": s.geometry.rect.height,
+            "scale_factor": s.geometry.scale_factor,
+            "visibility": format!("{:?}", s.visibility),
+        })
+    });
+    // Split proof: inside the horizontal split the slot width is a
+    // fraction of the host client width, not the full panel the simple
+    // plugin_dock_view_spec would project. The exact ratio depends on
+    // chrome/padding, so the oracle is a bounded range plus the recorded
+    // exact values.
+    let width_ratio = match (&initial_spec, &host_geometry) {
+        (Some(spec), Some(geom)) if geom.width > 0 => {
+            Some(spec.geometry.rect.width / (f64::from(geom.width) / scale))
+        }
+        _ => None,
+    };
+    // Tightened oracle: the measured slot-width/host-width ratio must
+    // land near the configured split ratio. ±0.03 covers title-bar and
+    // padding chrome (the exact relationship is layout internals) while
+    // still failing every broken projection — a full-width slot would
+    // measure ≈1.0 and an unsplit half-pane ≈0.5.
+    let split_geometry_observed =
+        width_ratio.is_some_and(|r| (r - B0_DOCK_SPLIT_RATIO).abs() <= 0.03);
+
+    let visibility_of = |g: &RealOsGuiTest, slot: SurfaceSlotId| {
+        g.native_slot_spec(slot)
+            .ok()
+            .flatten()
+            .map(|s| s.visibility)
+    };
+
+    let away_update = gui.update_view(window, b0_dock_view_spec(1));
+    let hidden_projected = away_update.is_ok()
+        && matches!(
+            try_settle_until(
+                gui,
+                |g| Ok(visibility_of(g, slot) == Some(SlotVisibility::Hidden)),
+                120,
+            ),
+            Ok(true)
+        );
+    settle(GUI_SETTLE.as_millis() as u64);
+    let editor_hidden_after_away = !win32::is_visible(editor);
+    let container_hidden_after_away = !win32::is_visible(container);
+
+    let back_update = gui.update_view(window, b0_dock_view_spec(0));
+    let shown_projected = back_update.is_ok()
+        && matches!(
+            try_settle_until(
+                gui,
+                |g| Ok(visibility_of(g, slot) == Some(SlotVisibility::Visible)),
+                120,
+            ),
+            Ok(true)
+        );
+    settle(GUI_SETTLE.as_millis() as u64);
+    let editor_shown_after_back = win32::is_visible(editor);
+    let container_shown_after_back = win32::is_visible(container);
+    let final_spec = gui.native_slot_spec(slot).ok().flatten();
+    let final_rect = final_spec.as_ref().map(|s| {
+        json!({
+            "x": s.geometry.rect.x,
+            "y": s.geometry.rect.y,
+            "width": s.geometry.rect.width,
+            "height": s.geometry.rect.height,
+            "scale_factor": s.geometry.scale_factor,
+            "visibility": format!("{:?}", s.visibility),
+        })
+    });
+
+    let tab_away_pass = hidden_projected && editor_hidden_after_away && container_hidden_after_away;
+    let tab_back_pass = shown_projected && editor_shown_after_back && container_shown_after_back;
+    let pass = split_geometry_observed && tab_away_pass && tab_back_pass;
+    json!({
+        "pass": pass,
+        "provenance": "port-side slot spec visibility/geometry plus independent Win32 IsWindowVisible reads of the host-owned container and the foreign-process editor child; tab switching through ViewSpec replacement (the renderer's update path), never pixels",
+        "split": {
+            "pass": split_geometry_observed,
+            "slot_width_over_host_logical_width": width_ratio,
+            "initial_slot_rect": initial_rect,
+            "host_client_geometry": host_geometry.map(|g| json!({
+                "width": g.width,
+                "height": g.height,
+                "scale_factor": g.scale_factor,
+                "origin_x": g.origin_x,
+                "origin_y": g.origin_y,
+            })),
+            "oracle": "the horizontal split places the tab strip in a fraction of the window; a full-width slot would mean the split was not projected",
+        },
+        "tab_away": {
+            "pass": tab_away_pass,
+            "update_view_ok": away_update.is_ok(),
+            "slot_hidden_projected": hidden_projected,
+            "editor_invisible": editor_hidden_after_away,
+            "container_invisible": container_hidden_after_away,
+        },
+        "tab_back": {
+            "pass": tab_back_pass,
+            "update_view_ok": back_update.is_ok(),
+            "slot_visible_projected": shown_projected,
+            "editor_visible": editor_shown_after_back,
+            "container_visible": container_shown_after_back,
+        },
+        "final_slot_rect": final_rect,
+        "clip": {
+            "verdict": "NotRun",
+            "reason": "RealOsGuiTest exposes no port-side clip observation; clip/overhang of the same surface mechanism is measured by the poc-native-dock windowing lane instead",
+        },
+    })
+}
+
 fn error_is_unsupported<T>(result: &Result<T, EditorSessionError>) -> bool {
     matches!(
         result,
@@ -2712,13 +3650,74 @@ fn teardown_backend(backend: &mut Backend, handle: PluginHandle) -> Value {
     })
 }
 
+/// The B-arm dock layout: a real split whose left side is a tab strip.
+/// The editor `NativeSlot` keeps the canonical plugin-dock key, so the
+/// existing lease/binding path is unchanged while tab suppression and
+/// split geometry become observable properties of the same container.
+/// Split ratio the B-arm dock view mounts with — shared between the
+/// spec and the geometry oracle so the oracle measures the configured
+/// value rather than a hard-coded copy.
+const B0_DOCK_SPLIT_RATIO: f64 = 0.68;
+
+fn b0_dock_view_spec(active: usize) -> ViewSpec {
+    let editor = ComponentSpec::NativeSlot(NativeSlotSpec {
+        key: ComponentKey(PLUGIN_DOCK_SLOT_KEY.to_string()),
+        min_size: Some([400.0, 300.0]),
+        visual: ComponentVisualState::default(),
+        a11y: A11ySpec::default(),
+    });
+    let other = ComponentSpec::Panel(PanelSpec {
+        key: ComponentKey("b0.other".to_string()),
+        title: None,
+        children: vec![],
+        visual: ComponentVisualState::default(),
+        a11y: A11ySpec::default(),
+    });
+    let tabs = ComponentSpec::Tabs(TabsSpec {
+        key: ComponentKey("b0.tabs".to_string()),
+        active,
+        tabs: vec![
+            TabSpec {
+                key: ComponentKey("b0.tab.editor".to_string()),
+                title: "Editor".to_string(),
+                child: Box::new(editor),
+            },
+            TabSpec {
+                key: ComponentKey("b0.tab.other".to_string()),
+                title: "Other".to_string(),
+                child: Box::new(other),
+            },
+        ],
+        selection: None,
+        visual: ComponentVisualState::default(),
+        a11y: A11ySpec::default(),
+    });
+    let sibling = ComponentSpec::Panel(PanelSpec {
+        key: ComponentKey("b0.split.sibling".to_string()),
+        title: Some("Split sibling".to_string()),
+        children: vec![],
+        visual: ComponentVisualState::default(),
+        a11y: A11ySpec::default(),
+    });
+    ViewSpec {
+        root: ComponentSpec::Split(SplitSpec {
+            key: ComponentKey("b0.split".to_string()),
+            axis: Axis::Horizontal,
+            ratio: B0_DOCK_SPLIT_RATIO,
+            children: vec![tabs, sibling],
+            visual: ComponentVisualState::default(),
+            a11y: A11ySpec::default(),
+        }),
+    }
+}
+
 fn real_window_mounts(title: &str) -> Result<Vec<RealWindowMount>, String> {
     let view = ViewInstanceId::new(1726).expect("non-zero view id");
     let mut epochs = AttachEpochAllocator::new();
     let mut host_view = ViewHost::new(view, epochs.mint());
     host_view
-        .mount(plugin_dock_view_spec())
-        .map_err(|e| format!("mount plugin dock view spec: {e}"))?;
+        .mount(b0_dock_view_spec(0))
+        .map_err(|e| format!("mount B0 dock view spec: {e}"))?;
     host_view.drain_events();
     Ok(vec![RealWindowMount {
         window: WindowSpec {
@@ -2788,10 +3787,27 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
     // The VST3 fixture resolves this path once per process. One lane-wide
     // file is intentional: records carry their HWND, so per-instance rows
     // filter the same independent OS-message journal without synchronizing
-    // with the plugin. CLAP ignores the variable.
+    // with the plugin.
     // SAFETY: set once before any fixture instance is created; the lane
     // never mutates it afterwards.
     unsafe { env::set_var("RVF_TEST_EDITOR_INPUT_LOG", &input_log) };
+
+    let clap_input_log = options
+        .out
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("clap-input-os-messages.jsonl");
+    if clap_input_log.exists() {
+        return Err(format!(
+            "CLAP input log {} already exists; choose a fresh evidence output directory",
+            clap_input_log.display()
+        ));
+    }
+    // The c5 CLAP fixture installs the same kind of window-message journal
+    // under its own opt-in variable. Records carry pid+HWND and input-source
+    // provenance; the lane still injects no physical input.
+    // SAFETY: same lane-wide immutable environment contract as the VST3 log.
+    unsafe { env::set_var("RVF_CLAP_FUNCTIONAL_INPUT_LOG", &clap_input_log) };
 
     let fixtures = options
         .abis
@@ -2945,6 +3961,68 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                             "state_pass": state_pass,
                         }),
                     );
+                    // The wire-pointer and dock-layout probes are
+                    // independent matrix rows: their verdicts count in
+                    // the matrix totals instead of hiding inside the
+                    // normal row's nested metrics (rejection H2 — a
+                    // nested Required failure must never read as Pass).
+                    if let Some(wire) = editor.get("wire_pointer").filter(|w| w.is_object()) {
+                        // Preserve the nested verdict: inconclusive
+                        // measurements (invalid premise, capture not
+                        // held through) stay NotRun/Unsupported instead
+                        // of flattening into Fail; only missing or
+                        // unknown verdicts fail closed.
+                        let wire_verdict = match wire["verdict"].as_str() {
+                            Some("Pass") => "Pass",
+                            Some("NotRun") => "NotRun",
+                            Some("Unsupported") => "Unsupported",
+                            // Fail and every missing/unknown verdict
+                            // fail closed.
+                            _ => "Fail",
+                        };
+                        let capture = &wire["observations"]["outside_drag_capture"];
+                        // The blocker derives only from the capture
+                        // measurement's final outcome: the proof flag is
+                        // set in exactly one place (`final_outcome`) and
+                        // already implies the measurement failed.
+                        let capture_blind = capture["capture_blind_proven"].as_bool() == Some(true);
+                        recorder.row(
+                            &format!("wire-pointer-{}-{}", abi.name(), arm.name()),
+                            wire_verdict,
+                            json!({
+                                "abi": abi.name(),
+                                "arm": arm.name(),
+                                "requirement": "wire SendGuiPointer must deliver move/click/drag/wheel/modifier semantics to the docked editor and honor plugin-owned mouse capture continuing outside the editor client bounds",
+                                "production_impact": "with capture-blind delivery a capture-owning editor cannot receive drag continuation outside its client bounds: knob drags, rubber-band selection, and any press-drag-release gesture crossing the editor edge break for real plugins under the B wire path",
+                                "adoption_blocker": capture_blind,
+                                "adoption_blocker_reason": if capture_blind {
+                                    "owner-contract-missing: neither the wire contract nor the child-runner delivery path owns capture-aware routing; the runner hit-tests every event independently and never consults GetCapture"
+                                } else {
+                                    ""
+                                },
+                                "metrics": wire,
+                            }),
+                        );
+                    }
+                    if let Some(layout) = editor.get("gpui_dock_layout").filter(|v| v.is_object()) {
+                        let layout_verdict = match layout["verdict"].as_str() {
+                            Some("Pass") => "Pass",
+                            Some("NotRun") => "NotRun",
+                            Some("Unsupported") => "Unsupported",
+                            _ if layout["pass"].as_bool() == Some(true) => "Pass",
+                            _ => "Fail",
+                        };
+                        recorder.row(
+                            &format!("gpui-dock-layout-{}-{}", abi.name(), arm.name()),
+                            layout_verdict,
+                            json!({
+                                "abi": abi.name(),
+                                "arm": arm.name(),
+                                "requirement": "the docked slot must track the GPUI split ratio and hide/restore the cross-process editor with tab switches, observed through independent Win32 visibility reads",
+                                "metrics": layout,
+                            }),
+                        );
+                    }
                 }
             }
         }
@@ -6329,6 +7407,9 @@ fn b2_close_editor(lane: &mut B2Lane, handle: PluginHandle) -> Option<u64> {
 #[expect(clippy::too_many_arguments)]
 fn b2_exercise_editor(
     lane: &mut B2Lane,
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    slot: SurfaceSlotId,
     handle: PluginHandle,
     lease: ParentSlotLease,
     abi: Abi,
@@ -6508,6 +7589,12 @@ fn b2_exercise_editor(
             }
         }
 
+        if editor != 0 {
+            out["wire_pointer"] =
+                b2_wire_pointer_probe(lane, handle, abi, parent, editor, input_log);
+            out["gpui_dock_layout"] = b0_gpui_dock_probe(gui, window, slot, editor, parent);
+        }
+
         let close_id = b2_close_editor(lane, handle);
         if editor != 0 {
             let destroyed = wait_window_gone(editor);
@@ -6621,6 +7708,9 @@ fn run_editor_arm_b2(
 
     let editor = b2_exercise_editor(
         &mut lane,
+        gui,
+        window,
+        native_lease.slot,
         handle,
         parent_slot_lease,
         abi,
