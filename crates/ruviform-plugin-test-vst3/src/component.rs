@@ -204,6 +204,9 @@ pub(crate) struct TestComponent<P: PluginProcessor> {
     /// Latest tail length reported by the processor —
     /// `getTailSamples` may run on any thread, so it stays an atomic.
     tail: AtomicU32,
+    // Independent test_gain ABI declaration selected at setup. A zero
+    // sentinel preserves the fixture's original per-block reporting.
+    fixed_gain_declaration: AtomicU32,
     /// The distributed controller class ID this component reports
     /// from `getControllerClassId` — each plugin class pairs with its
     /// own controller CID.
@@ -223,6 +226,15 @@ pub(crate) struct TestComponent<P: PluginProcessor> {
 /// pre-genericization surface (`TestGainComponent::CID`,
 /// `TestGainComponent::new()`) resolving through the alias.
 pub(crate) type TestGainComponent = TestComponent<TestGainProcessor>;
+
+#[cfg(windows)]
+impl<P: PluginProcessor> Drop for TestComponent<P> {
+    fn drop(&mut self) {
+        if self.controller_cid == crate::controller::EDITOR_CONTROLLER_CID {
+            crate::owner_sta::record("vst.component-release");
+        }
+    }
+}
 
 impl<P: PluginProcessor> Class for TestComponent<P> {
     type Interfaces = (
@@ -256,6 +268,7 @@ impl<P: PluginProcessor> TestComponent<P> {
         Self {
             state: RefCell::new(ComponentState::new(processor, param_id)),
             tail: AtomicU32::new(0),
+            fixed_gain_declaration: AtomicU32::new(0),
             controller_cid,
             state_surface: None,
             input_surface: InputSurface::ParamsOnly,
@@ -278,6 +291,7 @@ impl<P: PluginProcessor> TestComponent<P> {
         Self {
             state: RefCell::new(ComponentState::new(processor, param_id)),
             tail: AtomicU32::new(0),
+            fixed_gain_declaration: AtomicU32::new(0),
             controller_cid,
             state_surface: Some(Arc::new(surface)),
             input_surface: InputSurface::ParamsOnly,
@@ -486,6 +500,13 @@ impl<P: PluginProcessor> IPluginBaseTrait for TestComponent<P> {
     /// `kResultFalse` rejection.
     #[expect(unsafe_code)]
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
+        #[cfg(windows)]
+        if self.controller_cid == crate::controller::EDITOR_CONTROLLER_CID
+            && crate::owner_sta::record("vst.component-init")
+            && crate::owner_sta::reject_init()
+        {
+            return kResultFalse;
+        }
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return kResultFalse;
         };
@@ -505,6 +526,10 @@ impl<P: PluginProcessor> IPluginBaseTrait for TestComponent<P> {
     /// `Created` and drops the negotiated processing config.
     #[expect(unsafe_code)]
     unsafe fn terminate(&self) -> tresult {
+        #[cfg(windows)]
+        if self.controller_cid == crate::controller::EDITOR_CONTROLLER_CID {
+            crate::owner_sta::record("vst.component-terminate");
+        }
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return kResultFalse;
         };
@@ -680,6 +705,10 @@ impl<P: PluginProcessor> IComponentTrait for TestComponent<P> {
 
     #[expect(unsafe_code)]
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        #[cfg(windows)]
+        if self.controller_cid == crate::controller::EDITOR_CONTROLLER_CID {
+            crate::owner_sta::record("vst.state");
+        }
         let Some(surface) = &self.state_surface else {
             return kNotImplemented;
         };
@@ -833,6 +862,15 @@ impl<P: PluginProcessor> IAudioProcessorTrait for TestComponent<P> {
             usize::try_from(setup.maxSamplesPerBlock).unwrap_or(usize::MAX),
         );
         state.event_scratch.configure();
+        if self.controller_cid == crate::controller::GAIN_CONTROLLER_CID {
+            let declared = match rate {
+                32_001 => 257,
+                32_002 => vst3::Steinberg::Vst::kInfiniteTail,
+                _ => 0,
+            };
+            self.fixed_gain_declaration
+                .store(declared, Ordering::Release);
+        }
         state.config = Some(config);
         kResultOk
     }
@@ -1015,7 +1053,10 @@ impl<P: PluginProcessor> IAudioProcessorTrait for TestComponent<P> {
     /// Latest tail in frames — the gain processor reports none.
     #[expect(unsafe_code)]
     unsafe fn getTailSamples(&self) -> u32 {
-        self.tail.load(Ordering::Acquire)
+        match self.fixed_gain_declaration.load(Ordering::Acquire) {
+            0 => self.tail.load(Ordering::Acquire),
+            declared => declared,
+        }
     }
 }
 

@@ -126,7 +126,9 @@ pub(crate) mod live {
     use ruviform_ui::{LogicalSize, WindowDriver, WindowId, WindowSpec};
     use ruviform_ui_gpui::{GpuiGuiTest, SessionFrame};
     use ruviform_ui_test::scenario::visual::{CaptureOutcome, VisualGuiTest};
-    use ruviform_ui_test::{ScenarioCapability, SemanticGuiTest, TargetQuery};
+    use ruviform_ui_test::{
+        ScenarioCapability, ScenarioError, ScenarioTarget, SemanticGuiTest, TargetQuery,
+    };
     use ruviform_ui_theme::{ThemeResolver, TokenDocument};
 
     fn tabs() -> ViewMount {
@@ -271,6 +273,9 @@ pub(crate) mod live {
         );
         gui.detach_view(a, "stale control").unwrap();
         assert!(gui.capture_frame(&window).is_err());
+        let retired = gui
+            .resolve_target(&TargetQuery::new(b, other.observation.view))
+            .unwrap();
         gui.observer_mut().driver_mut().destroy_window(b).unwrap();
         assert!(matches!(
             gui.observer_mut().capture_offscreen(b),
@@ -279,6 +284,38 @@ pub(crate) mod live {
         gui.settle().unwrap();
         assert!(matches!(
             gui.observer_mut().capture_offscreen(b),
+            Err(OffscreenError::Unmounted)
+        ));
+        check_recreated_frame(&mut gui, &retired, &other.frame.image);
+    }
+
+    fn check_recreated_frame(
+        gui: &mut GpuiGuiTest,
+        retired: &ScenarioTarget,
+        original: &RgbaImage,
+    ) {
+        // Same live application, same logical View identity and component
+        // key. Only a newly allocated window owns this changed label.
+        let fresh = open(gui, mount("Recreated"));
+        assert_ne!(fresh, retired.window);
+        let target = gui
+            .resolve_target(&TargetQuery::new(fresh, retired.view))
+            .unwrap();
+        let shot = gui.observer_mut().capture_offscreen(fresh).unwrap();
+        assert_eq!(shot.observation.window, fresh);
+        assert_eq!(shot.observation.view, retired.view);
+        assert_eq!(shot.frame.image.pixel(6, 6), Some([0x1d, 0x23, 0x2a, 255]));
+        assert_ne!(shot.frame.image.pixels(), original.pixels());
+        let CaptureOutcome::Captured(repeated) = gui.capture_frame(&target).unwrap() else {
+            panic!("recreated window must return current scene pixels");
+        };
+        assert_eq!(repeated, shot.frame.image);
+        assert!(matches!(
+            gui.capture_frame(retired),
+            Err(ScenarioError::NoSuchWindow { window }) if window == retired.window
+        ));
+        assert!(matches!(
+            gui.observer_mut().capture_offscreen(retired.window),
             Err(OffscreenError::Unmounted)
         ));
     }

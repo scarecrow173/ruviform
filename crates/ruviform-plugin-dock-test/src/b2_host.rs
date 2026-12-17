@@ -214,6 +214,9 @@ pub(crate) enum B2Op {
         /// Pre-failure `SaveState` bytes.
         checkpoint: Vec<u8>,
     },
+    /// Fixed fixture-only B3 command. Release the dispatcher after writing
+    /// the request; the supervisor must be able to poll during the pause.
+    B3StartFixturePause { id: SupervisedId },
     /// B3: retire the logical watch before deliberate teardown so an
     /// intentional destroy cannot be mistaken for an unexpected death.
     B3Unwatch {
@@ -337,6 +340,8 @@ pub(crate) struct B3DriveReport {
     pub polls: u32,
     /// Wall-clock drive duration.
     pub elapsed_ms: f64,
+    /// Time of the worker's actual final poll, not receipt on the caller.
+    pub observed_unix_ms: u64,
     /// Final operation gate.
     pub gate: Option<OperationGate>,
     /// Final typed health status.
@@ -373,6 +378,7 @@ impl Coalesce for B2Op {
             | Self::KillChild { .. }
             | Self::AudioCounters { .. }
             | Self::WaitFailed { .. }
+            | Self::B3StartFixturePause { .. }
             | Self::B3Watch { .. }
             | Self::B3Unwatch { .. }
             | Self::B3MonitoredHost { .. }
@@ -733,12 +739,14 @@ impl B2HostBackend {
                 .as_ref()
                 .and_then(|supervisor| supervisor.operation_gate(id))
                 == Some(OperationGate::Restricted);
-            if stop_on_restricted && restricted {
-                stopped_on_restricted = true;
-                break;
-            }
+            // A poll that already reports a terminal transition cannot prove
+            // that a restriction was ever observed before termination.
             if terminal {
                 stopped_on_terminal = true;
+                break;
+            }
+            if stop_on_restricted && restricted {
+                stopped_on_restricted = true;
                 break;
             }
             if Instant::now() >= deadline {
@@ -760,6 +768,7 @@ impl B2HostBackend {
             events,
             polls,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            observed_unix_ms: crate::b0::b3_observation_ms(),
             gate,
             health,
             current_handle,
@@ -1054,6 +1063,23 @@ impl Execute<B2Op> for B2HostBackend {
                 detach_window,
                 checkpoint,
             )),
+            B2Op::B3StartFixturePause { id } => {
+                let handle = self.supervisor.as_ref().and_then(|s| s.current_handle(id));
+                let result = match handle {
+                    Some(handle)
+                        if self
+                            .sessions_by_handle
+                            .contains_key(&(handle.slot(), handle.generation())) =>
+                    {
+                        self.host.send_gui_key_unobserved_for_test(
+                            handle,
+                            crate::b0::fixture_pause_key(),
+                        )
+                    }
+                    _ => Err(HostError::InvalidHandle),
+                };
+                B2Output::Unit(result)
+            }
             B2Op::B3Unwatch { id } => B2Output::B3Unwatch(self.b3_unwatch(id)),
             B2Op::B3MonitoredHost { id, command } => {
                 B2Output::B3MonitoredHost(self.b3_monitored_host(id, command))

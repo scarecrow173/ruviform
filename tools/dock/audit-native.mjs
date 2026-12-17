@@ -2,6 +2,7 @@
 // exit 1: invalid evidence or observed regression, 2: not a Dock acceptance.
 // Read-only. A successful sub-control is not a Phase 6 decision.
 import { join } from 'node:path';
+import { evidenceWire } from './wire-evidence.mjs';
 import { pathToFileURL } from 'node:url';
 import { actual, arms, check, digest, findings, named, natural, positive, records, two } from './native-common.mjs';
 import { attachEtw, compareAudio, measureAudio } from './native-audio.mjs';
@@ -12,7 +13,8 @@ const clean = c => c?.closed_once === true && c.destroyed === true && c.pid_gone
 const identity = h => [h.runner_sha256, h.fixture_sha256, h.exe_sha256 ?? h.executable_sha256];
 const validHashes = h => identity(h).every(digest) && new Set(identity(h)).size === 3;
 
-export function clapControls(rows) {
+export function clapControls(rows, mode = 'current') {
+  const wire = evidenceWire(mode);
   const keys = ['C5.1/identity','C5.1/floating-wgc','C5.1/audio','C5.2/relay-controls',
     'C5.1/state-reopen','C5.1/cleanup','C5.1/acceptance','C5.2/acceptance'];
   check(rows.length === keys.length && rows.every((r,i) => r.abi === 'clap' &&
@@ -20,7 +22,7 @@ export function clapControls(rows) {
     !r.mock && !r.simulated && (i === 3 || !r.synthetic)), 'CLAP manifest/ABI or promotion');
   const [h, windows, audio, relay, state, cleanup, core, input] = rows;
   check(h.fixture_id === 'org.ruviform-test.clap-test-editor' &&
-    h.editor_class === 'RuviformClapTestEditor' && h.wire === 18 &&
+    h.editor_class === 'RuviformClapTestEditor' && h.wire === wire &&
     validHashes(h) && positive(h.runner_pid), 'CLAP fixture, digests or wire');
   const blue = f => Number.isFinite(f) && f >= 0.5 && f <= 1;
   check([windows.runner_pid, windows.container_pid, windows.editor_pid, state.runner_pid]
@@ -43,7 +45,7 @@ export function clapControls(rows) {
   'CLAP cleanup');
   check([core, input].every(c => c.verdict === 'NotRun' && c.native_dock_pass === false),
     'CLAP aggregate is not accepted');
-  return {abi: 'clap', controls: true, native_dock_pass: false, verdict: 'NotRun',
+  return {abi: 'clap', wire_mode: mode, controls: true, native_dock_pass: false, verdict: 'NotRun',
     not_run: ['C5.1 independent full C1/C3/C4', 'C5.2 real input, focus and popup']};
 }
 
@@ -185,7 +187,7 @@ export async function audit(dir) {
   if (end.error !== null) {
     // The runner stops on the first budget violation. Preserve its measured
     // failure even if the rest of the plan was never started.
-    compareAudio(runs, audio);
+    compareAudio(runs, audio, header);
     check(end.error === audio.result().failures[0] && end.error.startsWith(recorded.at(-1) + ':'),
       'unconfirmed early stop: ' + end.error);
     audio.gap('ETW not assessed after stop');
@@ -195,7 +197,7 @@ export async function audit(dir) {
     check(recorded.length === arms.length, 'incomplete arm manifest');
     await attachEtw(dir, header, runs, audio, end.control);
     const observation = await boundaries(dir, header, runs, visual, usage);
-    compareAudio(runs, audio);
+    compareAudio(runs, audio, header);
     display = await displays(dir, header, runs, visual, observation);
     resource = await resources(dir, header, runs, usage, observation);
   }
@@ -210,14 +212,16 @@ export async function audit(dir) {
 }
 
 async function command(args) {
-  if (args.length === 1 && args[0] !== '--clap') return audit(args[0]);
-  check(args.length === 2 && args[0] === '--clap', 'usage: audit-native.mjs OUTPUT_DIR | --clap FILE');
+  const historical = args[0] === '--historical-v18';
+  if (historical) args = args.slice(1);
+  if (!historical && args.length === 1 && args[0] !== '--clap') return audit(args[0]);
+  check(args.length === 2 && args[0] === '--clap', 'usage: audit-native.mjs OUTPUT_DIR | [--historical-v18] --clap FILE');
   const rows = [];
   for await (const r of records(args[1])) {
     check(rows.length < 8, 'unexpected extra CLAP rows');
     rows.push(r);
   }
-  return clapControls(rows);
+  return clapControls(rows, historical ? 'historical-v18' : 'current');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

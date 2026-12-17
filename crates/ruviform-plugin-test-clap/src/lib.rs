@@ -102,6 +102,13 @@ mod fault;
 mod gain;
 mod instrument;
 mod instrument_core;
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "test-cdylib-only OS COM observation; each FFI boundary is documented"
+)]
+#[path = "../../../tools/plugin-fixtures/owner_sta.rs"]
+mod owner_sta;
 mod plugin;
 mod preset;
 mod stateful;

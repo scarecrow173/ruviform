@@ -5,7 +5,7 @@ use ruviform_ui::{LogicalPosition, LogicalSize, WindowId, WindowSpec};
 
 pub(super) enum Location {
     Client(WindowId, [f64; 2]),
-    Outside(WindowSpec),
+    Outside { area: usize, spec: WindowSpec },
 }
 
 impl OsWindowGeometry {
@@ -85,11 +85,66 @@ impl DockDesktop {
         let mut areas = self
             .work_areas
             .iter()
-            .filter_map(|a| Some((a, a.physical.local(point)?)));
-        let (area, local) = areas.next()?;
+            .enumerate()
+            .filter_map(|(index, a)| Some((index, a, a.physical.local(point)?)));
+        let (index, area, local) = areas.next()?;
         if areas.next().is_some() {
             return None;
         }
-        Some(Location::Outside(area.place(local, spec.clone())?))
+        Some(Location::Outside {
+            area: index,
+            spec: area.place(local, spec.clone())?,
+        })
+    }
+}
+
+// Windows GPUI's calculate_window_rect splits the live non-client extent
+// across both edges (the odd pixel goes to the far edge). Remove just that
+// measured decoration and allow one physical pixel per edge for rounding.
+#[cfg(any(windows, test))]
+pub(super) fn measured_axis(
+    outer: [i32; 2],
+    client: [i32; 2],
+    (origin, length): (i32, u32),
+    work_end: i32,
+    dpi: u32,
+) -> bool {
+    let span = i64::from(client[1]) - i64::from(client[0]);
+    let border = i64::from(outer[1]) - i64::from(outer[0]) - span;
+    if dpi == 0 || length == 0 || span <= 0 || border < 0 {
+        return false;
+    }
+    let left = i64::from(outer[0]) + border / 2;
+    let right = left + span;
+    let within_pixel = |actual: i64, logical: i128| {
+        (i128::from(actual) * 96).abs_diff(logical * i128::from(dpi)) <= 96
+    };
+    left >= 0
+        && right <= i64::from(work_end)
+        && within_pixel(left, i128::from(origin))
+        && within_pixel(right, i128::from(origin) + i128::from(length))
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::measured_axis;
+
+    #[test]
+    fn measured_primary_dock_accepts_decoration_not_default_or_clipped_placement() {
+        // At 150%: logical 20..100 => physical 30..150. Odd frame = 15px.
+        let fits = |outer, work_end| measured_axis(outer, [0, 120], (20, 80), work_end, 144);
+        assert!(fits([23, 158], 150));
+        assert!(fits([22, 157], 150)); // one pixel of quantization
+        assert!(!fits([25, 160], 200));
+        assert!(!fits([23, 158], 149)); // work area shrank
+        assert!(!fits([40, 100], 200)); // impossible negative frame size
+        assert!(!measured_axis([23, 158], [0, 120], (20, 80), 200, 96));
+        assert!(!measured_axis(
+            [0, 1],
+            [0, 1],
+            (i32::MAX, u32::MAX),
+            i32::MAX,
+            u32::MAX
+        ));
     }
 }

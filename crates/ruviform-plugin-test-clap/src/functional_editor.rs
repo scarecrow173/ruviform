@@ -128,6 +128,19 @@ pub(super) fn install(hwnd: HWND) -> bool {
     })
 }
 
+fn capture_identity(editor: &Editor) -> String {
+    if editor.attempt == 0 {
+        return String::new();
+    }
+    let pid = std::process::id();
+    // SAFETY: returns the identity of the calling fixture thread.
+    let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    format!(
+        ",\"capture_pid\":{pid},\"capture_tid\":{tid},\"capture_generation\":{}",
+        editor.marker.generation
+    )
+}
+
 fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
     TRACK.with_borrow_mut(|maybe| {
         let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) else { return; };
@@ -177,7 +190,8 @@ fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
         ed.marker.kind = kind;
         let attempt = ed.attempt;
         let fault = ed.fault;
-        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"seq\":{event},\"attempt\":{attempt},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"origin_id\":{origin_id},\"device_type\":{device_type},\"root\":{root},\"foreground\":{foreground},\"capture\":{capture},\"journal_fault\":{fault}}}",
+        let identity = capture_identity(ed);
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"seq\":{event},\"attempt\":{attempt},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"origin_id\":{origin_id},\"device_type\":{device_type},\"root\":{root},\"foreground\":{foreground},\"capture\":{capture},\"journal_fault\":{fault}{identity}}}",
             ed.marker.generation, lp.cast_unsigned() & 0xffff_ffff).is_err()
         {
             ed.fault = true;
@@ -203,7 +217,8 @@ fn record_capture_transition(hwnd: usize, event: &str) {
         let pid = std::process::id();
         let attempt = ed.attempt;
         let fault = ed.fault;
-        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"seq\":{seq},\"attempt\":{attempt},\"capture_event\":\"{event}\",\"capture\":{capture},\"qpc\":{stamp},\"journal_fault\":{fault}}}").is_err() {
+        let identity = capture_identity(ed);
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"seq\":{seq},\"attempt\":{attempt},\"capture_event\":\"{event}\",\"capture\":{capture},\"qpc\":{stamp},\"journal_fault\":{fault}{identity}}}").is_err() {
             ed.fault = true;
         }
     });
@@ -225,7 +240,8 @@ fn record_capture_test_marker(hwnd: usize, phase: &str) {
         let pid = std::process::id();
         let attempt = ed.attempt;
         let fault = ed.fault;
-        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"seq\":{seq},\"attempt\":{attempt},\"capture_test\":\"{phase}\",\"capture\":{capture},\"qpc\":{stamp},\"journal_fault\":{fault}}}").is_err() {
+        let identity = capture_identity(ed);
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"seq\":{seq},\"attempt\":{attempt},\"capture_test\":\"{phase}\",\"capture\":{capture},\"qpc\":{stamp},\"journal_fault\":{fault}{identity}}}").is_err() {
             ed.fault = true;
         }
     });

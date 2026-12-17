@@ -56,6 +56,7 @@ members = [
     "crates/ruviform-io-avi",
     # メディア I/O バックエンド（Issue #191 — PCM WAV encode/mux を所有する pure-Rust RIFF/WAVE 出力 adapter。初の実装済み Encoder/Muxer）
     "crates/ruviform-io-wav",
+    "crates/ruviform-io-sf2",
     "crates/ruviform-io-smf",
     # 汎用 I/O 合成 E2E 試験専用クレート（Issue #306 / IO-IMP-12 — 公開 API なし。
     # tests/ が io-* 公開面を consumer と同じ経路で層横断に検証。本番クレートは誰も依存しない）

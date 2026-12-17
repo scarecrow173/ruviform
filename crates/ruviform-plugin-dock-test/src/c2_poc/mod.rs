@@ -561,7 +561,7 @@ impl Dock {
         // Topmost measurement surface — the dock-pixel oracle reads
         // the screen rect, which any overlapping user window would
         // occlude. `HWND_TOPMOST` keeps the test-only surface above
-        // normal windows for the lane's duration; the owned container
+        // normal windows for the lane's duration; the unowned container
         // still parks behind it during concealment.
         let _ = win32::set_window_pos(
             window.hwnd,
@@ -1221,7 +1221,7 @@ fn run_capture(evidence_path: &Path) -> Result<i32, String> {
     // -- open editor GUI (floating — the wire's only advertised mode)
     let open = host.execute(HostCommand::OpenGui {
         handle,
-        parent: ParentLease::new(0, dock.hwnd()),
+        parent: ParentLease::new(0, 0),
         size: GuiSize {
             width: 640.0,
             height: 480.0,
@@ -1337,8 +1337,8 @@ fn run_capture(evidence_path: &Path) -> Result<i32, String> {
         settle(200);
     }
     // Known-clear placement — the runner's `CW_USEDEFAULT` cascade can
-    // land the container on top of the dock (an owned window always
-    // stacks above its owner), which occludes the dock-pixel oracle
+    // land the unowned container on top of the dock, which occludes
+    // the dock-pixel oracle
     // that C1.2/C1.3 read through `capture_screen_rect`. Move it to a
     // spot clear of the dock rect on the primary monitor; concealment
     // re-parks it behind the dock later.
@@ -2800,10 +2800,10 @@ fn case_c1_4(
             "on_screen": facts.on_screen,
             "pollution_predicted": pollution_predicted(&facts),
             "coverage": summary_coverage,
-            "note": "taskbar/Alt-Tab enumeration is not directly queryable via Win32; pollution is predicted from visible+non-tool+unowned facts (owner = PoC dock HWND); user-visibility is predicted from on_screen + dock coverage",
+            "note": "taskbar/Alt-Tab enumeration is not directly queryable via Win32; pollution is predicted from visible+non-tool+unowned facts (no host owner); user-visibility is predicted from on_screen + dock coverage",
         }),
         &format!(
-            "concealed end-state (occluded behind dock): on_screen={} {} — {}user-visible duplicate; toolwindow+owner=dock → no taskbar/Alt-Tab entry predicted; off-screen placement measured in offscreen-park",
+            "concealed end-state (occluded behind dock): on_screen={} {} — {}user-visible duplicate; toolwindow state evaluated by the separate pollution oracle; off-screen placement measured in offscreen-park",
             facts.on_screen,
             if summary_covered {
                 "and fully covered by the opaque dock surface"
@@ -2949,7 +2949,7 @@ fn case_c1_5(
     let reopen_t0 = Instant::now();
     let reopen = host.execute(HostCommand::OpenGui {
         handle,
-        parent: ParentLease::new(0, dock.hwnd()),
+        parent: ParentLease::new(0, 0),
         size: GuiSize {
             width: 640.0,
             height: 480.0,

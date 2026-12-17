@@ -26,19 +26,21 @@
 //! a wedged hook — but the child no longer stalls its whole command
 //! loop (and with it the audio data plane) waiting for the editor.
 //!
-//! The container is an owned toplevel (`WS_OVERLAPPED` family),
-//! **never** `SetParent`/`WS_CHILD` — the cross-process child
-//! embedding Issue #115 rejected. `OpenGui.parent` carries the host
-//! HWND only as an owner hint: `payload != 0` applies
-//! `SetWindowLongPtrW(GWLP_HWNDPARENT)` best-effort — for an
-//! overlapped window that slot *is* the owner handle — coupling
-//! Z-order/minimize behavior and nothing else; it does not attach
-//! the two windows' input queues (the `AttachThreadInput` coupling
-//! #115 bans rides `SetParent`/`WS_CHILD`, not owned toplevels).
-//! The plugin's own `open_gui` receives a runner-minted
-//! [`ParentLease`] whose payload is the **container** HWND — a
-//! plugin that `WS_CHILD`-attaches (the `test_editor` path) then
-//! parents inside this process, never across it.
+//! The container is an unowned top-level on the runner's UI thread.
+//! A cross-thread owner/owned relationship, even within one process,
+//! can implicitly attach the Windows input queues just like a parent/child
+//! relationship. An owner HWND from the host is not safe metadata.
+//! Floating therefore refuses a nonzero parent payload; callers that
+//! require ownership receive `Unsupported`, not a misleading open.
+//! See <https://devblogs.microsoft.com/oldnewthing/20130412-00/?p=4683>.
+//!
+//! The plugin's own hook receives a runner-minted [`ParentLease`] carrying
+//! the **container** HWND. Any child window the plugin attaches under
+//! that container is local to the runner, never parented to the host.
+//!
+//! Automatic host Z-order/minimize/restore behavior is not supplied by OS
+//! ownership. Visibility and size still use the explicit editor verbs; this
+//! topology does not prove third-party popup or modal isolation.
 //!
 //! ## `unsafe` inventory
 //!
@@ -49,6 +51,9 @@
 //!
 //! **RT contract:** everything here is non-RT only — the UI thread
 //! serves the control plane, never the audio leg.
+
+#[path = "gui/apartment.rs"]
+mod apartment;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -71,12 +76,12 @@ use windows_sys::Win32::System::LibraryLoader::{
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GWLP_HWNDPARENT, GetClassInfoW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW,
-    PostMessageW, PostThreadMessageW, RealChildWindowFromPoint, RegisterClassW, SW_HIDE, SW_SHOW,
-    SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    WM_APP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_USER, WNDCLASSW, WS_CLIPCHILDREN, WS_OVERLAPPED,
+    DispatchMessageW, GetClassInfoW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
+    PostThreadMessageW, RealChildWindowFromPoint, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOMOVE,
+    SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSW,
+    WS_CLIPCHILDREN, WS_OVERLAPPED,
 };
 
 /// The `Opened.capabilities` bitfield this runner reports — `float`
@@ -138,12 +143,25 @@ impl Ui {
     /// child-side OS-resource vocabulary as shm attach.
     pub(crate) fn spawn(loop_tx: mpsc::Sender<crate::LoopMsg>) -> Result<Self, HostError> {
         let (tx, rx) = mpsc::channel::<GuiRequest>();
-        let (ready_tx, ready_rx) = mpsc::channel::<u32>();
+        let (ready_tx, ready_rx) = mpsc::channel();
         let join = thread::Builder::new()
             .name("rvf-l1-gui".into())
             .spawn(move || ui_thread_main(rx, ready_tx, loop_tx))
             .map_err(|_| HostError::Ipc)?;
-        let tid = ready_rx.recv().map_err(|_| HostError::Ipc)?;
+        let tid = match ready_rx.recv() {
+            Ok(Ok(tid)) => tid,
+            Ok(Err(reason)) => {
+                // No control request was submitted before readiness. Preserve
+                // the wire's child startup error, not a plugin-hook refusal.
+                eprintln!("ruviform-plugin-export: UI STA refused: {reason:?}");
+                let _ = join.join();
+                return Err(HostError::Ipc);
+            }
+            Err(_) => {
+                let _ = join.join();
+                return Err(HostError::Ipc);
+            }
+        };
         Ok(Self { tx, tid, join })
     }
 
@@ -421,9 +439,23 @@ unsafe impl Send for SendControlPtr {}
 #[expect(clippy::needless_pass_by_value)]
 fn ui_thread_main(
     rx: mpsc::Receiver<GuiRequest>,
-    ready: mpsc::Sender<u32>,
+    ready: mpsc::Sender<Result<u32, apartment::Refusal>>,
     loop_tx: mpsc::Sender<crate::LoopMsg>,
 ) {
+    // First acquired / last released, including caught-and-resumed unwinds.
+    // UI hooks, surface destruction and retired control faces all run during
+    // its lifetime. Scan-only, descriptor and audio callbacks never enter it.
+    let _owner_apartment = match apartment::OwnerApartment::enter() {
+        Ok(owner) => owner,
+        Err(reason) => {
+            let _ = ready.send(Err(reason));
+            return;
+        }
+    };
+    // Pending RetireControl requests own plugin faces. On every exit drop
+    // the receiver and all queued faces before uninitializing its apartment;
+    // function parameters would otherwise drop after this local guard.
+    let requests = rx;
     // Force the thread's message queue into existence before
     // reporting readiness — `PostThreadMessageW` against a thread
     // with no queue is silently dropped.
@@ -435,7 +467,9 @@ fn ui_thread_main(
     }
     // SAFETY: called on the thread whose id is being read.
     let tid = unsafe { GetCurrentThreadId() };
-    let _ = ready.send(tid);
+    if ready.send(Ok(tid)).is_err() {
+        return;
+    }
 
     let mut surfaces: HashMap<u32, GuiSurface> = HashMap::new();
     // The pump loop returns `true` only on a clean `Shutdown` request —
@@ -459,7 +493,7 @@ fn ui_thread_main(
             }
             // Any message — the wake post included — is a drain point:
             // every queued marshal request is serviced, oldest first.
-            while let Ok(request) = rx.try_recv() {
+            while let Ok(request) = requests.try_recv() {
                 match request {
                     GuiRequest::Verb {
                         instance,
@@ -680,13 +714,9 @@ fn run_verb(
     }
 }
 
-/// `OpenGui` with `mode = Floating`: the child-owned container
-/// toplevel, the `SetOwner` owner hint, then `plugin.open_gui` under
-/// a runner-minted [`ParentLease`] carrying the **container** HWND —
-/// the reading that keeps a `WS_CHILD`-attaching plugin (e.g.
-/// `test_editor`) inside this process (#115's banned cross-process
-/// `SetParent`/`WS_CHILD` never happens). The wire `parent` is
-/// consumed only as the owner hint and never reaches the plugin.
+/// `OpenGui` with `mode = Floating`: an independent, unowned runner
+/// container. The hook receives the local container HWND with the request's
+/// generation; a host HWND is never interpreted or forwarded.
 fn open_floating(
     surfaces: &mut HashMap<u32, GuiSurface>,
     instance: u32,
@@ -694,6 +724,9 @@ fn open_floating(
     parent: ParentLease,
     size: GuiSize,
 ) -> Result<WireReply, HostError> {
+    if parent.payload() != 0 {
+        return Err(HostError::Unsupported);
+    }
     if let Some(surface) = surfaces.get(&instance) {
         let surface_hwnd = surface.hwnd;
         // A second `OpenGui` on a live surface gets the plugin's own
@@ -717,12 +750,6 @@ fn open_floating(
         // and the child/UI thread stay alive.
         return Err(HostError::Ipc);
     };
-    if parent.payload() != 0 {
-        // Best-effort owner hint — a failed association still leaves
-        // a valid open (design Risks: strict owner validation is a
-        // Deferred concern).
-        set_owner(hwnd, parent.payload());
-    }
     match crate::guarded(plugin, |plugin| {
         plugin.open_gui(ParentLease::new(parent.generation(), hwnd as u64))
     })
@@ -1176,26 +1203,6 @@ fn gui_coord(logical: f64) -> Option<i32> {
     Some(rounded as i32)
 }
 
-/// `SetWindowLongPtrW(GWLP_HWNDPARENT)` — the owner association the
-/// floating `parent` hint carries. `GWLP_HWNDPARENT` couples Z-order and
-/// minimize/restore behavior **only**: it never attaches the two
-/// windows' input queues — the `AttachThreadInput` coupling Issue
-/// #115 bans rides `SetParent`/`WS_CHILD`, not owned toplevels
-/// (design, Verification Notes — reconfirmed against the Win32
-/// docs). Best-effort: the return (the previous owner) is unchecked
-/// and a failed association leaves the open valid.
-fn set_owner(hwnd: HWND, owner_payload: u64) {
-    // SAFETY: `hwnd` is a live container this module created; the
-    // owner value is an opaque handle token — Windows validates it.
-    unsafe {
-        SetWindowLongPtrW(
-            hwnd,
-            GWLP_HWNDPARENT,
-            isize::try_from(owner_payload).unwrap_or(isize::MAX),
-        );
-    }
-}
-
 /// `ShowWindow(SW_SHOW/SW_HIDE)` — the container visibility the
 /// `SetGuiVisibility` verb owns (the plugin view itself survives
 /// either way).
@@ -1239,45 +1246,33 @@ fn destroy_container(hwnd: HWND) {
 mod tests {
     use super::*;
 
-    /// `GWLP_HWNDPARENT` round-trip — the headless-checkable bound of the
-    /// `SetOwner` non-coupling contract: the association write reads
-    /// back verbatim through `GetWindowLongPtrW`, pinning that what
-    /// was applied is the owner association and only that (input-
-    /// queue coupling would need `SetParent`/`AttachThreadInput`,
-    /// which this code never calls). A session-0 window station that
-    /// cannot create the containers is an honest environment skip,
-    /// not a failure — interactive re-verification stays with the
-    /// lane work (#886).
+    // Ownership readback is a topology check, not evidence of input-queue,
+    // focus, or hang isolation. Requires an interactive Windows desktop.
     #[test]
-    fn gwlp_owner_association_reads_back() {
-        let default = GuiSize {
-            width: 0.0,
-            height: 0.0,
+    #[ignore = "requires an interactive Windows desktop"]
+    fn floating_container_is_unowned() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GW_OWNER, GetWindow, GetWindowThreadProcessId,
         };
-        let Some(owner) = create_container(default) else {
-            eprintln!(
-                "gui tests: container creation unavailable in this session — GWLP_HWNDPARENT read-back not run"
-            );
-            return;
+        let hwnd = create_container(GuiSize {
+            width: 200.0,
+            height: 120.0,
+        })
+        .expect("interactive Windows should create the runner container");
+        // SAFETY: the current test thread owns this live container; both
+        // queries are read-only; the HWND is destroyed before assertions.
+        let (owner, tid, pid, current_tid) = unsafe {
+            let mut pid = 0;
+            let owner = GetWindow(hwnd, GW_OWNER);
+            let tid = GetWindowThreadProcessId(hwnd, &raw mut pid);
+            (owner, tid, pid, GetCurrentThreadId())
         };
-        let Some(hwnd) = create_container(default) else {
-            destroy_container(owner);
-            eprintln!(
-                "gui tests: second container unavailable — GWLP_HWNDPARENT read-back not run"
-            );
-            return;
-        };
-        let owner_isize = isize::try_from(owner as u64).expect("HWND fits isize");
-        set_owner(hwnd, owner as u64);
-        // SAFETY: `hwnd` is a live container created above.
-        let read_back = unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT)
-        };
-        assert_eq!(
-            read_back, owner_isize,
-            "GWLP_HWNDPARENT must read back the association verbatim"
-        );
         destroy_container(hwnd);
-        destroy_container(owner);
+        assert!(
+            owner.is_null(),
+            "floating container must not have a window owner"
+        );
+        assert_eq!(tid, current_tid);
+        assert_eq!(pid, std::process::id());
     }
 }

@@ -300,7 +300,7 @@ pub struct RealOsGuiTest {
     /// only point a `Veto`/`Defer` can still beat the driver's
     /// unanswered-`Approve` default. Fed by
     /// [`arm_close_response`](Self::arm_close_response).
-    close_responses: Arc<Mutex<BTreeMap<WindowId, VecDeque<CloseDecision>>>>,
+    close_responses: Option<CloseQueue>,
     /// Per-family session preflight cache (Issue #552) — each
     /// `os_*` op gates on its family's cached check so a measured
     /// ineffective backend reports `EnvironmentBlocked` instead of
@@ -314,6 +314,14 @@ pub struct RealOsGuiTest {
     /// capability, so the honest-claim lattice stays fail-closed
     /// by default (empty here).
     lane_claimed: BTreeSet<ScenarioCapability>,
+}
+
+type CloseQueue = Arc<Mutex<BTreeMap<WindowId, VecDeque<CloseDecision>>>>;
+
+#[derive(Clone, Copy)]
+enum Responder {
+    Harness,
+    Application,
 }
 
 /// How the session `body` ended — lets [`RealOsGuiTest::run`] tear
@@ -367,15 +375,63 @@ impl RealOsGuiTest {
         options: RealWindowOptions,
         body: impl FnOnce(&mut Self) -> R,
     ) -> Result<R, UiError> {
+        Self::run_session(
+            options,
+            Responder::Harness,
+            move |driver| {
+                for mount in mounts {
+                    driver
+                        .create_view_window(&mount.window, mount.view)
+                        .map_err(|error| UiError::host(error.to_string()))?;
+                }
+                Ok(|_: DriverEvent, _: &mut dyn WindowDriver| {})
+            },
+            |gui, _| body(gui),
+        )
+    }
+
+    /// Runs a real OS scenario whose application is the sole responder.
+    /// `setup` runs once on the UI thread before the platform loop starts.
+    /// Use the supplied driver to reserve windows and return the app's own
+    /// handler; that handler may hold UI-thread-local state such as `Rc`.
+    /// After startup settles, `body` receives the ordinary window IDs
+    /// reserved by setup, in creation order. Each actual driver event is
+    /// recorded by the harness where applicable, then delivered once to
+    /// the app. A record is not an acknowledgment from the application.
+    ///
+    /// # Errors
+    /// Returns an error from `setup` unchanged without running `body`.
+    /// Platform-loop and startup errors are reported as for [`Self::run`].
+    pub fn run_with_app<R, H>(
+        options: RealWindowOptions,
+        setup: impl FnOnce(&mut GpuiDriver) -> Result<H, UiError> + Send + 'static,
+        body: impl FnOnce(&mut Self, &[WindowId]) -> R,
+    ) -> Result<R, UiError>
+    where
+        H: FnMut(DriverEvent, &mut dyn WindowDriver) + 'static,
+    {
+        Self::run_session(options, Responder::Application, setup, body)
+    }
+
+    fn run_session<R, H>(
+        options: RealWindowOptions,
+        responder: Responder,
+        setup: impl FnOnce(&mut GpuiDriver) -> Result<H, UiError> + Send + 'static,
+        body: impl FnOnce(&mut Self, &[WindowId]) -> R,
+    ) -> Result<R, UiError>
+    where
+        H: FnMut(DriverEvent, &mut dyn WindowDriver) + 'static,
+    {
         let (jobs_tx, jobs_rx) = channel::<UiJob>();
-        let (ready_tx, ready_rx) = channel::<Result<(), String>>();
+        let (ready_tx, ready_rx) = channel::<Result<Vec<WindowId>, UiError>>();
         let intents = Arc::new(Mutex::new(Vec::<Intent>::new()));
         let last_capture = Arc::new(Mutex::new(None::<CaptureMeta>));
         let focused = Arc::new(Mutex::new(BTreeMap::<WindowId, bool>::new()));
         let events = Arc::new(Mutex::new(Vec::<(WindowId, WindowLifecycleEvent)>::new()));
-        let close_responses = Arc::new(Mutex::new(
-            BTreeMap::<WindowId, VecDeque<CloseDecision>>::new(),
-        ));
+        let close_responses = match responder {
+            Responder::Harness => Some(CloseQueue::default()),
+            Responder::Application => None,
+        };
         let tick = options.tick;
         let settle_ticks = options.settle_ticks;
         let startup_settle_ticks = options.startup_settle_ticks;
@@ -383,21 +439,21 @@ impl RealOsGuiTest {
         let thread_intents = Arc::clone(&intents);
         let thread_focused = Arc::clone(&focused);
         let thread_events = Arc::clone(&events);
-        let thread_close_responses = Arc::clone(&close_responses);
+        let thread_close_responses = close_responses.clone();
         let app = thread::spawn(move || -> Result<(), UiError> {
             let mut driver = GpuiDriver::new();
             driver.set_ui_jobs(jobs_rx);
-            for mount in mounts {
-                if let Err(error) = driver.create_view_window(&mount.window, mount.view) {
-                    // Report the real failure before exiting — the
-                    // caller would otherwise wait out the command
-                    // timeout for a generic "not ready" error.
-                    let _ = ready_tx.send(Err(error.to_string()));
-                    return Err(error);
+            let handler = match setup(&mut driver) {
+                Ok(handler) => handler,
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
+                    return Ok(());
                 }
+            };
+            // Monotonic WindowIds and the ordered slot map preserve reservation order.
+            if ready_tx.send(Ok(driver.windows())).is_err() {
+                return Ok(());
             }
-            // Setup complete — the platform loop takes over from here.
-            let _ = ready_tx.send(Ok(()));
             driver.run(
                 tick,
                 window_event_handler(
@@ -405,25 +461,31 @@ impl RealOsGuiTest {
                     thread_focused,
                     thread_events,
                     thread_close_responses,
+                    handler,
                 ),
             )
         });
 
-        // The app thread reports setup completion (or the first
-        // `UiError`) before `run` blocks in the platform loop.
-        match ready_rx.recv_timeout(Self::COMMAND_TIMEOUT) {
-            Ok(Ok(())) => {}
-            Ok(Err(message)) => {
+        let reserved = match ready_rx.recv_timeout(Self::COMMAND_TIMEOUT) {
+            Ok(Ok(ids)) => ids,
+            Ok(Err(error)) => {
                 let _ = app.join();
-                return Err(UiError::host(message));
+                return Err(error);
             }
-            Err(_) => {
-                let _ = app.join();
-                return Err(UiError::host(
-                    "gpui app thread did not report readiness".to_string(),
-                ));
+            Err(RecvTimeoutError::Timeout) => {
+                // A custom setup may still be running. Do not block the caller on it
+                // or let it enter an orphaned loop after the readiness timeout.
+                drop(ready_rx);
+                let _ = jobs_tx.send(Box::new(|_, _, cx| cx.quit()));
+                return Err(UiError::host("gpui app thread did not report readiness"));
             }
-        }
+            Err(RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = app.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                return Err(UiError::host("gpui app thread ended before readiness"));
+            }
+        };
 
         let mut gui = Self {
             jobs: jobs_tx.clone(),
@@ -437,18 +499,7 @@ impl RealOsGuiTest {
             lane_claimed: BTreeSet::new(),
         };
 
-        let startup = gui
-            .settle_n(startup_settle_ticks)
-            .and_then(|()| gui.seed_focused_from_os());
-        let outcome = match startup {
-            Ok(()) => {
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&mut gui))) {
-                    Ok(value) => BodyEnd::Value(value),
-                    Err(payload) => BodyEnd::Panic(payload),
-                }
-            }
-            Err(error) => BodyEnd::Startup(error),
-        };
+        let outcome = gui.run_body(startup_settle_ticks, |gui| body(gui, &reserved));
         drop(gui);
 
         // Teardown on every path: quit the platform loop, then join.
@@ -463,6 +514,19 @@ impl RealOsGuiTest {
                 Ok(run_result) => run_result.and(Ok(value)),
                 Err(payload) => std::panic::resume_unwind(payload),
             },
+        }
+    }
+
+    fn run_body<R>(&mut self, startup_ticks: u32, body: impl FnOnce(&mut Self) -> R) -> BodyEnd<R> {
+        match self
+            .settle_n(startup_ticks)
+            .and_then(|()| self.seed_focused_from_os())
+        {
+            Ok(()) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(self))) {
+                Ok(value) => BodyEnd::Value(value),
+                Err(payload) => BodyEnd::Panic(payload),
+            },
+            Err(error) => BodyEnd::Startup(error),
         }
     }
 
@@ -1198,13 +1262,36 @@ impl RealOsGuiTest {
     /// later requests on the default-`Approve` path, and decisions
     /// armed for a window that never emits `CloseRequested` stay
     /// queued without leaking into other windows.
+    ///
+    /// In [`Self::run_with_app`] mode this legacy method does not arm a
+    /// second responder. Use [`Self::try_arm_close_response`] to receive
+    /// an explicit error if the application owns close decisions.
     pub fn arm_close_response(&self, window: WindowId, decision: CloseDecision) {
-        self.close_responses
+        let _ = self.try_arm_close_response(window, decision);
+    }
+
+    /// Arms a scenario response only if the harness owns close decisions.
+    ///
+    /// # Errors
+    /// Returns an error without queuing a decision in application mode.
+    pub fn try_arm_close_response(
+        &self,
+        window: WindowId,
+        decision: CloseDecision,
+    ) -> Result<(), ScenarioError> {
+        self.close_queue()?
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(window)
             .or_default()
             .push_back(decision);
+        Ok(())
+    }
+
+    fn close_queue(&self) -> Result<&CloseQueue, ScenarioError> {
+        self.close_responses.as_ref().ok_or_else(|| {
+            ScenarioError::Driver("close responses belong to the application".into())
+        })
     }
 
     /// Answers a pending close — forwards
@@ -1220,12 +1307,13 @@ impl RealOsGuiTest {
     /// # Errors
     /// [`ScenarioError::Driver`] when `window` is unknown/destroyed
     /// or has no pending close (mirrors `UiError::Host`), or the
-    /// session is gone.
+    /// session is gone, or the application owns close decisions.
     pub fn respond_close(
         &mut self,
         window: WindowId,
         decision: CloseDecision,
     ) -> Result<(), ScenarioError> {
+        self.close_queue()?;
         self.call(move |reply| {
             Box::new(move |_inner, driver, _cx| {
                 let _ = reply.send(
@@ -1349,46 +1437,48 @@ fn window_event_handler(
     intents: Arc<Mutex<Vec<Intent>>>,
     focused: Arc<Mutex<BTreeMap<WindowId, bool>>>,
     events: Arc<Mutex<Vec<(WindowId, WindowLifecycleEvent)>>>,
-    close_responses: Arc<Mutex<BTreeMap<WindowId, VecDeque<CloseDecision>>>>,
+    close_responses: Option<CloseQueue>,
+    mut app_handler: impl FnMut(DriverEvent, &mut dyn WindowDriver) + 'static,
 ) -> impl FnMut(DriverEvent, &mut dyn WindowDriver) + 'static {
     move |event, drv| {
-        let DriverEvent::Windowed { window, event } = event else {
-            return;
-        };
-        if let Some(observed) = WindowLifecycleEvent::observe(&event) {
-            events
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((window, observed));
-        }
-        match event {
-            WindowLifecycle::Action(intent) => {
-                intents
+        if let DriverEvent::Windowed { window, event } = &event {
+            if let Some(observed) = WindowLifecycleEvent::observe(event) {
+                events
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(intent);
+                    .push((*window, observed));
             }
-            WindowLifecycle::Focused(active) => {
-                focused
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(window, active);
-            }
-            WindowLifecycle::CloseRequested => {
-                let decision = close_responses
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get_mut(&window)
-                    .and_then(VecDeque::pop_front);
-                if let Some(decision) = decision {
-                    // The window is close-pending by construction; a
-                    // refusal means driver state diverged — the event
-                    // log still records `CloseRequested` honestly.
-                    let _ = drv.respond_close(window, decision);
+            match event {
+                WindowLifecycle::Action(intent) => {
+                    intents
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(intent.clone());
                 }
+                WindowLifecycle::Focused(active) => {
+                    focused
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(*window, *active);
+                }
+                WindowLifecycle::CloseRequested => {
+                    if let Some(queue) = &close_responses {
+                        let decision = queue
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get_mut(window)
+                            .and_then(VecDeque::pop_front);
+                        if let Some(decision) = decision {
+                            let _ = drv.respond_close(*window, decision);
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
+        // No observation lock crosses into the application. Forward Tick as
+        // well as Windowed, by value, once in the original synchronous flush.
+        app_handler(event, drv);
     }
 }
 

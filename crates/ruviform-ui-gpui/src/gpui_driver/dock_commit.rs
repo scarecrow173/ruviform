@@ -43,6 +43,8 @@ impl GpuiDriver {
                     })
                 });
             done(result.map(|(report, pair)| {
+                #[cfg(windows)]
+                driver.inner.borrow().dock.clear_pinned_display(op.target());
                 // Both slots were rechecked by commit after staging. Update
                 // both routing entries before notifying either root, without
                 // holding a driver borrow over a GPUI context update.
@@ -118,6 +120,18 @@ fn stage(
             slot.inbox.clone(),
         )
     };
+    #[cfg(windows)]
+    if let Some(pin) = driver.inner.borrow().dock.pinned_display(id) {
+        let raw = driver
+            .inner
+            .borrow()
+            .windows
+            .get(&id)
+            .and_then(|slot| slot.raw_parent);
+        if !pin.matches_window(cx, raw) {
+            return Err(UiError::host("dock display or measured placement changed"));
+        }
+    }
     handle
         .update(cx, |_, window, cx| {
             let (view, bounds) = mount_view(

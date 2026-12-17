@@ -511,6 +511,59 @@ mod desktop {
     }
 
     #[test]
+    fn desktop_release_requires_the_same_physical_area_even_with_equal_logical_placement() {
+        let mut app = Session::open_interactive();
+        let source = app.main;
+        let mut snapshot = app.desktop();
+        let first = &mut snapshot.work_areas[0];
+        first.physical.origin_x = -10_000;
+        first.logical_origin = LogicalPosition::new(-5000, 1000);
+        let second = DockWorkArea {
+            physical: OsWindowGeometry {
+                origin_x: -5000,
+                origin_y: 1000,
+                width: 300,
+                height: 300,
+                scale_factor: 1.,
+            },
+            logical_origin: first.logical_origin,
+        };
+        snapshot.work_areas.push(second);
+        app.observer
+            .driver()
+            .set_dock_desktop(Some(snapshot))
+            .unwrap();
+        // Same monitor-local offsets on two physically disjoint mixed-DPI
+        // work areas. Both proposed window specs deliberately compare equal.
+        let a = [(-9500. - 1000.) / 1.5, 2500. / 1.5];
+        let b = [(-4750. - 1000.) / 1.5, 1250. / 1.5];
+        app.press(source);
+        app.input(source, Input::CapturedMove { x: a[0], y: a[1] });
+        let preview = app.observer.driver().dock_preview();
+        assert!(matches!(preview, Some(DockDestination::Detach(_))));
+        app.input(source, Input::CapturedMove { x: b[0], y: b[1] });
+        assert_eq!(app.observer.driver().dock_preview(), preview);
+        app.input(source, Input::CapturedUp { x: a[0], y: a[1] });
+        assert_eq!(app.begin().unwrap(), None);
+        assert_eq!(app.observer.driver().windows(), [source]);
+        assert_eq!(app.dock.borrow().workspace().owner_of(id(2)), Some(source));
+
+        // Releasing on the very same display still goes through once.
+        app.press(source);
+        app.input(source, Input::CapturedMove { x: b[0], y: b[1] });
+        app.input(source, Input::CapturedUp { x: b[0], y: b[1] });
+        let op = app.begin().unwrap().expect("same work area must reserve");
+        assert_eq!(app.begin().unwrap(), None);
+        let receipt = app.stage(op);
+        app.settle();
+        app.publish(receipt, Duration::ZERO).unwrap();
+        assert_eq!(
+            app.dock.borrow().workspace().owner_of(id(2)),
+            Some(op.target())
+        );
+    }
+
+    #[test]
     fn adjacent_zone_preview_must_match_release() {
         let (mut app, source, [cx, cy]) = Session::two();
         let other = app.main;

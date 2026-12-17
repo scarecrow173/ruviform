@@ -311,6 +311,32 @@ impl GpuiSurfaceAdapter {
         }
     }
 
+    // Only the caller at the platform boundary admits native slot support.
+    // Registration itself is logical and does not mint a lease or OS handle.
+    fn register_logical_slot(&mut self, spec: SlotSpec) -> Result<SurfaceSlotId, SlotError> {
+        // The slot's owner window must be a live driver window — a
+        // slot on an unknown or dead window could mint leases with no
+        // real parent.
+        if !self.inner.borrow().windows.contains_key(&spec.window) {
+            return Err(SlotError::Backend);
+        }
+        let id = self.registry.declare_slot(spec)?;
+        // Index reuse clears the tombstone marker.
+        self.released.remove(&id.index());
+        self.bindings.insert(
+            id.index(),
+            Binding {
+                id,
+                window: spec.window,
+                lease: None,
+                container: None,
+                clip: None,
+                z: 0,
+            },
+        );
+        Ok(id)
+    }
+
     /// Live state needed to resolve host-popup surface anchors.
     ///
     /// # Errors
@@ -912,27 +938,7 @@ impl NativeSurfaceSlot for GpuiSurfaceAdapter {
         if !BACKEND_AVAILABLE {
             return Err(SlotError::Unsupported);
         }
-        // The slot's owner window must be a live driver window — a
-        // slot on an unknown or dead window could mint leases with no
-        // real parent.
-        if !self.inner.borrow().windows.contains_key(&spec.window) {
-            return Err(SlotError::Backend);
-        }
-        let id = self.registry.declare_slot(spec)?;
-        // Index reuse clears the tombstone marker.
-        self.released.remove(&id.index());
-        self.bindings.insert(
-            id.index(),
-            Binding {
-                id,
-                window: spec.window,
-                lease: None,
-                container: None,
-                clip: None,
-                z: 0,
-            },
-        );
-        Ok(id)
+        self.register_logical_slot(spec)
     }
 
     fn release_slot(&mut self, slot: SurfaceSlotId) -> Result<(), SlotError> {
@@ -1202,6 +1208,16 @@ impl SharedSurface {
     /// [`NativeSurfaceSlot::capabilities`]
     pub fn capabilities(&self, slot: SurfaceSlotId) -> Result<SlotCapabilities, SlotError> {
         self.read()?.capabilities(slot)
+    }
+
+    // Fixture for popup-model tests on platforms with no native surface
+    // backend. This is not a public capability or a native lease.
+    #[cfg(all(test, feature = "gpui-test", not(target_os = "windows")))]
+    pub(super) fn declare_popup_model_slot(
+        &self,
+        spec: SlotSpec,
+    ) -> Result<SurfaceSlotId, SlotError> {
+        self.ops()?.register_logical_slot(spec)
     }
 
     /// [`NativeSurfaceSlot::declare_slot`]

@@ -2661,14 +2661,9 @@ pub fn run(evidence_path: &Path) -> Result<i32, String> {
     }
 
     // -- open editor GUI (floating — the wire's only advertised mode)
-    // `parent` payload 0: the wire parent is consumed by the runner
-    // ONLY as a `GWLP_HWNDPARENT` owner hint. Owning the container
-    // to the dock would make dock-occlusion concealment impossible —
-    // Win32 keeps an owned window above its owner in z-order, so the
-    // plugin tree could never sit below the dock surface (observed:
-    // dock-center hit-tests resolving to the editor child and real
-    // clicks landing on the container). Phase 1's capture arm did
-    // not depend on z-order; the input arm does.
+    // Floating is intentionally unowned: a cross-thread owner would join
+    // input queues and pin the container above the dock, invalidating this
+    // comparison. Explicit placement, not ownership, drives the test.
     let open = host.execute(HostCommand::OpenGui {
         handle,
         parent: ParentLease::new(0, 0),

@@ -164,6 +164,15 @@
       "feature": null
     },
     {
+      "name": "ruviform-io-sf2",
+      "layer": "adapters",
+      "role": "library",
+      "summary": "検証済みSF2からのオフライン・プリセット厳密選択",
+      "entry": "ruviform_io_sf2::inspect",
+      "source": "crates/ruviform-io-sf2/src/lib.rs",
+      "feature": null
+    },
+    {
       "name": "ruviform-io-smf",
       "layer": "adapters",
       "role": "library",

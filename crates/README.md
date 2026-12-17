@@ -60,6 +60,7 @@ Ruviform ワークスペースのクレート別資料。メンバーは [worksp
 | [`ruviform-media-io`](ruviform-media-io/README.md) | メディア I/O 抽象境界（demux/mux・decode/encode の4系統 trait） |
 | [`ruviform-io-symphonia`](ruviform-io-symphonia/README.md) | コンテナ分離と音声復号。`mp4` 単独では AAC を有効にせず、`opus-decode` は未トリムの専用経路 |
 | [`ruviform-io-avi`](ruviform-io-avi/README.md) | pure-Rust AVI バックエンド（RIFF/AVI demux + PCM audio + DIB video decode） |
+| [`ruviform-io-sf2`](ruviform-io-sf2/README.md) | 同一バイト列を検証して SoundFont のプリセットを厳密選択 |
 | [`ruviform-io-smf`](ruviform-io-smf/README.md) | SMF の制限付き読取・原本保持・編集書出し |
 | [`ruviform-io-wav`](ruviform-io-wav/README.md) | 既定の RIFF/WAVE 出力、明示的な RF64 出力、独立した f64 出力。`rf64-read` は生パケット入力 |
 

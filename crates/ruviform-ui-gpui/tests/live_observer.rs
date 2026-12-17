@@ -4,6 +4,8 @@
 
 #[path = "live_observer/clock.rs"]
 mod clock;
+#[path = "live_observer/local_dialog.rs"]
+mod local_dialog;
 #[path = "live_observer/view_update.rs"]
 mod view_update;
 

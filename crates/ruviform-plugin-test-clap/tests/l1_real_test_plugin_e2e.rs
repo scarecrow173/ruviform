@@ -5038,3 +5038,19 @@ fn c5_editor_pair_exit_and_recreate_preserves_other() {
         assert_eq!(host.lifecycle_state(handle), None);
     }
 }
+
+#[cfg(all(windows, feature = "c5-fixture"))]
+const OWNER_TEST_IS_CLAP: bool = true;
+
+#[cfg(all(windows, feature = "c5-fixture"))]
+fn owner_test_descriptor() -> PluginDescriptor {
+    PluginDescriptor {
+        id: "org.ruviform-test.clap-test-editor",
+        name: "test_editor",
+        ..EXPECTED
+    }
+}
+
+#[cfg(all(windows, feature = "c5-fixture"))]
+#[path = "../../../tools/plugin-fixtures/owner_sta_case.rs"]
+mod owner_sta_case;

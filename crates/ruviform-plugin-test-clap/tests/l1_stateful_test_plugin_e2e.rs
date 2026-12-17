@@ -1491,3 +1491,29 @@ fn real_stateful_test_plugin_l1_capture_save_failure_not_promoted() {
     host.execute(HostCommand::Deactivate { handle }).unwrap();
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
+
+/// State restoration invalidates the activation observation, even when the
+/// payload is byte-identical and no processor block follows the mutation.
+#[test]
+#[ignore = "requires the workspace fixture and runner; mise run test-l1-real-plugin"]
+fn restoring_identical_state_invalidates_the_observed_l1_tail() {
+    use ruviform_plugin_core::DeclaredTail;
+    assert_fixture_present();
+    let descriptor = EXPECTED;
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(descriptor, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, descriptor.id);
+    drive_to_processing(&mut host, handle);
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    let before = host.observe_l1_tail(handle).unwrap();
+    assert!(matches!(before.declaration(), DeclaredTail::Snapshot(_)));
+    let bytes = save_state(&mut host, handle);
+    host.execute(HostCommand::RestoreState { handle, bytes })
+        .unwrap();
+    assert_eq!(host.declared_tail(handle), Ok(DeclaredTail::Stale));
+    assert!(!host.revalidate_l1_tail(handle, &before).unwrap());
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}

@@ -152,6 +152,20 @@ pub(crate) struct TestGainAudioProcessor<'a> {
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct TestGainClapPlugin;
 
+// Test-only declaration selector. The DSP always returns its ordinary
+// block status; the extension belongs to the current activation, not the
+// last processed block. test_fault deliberately has no tail extension.
+impl clack_extensions::tail::PluginTailImpl for TestGainAudioProcessor<'_> {
+    fn get(&self) -> clack_extensions::tail::TailLength {
+        use clack_extensions::tail::TailLength;
+        match self.config.sample_rate().get() {
+            32_001 => TailLength::Finite(257),
+            32_002 => TailLength::Infinite,
+            _ => TailLength::Finite(0),
+        }
+    }
+}
+
 impl Plugin for TestGainClapPlugin {
     type AudioProcessor<'a> = TestGainAudioProcessor<'a>;
     type Shared<'a> = TestGainShared;
@@ -160,6 +174,7 @@ impl Plugin for TestGainClapPlugin {
     fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&TestGainShared>) {
         builder
             .register::<PluginAudioPorts>()
+            .register::<clack_extensions::tail::PluginTail>()
             .register::<PluginParams>();
     }
 }

@@ -46,6 +46,8 @@
 
 #![cfg(all(any(windows, target_os = "linux"), feature = "real-scenario"))]
 
+#[path = "real_window/application.rs"]
+mod application;
 #[path = "real_window/receipts.rs"]
 mod receipts;
 #[path = "real_window/semantic_tree.rs"]

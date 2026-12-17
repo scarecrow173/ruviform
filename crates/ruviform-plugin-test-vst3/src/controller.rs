@@ -587,14 +587,25 @@ impl TestEditorController {
 impl IPluginBaseTrait for TestEditorController {
     #[expect(unsafe_code)]
     unsafe fn initialize(&self, context: *mut FUnknown) -> tresult {
+        #[cfg(windows)]
+        crate::owner_sta::record("vst.controller-init");
         // SAFETY: forwarded to the delegate under the same contract.
         unsafe { self.params.initialize(context) }
     }
 
     #[expect(unsafe_code)]
     unsafe fn terminate(&self) -> tresult {
+        #[cfg(windows)]
+        crate::owner_sta::record("vst.controller-terminate");
         // SAFETY: forwarded to the delegate under the same contract.
         unsafe { self.params.terminate() }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TestEditorController {
+    fn drop(&mut self) {
+        crate::owner_sta::record("vst.controller-release");
     }
 }
 
@@ -692,6 +703,8 @@ impl IEditControllerTrait for TestEditorController {
     /// null — returns null per the VST3 contract.
     #[expect(unsafe_code)]
     unsafe fn createView(&self, name: *const c_char) -> *mut IPlugView {
+        #[cfg(windows)]
+        crate::owner_sta::record("vst.create-view");
         // SAFETY: `name` is a VST3 view-type `FIDString` or null per
         // contract.
         if !unsafe { cstring_eq(name, "editor") } {

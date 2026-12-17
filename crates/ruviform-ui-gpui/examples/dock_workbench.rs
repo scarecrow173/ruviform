@@ -11,10 +11,13 @@
 //! Windows only: append `-- --cross-window` to the run command. First
 //! float Mixer with its button. Arrange both windows fully visible and
 //! non-overlapping; this fixture cannot infer other apps covering them.
-//! Wait for "Measured both clients" in the terminal,
+//! Wait for "Measured all exposed clients" in the terminal,
 //! then drag a tab to the other window. Secondary close returns all
 //! remaining views to the main window. The last main view cannot leave.
-//! No desktop drop: client measurements are not display work areas.
+//! Outside both clients, only a measured primary work area accepts a release.
+//! If the display, DPI, work area or actual position changed, the provisional
+//! window is discarded without moving the original tab. Other displays, and
+//! primary taskbars at the top/left, are not enabled for desktop drops.
 //!
 //! Replay: `cargo test --locked -p ruviform-ui-gpui --features gpui-test --test dock_workbench`
 //! Pixels (Linux Vulkan, no OS window):

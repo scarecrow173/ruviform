@@ -7,6 +7,7 @@ use super::GpuiDriver;
 #[cfg(feature = "gpui-offscreen-test")]
 use super::{drain, flush_events};
 use gpui::{AnyView, AnyWindowHandle, App, AppContext, TestAppContext, Window};
+use ruviform_ui::dialog::LocalDialogError;
 use ruviform_ui::{DriverEvent, WindowDriver};
 
 pub(super) enum ObserverContext {
@@ -16,6 +17,14 @@ pub(super) enum ObserverContext {
 }
 
 impl ObserverContext {
+    fn simulated_dialog_context(&self) -> Result<&TestAppContext, LocalDialogError> {
+        match self {
+            Self::Simulated(cx) => Ok(cx),
+            #[cfg(feature = "gpui-offscreen-test")]
+            Self::Framebuffer(_) => Err(LocalDialogError::Unsupported),
+        }
+    }
+
     pub(super) fn update<R>(&self, f: impl FnOnce(&mut App) -> R) -> R {
         match self {
             Self::Simulated(cx) => cx.update(f),
@@ -60,5 +69,52 @@ impl ObserverContext {
                 flush_events(&driver.inner, driver);
             }
         }
+    }
+}
+
+impl super::GpuiObserver {
+    /// Respond to the pending path chooser on this observer's simulated GPUI platform.
+    /// `None` dismisses the chooser. Returns `false` if no chooser is waiting:
+    /// no answer is buffered for a later prompt. Settle again to deliver the
+    /// driver's checked callback; this call neither opens a path nor approves it.
+    ///
+    /// # Errors
+    /// A framebuffer session has no simulated dialog responder.
+    ///
+    /// # Panics
+    /// Like the GPUI test platform, rejects a test fixture that supplies multiple
+    /// paths to a single-selection chooser.
+    pub fn simulate_local_path_reply(
+        &self,
+        paths: Option<Vec<std::path::PathBuf>>,
+    ) -> Result<bool, LocalDialogError> {
+        let cx = self.cx.simulated_dialog_context()?;
+        if !cx.did_prompt_for_paths() {
+            return Ok(false);
+        }
+        cx.simulate_path_prompt_response(|_| paths);
+        Ok(true)
+    }
+
+    /// Click a named button on this observer's pending simulated confirmation.
+    /// A missing prompt returns `false`; the click is never saved for later.
+    /// The driver's callback still checks its original mount on a later turn.
+    ///
+    /// # Errors
+    /// A framebuffer session has no simulated dialog responder.
+    ///
+    /// # Panics
+    /// GPUI fails the test if the fixture names a button not present on the dialog.
+    #[track_caller]
+    pub fn simulate_local_confirmation_button(
+        &self,
+        caption: &str,
+    ) -> Result<bool, LocalDialogError> {
+        let cx = self.cx.simulated_dialog_context()?;
+        if !cx.has_pending_prompt() {
+            return Ok(false);
+        }
+        cx.simulate_prompt_answer(caption);
+        Ok(true)
     }
 }

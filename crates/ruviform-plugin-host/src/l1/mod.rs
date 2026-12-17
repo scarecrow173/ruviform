@@ -3332,6 +3332,16 @@ impl L1Instance {
         self.child.negotiated_capabilities()
     }
 
+    pub(crate) fn tail_activation(&self) -> u64 {
+        self.staging_generation
+    }
+
+    // Each facade has its own mirror allocation, even after a public slot
+    // wraps or a runner is replaced. A weak reference never keeps it live.
+    pub(crate) fn tail_binding(&self) -> std::sync::Weak<AtomicU8> {
+        Arc::downgrade(&self.rt_state)
+    }
+
     /// The live-instance/terminal preflight every wire-bound command
     /// shares — synchronous requests and non-blocking probes must
     /// not diverge here.
@@ -3357,6 +3367,19 @@ impl L1Instance {
     /// support verdicts: a child that answers `Unsupported` still
     /// proves it processed the command.
     fn validate_wire_mechanism(&self, cmd: &wire::Command) -> Result<(), HostError> {
+        // A public Floating open (including the legacy command's translation)
+        // never transmits a requested owner HWND. This also protects a caller
+        // using a compatible runner that still interprets it as an owner hint.
+        if matches!(
+            cmd,
+            wire::Command::OpenGui {
+                mode: wire::OpenGuiMode::Floating,
+                parent,
+                ..
+            } if parent.payload() != 0
+        ) {
+            return Err(HostError::Unsupported);
+        }
         if gui_family(cmd) {
             let negotiated = self.shared.negotiated_capabilities.load(Ordering::Acquire);
             let required = gui_required_capabilities(cmd);
@@ -3368,6 +3391,11 @@ impl L1Instance {
             && self.shared.negotiated_capabilities.load(Ordering::Acquire)
                 & wire::WIRE_CAPABILITY_STATE_CAPTURE
                 == 0
+        {
+            return Err(HostError::Unsupported);
+        }
+        if matches!(cmd, wire::Command::QueryDeclaredTail)
+            && self.negotiated_capabilities() & wire::WIRE_CAPABILITY_DECLARED_TAIL == 0
         {
             return Err(HostError::Unsupported);
         }
@@ -3438,6 +3466,9 @@ impl L1Instance {
         self.validate_wire_target()?;
         self.validate_wire_mechanism(&cmd)?;
         match &cmd {
+            wire::Command::Activate { .. } if self.staging_generation == u64::MAX => {
+                return Err(HostError::Failed);
+            }
             wire::Command::Activate { config } if config.max_frames() > wire::WIRE_MAX_FRAMES => {
                 return Err(HostError::Prepare(PrepareError::UnsupportedConfig));
             }
@@ -8047,6 +8078,47 @@ mod tests {
         ] {
             assert_eq!(advertised.execute(command), Err(HostError::Ipc));
         }
+    }
+
+    #[test]
+    fn tail_gate_refuses_before_any_wire_write() {
+        let mut instance = L1Instance::test_fixture(LifecycleState::Activated, None);
+        assert_eq!(
+            instance.execute(wire::Command::QueryDeclaredTail),
+            Err(HostError::Unsupported)
+        );
+        instance
+            .child()
+            .test_set_hello_capabilities(wire::WIRE_CAPABILITY_DECLARED_TAIL);
+        assert_eq!(
+            instance.execute(wire::Command::QueryDeclaredTail),
+            Err(HostError::Ipc)
+        );
+    }
+
+    #[test]
+    fn floating_owner_request_is_typed_unsupported_even_when_floating_is_advertised() {
+        use ruviform_plugin_core::{GuiSize, ParentLease};
+        let mut instance = L1Instance::test_fixture(LifecycleState::Initialized, None);
+        instance
+            .child()
+            .test_set_hello_capabilities(wire::WIRE_CAPABILITY_GUI_FLOATING);
+        let open = |payload| wire::Command::OpenGui {
+            mode: wire::OpenGuiMode::Floating,
+            parent: ParentLease::new(47, payload),
+            size: GuiSize {
+                width: 320.0,
+                height: 240.0,
+            },
+        };
+        assert_eq!(instance.execute(open(1)), Err(HostError::Unsupported));
+        assert!(matches!(
+            instance.begin_wire_probe(open(1)),
+            Err(HostError::Unsupported)
+        ));
+        // No transport exists in this fixture. Ipc here means unowned
+        // Floating was routed normally, not rejected as unsupported.
+        assert_eq!(instance.execute(open(0)), Err(HostError::Ipc));
     }
 
     /// The gate's pass arm: with the `GUI_FLOATING` bit stamped the

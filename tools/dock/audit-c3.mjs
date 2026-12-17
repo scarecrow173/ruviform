@@ -1,6 +1,7 @@
 // VST3 phase-3 C3.1–C3.4; --with-fallback also requires C3.9. No Dock verdict.
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
+import { evidenceWire } from './wire-evidence.mjs';
 
 const historical = new Map([
   ['environment/phase3-c3', null],
@@ -29,7 +30,7 @@ const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 
 // C3.9 is not inferred from the C3.4 context probe or the presence of a
 // row in a run. Callers select the augmented manifest before scoring it.
-function validFallback(m) {
+function validFallback(m, wire) {
   const f = m.fallback;
   const calls = f?.attempts;
   if (!Array.isArray(calls) || calls.length !== 2) return false;
@@ -40,7 +41,7 @@ function validFallback(m) {
     && Number.isSafeInteger(m.runner_pid) && m.runner_pid > 0
     && Number.isSafeInteger(m.baseline_matched) && m.baseline_matched >= 4 && m.baseline_matched <= 8
     && Number.isSafeInteger(m.negotiated_mask) && m.negotiated_mask > 0 && m.negotiated_mask <= 0xffffffff
-    && (m.negotiated_mask & 0x11) === 1 && m.wire_version === 18
+    && (m.negotiated_mask & 0x11) === 1 && m.wire_version === wire
     && Array.isArray(m.window_pair) && m.window_pair.length === 2
     && m.window_pair.every(i => Number.isSafeInteger(i) && i > 0) && m.window_pair[0] !== m.window_pair[1]
     && f.same_request === true && f.attached_floating === true && f.degraded_floating === true
@@ -141,7 +142,8 @@ export function extendedEvidence(key, m) {
   }
 }
 
-export function auditRun(text, name, withFallback = false, extended = false) {
+export function auditRun(text, name, withFallback = false, extended = false, mode = 'current') {
+  const wire = evidenceWire(mode);
   const required = new Map(historical);
   if (extended) for (const [k,v] of extra) required.set(k,v);
   if (withFallback || extended) required.set('C3.9/explicit-floating-fallback', 'Degraded');
@@ -195,7 +197,7 @@ export function auditRun(text, name, withFallback = false, extended = false) {
       || m.sibling_instance_ok !== true)) errors.push(key + ': open failure evidence');
     if (extended && extra.has(key) && !extendedEvidence(key, m)) errors.push(key + ': invalid lifecycle evidence');
     if (extended && row.case === 'C3.3' && !blank(m.lost)) errors.push(key + ': stale pixels not excluded');
-    if (row.case === 'C3.9' && !validFallback(m)) errors.push(key + ': invalid fallback contract');
+    if (row.case === 'C3.9' && !validFallback(m, wire)) errors.push(key + ': invalid fallback contract');
     if (row.case === 'C3.3') {
       const p = m.audio_plane ?? {};
       const t = m.during_trigger ?? {};
@@ -216,20 +218,23 @@ export function auditRun(text, name, withFallback = false, extended = false) {
   const env = seen.get('environment/phase3-c3')?.metrics;
   const route = seen.get('route/out-of-process')?.metrics;
   if (env && route && route.command_timeout_ms !== env.command_timeout_ms) errors.push('timeout mismatch');
-  return { name, rows: seen.size, cases: [...new Set([...seen.values()].map(r => r.case)
+  return { name, wire_mode: mode, observed_wire: seen.get('C3.9/explicit-floating-fallback')?.metrics?.wire_version ?? null,
+    native_dock_pass: false, rows: seen.size, cases: [...new Set([...seen.values()].map(r => r.case)
     .filter(c => /^C3\./.test(c)))].sort(), native, errors, complete: errors.length === 0 };
 }
 
 if (import.meta.main) {
-  const withFallback = process.argv[2] === '--with-fallback';
-  const extended = process.argv[2] === '--extended';
-  const paths = process.argv.slice(withFallback || extended ? 3 : 2);
+  const args = process.argv.slice(2);
+  const mode = args[0] === '--historical-v18' ? (args.shift(), 'historical-v18') : 'current';
+  const withFallback = args[0] === '--with-fallback';
+  const extended = args[0] === '--extended';
+  const paths = args.slice(withFallback || extended ? 1 : 0);
   if (!paths.length) {
-    console.error('usage: node tools/dock/audit-c3.mjs [--with-fallback|--extended] <phase3-lifecycle.jsonl> [...]');
+    console.error('usage: node tools/dock/audit-c3.mjs [--historical-v18] [--with-fallback|--extended] <phase3-lifecycle.jsonl> [...]');
     process.exitCode = 2;
   }
   for (const path of paths) {
-    const report = auditRun(readFileSync(path, 'utf8'), basename(path), withFallback, extended);
+    const report = auditRun(readFileSync(path, 'utf8'), basename(path), withFallback, extended, mode);
     console.log(JSON.stringify(report));
     if (!report.complete) process.exitCode = 1;
   }

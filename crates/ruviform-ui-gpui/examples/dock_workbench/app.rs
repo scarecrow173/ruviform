@@ -123,13 +123,24 @@ impl Clients {
 
     fn sync(&mut self, driver: &GpuiDriver) -> Result<bool, DockRelocationError> {
         let windows = driver.windows();
-        let next = match windows.as_slice() {
-            &[a, b] => (self.measure)(driver, a)
-                .zip((self.measure)(driver, b))
-                .filter(|&(left, right)| Self::separate(left, right))
-                .map(|(left, right)| BTreeMap::from([(a, left), (b, right)])),
-            _ => None,
-        };
+        // A successful desktop drop can create a third window. Briefly
+        // losing a client or seeing any overlap disables the entire snapshot.
+        let next = (windows.len() >= 2)
+            .then(|| {
+                let mut clients = BTreeMap::new();
+                for window in windows {
+                    let measured = (self.measure)(driver, window)?;
+                    if !clients
+                        .values()
+                        .all(|&known| Self::separate(known, measured))
+                    {
+                        return None;
+                    }
+                    clients.insert(window, measured);
+                }
+                Some(clients)
+            })
+            .flatten();
         // Republish only changed measurements. Even setting an identical
         // desktop explicitly cancels an active capture and any pending drop.
         if self.published != next {
@@ -142,7 +153,13 @@ impl Clients {
                 }))
                 .map_err(DockRelocationError::Driver)?;
             if next.is_some() {
-                eprintln!("Measured both clients");
+                #[cfg(windows)]
+                driver.enable_primary_dock_floating(WindowSpec {
+                    title: "Ruviform / Floating".into(),
+                    logical_size: LogicalSize::new(480, 320),
+                    ..WindowSpec::default()
+                });
+                eprintln!("Measured all exposed clients");
             } else {
                 eprintln!("Cross-window routing disabled");
             }

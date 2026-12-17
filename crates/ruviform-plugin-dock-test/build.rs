@@ -17,11 +17,12 @@ fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let source = manifest.join("../ruviform-plugin-export/src");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("b0_export");
-    fs::create_dir_all(&out).expect("create b0_export OUT_DIR");
+    fs::create_dir_all(out.join("gui")).expect("create b0_export GUI module directory");
 
     for file in [
         "lib.rs",
         "gui.rs",
+        "gui/apartment.rs",
         "shm.rs",
         "vshm.rs",
         "retire_tests.rs",

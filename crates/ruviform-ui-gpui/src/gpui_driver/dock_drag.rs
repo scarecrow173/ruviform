@@ -2,6 +2,8 @@
 //! current painted leaves. Neither the model nor a new window is touched
 //! by hover. The driver consumes the matching release on the next turn.
 mod geometry;
+#[cfg(windows)]
+mod primary_display;
 
 use super::{GpuiDriver, Inner, Op, cancelled};
 use crate::OsWindowGeometry;
@@ -57,6 +59,8 @@ pub(crate) struct Router {
     active: RefCell<Weak<Capture>>,
     released: RefCell<Option<(WindowId, DockDrop)>>,
     dirty: RefCell<BTreeSet<WindowId>>,
+    #[cfg(windows)]
+    native: primary_display::PlacementState,
 }
 
 pub(crate) struct Route {
@@ -64,21 +68,34 @@ pub(crate) struct Route {
     origin: WindowId,
 }
 
+// An index identifies a work area only for this capture's immutable desktop
+// snapshot. Republishing the desktop invalidates the capture and any release.
+// Logical placement alone can alias across distinct physical displays.
+#[derive(PartialEq)]
+struct Candidate {
+    proposal: DockDrop,
+    work_area: Option<usize>,
+}
+
 pub(crate) struct Capture {
     router: Rc<Router>,
     origin: WindowId,
-    preview: RefCell<Option<DockDrop>>,
+    preview: RefCell<Option<Candidate>>,
 }
 
 impl Router {
     pub(super) fn reset(&self) {
         self.cancel();
         self.desktop.borrow_mut().take();
+        #[cfg(windows)]
+        self.native.reset_capture();
     }
 
     pub(super) fn remove(&self, id: WindowId) {
         self.reset();
         self.frames.borrow_mut().remove(&id);
+        #[cfg(windows)]
+        self.native.forget(id);
     }
 
     pub(super) fn cancel(&self) {
@@ -187,10 +204,10 @@ impl Route {
         let active = self.router.active.borrow().upgrade()?;
         let preview = active.preview.borrow();
         let candidate = preview.as_ref()?;
-        if !candidate.highlights(self.origin, frame) {
+        if !candidate.proposal.highlights(self.origin, frame) {
             return None;
         }
-        Some(candidate.highlight()?.1)
+        Some(candidate.proposal.highlight()?.1)
     }
 }
 
@@ -202,10 +219,10 @@ impl Capture {
                 .preview
                 .borrow()
                 .as_ref()
-                .is_none_or(|p| self.router.valid(self.origin, p))
+                .is_none_or(|p| self.router.valid(self.origin, &p.proposal))
     }
 
-    fn resolve(&self, gesture: &TabDrag, at: [f64; 2]) -> Option<DockDrop> {
+    fn resolve(&self, gesture: &TabDrag, at: [f64; 2]) -> Option<Candidate> {
         let source = self.router.frame(self.origin)?;
         let location = self
             .router
@@ -214,25 +231,32 @@ impl Capture {
             .as_ref()?
             .locate(self.origin, at)?;
         match location {
-            Location::Outside(spec) => gesture.preview_detach(self.origin, &source.borrow(), spec),
+            Location::Outside { area, spec } => Some(Candidate {
+                proposal: gesture.preview_detach(self.origin, &source.borrow(), spec)?,
+                work_area: Some(area),
+            }),
             Location::Client(window, local) => {
                 let other = self.router.frame(window)?;
-                gesture.preview_redock(
+                let proposal = gesture.preview_redock(
                     self.origin,
                     &source.borrow(),
                     window,
                     &other.borrow(),
                     local,
-                )
+                )?;
+                Some(Candidate {
+                    proposal,
+                    work_area: None,
+                })
             }
         }
     }
 
-    fn show(&self, next: Option<DockDrop>) {
+    fn show(&self, next: Option<Candidate>) {
         let mut preview = self.preview.borrow_mut();
         if *preview != next {
-            for proposal in preview.iter().chain(next.iter()) {
-                if let Some((window, _)) = proposal.highlight() {
+            for candidate in preview.iter().chain(next.iter()) {
+                if let Some((window, _)) = candidate.proposal.highlight() {
                     self.router.dirty.borrow_mut().insert(window);
                 }
             }
@@ -253,7 +277,7 @@ impl Capture {
             && let Some(hit) = self.resolve(gesture, at)
             && Some(&hit) == self.preview.borrow().as_ref()
         {
-            *self.router.released.borrow_mut() = Some((self.origin, hit));
+            *self.router.released.borrow_mut() = Some((self.origin, hit.proposal));
         }
     }
 }
@@ -318,7 +342,7 @@ impl GpuiDriver {
             .preview
             .borrow()
             .as_ref()
-            .map(|p| p.destination().clone())
+            .map(|p| p.proposal.destination().clone())
     }
 
     /// Consume one validated release in the app's next turn. The same
@@ -352,6 +376,15 @@ impl GpuiDriver {
             }
             drop
         };
-        dock.begin_drop(self, drop, deadline, lookup).map(Some)
+        // Reserving the new window deliberately resets capture geometry. Keep
+        // the native pin independent of that reset, only for this operation.
+        #[cfg(windows)]
+        let placement = self.inner.borrow().dock.native.for_drop(&drop);
+        let op = dock.begin_drop(self, drop, deadline, lookup)?;
+        #[cfg(windows)]
+        if let Some(placement) = placement {
+            self.inner.borrow().dock.native.pin(op.target(), placement);
+        }
+        Ok(Some(op))
     }
 }

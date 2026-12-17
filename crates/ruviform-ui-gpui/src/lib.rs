@@ -1931,6 +1931,8 @@ mod gpui_driver {
     fn drain(inner: &Rc<RefCell<Inner>>, driver: &GpuiDriver, cx: &mut App) {
         wire_focus_navigation(inner, cx);
         refresh_monitors(inner, cx);
+        #[cfg(windows)]
+        inner.borrow().dock.refresh_primary_work_area(cx);
         sweep_destroyed(inner, cx);
         // Do not lose pre-Ready updates on an asynchronous open, and do
         // not spin: a later tick resumes them. Destroy may overtake them.
@@ -2271,6 +2273,22 @@ mod gpui_driver {
         mount: Option<Box<ViewContent>>,
     ) {
         let options = spec_options(spec, cx);
+        #[cfg(windows)]
+        let options = {
+            let pin = inner.borrow().dock.pinned_display(id);
+            if let Some(pin) = pin {
+                let Some(display_id) = pin.current_display(cx) else {
+                    retire(inner, id);
+                    return;
+                };
+                WindowOptions {
+                    display_id: Some(display_id),
+                    ..options
+                }
+            } else {
+                options
+            }
+        };
         let inner2 = inner.clone();
         let driver2 = driver.clone();
         let inbox = inner
@@ -2730,26 +2748,40 @@ mod gpui_driver {
             let mut driver = GpuiDriver::new();
             let owner = open_owner(&mut driver, &mut cx);
             let surface = driver.surface.clone();
+            let slot_spec = ruviform_ui::SlotSpec {
+                window: owner,
+                view: ViewInstanceId::new(910).expect("nonzero"),
+                geometry: ruviform_ui::SlotGeometry {
+                    rect: LogicalRect {
+                        x: 10.0,
+                        y: 20.0,
+                        width: 40.0,
+                        height: 10.0,
+                    },
+                    scale_factor: 1.0,
+                },
+                visibility: SlotVisibility::Visible,
+                capabilities: ruviform_ui::SlotCapabilities {
+                    hide_show: ruviform_ui::Support::Supported,
+                    ..ruviform_ui::SlotCapabilities::default()
+                },
+            };
+            #[cfg(target_os = "windows")]
             let slot = surface
-                .declare_slot(ruviform_ui::SlotSpec {
-                    window: owner,
-                    view: ViewInstanceId::new(910).expect("nonzero"),
-                    geometry: ruviform_ui::SlotGeometry {
-                        rect: LogicalRect {
-                            x: 10.0,
-                            y: 20.0,
-                            width: 40.0,
-                            height: 10.0,
-                        },
-                        scale_factor: 1.0,
-                    },
-                    visibility: SlotVisibility::Visible,
-                    capabilities: ruviform_ui::SlotCapabilities {
-                        hide_show: ruviform_ui::Support::Supported,
-                        ..ruviform_ui::SlotCapabilities::default()
-                    },
-                })
+                .declare_slot(slot_spec)
                 .expect("declare surface slot");
+            #[cfg(not(target_os = "windows"))]
+            let slot = {
+                assert_eq!(
+                    surface.declare_slot(slot_spec),
+                    Err(ruviform_ui::SlotError::Unsupported)
+                );
+                // Exercise the same popup lifecycle using only a logical anchor.
+                // Do not promote this to native-surface support on this target.
+                surface
+                    .declare_popup_model_slot(slot_spec)
+                    .expect("register logical popup anchor")
+            };
             let mut spec = popup_spec(owner);
             spec.anchor = HostPopupAnchor::SurfaceSlot { slot, rect: None };
             let popup = driver

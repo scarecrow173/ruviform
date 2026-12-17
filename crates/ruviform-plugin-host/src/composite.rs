@@ -63,6 +63,32 @@ use crate::l1::data::{
     EndpointDetachUnknown, EndpointDetachUnobservability, FrameMetadataMode,
 };
 
+/// A declaration read from one live L1 instance. Not serializable: the
+/// private binding cannot be reconstructed from a handle, SHA or numeric tail.
+#[derive(Clone, Debug)]
+pub struct L1TailObservation {
+    binding: std::sync::Weak<std::sync::atomic::AtomicU8>,
+    activation: u64,
+    declaration: ruviform_plugin_core::DeclaredTail,
+}
+
+impl L1TailObservation {
+    /// Includes explicit unavailability, staleness and unavailable extensions.
+    #[must_use]
+    pub const fn declaration(&self) -> ruviform_plugin_core::DeclaredTail {
+        self.declaration
+    }
+}
+
+fn query_l1_tail(
+    instance: &mut L1Instance,
+) -> Result<ruviform_plugin_core::DeclaredTail, HostError> {
+    match instance.execute(wire::Command::QueryDeclaredTail)? {
+        wire::Reply::DeclaredTail(value) => Ok(value),
+        _ => Err(HostError::Ipc),
+    }
+}
+
 static COMPOSITE_RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
 use crate::l1::diag::{DiagRegistry, DiagnosticQuery, DiagnosticRecord};
 use crate::l1::{
@@ -1376,8 +1402,56 @@ impl PluginHost {
                 let inner = *inner;
                 self.l0.declared_tail(inner)
             }
-            Slot::OutOfProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
+            Slot::OutOfProcess(instance) => query_l1_tail(instance),
+            Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
         }
+    }
+
+    /// Observe one L1 control face after activation, before processing starts
+    /// or after it has stopped. The token is scoped to the actual instance.
+    ///
+    /// # Errors
+    /// Returns transport, lifecycle, adapter, or unsupported-route failures.
+    pub fn observe_l1_tail(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<L1TailObservation, HostError> {
+        let Slot::OutOfProcess(instance) = self.slot_mut(handle)? else {
+            return Err(HostError::Unsupported);
+        };
+        Ok(L1TailObservation {
+            binding: instance.tail_binding(),
+            activation: instance.tail_activation(),
+            declaration: query_l1_tail(instance)?,
+        })
+    }
+
+    /// Re-read the same live activation, before retirement. Only a complete,
+    /// usable snapshot qualifies; equal numeric lengths alone do not.
+    ///
+    /// # Errors
+    /// Invalid/retired handles and transport or adapter failures are errors,
+    /// never a successful revalidation.
+    pub fn revalidate_l1_tail(
+        &mut self,
+        handle: PluginHandle,
+        observation: &L1TailObservation,
+    ) -> Result<bool, HostError> {
+        use ruviform_plugin_core::{DeclaredTail, TailFact};
+        let Slot::OutOfProcess(instance) = self.slot_mut(handle)? else {
+            return Err(HostError::Unsupported);
+        };
+        let DeclaredTail::Snapshot(snapshot) = observation.declaration else {
+            return Ok(false);
+        };
+        if observation.activation == u64::MAX
+            || observation.activation != instance.tail_activation()
+            || !observation.binding.ptr_eq(&instance.tail_binding())
+            || matches!(snapshot.fact, TailFact::Unavailable)
+        {
+            return Ok(false);
+        }
+        Ok(query_l1_tail(instance)? == observation.declaration)
     }
 
     /// Invalidate a cached declaration. Control thread only.

@@ -149,7 +149,7 @@ impl TestComponent<TestEditorProcessor> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
+    use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut};
     use ruviform_plugin_core::{Event, EventKind, ParamEvent, ParamId, ParamValue, ProcessStatus};
 
     #[cfg(feature = "c3-fixture")]
@@ -168,6 +168,8 @@ mod tests {
     #[cfg(feature = "c3-fixture")]
     #[test]
     fn activation_preserves_only_inert_editor_state() {
+        use ruviform_audio_core::SampleRate;
+
         let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 128).unwrap();
         for (prior, expected) in [(0.5, 0.5), (1.0, 0.0), (3.375, 0.0)] {
             let mut processor = TestEditorProcessor::new();

@@ -415,6 +415,10 @@ impl Recorder {
     }
 }
 
+pub(super) fn b3_observation_ms() -> u64 {
+    u64::try_from(unix_ms()).unwrap_or(0)
+}
+
 fn unix_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2144,6 +2148,10 @@ fn key_a(direction: GuiKeyDirection) -> GuiKeyEvent {
     }
 }
 
+pub(super) fn fixture_pause_key() -> GuiKeyEvent {
+    key_x(GuiKeyDirection::Down)
+}
+
 fn key_x(direction: GuiKeyDirection) -> GuiKeyEvent {
     GuiKeyEvent {
         direction,
@@ -2491,14 +2499,17 @@ fn b2_outside_drag_capture(
         });
     }
     let none = GuiModifiers::NONE;
-    // Attempt ids never reuse: nanosecond clock mixed with a process
-    // counter, so back-to-back lanes in the same millisecond still
-    // differ.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let attempt =
-        (u64::from(nanos) ^ (ATTEMPT_COUNTER.fetch_add(1, Ordering::Relaxed) << 20)) as u32 | 1;
+    // Non-repeating within this run; never fetch-and-wrap back into a used
+    // journal interval. The pre-operation byte mark isolates earlier runs.
+    let Ok(previous) = ATTEMPT_COUNTER.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        n.checked_add(1).filter(|next| u32::try_from(*next).is_ok())
+    }) else {
+        return json!({"pass":false,"verdict":"NotRun","reason":"capture attempt space exhausted"});
+    };
+    let attempt = u32::try_from(previous + 1).expect("capture attempt is bounded");
+    let pid = win32::window_pid(editor);
+    let tid = win32::window_thread_id(editor);
+    let mount = lane.dispatcher.generation();
     let mark = input_log_mark(input_log);
     let attempt_match =
         move |record: &Value| record["attempt"].as_u64() == Some(u64::from(attempt));
@@ -2517,14 +2528,27 @@ fn b2_outside_drag_capture(
 
     let posted_start = win32::post_message(editor, CAPTURE_TEST_START_MSG, attempt as usize, 0);
     protocol["start_posted"] = json!(posted_start);
-    let start_record = posted_start.then(|| {
+    let start_record = if posted_start {
         wait_journal_record(input_log, mark, 3_000, |record| {
-            record["capture_test"].as_str() == Some("start") && attempt_match(record)
+            record["capture_test"].as_str() == Some("start")
+                && attempt_match(record)
+                && record["hwnd"].as_u64() == Some(editor)
+                && record["capture"].as_u64() == Some(0)
         })
+    } else {
+        None
+    };
+    let identity = start_record.as_ref().and_then(|record| {
+        crate::drag_classify::CaptureIdentity::from_marker(record, editor, pid, tid)
     });
-    protocol["start_confirmed"] = json!(start_record.is_some());
-
-    if start_record.is_some() {
+    protocol["start_confirmed"] = json!(identity.is_some());
+    protocol["editor_identity"] = json!({
+        "hwnd": editor, "pid": pid, "thread_id": tid,
+        "attachment_generation": identity.map(|id| id.generation),
+        "host_slot": handle.slot(), "host_generation": handle.generation(),
+        "dispatcher_generation": mount,
+    });
+    if let Some(identity) = identity {
         if b2_send_wire_pointer(
             lane,
             handle,
@@ -2545,13 +2569,21 @@ fn b2_outside_drag_capture(
             let event = record["event"]
                 .as_str()
                 .or_else(|| record["capture_event"].as_str());
-            event == Some("set") && attempt_match(record)
+            event == Some("set") && attempt_match(record) && identity.matches(record)
         });
         let set_owner_editor = set_record
             .as_ref()
             .is_some_and(|record| record["capture"].as_u64() == Some(editor));
         protocol["set_confirmed_editor"] = json!(set_owner_editor);
-        if set_owner_editor {
+        let queue_capture = (tid != 0)
+            .then(|| win32::gui_thread_info(tid))
+            .flatten()
+            .map(|info| info.hwnd_capture);
+        protocol["editor_queue_capture_before_outside"] = json!(queue_capture);
+        let same_target = win32::window_pid(editor) == pid
+            && win32::window_thread_id(editor) == tid
+            && lane.dispatcher.generation() == mount;
+        if !wire_send_error && set_owner_editor && same_target && queue_capture == Some(editor) {
             let move_sent = b2_send_wire_pointer(
                 lane,
                 handle,
@@ -2579,25 +2611,32 @@ fn b2_outside_drag_capture(
             // never be confirmed in zero time, and the end marker plus
             // the post-end late-delivery scan below keep the negative
             // honest.
-            let _ = wait_journal_record(input_log, mark, 1_500, |record| {
-                let msg = record["msg"].as_str().unwrap_or("");
-                (msg == "WM_MOUSEMOVE"
-                    || msg == "WM_LBUTTONUP"
-                    || record["msg"].as_u64() == Some(0x0200)
-                    || record["msg"].as_u64() == Some(0x0202))
-                    && attempt_match(record)
+            // A move is not an up, and an up is not the fixture's release.
+            // Wait through the existing deadline for the terminal transition
+            // before posting End. The full interval classifier independently
+            // requires both outside coordinates, both button states and order.
+            let release = wait_journal_record(input_log, mark, 1_500, |record| {
+                let event = record["event"]
+                    .as_str()
+                    .or_else(|| record["capture_event"].as_str());
+                event == Some("release") && attempt_match(record) && identity.matches(record)
             });
+            protocol["release_before_end_post"] = json!(release.is_some());
         }
     }
 
     let posted_end = win32::post_message(editor, CAPTURE_TEST_END_MSG, attempt as usize, 0);
     protocol["end_posted"] = json!(posted_end);
-    let end_record = posted_end.then(|| {
-        wait_journal_record(input_log, mark, 3_000, |record| {
-            record["capture_test"].as_str() == Some("end") && attempt_match(record)
-        })
-    });
-    protocol["end_confirmed"] = json!(end_record.is_some());
+    let end_confirmed = posted_end
+        && identity.is_some_and(|id| {
+            wait_journal_record(input_log, mark, 3_000, |record| {
+                record["capture_test"].as_str() == Some("end")
+                    && attempt_match(record)
+                    && id.matches(record)
+            })
+            .is_some()
+        });
+    protocol["end_confirmed"] = json!(end_confirmed);
 
     // Late-delivery scan window: anything the wire trickles in after
     // the end record still lands in the raw window and invalidates the
@@ -2616,7 +2655,16 @@ fn b2_outside_drag_capture(
         "end_offset_bytes": end_offset,
         "boundary": "single snapshot read before any subsequent operation starts; later probe traffic is outside this window by construction",
     });
-    let validation = crate::drag_classify::validate_capture_interval(&window, attempt, editor);
+    let validation = identity
+        .filter(|_| {
+            end_confirmed
+                && lane.dispatcher.generation() == mount
+                && win32::window_pid(editor) == pid
+                && win32::window_thread_id(editor) == tid
+                && protocol["move_up_sent"].as_bool() == Some(true)
+        })
+        .ok_or(crate::drag_classify::IntervalFault::ForeignRecord)
+        .and_then(|id| crate::drag_classify::validate_bound_interval(&window, attempt, id));
     let signed_outside = (
         outside_editor_space.0.round() as i32,
         outside_editor_space.1.round() as i32,
@@ -2676,7 +2724,7 @@ fn b2_outside_drag_capture(
                     "delivery_match": "WM_MOUSEMOVE/WM_LBUTTONUP at the outside point in signed editor client coordinates (tolerance 5px), editor-owned, MK_LBUTTON held for the move and released for the up",
                 },
                 "capture_blind_proven": capture_blind_proven,
-                "mechanism_note": "the current runner hit-tests every SendGuiPointer independently and never consults GetCapture, so a capture-owning editor cannot receive out-of-bounds drag continuation",
+                "mechanism_note": "fixture journal covers only this bounded host-wire attempt; neither OS-native input delivery nor the cause of a missed message is established",
             })
         }
     }
@@ -2911,6 +2959,9 @@ fn b2_wire_pointer_probe(
         premise_valid,
         &premise,
     );
+    observations["outside_drag_capture"]["route"] = json!("test-host-wire");
+    observations["outside_drag_capture"]["os_native_delivery"] = json!("NotRun");
+    observations["outside_drag_capture"]["physical_input"] = json!("NotRun");
 
     run_probe!(
         "wheel",
@@ -3709,6 +3760,76 @@ fn b0_dock_view_spec(active: usize) -> ViewSpec {
             a11y: A11ySpec::default(),
         }),
     }
+}
+
+const B3_HOST_MARKER: &str = "b3.host-selection";
+
+fn b3_marker_spec() -> ViewSpec {
+    let mut spec = b0_dock_view_spec(0);
+    let ComponentSpec::Split(split) = &mut spec.root else {
+        unreachable!()
+    };
+    let ComponentSpec::Panel(side) = &mut split.children[1] else {
+        unreachable!()
+    };
+    let tabs = ["Before", "After"]
+        .into_iter()
+        .map(|label| TabSpec {
+            key: ComponentKey(format!("b3.tab.{label}")),
+            title: label.into(),
+            child: Box::new(ComponentSpec::Panel(PanelSpec {
+                key: ComponentKey(format!("b3.panel.{label}")),
+                title: Some(label.into()),
+                children: Vec::new(),
+                visual: ComponentVisualState::default(),
+                a11y: A11ySpec::default(),
+            })),
+        })
+        .collect();
+    side.children.push(ComponentSpec::Tabs(TabsSpec {
+        key: ComponentKey(B3_HOST_MARKER.into()),
+        active: 0,
+        tabs,
+        selection: Some(ruviform_ui::view::TabsSelectionSpec {
+            target: "b3.test-view".into(),
+        }),
+        visual: ComponentVisualState::default(),
+        a11y: A11ySpec::default(),
+    }));
+    spec
+}
+
+// The marker is a host-owned GPUI component in the separate sibling pane.
+// Selecting it changes no plug-in focus, native slot, editor attachment or lease.
+fn b3_observe_host_action(
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    view: ViewInstanceId,
+) -> Result<(), String> {
+    let key = ComponentKey::from(B3_HOST_MARKER);
+    let target = gui
+        .resolve_target(&ruviform_ui_test::TargetQuery::new(window, view))
+        .map_err(|e| e.to_string())?;
+    if gui
+        .observe(&target, &key)
+        .map_err(|e| e.to_string())?
+        .selected
+        != Some(0)
+    {
+        return Err("expected original host tab before action".into());
+    }
+    gui.select_tab(&target, &key, 1)
+        .and_then(|()| gui.settle())
+        .map_err(|e| e.to_string())?;
+    if gui
+        .observe(&target, &key)
+        .map_err(|e| e.to_string())?
+        .selected
+        != Some(1)
+    {
+        return Err("host tab selection was not observed".into());
+    }
+    Ok(())
 }
 
 fn real_window_mounts(title: &str) -> Result<Vec<RealWindowMount>, String> {
@@ -4514,7 +4635,7 @@ fn run_a0_fault_matrix(recorder: &mut Recorder, abi: Abi, fixture: &Fixture, inp
                 "abi": abi.name(),
                 "arm": Arm::A0.name(),
                 "requirement": "editor/UI-thread stop injection",
-                "runtime_outcome": "the CLAP fixture has no editor-keydown wedge hook; process-stop cases remain measured separately",
+                "runtime_outcome": "this legacy arm does not enable the CLAP editor pause; the bounded CLAP UI-only measurement belongs to B3",
             }),
         );
     }
@@ -4909,8 +5030,9 @@ fn run_fault_matrix(
     fixture: &Fixture,
     input_log: &Path,
 ) {
-    // The UI-stop fixture hook is implemented only by the VST3 editor.
-    if abi == Abi::Vst3 {
+    // B3 uses the bounded opt-in implemented by both test_editor fixtures.
+    // Do not silently expand legacy fault arms to another ABI.
+    if abi == Abi::Vst3 || arm == Arm::B3 {
         if arm == Arm::B3 {
             run_fault_case_b3(
                 recorder,
@@ -4954,7 +5076,7 @@ fn run_fault_matrix(
                 "abi": abi.name(),
                 "arm": arm.name(),
                 "requirement": "editor/UI-thread stop injection",
-                "runtime_outcome": "the CLAP fixture has no editor-keydown wedge hook; process-stop cases remain measured separately",
+                "runtime_outcome": "this legacy arm does not enable the CLAP editor pause; the bounded CLAP UI-only measurement belongs to B3",
             }),
         );
     }
@@ -6312,6 +6434,7 @@ pub fn observer_main(args: &[String]) -> Result<(), String> {
     })).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + duration;
     while Instant::now() < deadline {
+        let sample_start = unix_ms();
         let root_probe = win32::dispatch_probe(root, OBSERVER_PROBE_TIMEOUT_MS);
         let editor_probe = if editor == 0 {
             Err("no editor hwnd".to_string())
@@ -6321,7 +6444,9 @@ pub fn observer_main(args: &[String]) -> Result<(), String> {
         writeln!(file, "{}", json!({
             "schema": "rf1726-b0-observer/v1",
             "event": "sample",
+            "sample_started_unix_ms": sample_start,
             "t_unix_ms": unix_ms(),
+            "editor_owner_pid": win32::window_pid(editor),
             "root": {"alive": win32::is_window(root), "probe_ms": root_probe.as_ref().ok().map(|d| d.as_secs_f64()*1000.0), "probe_error": root_probe.err()},
             "editor": {"alive": editor != 0 && win32::is_window(editor), "probe_ms": editor_probe.as_ref().ok().map(|d| d.as_secs_f64()*1000.0), "probe_error": editor_probe.err()},
             "root_gui_thread_info": gui_thread_info_json(window_thread(root)),
@@ -6830,11 +6955,25 @@ impl B2Lane {
     /// needs: submit, bounded-await, classify, extract. The wait is a
     /// measured harness checkpoint — never a host-thread requirement.
     fn control(&mut self, label: &str, op: B2Op) -> Result<B2Output, String> {
+        self.control_while(label, op, || ())
+            .map(|(output, ())| output)
+    }
+
+    fn control_while<T>(
+        &mut self,
+        label: &str,
+        op: B2Op,
+        while_pending: impl FnOnce() -> T,
+    ) -> Result<(B2Output, T), String> {
         let Some(id) = self.submit(label, "control", op, B2_CONTROL_WAIT.as_millis() as u64) else {
             return Err(format!("{label}: submission rejected"));
         };
         let start = Instant::now();
-        let completion = self.await_and_note(id, B2_CONTROL_WAIT)?;
+        let observation = while_pending();
+        let remaining = B2_CONTROL_WAIT
+            .checked_sub(start.elapsed())
+            .ok_or_else(|| format!("{label}: observation exceeded checkpoint budget"))?;
+        let completion = self.await_and_note(id, remaining)?;
         let wait_ms = start.elapsed().as_secs_f64() * 1000.0;
         // Classify against the dispatcher's *current* generation: a bump
         // between submission and completion makes this reply stale even
@@ -6848,7 +6987,7 @@ impl B2Lane {
         let CompletionKind::Finished { output, .. } = completion.kind else {
             return Err(format!("{label}: completion was not finished"));
         };
-        Ok(output)
+        Ok((output, observation))
     }
 
     fn control_host(&mut self, label: &str, command: HostCommand) -> Result<HostReply, String> {
@@ -8584,7 +8723,14 @@ fn run_fault_case_b3(
 ) {
     let arm = Arm::B3;
     let case = format!("fault-{}-{}-{}", kind.name(), abi.name(), arm.name());
-    let native_lease = match lease_native_slot(gui, window, view) {
+    let setup = if kind == FaultKind::UiStop {
+        gui.update_view(window, b3_marker_spec())
+            .and_then(|()| gui.settle())
+            .map_err(|e| e.to_string())
+    } else {
+        Ok(())
+    };
+    let native_lease = match setup.and_then(|()| lease_native_slot(gui, window, view)) {
         Ok(native_lease) => native_lease,
         Err(error) => {
             for verdict_kind in ["isolation", "recovery"] {
@@ -8614,7 +8760,7 @@ fn run_fault_case_b3(
         let mut lane = B2Lane::spawn(abi, fixture)?;
         let affected_env: Vec<(&str, String)> = match kind {
             FaultKind::UiStop => vec![
-                ("RVF_TEST_EDITOR_HANG_ON_KEYDOWN", format!("0x{KEY_X:02x}")),
+                ("RVF_B3_BOUNDED_FIXTURE_PAUSE", "1".to_owned()),
                 ("RVF_B0_PLUGIN_ABI", abi.name().to_string()),
             ],
             _ => vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())],
@@ -8642,6 +8788,7 @@ fn run_fault_case_b3(
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(format!("observer-{case}.jsonl"));
+        let observer_fresh_after = u64::try_from(unix_ms()).unwrap_or(u64::MAX);
         let mut observer = spawn_observer(
             &observer_path,
             host_root,
@@ -8655,30 +8802,49 @@ fn run_fault_case_b3(
         let sibling_mark = sibling_pump.mark();
         let (supervised, checkpoint, checkpoint_evidence) =
             b3_checkpoint_and_watch(&mut lane, fixture, affected.handle, abi)?;
+        if kind == FaultKind::UiStop {
+            // The observer is another process. Its creation alone is not
+            // evidence that it sampled the live editor before the trigger.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let raw = std::fs::read_to_string(&observer_path).unwrap_or_default();
+                if crate::b3_ui_evidence::baseline_ready(
+                    &raw,
+                    host_root,
+                    opened_editor,
+                    affected.child_pid.unwrap_or(0),
+                    observer_fresh_after,
+                ) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                } // final oracle will reject a missing baseline
+                settle(20);
+            }
+        }
         let trigger_start = Instant::now();
+        let submitted_at = u64::try_from(unix_ms()).unwrap_or(u64::MAX);
+        let sibling_lookahead = infer_lookahead_blocks(&sibling_pump.all_samples());
+        let sibling_at_trigger = sibling_pump.mark();
         let (trigger, mut affected_fault_submissions) = match kind {
             FaultKind::UiStop => {
-                let before = lane.requests.len();
-                let trigger_id = lane.submit_gui(
-                    "trigger-wire-key-x-down",
-                    B2Op::EditorKey {
-                        handle: affected.handle,
-                        key: key_x(GuiKeyDirection::Down),
-                    },
-                );
-                let submission = lane.requests.get(before).map(|request| {
-                    json!({
-                        "id": trigger_id,
-                        "submit_elapsed_ms": request.submit_elapsed_ms,
-                        "submission": request.submission,
-                    })
-                });
+                let output = lane.control(
+                    "b3-start-bounded-fixture-pause",
+                    B2Op::B3StartFixturePause { id: supervised },
+                )?;
+                match output {
+                    B2Output::Unit(Ok(())) => {}
+                    B2Output::Unit(Err(error)) => {
+                        return Err(format!("B3 fixture command not submitted: {error}"));
+                    }
+                    _ => return Err("unexpected B3 submission response".into()),
+                }
                 (
                     json!({
                         "kind": kind.name(),
-                        "mechanism": "wire SendGuiKey VK_X to the VST3 editor submitted through the B2/B3 dispatcher; the fixture's editor thread enters its explicit wedge hook",
-                        "provenance": "host-wire synthetic key; no physical input",
-                        "submission": submission,
+                        "mechanism": "fixed 1800ms pause in the affected test editor only; independent dispatcher and audio threads continue",
+                        "provenance": "existing synthetic fixture command, submitted but not acknowledged; observation is measured independently",
                     }),
                     Vec::new(),
                 )
@@ -8719,13 +8885,57 @@ fn run_fault_case_b3(
             }
         };
 
-        let detection = b3_drive_lane(
-            &mut lane,
-            "b3-drive-until-restricted",
-            supervised,
-            2_200,
-            true,
-        )?;
+        let (detection, host_action) = if kind == FaultKind::UiStop {
+            let (output, observation) = lane.control_while(
+                "b3-drive-until-restricted",
+                B2Op::B3Drive {
+                    id: supervised,
+                    budget_ms: 2_200,
+                    stop_on_restricted: true,
+                },
+                || {
+                    let deadline = Instant::now() + Duration::from_millis(850);
+                    while Instant::now() < deadline {
+                        let text = std::fs::read_to_string(&observer_path).unwrap_or_default();
+                        if crate::b3_ui_evidence::saw_timeout(
+                            &text,
+                            affected.child_pid.unwrap_or(0),
+                            submitted_at,
+                        ) {
+                            break;
+                        }
+                        settle(10);
+                    }
+                    let begin = b3_observation_ms();
+                    let result = b3_observe_host_action(gui, window, view);
+                    (begin, b3_observation_ms(), result, sibling_pump.mark())
+                },
+            )?;
+            let B2Output::B3Drive(report) = output else {
+                return Err("unexpected B3 monitor reply".into());
+            };
+            (report, Some(observation))
+        } else {
+            (
+                b3_drive_lane(
+                    &mut lane,
+                    "b3-drive-until-restricted",
+                    supervised,
+                    2_200,
+                    true,
+                )?,
+                None,
+            )
+        };
+        let detection_at = detection.observed_unix_ms;
+
+        let (_, mut sibling_to_detection) = sibling_pump.snapshot_since(
+            sibling_at_trigger,
+            sibling_lookahead.unwrap_or(u64::MAX).saturating_add(1),
+        );
+        if let Some((_, _, _, end_seq)) = &host_action {
+            sibling_to_detection.retain(|sample| sample.seq <= *end_seq);
+        }
         let restricted_detected = detection.stopped_on_restricted;
         let mut new_operation_restricted = false;
         let gate_probe = if restricted_detected {
@@ -8798,6 +9008,31 @@ fn run_fault_case_b3(
         let sibling_pump_joined = sibling_pump.stop();
         let observer_status = observer.wait().is_ok_and(|status| status.success());
         let observer_summary = summarize_observer_file(&observer_path);
+        let phase = (kind == FaultKind::UiStop).then(|| {
+            let raw = std::fs::read_to_string(&observer_path).unwrap_or_default();
+            crate::b3_ui_evidence::editor_phase(
+                &raw,
+                host_root,
+                opened_editor,
+                affected.child_pid.unwrap_or(0),
+                submitted_at,
+                detection_at,
+            )
+        });
+        let host_action_observed = host_action.as_ref().is_some_and(|(begin, end, result, _)| {
+            result.is_ok()
+                && phase
+                    .as_ref()
+                    .and_then(|p| p.as_ref().ok())
+                    .is_some_and(|proof| {
+                        crate::b3_ui_evidence::brackets_action(proof, *begin, *end)
+                    })
+        });
+        let ui_attribution = detection.events.iter().any(|event| matches!(event,
+            SupervisionEvent::TerminationRequested { id, fault: ruviform_plugin_host::FaultAttribution::PluginUi, .. }
+            if *id == supervised));
+        let ui_sibling_audio = sibling_to_detection.iter().any(|s| s.observed && s.exact)
+            && sibling_to_detection.iter().all(|s| s.error.is_none());
 
         let restarted = detection
             .events
@@ -8923,7 +9158,9 @@ fn run_fault_case_b3(
             .chain(recovery_drive.events.iter())
             .map(b3_supervision_event_json)
             .collect();
-        isolation_pass = observer_summary["ok"].as_bool() == Some(true)
+        isolation_pass = phase.as_ref().is_none_or(|proof| {
+            proof.is_ok() && ui_sibling_audio && ui_attribution && host_action_observed
+        }) && observer_summary["ok"].as_bool() == Some(true)
             && observer_status
             && distinct_dedicated_children
             && sibling_continued
@@ -8973,6 +9210,12 @@ fn run_fault_case_b3(
             },
             "operation_gate": {
                 "restricted_detected": restricted_detected,
+                "ui_stop_target_observation": phase,
+                "host_tab_operation": host_action,
+                "host_tab_0_to_1_within_observed_pause": host_action_observed,
+                "target_ui_fault_attributed_before_terminal": ui_attribution,
+                "sibling_observed_exact_between_trigger_and_gate": ui_sibling_audio,
+                "ui_stop_evidence_scope": "external host message loop / live editor timeout / host-owned GPUI tab operation and state readback / sibling audio; not physical input or captured pixels",
                 "new_save_state_probe": gate_probe,
                 "new_operation_restricted": new_operation_restricted,
             },
@@ -9031,7 +9274,12 @@ fn run_fault_case_b3(
     };
     let isolation_pass_before_lease_cleanup = isolation_pass;
     let recovery_pass_before_lease_cleanup = recovery_pass;
-    isolation_pass = isolation_pass && lease_ok;
+    let marker_reset = kind != FaultKind::UiStop
+        || gui
+            .update_view(window, b0_dock_view_spec(0))
+            .and_then(|()| gui.settle())
+            .is_ok();
+    isolation_pass = isolation_pass && lease_ok && marker_reset;
     recovery_pass = recovery_pass && lease_ok;
     if let Ok(metrics) = metrics.as_mut() {
         metrics["cleanup"]["lease_release"] = lease_release.clone();
@@ -9039,6 +9287,7 @@ fn run_fault_case_b3(
             "isolation_pass_before_lease_cleanup": isolation_pass_before_lease_cleanup,
             "recovery_pass_before_lease_cleanup": recovery_pass_before_lease_cleanup,
             "lease_cleanup_ok": lease_ok,
+            "host_marker_reset": marker_reset,
         });
     }
 

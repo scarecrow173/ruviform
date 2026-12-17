@@ -39,3 +39,38 @@
 ## 層構造
 
 plugin 拡張層。依存: `ruviform-plugin-core`・`ruviform-video-core`・`ruviform-media-core`（Issue #118 追加 — `ErasedVideoPlugin`/`VideoPluginFactory`/`VideoFrame`/`MediaTime` を `run_video` 面が名指すため。`ruviform-audio-core` の #113 dev-dep → prod 昇格と同経路）+ 内部 `shared_memory`。
+
+
+## L1 Floating の Win32 境界
+
+Floating は runner の UI スレッドが作成する独立したトップレベルウィンドウ。
+Windows ではスレッドをまたぐ owner/owned 関係も[入力キューを結合する](https://devblogs.microsoft.com/oldnewthing/20130412-00/?p=4683)ため、
+ホストの owner HWND は受け付けない。payload が非ゼロの Floating open は `Unsupported`。
+payload がゼロのときだけ runner 内部のコンテナ HWND をプラグインへ渡す。
+親の最小化・復元や前面順への自動追従は行わない。表示・サイズは既存の明示的な操作で管理する。
+owner の読み戻しはトポロジーの確認であり、GUI ハング時のホスト応答や音声非干渉、popup/modality の実機証明ではない。
+
+## Windows L1 control/UI owner
+
+The persistent message-pumped control thread owns one successful COM STA
+initialization, including when COM reports an existing STA. It is ready only
+after apartment observation and queue creation; initialization failure is a
+child startup error, not a plugin-hook refusal. COM stays initialized through
+queued retirements and window cleanup. This is **not** process-wide OLE,
+WebView2 compatibility, or initialization on the audio/descriptor-scan path.
+
+Native Windows (interactive desktop), first-party fixture lanes:
+
+```text
+cargo test --locked -p ruviform-plugin-export gui::apartment::tests
+cargo build --locked -p ruviform-plugin-test-vst3 --lib --bins --features c3-fixture
+cargo test --locked -p ruviform-plugin-test-vst3 --features c3-fixture --test l1_real_test_plugin_e2e owner_sta_case::owner_sta_real_abi -- --exact --ignored
+cargo build --locked -p ruviform-plugin-test-clap --lib --bins --features c5-fixture
+cargo test --locked -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e owner_sta_case::owner_sta_real_abi -- --exact --ignored
+```
+
+The fixture opens a real COM bind context without initializing COM itself.
+The two native ABI lanes exercise their existing Floating route, state,
+close/reopen, two live handles and intentional failed initialization, and
+reject a real callback probe from a different thread. In-process scanning
+before live initialization, hardware playback and WebView2 are not claimed.
