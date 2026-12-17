@@ -880,6 +880,14 @@ pub trait ErasedControlPlugin: Send {
         Ok(crate::DeclaredTail::Unavailable)
     }
 
+    /// Re-query the live declared tail on the control owner while the same
+    /// activation is quiescent. Unlike `declared_tail`, a usable snapshot
+    /// must be corroborated by the ABI getter; a cached answer alone is not
+    /// proof. The runner calls this only before Start or after Stop.
+    fn query_live_declared_tail(&mut self) -> Result<crate::DeclaredTail, HostError> {
+        Ok(crate::DeclaredTail::Unavailable)
+    }
+
     /// Invalidate a cached declaration. Control thread only.
     fn invalidate_tail(&mut self) -> Result<(), HostError> {
         Ok(())

@@ -1427,7 +1427,10 @@ impl PluginHost {
     }
 
     /// Re-read the same live activation, before retirement. Only a complete,
-    /// usable snapshot qualifies; equal numeric lengths alone do not.
+    /// usable snapshot corroborated by the current ABI declaration qualifies;
+    /// equal numeric lengths alone do not. This does not establish that a
+    /// plug-in which skipped its required notification had no transient
+    /// change between the two observations.
     ///
     /// # Errors
     /// Invalid/retired handles and transport or adapter failures are errors,
