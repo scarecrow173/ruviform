@@ -335,6 +335,12 @@ pub trait VfsDir: Send + Sync + fmt::Debug {
     fn remove_dir(&self, name: &OsStr) -> io::Result<()>;
 }
 
+/// Initial acquisition for the separately selected Linux publish parent.
+#[cfg(target_os = "linux")]
+pub(crate) fn open_selected_publish_parent(path: &Path) -> io::Result<File> {
+    unix::open_dir_at(path)
+}
+
 /// The platform backend for this target, shared via `Arc` so handles
 /// derived from it stay on the same backend.
 ///

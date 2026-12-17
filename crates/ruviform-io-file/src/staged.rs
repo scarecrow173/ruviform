@@ -13,9 +13,9 @@
 //!   move the adapter into the outcome's [`RecoveryHandle`] via
 //!   `ops.take()` (fields cannot be moved out of a `Drop` type —
 //!   the `Option` indirection exists for that).
-//! - [`RecoveryHandle`]'s `Drop` never deletes the temp — only an
-//!   explicit `cleanup()` does. An `Indeterminate` leftover is
-//!   therefore never auto-deleted.
+//! - A [`RecoveryHandle`] never unlinks a staged name on drop. A named
+//!   leftover needs explicit cleanup; an unnamed stage lives only as long
+//!   as its descriptor. Neither cleanup touches the destination.
 
 use crate::error::{FileError, FileErrorKind};
 use crate::options::{Durability, PublishOptions};
@@ -194,6 +194,19 @@ impl StagedFile {
         Ok(Self {
             owner: StageOwner::new(ops, info),
         })
+    }
+
+    /// Builds an owner over an anonymous staged object and its diagnostic destination.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn anonymous(
+        ops: Box<dyn PlatformFileOps>,
+        destination: std::path::PathBuf,
+    ) -> Self {
+        debug_assert!(ops.temp_path().is_none());
+        let info = RecoveryInfo::new(OperationId::next(), destination, None, TempState::Retained);
+        Self {
+            owner: StageOwner::new(ops, info),
+        }
     }
 
     /// Test-support constructor: injects the adapter and snapshot

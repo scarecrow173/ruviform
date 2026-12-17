@@ -527,3 +527,178 @@ fn create_new_contention_multi_process() {
         temp_files(&dir)
     );
 }
+
+// The named tests do not silently count Unsupported as a successful real
+// test on a host without an admitted filesystem and native descriptor link.
+#[cfg(target_os = "linux")]
+mod held_parent {
+    use super::{DirGuard, workdir};
+    use ruviform_io_file::{
+        Durability, DurabilityEvidence, FileErrorKind, PublishEffect, PublishFailure,
+        PublishFailureKind, PublishMode, PublishOptions, PublishParent, PublishPhase, SealedFile,
+        TempState,
+    };
+    use std::error::Error as _;
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+    use std::num::NonZeroU64;
+    use std::sync::Barrier;
+
+    const STRICT: PublishOptions =
+        PublishOptions::new(PublishMode::CreateNew, Durability::FileAndDirectorySync);
+
+    fn make_stage(parent: &PublishParent, leaf: &str, data: &[u8]) -> SealedFile {
+        let cap = NonZeroU64::new(32).unwrap();
+        let mut staged = parent
+            .stage_create_new(OsStr::new(leaf), cap)
+            .expect("requires an admitted local test filesystem");
+        staged.write_all(data).unwrap();
+        staged.seal()
+    }
+
+    #[test]
+    #[ignore = "requires Linux descriptor-link support and an admitted filesystem in TMPDIR"]
+    fn held_parent_bounds_readback_strict_publish_and_abort() {
+        let dir = workdir("held-bounds");
+        let _guard = DirGuard::new(dir.clone());
+        let parent = PublishParent::open_selected(&dir).expect("select fixture parent");
+        let err = parent
+            .stage_create_new(OsStr::new("oversized.wav"), NonZeroU64::MAX)
+            .expect_err("logical extent must fit the signed file offset");
+        assert_eq!(err.kind(), FileErrorKind::InvalidInput);
+        let mut staged = parent
+            .stage_create_new(OsStr::new("clip.wav"), NonZeroU64::new(4).unwrap())
+            .unwrap();
+        assert!(staged.temp_path().is_none());
+        assert_eq!(staged.seek(SeekFrom::Start(0)).unwrap(), 0);
+        assert_eq!(
+            staged.seek(SeekFrom::Start(5)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(staged.stream_position().unwrap(), 0);
+        staged.write_all(b"wave").unwrap();
+        assert_eq!(
+            staged.write(b"+").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+
+        let mut sealed = staged.seal();
+        let mut data = Vec::new();
+        sealed
+            .open_readback()
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        assert_eq!(data, b"wave");
+        let receipt = sealed.publish(STRICT).expect("actual strict publication");
+        assert_eq!(
+            receipt.durability(),
+            DurabilityEvidence::FileAndDirectorySynced
+        );
+        assert_eq!(receipt.temp_state(), TempState::Absent);
+        assert_eq!(fs::read(dir.join("clip.wav")).unwrap(), b"wave");
+
+        make_stage(&parent, "abort.wav", b"abort").abort().unwrap();
+        drop(make_stage(&parent, "drop.wav", b"drop"));
+        let err = make_stage(&parent, "weak.wav", b"weak")
+            .publish(PublishOptions::new(
+                PublishMode::CreateNew,
+                Durability::FileSync,
+            ))
+            .unwrap_err();
+        assert_eq!(err.kind(), PublishFailureKind::Unsupported);
+        assert_eq!(err.phase(), PublishPhase::Validate);
+        assert_eq!(err.effect(), PublishEffect::NotPublished);
+        drop(err);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires Linux descriptor-link support and an admitted filesystem in TMPDIR"]
+    fn held_parent_follows_the_selected_directory_object() {
+        let work = workdir("held-move");
+        let _guard = DirGuard::new(work.clone());
+        let initial = work.join("selected");
+        let moved = work.join("moved");
+        fs::create_dir(&initial).unwrap();
+        let parent = PublishParent::open_selected(&initial).expect("select fixture parent");
+
+        // A normal move of our test directory must not reselect another directory.
+        fs::rename(&initial, &moved).unwrap();
+        fs::create_dir(&initial).unwrap();
+        fs::write(initial.join("clip.wav"), b"new directory sentinel").unwrap();
+        make_stage(&parent, "clip.wav", b"selected directory data")
+            .publish(STRICT)
+            .expect("publish to the held directory");
+        assert_eq!(
+            fs::read(moved.join("clip.wav")).unwrap(),
+            b"selected directory data"
+        );
+        assert_eq!(
+            fs::read(initial.join("clip.wav")).unwrap(),
+            b"new directory sentinel"
+        );
+    }
+
+    fn assert_unconfirmed_collision(error: &PublishFailure) {
+        assert_eq!(error.kind(), PublishFailureKind::Io);
+        assert_eq!(error.effect(), PublishEffect::Indeterminate);
+        assert_eq!(error.phase(), PublishPhase::Publish);
+        assert_eq!(error.durability(), DurabilityEvidence::FileSynced);
+        assert_eq!(error.info().temp_path(), None);
+        assert_eq!(error.info().temp_state(), TempState::Retained);
+        assert_eq!(
+            error
+                .source()
+                .and_then(|source| source.downcast_ref::<io::Error>())
+                .and_then(io::Error::raw_os_error),
+            Some(libc::EEXIST)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires Linux descriptor-link support and an admitted filesystem in TMPDIR"]
+    fn held_parent_preserves_sentinel_and_admits_one_contender() {
+        let dir = workdir("held-contenders");
+        let _guard = DirGuard::new(dir.clone());
+        let parent = PublishParent::open_selected(&dir).expect("select fixture parent");
+        fs::write(dir.join("existing.wav"), b"existing").unwrap();
+        let err = make_stage(&parent, "existing.wav", b"different")
+            .publish(STRICT)
+            .unwrap_err();
+        assert_unconfirmed_collision(&err);
+        drop(err);
+        assert_eq!(fs::read(dir.join("existing.wav")).unwrap(), b"existing");
+
+        let a = make_stage(&parent, "new.wav", b"first");
+        let b = make_stage(&parent, "new.wav", b"second");
+        let gate = Barrier::new(2);
+        let (a, b) = std::thread::scope(|scope| {
+            let gate = &gate;
+            let a = scope.spawn(move || {
+                gate.wait();
+                a.publish(STRICT)
+            });
+            let b = scope.spawn(move || {
+                gate.wait();
+                b.publish(STRICT)
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let (winner, loser, expected) = match (a, b) {
+            (Ok(winner), Err(loser)) => (winner, loser, &b"first"[..]),
+            (Err(loser), Ok(winner)) => (winner, loser, &b"second"[..]),
+            other => panic!("expected one publication and one conflict: {other:?}"),
+        };
+        assert_eq!(
+            winner.durability(),
+            DurabilityEvidence::FileAndDirectorySynced
+        );
+        assert_unconfirmed_collision(&loser);
+        drop(loser);
+        assert_eq!(fs::read(dir.join("new.wav")).unwrap(), expected);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    }
+}
