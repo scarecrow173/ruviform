@@ -636,6 +636,24 @@ fn painted_bounds_registry(
     out
 }
 
+pub(crate) struct ViewIntent {
+    pub(crate) origin: Option<ruviform_ui::view::ViewIntentOrigin>,
+    pub(crate) intent: ruviform_ui::behavior::CommandIntent,
+    pub(crate) command_id: ruviform_ui::behavior::CommandId,
+    pub(crate) expect_receipt: bool,
+}
+
+impl ViewIntent {
+    pub(crate) fn into_wire(self) -> Intent {
+        let params = serde_json::json!({
+            "command_id": self.command_id,
+            "expect_receipt": self.expect_receipt,
+            "intent": self.intent,
+        });
+        Intent::new(self.command_id, COMMAND_INTENT_OP, params)
+    }
+}
+
 pub struct RvfView {
     host: ViewHost,
     palette: ViewPalette,
@@ -645,7 +663,7 @@ pub struct RvfView {
     body: Option<appearance::Body>,
     follow: Option<Box<appearance::Follow>>,
     /// Intent egress — `IntentSink` or an arbitrary consumer callback.
-    intent_handler: Box<dyn FnMut(Intent)>,
+    intent_handler: Box<dyn FnMut(ViewIntent)>,
     /// Component bounds recorded during the last paint — maps pointer
     /// position to normalized values.
     bounds: ComponentBounds,
@@ -729,7 +747,7 @@ impl RvfView {
     pub fn new(
         host: ViewHost,
         palette: ViewPalette,
-        intent_handler: impl FnMut(Intent) + 'static,
+        mut intent_handler: impl FnMut(Intent) + 'static,
     ) -> Self {
         let view = Self {
             host,
@@ -739,7 +757,7 @@ impl RvfView {
             spacing: None,
             body: None,
             follow: None,
-            intent_handler: Box::new(intent_handler),
+            intent_handler: Box::new(move |intent| intent_handler(intent.into_wire())),
             bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
             splitter: splitter::State::default(),
             drags: BTreeMap::new(),
@@ -769,13 +787,16 @@ impl RvfView {
     /// deactivation cancels in-flight drags through the canonical
     /// `FocusLost` lifecycle input.
     pub(crate) fn mounted(
-        host: ViewHost,
+        mut host: ViewHost,
         theme: Option<&ResolvedTheme>,
         sink: &IntentSink,
         channels: ViewChannels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The new sink cannot attribute actions queued before this binding
+        // to this window. Legacy unscoped payloads still use the old path.
+        host.retire_queued_intent_origins();
         let palette = theme.map_or_else(ViewPalette::fallback, ViewPalette::from_theme);
         let sink = sink.clone();
         let view = Self {
@@ -786,7 +807,7 @@ impl RvfView {
             spacing: theme.map(ViewSpacing::from_theme),
             body: theme.and_then(appearance::Body::from_theme),
             follow: None,
-            intent_handler: Box::new(move |intent| sink.send(intent)),
+            intent_handler: Box::new(move |intent| sink.send_view_intent(intent)),
             bounds: channels.bounds,
             splitter: splitter::State::default(),
             drags: BTreeMap::new(),
@@ -1059,20 +1080,19 @@ impl RvfView {
     /// Deliver intent notifications once, then repaint.
     pub(crate) fn flush_events(&mut self, cx: &mut Context<Self>) {
         self.reconcile_areas();
-        for event in self.host.drain_events() {
+        for queued in self.host.drain_events_with_origin() {
+            let (event, origin) = queued.into_parts();
             match event {
                 ViewEvent::Intent {
                     intent,
                     command_id,
                     expect_receipt,
-                } => {
-                    let params = serde_json::json!({
-                        "command_id": command_id,
-                        "expect_receipt": expect_receipt,
-                        "intent": intent,
-                    });
-                    (self.intent_handler)(Intent::new(command_id, COMMAND_INTENT_OP, params));
-                }
+                } => (self.intent_handler)(ViewIntent {
+                    origin,
+                    intent,
+                    command_id,
+                    expect_receipt,
+                }),
                 ViewEvent::Op(op) => self.reconcile_owned_state(&op),
                 _ => {}
             }

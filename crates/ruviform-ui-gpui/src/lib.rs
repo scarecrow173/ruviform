@@ -48,6 +48,8 @@ mod gpui_driver {
     mod fixed_theme;
     pub use fixed_theme::FixedThemeTarget;
     mod local_dialog;
+    mod mounted_action;
+    pub use mounted_action::MountedAction;
     mod view_update;
     pub use view_update::{ViewMountPin, ViewUpdateError};
     pub(crate) mod dock_drag;
@@ -303,6 +305,7 @@ mod gpui_driver {
         /// popup. Consumer-visible window lists hide these slots; their
         /// lifecycle is reported on the owner window instead.
         popup: Option<PopupSlotLink>,
+        mounted_action: Option<mounted_action::Binding>,
         ready: bool,
         pending_focus: Option<bool>,
         scale_factor: f32,
@@ -405,6 +408,8 @@ mod gpui_driver {
     pub struct IntentSink {
         inner: Rc<RefCell<Inner>>,
         window: WindowId,
+        // A popup forwards legacy Action to its owner, never a typed origin.
+        mounted_window: Option<WindowId>,
     }
 
     impl IntentSink {
@@ -615,6 +620,7 @@ mod gpui_driver {
             IntentSink {
                 inner: self.inner.clone(),
                 window,
+                mounted_window: None,
             }
         }
 
@@ -1177,6 +1183,7 @@ mod gpui_driver {
                 surface_bindings: Rc::new(RefCell::new(BTreeMap::new())),
                 component_bounds: None,
                 popup: None,
+                mounted_action: None,
                 ready: false,
                 pending_focus: None,
                 scale_factor: 1.0,
@@ -1301,6 +1308,7 @@ mod gpui_driver {
                 surface_bindings: Rc::new(RefCell::new(BTreeMap::new())),
                 component_bounds: None,
                 popup: Some(PopupSlotLink { popup, owner }),
+                mounted_action: None,
                 ready: false,
                 pending_focus: None,
                 scale_factor: 1.0,
@@ -2107,6 +2115,7 @@ mod gpui_driver {
         let sink = IntentSink {
             inner: inner.clone(),
             window: intent_window,
+            mounted_window: (intent_window == id).then_some(id),
         };
         let slots = crate::render::SlotMount {
             adapter: driver.surface.clone(),
@@ -3123,8 +3132,8 @@ pub use gpui_driver::surface::{DEFAULT_RETIREMENT_TIMEOUT, GpuiSurfaceAdapter, S
 pub use gpui_driver::windowed_io::{UiSide, WindowedIo};
 #[cfg(feature = "gpui")]
 pub use gpui_driver::{
-    AppearanceThemes, FixedThemeTarget, GpuiDriver, IntentSink, ViewMount, ViewMountPin,
-    ViewUpdateError,
+    AppearanceThemes, FixedThemeTarget, GpuiDriver, IntentSink, MountedAction, ViewMount,
+    ViewMountPin, ViewUpdateError,
 };
 
 /// Issue #1245 painted-component oracle shared by the renderer and the

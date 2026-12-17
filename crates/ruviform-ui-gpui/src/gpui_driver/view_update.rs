@@ -134,29 +134,7 @@ impl GpuiDriver {
         pin: ViewMountPin,
         cx: &App,
     ) -> Result<(AnyWindowHandle, Entity<crate::render::RvfView>), ViewUpdateError> {
-        let (handle, view) = {
-            let inner = self.inner.borrow();
-            if inner.exited {
-                return Err(ViewUpdateError::DriverStopped);
-            }
-            if cancelled(&inner, pin.window) {
-                return Err(ViewUpdateError::WindowUnavailable);
-            }
-            let slot = inner
-                .windows
-                .get(&pin.window)
-                .ok_or(ViewUpdateError::WindowUnavailable)?;
-            if close_in_progress(&inner, pin.window) {
-                return Err(ViewUpdateError::WindowClosing);
-            }
-            if !slot.ready {
-                return Err(ViewUpdateError::ViewNotMounted);
-            }
-            (
-                slot.handle.ok_or(ViewUpdateError::ViewNotMounted)?,
-                slot.view.clone().ok_or(ViewUpdateError::ViewNotMounted)?,
-            )
-        };
+        let (handle, view) = self.ready_view_slot(pin.window)?;
         let host = view.read(cx).host();
         if host.spec().is_none() {
             return Err(ViewUpdateError::ViewNotMounted);
@@ -167,6 +145,34 @@ impl GpuiDriver {
             return Err(ViewUpdateError::MountMismatch);
         }
         Ok((handle, view))
+    }
+
+    // Shared driver lifecycle checks; each caller validates its own origin/pin.
+    pub(super) fn ready_view_slot(
+        &self,
+        window: WindowId,
+    ) -> Result<(AnyWindowHandle, Entity<crate::render::RvfView>), ViewUpdateError> {
+        let inner = self.inner.borrow();
+        if inner.exited {
+            return Err(ViewUpdateError::DriverStopped);
+        }
+        if cancelled(&inner, window) {
+            return Err(ViewUpdateError::WindowUnavailable);
+        }
+        let slot = inner
+            .windows
+            .get(&window)
+            .ok_or(ViewUpdateError::WindowUnavailable)?;
+        if close_in_progress(&inner, window) {
+            return Err(ViewUpdateError::WindowClosing);
+        }
+        if !slot.ready {
+            return Err(ViewUpdateError::ViewNotMounted);
+        }
+        Ok((
+            slot.handle.ok_or(ViewUpdateError::ViewNotMounted)?,
+            slot.view.clone().ok_or(ViewUpdateError::ViewNotMounted)?,
+        ))
     }
 }
 
