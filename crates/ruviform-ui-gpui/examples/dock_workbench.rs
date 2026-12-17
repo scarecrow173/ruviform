@@ -19,6 +19,39 @@
 //! window is discarded without moving the original tab. Top/left work-area
 //! insets and fractional GPUI logical origins are not enabled for desktop drops.
 //!
+//! ## Windows placement check (#1683)
+//!
+//! Use a Windows 11 x64 interactive local session with Rust 1.100 MSVC and the
+//! production feature only. Record revision, OS build, monitor/work rectangles
+//! (physical screen pixels), scale, pointer release and observed outer/client
+//! rectangles for the workbench HWNDs only. No synthesized input is required.
+//! Float Mixer with the button, give it +1 dB and leave both clients exposed
+//! and separated. Drag a tab from the main window **outside every client** to
+//! the work-area center and just inside each corner; re-dock between trials.
+//! Check the actual monitor, single owner, retained state and close/re-dock.
+//!
+//! Example (not a measurement): a left screen at 150% with physical work
+//! rectangle `(-1920,0)..(0,1020)` and GPUI logical origin `(-1280,0)`.
+//! Releasing at `(-960,510)` requests `(-640,340)`, size `480×320` logical,
+//! hence physical edges `(-960,510)..(-240,990)`. Near the lower right the
+//! origin clamps to `(-480,360)` logical. At 100% on a primary screen with
+//! work rectangle `(0,0)..(1920,1040)`, the same lower-right trial clamps
+//! to `(1440,720)`. Right/bottom edges themselves are outside the work area.
+//!
+//! Compare placement, not title-bar pixels: on each axis subtract the client
+//! length from the outer length. Add half that decoration (rounded down) to
+//! the outer start, then add the client length for the other edge. These
+//! normalized edges must be within the physical work area, each at most one
+//! physical pixel from the requested edge scaled by that display's DPI.
+//! The tolerance covers GPUI rounding, not fallback to a different monitor.
+//!
+//! Repeat with the left monitor removed or its scale/work area changed during
+//! a gesture. A stale release must not move/duplicate the tab; a provisional
+//! window must not survive a failed commit. Avoid other apps' windows and
+//! taskbars. Record unavailable configurations or unobserved races as NotRun;
+//! top/left taskbar offsets or fractional logical origins as Unsupported.
+//! Without `--cross-window`, outside releases must not create any window.
+//!
 //! Replay: `cargo test --locked -p ruviform-ui-gpui --features gpui-test --test dock_workbench`
 //! Pixels (Linux Vulkan, no OS window):
 //! `cargo test --locked -p ruviform-ui-gpui --features gpui-offscreen-test --test dock_workbench -- --ignored --test-threads=1`
