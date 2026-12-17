@@ -2386,6 +2386,63 @@ fn raw_journal_lines(path: &Path, hwnd: u64, mark: usize) -> Vec<Value> {
         .collect()
 }
 
+/// One event in the ordered wire-probe journal window — either a
+/// decoded window message or a fixture capture marker. Sequencing
+/// capture transitions against deliveries in journal order is what
+/// makes "capture was held through the outside move/up" decidable
+/// rather than merely counted.
+enum SeqEvent {
+    /// A decoded window message with the wparam/lparam the delivery
+    /// match asserts on.
+    Msg { name: String, wp: u32, lp: u32 },
+    /// The fixture's `SetCapture` marker with the owning HWND its own
+    /// thread observed through `GetCapture`.
+    CaptureSet { owner: u64 },
+    /// The fixture's `ReleaseCapture` marker.
+    CaptureRelease,
+}
+
+/// Parses the raw journal window into the ordered event stream for
+/// either ABI's journal dialect. Marker lines carry no wp/lp and
+/// message lines carry no capture event, so the two never confuse.
+fn sequence_events(lines: &[Value], abi: Abi) -> Vec<SeqEvent> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let event = line["event"]
+                .as_str()
+                .or_else(|| line["capture_event"].as_str());
+            if line["msg"].as_str() == Some("fixture_capture")
+                || line.get("capture_event").is_some()
+            {
+                return match event {
+                    Some("set") => Some(SeqEvent::CaptureSet {
+                        owner: line["capture"].as_u64().unwrap_or(0),
+                    }),
+                    Some("release") => Some(SeqEvent::CaptureRelease),
+                    _ => None,
+                };
+            }
+            let (name, wp, lp) = match abi {
+                Abi::Vst3 => (
+                    line["msg"].as_str()?.to_string(),
+                    parse_hex_u32(line["wp"].as_str()?)?,
+                    parse_hex_u32(line["lp"].as_str()?)?,
+                ),
+                Abi::Clap => {
+                    let id = u32::try_from(line["msg"].as_u64()?).ok()?;
+                    (
+                        mouse_message_name(id)?.to_string(),
+                        u32::try_from(line["wp"].as_u64()?).ok()?,
+                        u32::try_from(line["lp"].as_u64()?).ok()?,
+                    )
+                }
+            };
+            Some(SeqEvent::Msg { name, wp, lp })
+        })
+        .collect()
+}
+
 fn b2_wire_pointer_sequence_raw(
     lane: &mut B2Lane,
     handle: PluginHandle,
@@ -2622,40 +2679,99 @@ fn b2_wire_pointer_probe(
     );
     match capture_result {
         Ok((msgs, raw_lines)) => {
-            let move_outside_delivered = msgs.iter().any(|msg| msg.msg == "WM_MOUSEMOVE");
-            let up_outside_delivered = msgs.iter().any(|msg| msg.msg == "WM_LBUTTONUP");
-            // Capture existence proof from the fixture's own thread:
-            // a `fixture_capture`/`capture_event` set marker whose
-            // `GetCapture` observation names this editor, plus the
-            // per-message capture owner carried on pointer records.
-            let mut capture_owner = 0_u64;
-            let mut capture_set_observed = false;
-            let mut capture_release_observed = false;
-            for line in &raw_lines {
-                let event = line["event"]
-                    .as_str()
-                    .or_else(|| line["capture_event"].as_str());
-                if line["msg"].as_str() == Some("fixture_capture") || event.is_some() {
-                    if event == Some("set") {
-                        capture_set_observed = true;
-                        capture_owner = line["capture"].as_u64().unwrap_or(0);
-                    } else if event == Some("release") {
-                        capture_release_observed = true;
-                    }
-                }
-            }
-            let capture_matches_editor = capture_set_observed && capture_owner == editor;
-            let capture_changed_count = msgs
+            // The geometric premise gates everything: if the outside
+            // point is not inside the container or still inside the
+            // editor, the sequence never measured the capture condition
+            // and no verdict — pass, fail, or proof — may be drawn.
+            let premise_valid = outside_in_container && !outside_in_editor;
+            // Ordered event stream: delivery matching, capture
+            // ownership, and capture-loss sequencing all read the same
+            // journal order so unrelated traffic and reordered loss
+            // events cannot satisfy or fake the proof.
+            let events = sequence_events(&raw_lines, abi);
+            let is_msg =
+                |e: &SeqEvent, want: &str| matches!(e, SeqEvent::Msg { name, .. } if name == want);
+            // Tightened delivery: the move must land at the outside
+            // point in editor client coordinates with the left button
+            // held; the up must land there with the button released.
+            let move_outside_delivered = events.iter().any(|e| {
+                matches!(e, SeqEvent::Msg { name, wp, lp }
+                    if name == "WM_MOUSEMOVE"
+                        && wp & WIRE_MK_LBUTTON != 0
+                        && mouse_lp_near(*lp, outside_editor_space, 5))
+            });
+            let up_index = events.iter().position(|e| {
+                matches!(e, SeqEvent::Msg { name, wp, lp }
+                    if name == "WM_LBUTTONUP"
+                        && wp & WIRE_MK_LBUTTON == 0
+                        && mouse_lp_near(*lp, outside_editor_space, 5))
+            });
+            let up_outside_delivered = up_index.is_some();
+            // Capture ownership in journal order.
+            let set_index = events
                 .iter()
-                .filter(|msg| msg.msg == "WM_CAPTURECHANGED")
+                .position(|e| matches!(e, SeqEvent::CaptureSet { .. }));
+            let capture_set_observed = set_index.is_some();
+            let capture_owner = events.iter().find_map(|e| match e {
+                SeqEvent::CaptureSet { owner } => Some(*owner),
+                _ => None,
+            });
+            let capture_release_observed =
+                events.iter().any(|e| matches!(e, SeqEvent::CaptureRelease));
+            let capture_matches_editor = capture_set_observed && capture_owner == Some(editor);
+            let capture_changed_count = events
+                .iter()
+                .filter(|e| is_msg(e, "WM_CAPTURECHANGED"))
                 .count();
+            // Capture loss sequencing: a release marker or a
+            // WM_CAPTURECHANGED before the outside up delivery (or
+            // anywhere in the window when no up arrived) means capture
+            // was not held through the measurement and nothing can be
+            // proven in either direction. Loss *after* a delivered up
+            // is the fixture's own correct release.
+            let loss_index = events.iter().position(|e| {
+                matches!(e, SeqEvent::CaptureRelease) || is_msg(e, "WM_CAPTURECHANGED")
+            });
+            let capture_loss_before_end = match (set_index, up_index) {
+                (Some(_), Some(up)) => loss_index.is_some_and(|loss| loss < up),
+                (Some(_), None) => loss_index.is_some(),
+                _ => false,
+            };
+            let capture_held_through = capture_matches_editor && !capture_loss_before_end;
+            // Verdict composition: inconclusive whenever the premise or
+            // the capture-held-through condition does not hold — the
+            // measurement then says nothing about the wire. Proven-fail
+            // only with premise, ownership, and held-through all true
+            // and neither delivery observed.
+            let inconclusive = !premise_valid || !capture_held_through;
             let capture_blind_proven =
-                capture_matches_editor && !move_outside_delivered && !up_outside_delivered;
-            let pass = capture_matches_editor && move_outside_delivered && up_outside_delivered;
+                !inconclusive && !move_outside_delivered && !up_outside_delivered;
+            let pass = !inconclusive && move_outside_delivered && up_outside_delivered;
+            let verdict = if inconclusive {
+                "NotRun"
+            } else if pass {
+                "Pass"
+            } else {
+                "Fail"
+            };
+            let inconclusive_reason = if premise_valid {
+                if !capture_matches_editor {
+                    "capture was never established on the editor — the fixture-side ownership contract broke, so the measurement is invalid"
+                } else if capture_loss_before_end {
+                    "capture was lost (release or WM_CAPTURECHANGED) before the outside move/up — held-through does not hold, so the measurement is invalid"
+                } else {
+                    ""
+                }
+            } else {
+                "outside point is not inside-container/outside-editor — the sequence did not measure the capture condition"
+            };
             observations["outside_drag_capture"] = json!({
                 "pass": pass,
+                "verdict": verdict,
+                "inconclusive_reason": inconclusive_reason,
                 "property": "a held drag must continue to the capturing editor outside its client bounds",
                 "premise": {
+                    "valid": premise_valid,
                     "outside_point_container_client": [outside.0, outside.1],
                     "outside_point_inside_container_client": outside_in_container,
                     "outside_point_editor_space": [outside_editor_space.0, outside_editor_space.1],
@@ -2669,9 +2785,12 @@ fn b2_wire_pointer_probe(
                     "owner": capture_owner,
                     "owner_matches_editor": capture_matches_editor,
                     "capture_changed_messages": capture_changed_count,
+                    "loss_before_end": capture_loss_before_end,
+                    "held_through": capture_held_through,
                 },
                 "move_outside_delivered": move_outside_delivered,
                 "up_outside_delivered": up_outside_delivered,
+                "delivery_match": "WM_MOUSEMOVE/WM_LBUTTONUP at the outside point in editor client coordinates (tolerance 5px) with MK_LBUTTON held/released respectively",
                 "capture_blind_proven": capture_blind_proven,
                 "records": raw_input_msgs_json(&msgs),
                 "mechanism_note": "the current runner hit-tests every SendGuiPointer independently and never consults GetCapture, so a capture-owning editor cannot receive out-of-bounds drag continuation",
@@ -2679,7 +2798,8 @@ fn b2_wire_pointer_probe(
         }
         Err(error) => {
             wire_errors.push(format!("outside_drag_capture: {error}"));
-            observations["outside_drag_capture"] = json!({"pass": false, "wire_error": error});
+            observations["outside_drag_capture"] =
+                json!({"pass": false, "verdict": "Fail", "wire_error": error});
         }
     }
 
@@ -2747,13 +2867,46 @@ fn b2_wire_pointer_probe(
         "modifiers",
         "negative_coordinate_drop",
     ];
+    // Three-state composition: a sub-case that could not measure its
+    // property (invalid premise, capture never established or lost
+    // mid-sequence) is NotRun and makes the row inconclusive — Pass
+    // requires every Required sub-case measured and passing, and Fail
+    // is reserved for measured violations.
+    let sub_verdict = |name: &str| -> &str {
+        let obs = &observations[name];
+        if let Some(verdict) = obs["verdict"].as_str() {
+            return match verdict {
+                "Pass" | "Fail" | "NotRun" | "Unsupported" => verdict,
+                _ => "Fail",
+            };
+        }
+        if obs["pass"].as_bool() == Some(true) {
+            "Pass"
+        } else {
+            "Fail"
+        }
+    };
     let pass = wire_errors.is_empty()
         && pass_names
             .iter()
             .all(|name| observations[name]["pass"].as_bool() == Some(true));
+    let any_fail =
+        !wire_errors.is_empty() || pass_names.iter().any(|name| sub_verdict(name) == "Fail");
+    let any_not_run = pass_names
+        .iter()
+        .any(|name| sub_verdict(name) == "NotRun" || sub_verdict(name) == "Unsupported");
+    let verdict = if any_fail {
+        "Fail"
+    } else if any_not_run {
+        "NotRun"
+    } else if pass {
+        "Pass"
+    } else {
+        "Fail"
+    };
     json!({
         "pass": pass,
-        "verdict": if pass { "Pass" } else { "Fail" },
+        "verdict": verdict,
         "provenance": "host-wire SendGuiPointer through the B2/B3 dispatcher; child-runner container hit-test plus PostMessageW synthesis; independent fixture raw-window-message journal; no SendInput or physical input",
         "journal": input_log.display().to_string(),
         "coordinate_space": {
@@ -3705,12 +3858,25 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                     // normal row's nested metrics (rejection H2 — a
                     // nested Required failure must never read as Pass).
                     if let Some(wire) = editor.get("wire_pointer").filter(|w| w.is_object()) {
-                        let wire_pass = wire["pass"].as_bool() == Some(true);
+                        // Preserve the nested verdict: inconclusive
+                        // measurements (invalid premise, capture not
+                        // held through) stay NotRun/Unsupported instead
+                        // of flattening into Fail; only missing or
+                        // unknown verdicts fail closed.
+                        let wire_verdict = match wire["verdict"].as_str() {
+                            Some("Pass") => "Pass",
+                            Some("NotRun") => "NotRun",
+                            Some("Unsupported") => "Unsupported",
+                            // Fail and every missing/unknown verdict
+                            // fail closed.
+                            _ => "Fail",
+                        };
                         let capture = &wire["observations"]["outside_drag_capture"];
-                        let capture_blind = capture["capture_blind_proven"].as_bool() == Some(true);
+                        let capture_blind = wire_verdict == "Fail"
+                            && capture["capture_blind_proven"].as_bool() == Some(true);
                         recorder.row(
                             &format!("wire-pointer-{}-{}", abi.name(), arm.name()),
-                            if wire_pass { "Pass" } else { "Fail" },
+                            wire_verdict,
                             json!({
                                 "abi": abi.name(),
                                 "arm": arm.name(),
@@ -3727,10 +3893,16 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                         );
                     }
                     if let Some(layout) = editor.get("gpui_dock_layout").filter(|v| v.is_object()) {
-                        let layout_pass = layout["pass"].as_bool() == Some(true);
+                        let layout_verdict = match layout["verdict"].as_str() {
+                            Some("Pass") => "Pass",
+                            Some("NotRun") => "NotRun",
+                            Some("Unsupported") => "Unsupported",
+                            _ if layout["pass"].as_bool() == Some(true) => "Pass",
+                            _ => "Fail",
+                        };
                         recorder.row(
                             &format!("gpui-dock-layout-{}-{}", abi.name(), arm.name()),
-                            if layout_pass { "Pass" } else { "Fail" },
+                            layout_verdict,
                             json!({
                                 "abi": abi.name(),
                                 "arm": arm.name(),
