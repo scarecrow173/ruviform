@@ -57,7 +57,8 @@ pub(super) fn error(e: impl Display) -> OffscreenError {
 }
 
 /// Draws one mounted RF view at a fixed logical viewport into the pinned GPUI
-/// GPU backend (wgpu on Linux, Metal on macOS), without creating an OS window.
+/// GPU backend (wgpu on Linux, Metal on macOS, D3D11 on Windows), without
+/// creating an OS window.
 /// Reuses the production driver/mount/renderer; no cursor, compositor, fake
 /// pixels, or OS fallback. Each call creates a fresh deterministic GPUI test
 /// context. Set the theme on the supplied mount; pin fonts, backend and
@@ -72,7 +73,8 @@ pub(super) fn error(e: impl Display) -> OffscreenError {
 ///
 /// # Errors
 /// Reports unsupported platforms, invalid input and any setup/readback failure
-/// separately. The verified Linux backend is Vulkan, including software Vulkan.
+/// separately. The verified backends are Vulkan on Linux, Metal on macOS,
+/// and D3D11 on Windows.
 pub fn render_offscreen(
     mount: ViewMount,
     width: u32,

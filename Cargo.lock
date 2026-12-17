@@ -258,7 +258,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -269,7 +269,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -456,7 +456,7 @@ dependencies = [
  "polling",
  "rustix",
  "slab",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -525,7 +525,7 @@ dependencies = [
  "rustix",
  "signal-hook-registry",
  "slab",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -604,7 +604,7 @@ dependencies = [
  "libc",
  "log",
  "mach2 0.4.3",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -617,7 +617,7 @@ dependencies = [
  "libc",
  "log",
  "mach2 0.4.3",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -1629,7 +1629,7 @@ checksum = "e0b1fab2ae45819af2d0731d60f2afe17227ebb1a1538a236da84c93e9a60162"
 dependencies = [
  "dispatch2",
  "nix 0.31.3",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -1721,7 +1721,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys",
 ]
 
 [[package]]
@@ -1932,7 +1932,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -2440,13 +2440,13 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.57.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2516,7 +2516,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -2527,7 +2527,7 @@ dependencies = [
 [[package]]
 name = "gpui_bench_metrics"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "anyhow",
  "criterion",
@@ -2538,7 +2538,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2548,7 +2548,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2566,7 +2566,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2582,7 +2582,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2621,7 +2621,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2642,7 +2642,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2685,7 +2685,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2724,7 +2724,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2753,7 +2753,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -2781,7 +2781,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -2789,7 +2789,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "anyhow",
  "etagere",
@@ -2806,7 +2806,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2834,7 +2834,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "async-task",
  "backtrace",
@@ -2848,7 +2848,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "schemars",
  "serde",
@@ -2858,7 +2858,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "heapless",
  "rayon",
@@ -2867,7 +2867,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/scarecrow173/gpui-standalone?rev=7a57eae3b0e2ea945b3692907a167c9d1bb492e4#7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+source = "git+https://github.com/scarecrow173/gpui-standalone?rev=90beacff3e83bb7fcb3195512469a19637ccb651#90beacff3e83bb7fcb3195512469a19637ccb651"
 dependencies = [
  "anyhow",
  "log",
@@ -3799,7 +3799,7 @@ checksum = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
 dependencies = [
  "libc",
  "wasi",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -4066,7 +4066,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -4937,7 +4937,7 @@ dependencies = [
  "hermit-abi",
  "pin-project-lite",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -5613,7 +5613,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -5870,7 +5870,7 @@ name = "ruviform-io-file"
 version = "0.1.0"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -5977,7 +5977,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-collections 0.3.2",
  "windows-core 0.62.2",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -6016,7 +6016,7 @@ dependencies = [
  "ruviform-plugin-core",
  "ruviform-plugin-export",
  "ruviform-plugin-host",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -6052,7 +6052,7 @@ dependencies = [
  "windows 0.61.3",
  "windows 0.62.2",
  "windows-capture",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -6064,7 +6064,7 @@ dependencies = [
  "ruviform-plugin-core",
  "ruviform-video-core",
  "shared_memory",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -6082,7 +6082,7 @@ dependencies = [
  "ruviform-video-core",
  "shared_memory",
  "static_assertions",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -6121,7 +6121,7 @@ dependencies = [
  "ruviform-plugin-export",
  "ruviform-plugin-host",
  "ruviform-rt",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -6145,7 +6145,7 @@ dependencies = [
  "ruviform-plugin-vst3",
  "ruviform-rt",
  "vst3",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -6172,7 +6172,7 @@ dependencies = [
  "ruviform-plugin-vst3",
  "ruviform-ui",
  "ruviform-ui-gpui",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -6237,7 +6237,7 @@ dependencies = [
  "ruviform-ui-test",
  "ruviform-ui-theme",
  "serde_json",
- "windows-sys 0.61.2",
+ "windows-sys",
  "x11rb",
 ]
 
@@ -6401,7 +6401,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a253edfdea34032da21af84e16fcc94f4c7a6ba237f9f3bc2dbf43cea8535c44"
 dependencies = [
  "annotate-snippets 0.12.17",
- "base64 0.23.1",
+ "base64 0.22.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -6700,7 +6700,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -7099,7 +7099,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -7279,7 +7279,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -7506,7 +7506,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset 0.9.1",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -8143,7 +8143,7 @@ dependencies = [
 name = "win-sys"
 version = "0.3.1"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -8168,7 +8168,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -8437,15 +8437,6 @@ dependencies = [
 
 [[package]]
 name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
-dependencies = [
- "windows-targets",
-]
-
-[[package]]
-name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
@@ -8578,7 +8569,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -8754,7 +8745,7 @@ dependencies = [
  "tracing",
  "uds_windows",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys",
  "winnow 1.0.5",
  "zbus_macros 5.19.0",
  "zbus_names",
@@ -8782,7 +8773,7 @@ dependencies = [
  "tracing",
  "uds_windows",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys",
  "winnow 1.0.5",
  "zbus_macros 6.6.0",
  "zbus_utils",
@@ -9111,7 +9102,7 @@ dependencies = [
  "rustix",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys",
 ]
 
 [[package]]

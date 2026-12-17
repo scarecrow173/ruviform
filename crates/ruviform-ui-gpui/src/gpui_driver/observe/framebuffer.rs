@@ -98,7 +98,7 @@ impl GpuiObserver {
             .ok_or(OffscreenError::Unsupported)?;
         let first = RefCell::new(Some(first));
         let cx = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
+            gpui_platform::current_text_system(),
             Arc::new(()),
             move || match first.borrow_mut().take() {
                 Some(device) => Ok(Some(device)),
