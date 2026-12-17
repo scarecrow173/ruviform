@@ -2407,20 +2407,42 @@ fn wait_journal_record(
     }
 }
 
-/// Reads the raw journal window after `mark`, preserving unparseable
-/// lines as explicit corruption instead of dropping them — the
-/// interval validator's completeness oracle needs the distinction.
-fn raw_journal_window(path: &Path, mark: usize) -> Vec<crate::drag_classify::RawJournalLine> {
+/// One consistent read of the fixture journal at the measurement's
+/// snapshot moment: the raw lines after `mark` — unparseable lines
+/// preserved as explicit corruption, the interval validator's
+/// completeness oracle needs the distinction — plus the byte/line
+/// coordinates of the window, so the evidence can prove exactly which
+/// bytes the verdict was computed from. The snapshot is taken before
+/// any subsequent operation starts, so everything inside it belongs to
+/// this measurement by construction and later probe traffic is outside
+/// it structurally, never by coordinate filtering.
+fn journal_snapshot(
+    path: &Path,
+    mark: usize,
+) -> (Vec<crate::drag_classify::RawJournalLine>, usize, u64, u64) {
     let Ok(log) = std::fs::read_to_string(path) else {
-        return Vec::new();
+        return (Vec::new(), mark, 0, 0);
     };
-    log.lines()
+    let mut start_offset = log.len() as u64;
+    let mut offset = 0u64;
+    for (index, chunk) in log.split_inclusive('\n').enumerate() {
+        if index == mark {
+            start_offset = offset;
+            break;
+        }
+        offset += chunk.len() as u64;
+    }
+    let end_line = log.lines().count();
+    let end_offset = log.len() as u64;
+    let lines = log
+        .lines()
         .skip(mark)
         .map(|line| match serde_json::from_str::<Value>(line) {
             Ok(value) => crate::drag_classify::RawJournalLine::Record(value),
             Err(_) => crate::drag_classify::RawJournalLine::Corrupt,
         })
-        .collect()
+        .collect();
+    (lines, end_line, start_offset, end_offset)
 }
 
 /// The round-4 interactive outside-drag capture measurement. Protocol:
@@ -2579,9 +2601,21 @@ fn b2_outside_drag_capture(
 
     // Late-delivery scan window: anything the wire trickles in after
     // the end record still lands in the raw window and invalidates the
-    // interval timing rather than faking a proof.
+    // interval timing rather than faking a proof. The snapshot is the
+    // boundary — it is read before the next operation starts, so the
+    // probes that follow never mix into it, and every post-end move/up
+    // inside it belongs to this measurement whatever its coordinates.
     settle(250);
-    let window = raw_journal_window(input_log, mark);
+    let (window, end_line, start_offset, end_offset) = journal_snapshot(input_log, mark);
+    let journal_evidence = json!({
+        "attempt": attempt,
+        "start_line": mark,
+        "end_line": end_line,
+        "window_lines": end_line.saturating_sub(mark),
+        "start_offset_bytes": start_offset,
+        "end_offset_bytes": end_offset,
+        "boundary": "single snapshot read before any subsequent operation starts; later probe traffic is outside this window by construction",
+    });
     let validation = crate::drag_classify::validate_capture_interval(&window, attempt, editor);
     let signed_outside = (
         outside_editor_space.0.round() as i32,
@@ -2589,11 +2623,8 @@ fn b2_outside_drag_capture(
     );
     // A delivery that arrived only after the end record means the
     // interval timing — not the wire — failed; never a proof in either
-    // direction. The scan matches only the drag shape: the fixture
-    // keeps stamping this attempt id after the end record, so the
-    // moves later probes generate must not count.
-    let late_delivery =
-        crate::drag_classify::late_delivery_after_end(&window, attempt, signed_outside, 5);
+    // direction.
+    let late_delivery = crate::drag_classify::late_delivery_after_end(&window, attempt);
     match validation {
         Err(fault) => {
             let (verdict, reason, capture_blind_proven) = crate::drag_classify::final_outcome(
@@ -2609,6 +2640,7 @@ fn b2_outside_drag_capture(
                 "property": "a held drag must continue to the capturing editor outside its client bounds",
                 "premise": premise,
                 "protocol": protocol,
+                "journal_window": journal_evidence,
                 "capture_blind_proven": capture_blind_proven,
             })
         }
@@ -2628,6 +2660,7 @@ fn b2_outside_drag_capture(
                 "property": "a held drag must continue to the capturing editor outside its client bounds",
                 "premise": premise,
                 "protocol": protocol,
+                "journal_window": journal_evidence,
                 "interval": {
                     "start_seq": meta.start_seq,
                     "end_seq": meta.end_seq,

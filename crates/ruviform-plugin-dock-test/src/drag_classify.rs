@@ -457,21 +457,32 @@ pub(crate) fn final_outcome(
     }
 }
 
-/// Scans the raw journal window for a drag delivery that arrived only
-/// after the end marker. Pure over the raw lines. The fixture keeps
-/// stamping the capture test's attempt id after the end record, so the
-/// attempt alone cannot separate a late drag delivery from the moves
-/// later probes legitimately generate — only records shaped like the
-/// drag itself (a move or up landing within `tolerance` of the outside
-/// point in signed editor client coordinates) count. Later probes never
-/// target the outside point, so this keeps the measured interval and
-/// the subsequent operations unmixed.
-pub(crate) fn late_delivery_after_end(
-    lines: &[RawJournalLine],
-    attempt: u32,
-    outside: (i32, i32),
-    tolerance: i32,
-) -> bool {
+/// `WM_MOUSEMOVE`/`WM_LBUTTONUP` identity across the two journal
+/// dialects — VST3 string names, CLAP numeric message ids. Coordinate
+/// and button state are irrelevant here: any such record is a raw
+/// delivery the interval timing must account for.
+fn is_raw_move_or_up(record: &serde_json::Value) -> bool {
+    match record["msg"].as_str() {
+        Some("WM_MOUSEMOVE" | "WM_LBUTTONUP") => true,
+        _ => matches!(record["msg"].as_u64(), Some(0x0200 | 0x0202)),
+    }
+}
+
+/// Scans the snapshotted journal window for a delivery that arrived
+/// only after the end marker. Pure over the raw lines. The input must
+/// be exactly the snapshot taken before the next operation starts —
+/// inside that boundary every move/up belongs to this measurement, so
+/// any post-end move/up carrying this attempt id counts regardless of
+/// coordinates or button state; filtering by coordinates would let a
+/// late, mis-delivered move pass as a clean non-delivery. Subsequent
+/// operations never mix in because they are journaled only after the
+/// snapshot exists, never because their coordinates differ.
+///
+/// A corrupt line after the end marker is indistinguishable from a
+/// late delivery the proof depends on, so it invalidates the timing
+/// certification identically — the non-delivery proof is impossible
+/// either way.
+pub(crate) fn late_delivery_after_end(lines: &[RawJournalLine], attempt: u32) -> bool {
     let end_pos = lines.iter().position(|line| {
         matches!(line, RawJournalLine::Record(value)
             if value["capture_test"].as_str() == Some("end")
@@ -480,21 +491,11 @@ pub(crate) fn late_delivery_after_end(
     let Some(end_pos) = end_pos else {
         return false;
     };
-    lines.iter().skip(end_pos + 1).any(|line| {
-        let RawJournalLine::Record(value) = line else {
-            return false;
-        };
-        if value["attempt"].as_u64() != Some(u64::from(attempt)) {
-            return false;
+    lines.iter().skip(end_pos + 1).any(|line| match line {
+        RawJournalLine::Corrupt => true,
+        RawJournalLine::Record(value) => {
+            value["attempt"].as_u64() == Some(u64::from(attempt)) && is_raw_move_or_up(value)
         }
-        let Some((msg, _wp, lp)) = decode_message(value) else {
-            return false;
-        };
-        if msg != "WM_MOUSEMOVE" && msg != "WM_LBUTTONUP" {
-            return false;
-        }
-        let (x, y) = crate::input_lp::lp_xy(lp);
-        (x - outside.0).abs() <= tolerance && (y - outside.1).abs() <= tolerance
     })
 }
 
@@ -1374,12 +1375,37 @@ mod tests {
         );
     }
 
-    /// The post-end scan must separate a late drag delivery from the
-    /// moves later probes generate. The fixture keeps stamping the
-    /// attempt id after the end record — the saved fix3 logs carry a
-    /// modifiers-probe move at the editor center with the same attempt
-    /// id — so only the drag shape (move/up at the outside point) may
-    /// count as late.
+    /// One mouse-message journal line in the CLAP dialect (numeric
+    /// message id, numeric wp/lp). Same defined-truncation packing as
+    /// [`mouse_line`].
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn clap_mouse_line(
+        seq: u64,
+        attempt: u32,
+        msg_id: u32,
+        x: i32,
+        y: i32,
+        wp: u32,
+    ) -> RawJournalLine {
+        let lp = (u32::from(y as u16) << 16) | u32::from(x as u16);
+        RawJournalLine::Record(serde_json::json!({
+            "seq": seq,
+            "hwnd": EDITOR,
+            "attempt": attempt,
+            "msg": msg_id,
+            "wp": wp,
+            "lp": lp,
+            "capture": EDITOR,
+            "journal_fault": false,
+        }))
+    }
+
+    /// Inside the snapshot boundary every post-end move/up carrying the
+    /// attempt id is a late delivery — coordinates and button state are
+    /// irrelevant, because a late, mis-delivered record still
+    /// invalidates the interval timing. Excluding wrong-coordinate
+    /// records here is exactly the false-clean hole the boundary
+    /// discipline exists to close.
     #[test]
     fn late_delivery_scan_table() {
         let attempt = 7;
@@ -1388,13 +1414,41 @@ mod tests {
             EDITOR,
             &[(10, "start", 0), (11, "set", EDITOR), (12, "end", EDITOR)],
         );
-        let scan = |lines: &[RawJournalLine]| late_delivery_after_end(lines, attempt, OUTSIDE, TOL);
+        let scan = |lines: &[RawJournalLine]| late_delivery_after_end(lines, attempt);
 
-        // Saved-log shape: a post-end wheel record and a modifiers-probe
-        // move at the editor center, both stamped with the measurement's
-        // own attempt id — subsequent operations, never late deliveries.
-        let mut subsequent = base.clone();
-        subsequent.push(mouse_line(
+        // Every post-end same-attempt move/up counts, whatever its
+        // coordinates or button state — center, wrong, outside, or
+        // modifier-stamped.
+        for (name, msg, x, y, wp) in [
+            ("move-at-editor-center", "WM_MOUSEMOVE", 195, 147, 0x000c),
+            ("move-wrong-coordinates", "WM_MOUSEMOVE", 1, 1, 1),
+            (
+                "move-button-released",
+                "WM_MOUSEMOVE",
+                OUTSIDE.0,
+                OUTSIDE.1,
+                0,
+            ),
+            ("up-wrong-coordinates", "WM_LBUTTONUP", 999, 999, 0),
+            ("up-button-held", "WM_LBUTTONUP", OUTSIDE.0, OUTSIDE.1, 1),
+        ] {
+            let mut lines = base.clone();
+            lines.push(mouse_line(13, attempt, msg, x, y, wp));
+            assert!(scan(&lines), "case {name}");
+        }
+        // The CLAP numeric dialect counts identically: 0x0200 move and
+        // 0x0202 up.
+        let mut clap_move = base.clone();
+        clap_move.push(clap_mouse_line(13, attempt, 0x0200, 195, 147, 0x000c));
+        assert!(scan(&clap_move));
+        let mut clap_up = base.clone();
+        clap_up.push(clap_mouse_line(13, attempt, 0x0202, 1, 1, 0));
+        assert!(scan(&clap_up));
+
+        // Messages that are not move/up never count, even post-end with
+        // the same attempt.
+        let mut wheel = base.clone();
+        wheel.push(mouse_line(
             13,
             attempt,
             "WM_MOUSEWHEEL",
@@ -1402,58 +1456,21 @@ mod tests {
             147,
             0x0078_0000,
         ));
-        subsequent.push(mouse_line(14, attempt, "WM_MOUSEMOVE", 195, 147, 0x000c));
-        assert!(!scan(&subsequent));
+        assert!(!scan(&wheel));
+        let mut clap_wheel = base.clone();
+        clap_wheel.push(clap_mouse_line(13, attempt, 0x020A, 195, 147, 0x0078_0000));
+        assert!(!scan(&clap_wheel));
 
-        // A move trickling in at the outside point after the end marker
-        // is a late delivery; so is a late up.
-        let mut late_move = base.clone();
-        late_move.push(mouse_line(
-            13,
-            attempt,
-            "WM_MOUSEMOVE",
-            OUTSIDE.0,
-            OUTSIDE.1,
-            1,
-        ));
-        assert!(scan(&late_move));
-        let mut late_up = base.clone();
-        late_up.push(mouse_line(
-            13,
-            attempt,
-            "WM_LBUTTONUP",
-            OUTSIDE.0,
-            OUTSIDE.1,
-            0,
-        ));
-        assert!(scan(&late_up));
-        // Within tolerance still counts; outside tolerance does not.
-        let mut near = base.clone();
-        near.push(mouse_line(
-            13,
-            attempt,
-            "WM_MOUSEMOVE",
-            OUTSIDE.0 + TOL,
-            OUTSIDE.1 - TOL,
-            1,
-        ));
-        assert!(scan(&near));
-        let mut far = base.clone();
-        far.push(mouse_line(
-            13,
-            attempt,
-            "WM_MOUSEMOVE",
-            OUTSIDE.0 + TOL + 1,
-            OUTSIDE.1,
-            1,
-        ));
-        assert!(!scan(&far));
-
-        // A foreign attempt's move at the outside point is not this
-        // measurement's delivery.
+        // A foreign attempt's move is not this measurement's delivery.
         let mut foreign = base.clone();
         foreign.push(mouse_line(13, 999, "WM_MOUSEMOVE", OUTSIDE.0, OUTSIDE.1, 1));
         assert!(!scan(&foreign));
+
+        // A corrupt line after the end marker is indistinguishable from
+        // a late delivery — the proof is impossible.
+        let mut corrupt = base.clone();
+        corrupt.push(RawJournalLine::Corrupt);
+        assert!(scan(&corrupt));
 
         // Deliveries before the end marker are the interval's business,
         // never the late scan's.
@@ -1470,22 +1487,56 @@ mod tests {
         assert!(!scan(&no_end));
     }
 
-    /// The measured interval is sealed at the end marker: subsequent
-    /// operations stamped with the same attempt id — the exact shape the
-    /// saved fix3 logs carry — must not mix into the trace, the
-    /// completeness check, or the verdict.
+    /// A wrong-coordinate move or up trickling in after the end marker
+    /// must void the capture-blind proof: the timing is invalid, the
+    /// outcome is `NotRun`, and `capture_blind_proven` is false.
     #[test]
-    fn post_end_operations_do_not_mix_into_interval() {
+    fn wrong_coordinate_late_delivery_voids_proof() {
         let attempt = 7;
-        let mut lines = interval_lines(
+        for (name, msg) in [("move", "WM_MOUSEMOVE"), ("up", "WM_LBUTTONUP")] {
+            let mut lines = interval_lines(
+                attempt,
+                EDITOR,
+                &[(10, "start", 0), (12, "set", EDITOR), (13, "end", EDITOR)],
+            );
+            lines.insert(1, mouse_line(11, attempt, "WM_LBUTTONDOWN", 100, 146, 1));
+            // The late record lands nowhere near the outside point —
+            // exactly the shape a coordinate-filtering scan would miss.
+            lines.push(mouse_line(14, attempt, msg, 2, 250, 0));
+            let (trace, _meta) = validate_capture_interval(&lines, attempt, EDITOR).unwrap();
+            let classification = classify(&trace);
+            assert_eq!(classification.verdict, DragVerdict::FailCaptureBlind);
+            let late = late_delivery_after_end(&lines, attempt);
+            assert!(late, "case {name}");
+            assert_eq!(
+                final_outcome(false, late, classification.verdict, classification.reason),
+                ("NotRun", "late-delivery-after-end", false),
+                "case {name}"
+            );
+        }
+    }
+
+    /// Subsequent operations are outside the snapshot boundary, so
+    /// their traffic is irrelevant to the measurement even though the
+    /// fixture keeps stamping the same attempt id — the exact shape the
+    /// saved fix3 logs carry. The scan input is the snapshot prefix;
+    /// anything journaled after it does not exist for the measurement.
+    /// The contrast case pins why the boundary is structural: were the
+    /// subsequent move inside the window, it would invalidate the
+    /// timing regardless of its center-point coordinates.
+    #[test]
+    fn subsequent_operations_outside_snapshot_do_not_mix() {
+        let attempt = 7;
+        let mut file = interval_lines(
             attempt,
             EDITOR,
             &[(10, "start", 0), (12, "set", EDITOR), (13, "end", EDITOR)],
         );
-        // Insert the button-down the blind shape needs, then append the
-        // post-end traffic of the probes that follow the capture test.
-        lines.insert(1, mouse_line(11, attempt, "WM_LBUTTONDOWN", 100, 146, 1));
-        lines.push(mouse_line(
+        file.insert(1, mouse_line(11, attempt, "WM_LBUTTONDOWN", 100, 146, 1));
+        let snapshot_len = file.len();
+        // The probes that follow the capture test: a wheel and the
+        // modifiers-probe move at the editor center, same attempt id.
+        file.push(mouse_line(
             14,
             attempt,
             "WM_MOUSEWHEEL",
@@ -1493,19 +1544,30 @@ mod tests {
             147,
             0x0078_0000,
         ));
-        lines.push(mouse_line(15, attempt, "WM_MOUSEMOVE", 195, 147, 0x000c));
+        file.push(mouse_line(15, attempt, "WM_MOUSEMOVE", 195, 147, 0x000c));
 
-        let (trace, meta) = validate_capture_interval(&lines, attempt, EDITOR).unwrap();
+        // The measurement sees only the snapshot prefix.
+        let window = &file[..snapshot_len];
+        let (trace, meta) = validate_capture_interval(window, attempt, EDITOR).unwrap();
         assert_eq!(meta.end_seq, 13);
         assert_eq!(meta.records, 4);
         let classification = classify(&trace);
         assert_eq!(classification.verdict, DragVerdict::FailCaptureBlind);
         assert_eq!(classification.raw_moves, 0);
         assert_eq!(classification.raw_ups, 0);
-        assert!(!late_delivery_after_end(&lines, attempt, OUTSIDE, TOL));
+        assert!(!late_delivery_after_end(window, attempt));
         assert_eq!(
             final_outcome(false, false, classification.verdict, classification.reason),
             ("Fail", "capture-blind-proven", true)
+        );
+
+        // Contrast: the same center-point move inside the boundary
+        // would void the proof — coordinates are never the discipline.
+        let late = late_delivery_after_end(&file, attempt);
+        assert!(late);
+        assert_eq!(
+            final_outcome(false, late, classification.verdict, classification.reason),
+            ("NotRun", "late-delivery-after-end", false)
         );
     }
 }
