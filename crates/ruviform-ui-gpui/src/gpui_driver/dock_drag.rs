@@ -1,9 +1,11 @@
 //! In-process routing only. One captured source owns a gesture and uses
 //! current painted leaves. Neither the model nor a new window is touched
 //! by hover. The driver consumes the matching release on the next turn.
+#[cfg(any(windows, test))]
+mod display_layout;
 mod geometry;
 #[cfg(windows)]
-mod primary_display;
+mod native_display;
 
 use super::{GpuiDriver, Inner, Op, cancelled};
 use crate::OsWindowGeometry;
@@ -57,10 +59,10 @@ pub(crate) struct Router {
     desktop: RefCell<Option<Rc<DockDesktop>>>,
     frames: RefCell<BTreeMap<WindowId, Frame>>,
     active: RefCell<Weak<Capture>>,
-    released: RefCell<Option<(WindowId, DockDrop)>>,
+    released: RefCell<Option<(WindowId, Candidate)>>,
     dirty: RefCell<BTreeSet<WindowId>>,
     #[cfg(windows)]
-    native: primary_display::PlacementState,
+    native: native_display::PlacementState,
 }
 
 pub(crate) struct Route {
@@ -277,7 +279,7 @@ impl Capture {
             && let Some(hit) = self.resolve(gesture, at)
             && Some(&hit) == self.preview.borrow().as_ref()
         {
-            *self.router.released.borrow_mut() = Some((self.origin, hit.proposal));
+            *self.router.released.borrow_mut() = Some((self.origin, hit));
         }
     }
 }
@@ -359,9 +361,9 @@ impl GpuiDriver {
         deadline: Duration,
         lookup: impl FnMut(ViewInstanceId) -> Option<DockView>,
     ) -> Result<Option<DockOperation>, DockRelocationError> {
-        let drop = {
+        let candidate = {
             let inner = self.inner.borrow();
-            let Some((origin, drop)) = inner.dock.released.take() else {
+            let Some((origin, candidate)) = inner.dock.released.take() else {
                 return Ok(None);
             };
             if !inner
@@ -370,17 +372,17 @@ impl GpuiDriver {
                 .borrow()
                 .as_ref()
                 .is_some_and(|d| matches(&inner, d))
-                || !inner.dock.valid(origin, &drop)
+                || !inner.dock.valid(origin, &candidate.proposal)
             {
                 return Err(DockRelocationError::LayoutChanged);
             }
-            drop
+            candidate
         };
         // Reserving the new window deliberately resets capture geometry. Keep
         // the native pin independent of that reset, only for this operation.
         #[cfg(windows)]
-        let placement = self.inner.borrow().dock.native.for_drop(&drop);
-        let op = dock.begin_drop(self, drop, deadline, lookup)?;
+        let placement = self.inner.borrow().dock.native.for_drop(&candidate)?;
+        let op = dock.begin_drop(self, candidate.proposal, deadline, lookup)?;
         #[cfg(windows)]
         if let Some(placement) = placement {
             self.inner.borrow().dock.native.pin(op.target(), placement);

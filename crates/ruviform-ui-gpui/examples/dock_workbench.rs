@@ -14,10 +14,10 @@
 //! Wait for "Measured all exposed clients" in the terminal,
 //! then drag a tab to the other window. Secondary close returns all
 //! remaining views to the main window. The last main view cannot leave.
-//! Outside both clients, only a measured primary work area accepts a release.
+//! Outside all clients, a release can float onto a uniquely measured work area.
 //! If the display, DPI, work area or actual position changed, the provisional
-//! window is discarded without moving the original tab. Other displays, and
-//! primary taskbars at the top/left, are not enabled for desktop drops.
+//! window is discarded without moving the original tab. Top/left work-area
+//! insets and fractional GPUI logical origins are not enabled for desktop drops.
 //!
 //! Replay: `cargo test --locked -p ruviform-ui-gpui --features gpui-test --test dock_workbench`
 //! Pixels (Linux Vulkan, no OS window):

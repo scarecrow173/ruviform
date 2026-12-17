@@ -1932,7 +1932,7 @@ mod gpui_driver {
         wire_focus_navigation(inner, cx);
         refresh_monitors(inner, cx);
         #[cfg(windows)]
-        inner.borrow().dock.refresh_primary_work_area(cx);
+        inner.borrow().dock.refresh_dock_work_areas(cx);
         sweep_destroyed(inner, cx);
         // Do not lose pre-Ready updates on an asynchronous open, and do
         // not spin: a later tick resumes them. Destroy may overtake them.

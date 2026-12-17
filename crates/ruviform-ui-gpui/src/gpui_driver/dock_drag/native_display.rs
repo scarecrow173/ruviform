@@ -1,10 +1,10 @@
 //! The pinned Windows GPUI platform keys displays by HMONITOR. Match a
-//! fresh primary-display identity and its Win32 work rectangle; never infer
+//! fresh display identity and its Win32 work rectangle; never infer
 //! a target from a client's coordinates or use primary as a fallback.
-use super::geometry::measured_axis;
-use super::{DockWorkArea, GpuiDriver, Router};
-use gpui::{App, DisplayId};
-use ruviform_ui::{DockDestination, DockDrop, LogicalPosition, WindowId, WindowSpec};
+use super::display_layout::{Layout, Screen, measured_axis, selected, supported};
+use super::{Candidate, DockWorkArea, GpuiDriver, Router};
+use gpui::{App, DisplayId, PlatformDisplay};
+use ruviform_ui::{DockDestination, DockRelocationError, LogicalPosition, WindowId, WindowSpec};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::mem::size_of;
@@ -17,26 +17,36 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
 use crate::OsWindowGeometry;
 
-#[derive(Clone, PartialEq)]
-struct Primary {
-    id: DisplayId,
-    uuid: u128,
-    monitor: [i32; 4],
-    work: [i32; 4],
-    dpi: u32,
+#[derive(Clone, Copy)]
+enum Scope {
+    Primary,
+    All,
+}
+
+impl Scope {
+    fn snapshot(self, cx: &App) -> Vec<Screen> {
+        let displays = match self {
+            Self::Primary => cx.primary_display().into_iter().collect(),
+            Self::All => cx.displays(),
+        };
+        let screens: Option<Vec<_>> = displays
+            .iter()
+            .map(|display| Screen::read(display.as_ref(), self))
+            .collect();
+        supported(screens.unwrap_or_default())
+    }
 }
 
 fn edges(r: RECT) -> [i32; 4] {
     [r.left, r.top, r.right, r.bottom]
 }
 
-impl Primary {
+impl Screen {
     #[expect(
         unsafe_code,
         reason = "inspect the pinned GPUI Windows display's HMONITOR"
     )]
-    fn read(cx: &App) -> Option<Self> {
-        let display = cx.primary_display()?;
+    fn read(display: &dyn PlatformDisplay, scope: Scope) -> Option<Self> {
         let id = display.id();
         let monitor = usize::try_from(u64::from(id)).ok()? as HMONITOR;
         let mut info = MONITORINFO {
@@ -52,79 +62,53 @@ impl Primary {
         }
         let full = edges(info.rcMonitor);
         let work = edges(info.rcWork);
-        // Windows' rcNormalPosition is workspace-relative. Top/left taskbars
-        // need an explicit conversion that this primary-only lane does not claim.
-        if info.dwFlags & 1 == 0
-            || full[0..2] != [0, 0]
-            || work[0..2] != [0, 0]
-            || work[2] <= 0
-            || work[3] <= 0
-            || work[2] > full[2]
-            || work[3] > full[3]
-        {
+        if matches!(scope, Scope::Primary) && (info.dwFlags & 1 == 0 || full[..2] != [0, 0]) {
             return None;
         }
-        // GPUI computes logical extent from this monitor's effective DPI,
-        // not another window's scale. Recover integer DPI, then check both
-        // axes and both work extents against independent Win32 measurements.
-        let b = display.bounds();
-        let v = display.visible_bounds();
-        let logical = |v: gpui::Pixels| f64::from(f32::from(v));
-        if [b.origin.x, b.origin.y, v.origin.x, v.origin.y]
-            .into_iter()
-            .any(|p| logical(p) != 0.)
-        {
-            return None;
-        }
-        let dpi = (96. * f64::from(full[2]) / logical(b.size.width)).round();
-        if !(1.0..=f64::from(u32::MAX)).contains(&dpi) {
-            return None;
-        }
-        for (extent, physical) in [
-            (b.size.width, full[2]),
-            (b.size.height, full[3]),
-            (v.size.width, work[2]),
-            (v.size.height, work[3]),
-        ] {
-            let measured = logical(extent) * (dpi / 96.);
-            if !measured.is_finite() || (measured - f64::from(physical)).abs() > 0.25 {
-                return None;
-            }
-        }
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let dpi = dpi as u32;
+        let dims = |r: gpui::Bounds<gpui::Pixels>| {
+            [r.origin.x, r.origin.y, r.size.width, r.size.height]
+                .map(|value| f64::from(f32::from(value)))
+        };
         Some(Self {
-            id,
+            id: u64::from(id),
             uuid: display.uuid().ok()?.as_u128(),
-            monitor: full,
+            full,
             work,
-            dpi,
+            layout: Layout::checked(
+                full,
+                work,
+                dims(display.bounds()),
+                dims(display.visible_bounds()),
+            ),
         })
     }
 
     fn area(&self) -> Option<DockWorkArea> {
+        let layout = self.layout.as_ref()?;
         Some(DockWorkArea {
             physical: OsWindowGeometry {
-                origin_x: 0,
-                origin_y: 0,
-                width: u32::try_from(self.work[2]).ok()?,
-                height: u32::try_from(self.work[3]).ok()?,
-                scale_factor: f64::from(self.dpi) / 96.,
+                origin_x: self.work[0],
+                origin_y: self.work[1],
+                width: layout.size[0],
+                height: layout.size[1],
+                scale_factor: f64::from(layout.dpi) / 96.,
             },
-            logical_origin: LogicalPosition::new(0, 0),
+            logical_origin: LogicalPosition::new(layout.origin[0], layout.origin[1]),
         })
     }
 }
 
 #[derive(Clone)]
 pub(in crate::gpui_driver) struct Pin {
-    primary: Primary,
+    scope: Scope,
+    screens: Rc<[Screen]>,
+    index: usize,
     spec: WindowSpec,
 }
 
 impl Pin {
     pub(in crate::gpui_driver) fn current_display(&self, cx: &App) -> Option<DisplayId> {
-        (Primary::read(cx).as_ref() == Some(&self.primary)).then_some(self.primary.id)
+        selected(&self.screens, self.index, &self.scope.snapshot(cx)).map(DisplayId::new)
     }
 
     #[expect(
@@ -153,47 +137,64 @@ impl Pin {
         // bounds by half of the measured non-client decoration on each side
         // (odd extra pixel on right/bottom). Invert that mapping; don't use a
         // guessed titlebar size or mistake client origin for outer origin.
+        let screen = &self.screens[self.index];
+        let Some(layout) = &screen.layout else {
+            return false;
+        };
         measured_axis(
             [outer.left, outer.right],
             [client.left, client.right],
             (at.x, self.spec.logical_size.width),
-            self.primary.work[2],
-            self.primary.dpi,
+            [screen.work[0], screen.work[2]],
+            layout.dpi,
         ) && measured_axis(
             [outer.top, outer.bottom],
             [client.top, client.bottom],
             (at.y, self.spec.logical_size.height),
-            self.primary.work[3],
-            self.primary.dpi,
+            [screen.work[1], screen.work[3]],
+            layout.dpi,
         )
     }
 }
 
 #[derive(Default)]
 pub(super) struct PlacementState {
-    template: RefCell<Option<WindowSpec>>,
-    current: RefCell<Option<Primary>>,
+    template: RefCell<Option<(Scope, WindowSpec)>>,
+    current: RefCell<Rc<[Screen]>>,
     pending: RefCell<BTreeMap<WindowId, Pin>>,
 }
 
 impl PlacementState {
     pub(super) fn reset_capture(&self) {
         self.template.borrow_mut().take();
-        self.current.borrow_mut().take();
+        *self.current.borrow_mut() = Rc::default();
     }
 
     pub(super) fn forget(&self, window: WindowId) {
         self.pending.borrow_mut().remove(&window);
     }
 
-    pub(super) fn for_drop(&self, proposal: &DockDrop) -> Option<Pin> {
-        let DockDestination::Detach(spec) = proposal.destination() else {
-            return None;
+    pub(super) fn for_drop(
+        &self,
+        candidate: &Candidate,
+    ) -> Result<Option<Pin>, DockRelocationError> {
+        let template = self.template.borrow();
+        let (Some((scope, _)), DockDestination::Detach(spec)) =
+            (template.as_ref(), candidate.proposal.destination())
+        else {
+            return Ok(None); // manual or client-to-client, no native pin
         };
-        Some(Pin {
-            primary: self.current.borrow().clone()?,
+        let screens = self.current.borrow().clone();
+        let index = candidate
+            .work_area
+            .filter(|i| *i < screens.len())
+            .ok_or(DockRelocationError::LayoutChanged)?;
+        Ok(Some(Pin {
+            scope: *scope,
+            screens,
+            index,
             spec: spec.clone(),
-        })
+        }))
     }
 
     pub(super) fn pin(&self, window: WindowId, pin: Pin) {
@@ -202,26 +203,22 @@ impl PlacementState {
 }
 
 impl Router {
-    pub(in crate::gpui_driver) fn refresh_primary_work_area(&self, cx: &App) {
-        let Some(template) = self.native.template.borrow().clone() else {
+    pub(in crate::gpui_driver) fn refresh_dock_work_areas(&self, cx: &App) {
+        let Some((scope, template)) = self.native.template.borrow().clone() else {
             return;
         };
-        let current = Primary::read(cx);
-        if *self.native.current.borrow() == current {
+        let current = scope.snapshot(cx);
+        if self.native.current.borrow().as_ref() == current.as_slice() {
             return;
         }
         self.cancel();
         let mut desktop = self.desktop.borrow_mut();
         if let Some(desktop) = desktop.as_mut() {
             let next = Rc::make_mut(desktop);
-            next.work_areas = current
-                .as_ref()
-                .and_then(Primary::area)
-                .into_iter()
-                .collect();
+            next.work_areas = current.iter().filter_map(Screen::area).collect();
             next.floating = (!next.work_areas.is_empty()).then_some(template);
         }
-        *self.native.current.borrow_mut() = current;
+        *self.native.current.borrow_mut() = current.into();
     }
 
     pub(in crate::gpui_driver) fn pinned_display(&self, window: WindowId) -> Option<Pin> {
@@ -239,6 +236,18 @@ impl GpuiDriver {
     /// correspondence. No simulated desktop, secondary monitor or native
     /// window parenting is inferred. Publishing a new snapshot disables it.
     pub fn enable_primary_dock_floating(&self, template: WindowSpec) {
+        self.enable_dock_floating(Scope::Primary, template);
+    }
+
+    /// Like [`Self::enable_primary_dock_floating`], but consider all measured
+    /// Windows displays. Only integral logical work-area origins without a
+    /// top/left taskbar offset are representable. Ambiguous screens disable
+    /// floating; the chosen screen is rechecked before creation and commit.
+    pub fn enable_measured_dock_floating(&self, template: WindowSpec) {
+        self.enable_dock_floating(Scope::All, template);
+    }
+
+    fn enable_dock_floating(&self, scope: Scope, template: WindowSpec) {
         let inner = self.inner.borrow();
         let router = &inner.dock;
         // Real geometry only; enabling this path on a manually constructed
@@ -261,7 +270,7 @@ impl GpuiDriver {
                 .as_ref()
                 .is_some_and(|d| d.work_areas.is_empty() && d.floating.is_none())
         {
-            *router.native.template.borrow_mut() = Some(template);
+            *router.native.template.borrow_mut() = Some((scope, template));
         }
     }
 }
