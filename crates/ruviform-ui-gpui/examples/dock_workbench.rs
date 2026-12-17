@@ -48,8 +48,8 @@
 //! Repeat with the left monitor removed or its scale/work area changed during
 //! a gesture. A stale release must not move/duplicate the tab; a provisional
 //! window must not survive a failed commit. Avoid other apps' windows and
-//! taskbars. Record unavailable configurations or unobserved races as NotRun;
-//! top/left taskbar offsets or fractional logical origins as Unsupported.
+//! taskbars. Record unavailable configurations or unobserved races as `NotRun`;
+//! top/left taskbar offsets or fractional logical origins as `Unsupported`.
 //! Without `--cross-window`, outside releases must not create any window.
 //!
 //! Replay: `cargo test --locked -p ruviform-ui-gpui --features gpui-test --test dock_workbench`
