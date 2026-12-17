@@ -7420,19 +7420,27 @@ mod tests {
                 "ParamInfo presence tag {tag} must be rejected",
             );
         }
-        // Reply tags > 14 are outside the vocabulary (tags 8-10 are
-        // report/notice payloads; 11-12 are the wire-v11 capture
-        // agreement payloads; 13 is wire-v12 provenance; 14 is the
-        // wire-v13 parameter snapshot payload).
+        // v19 assigned reply tag 15 to DeclaredTail. A frame containing
+        // that known reply tag but no declaration body is truncated;
+        // an unassigned reply tag is malformed regardless of its body.
         let mut payload = Vec::new();
         push_u64(&mut payload, 1);
         push_u32(&mut payload, 0);
         push_u8(&mut payload, REPLY_OK);
+        let tag_at = payload.len();
         push_u8(&mut payload, 15);
         assert_eq!(
             decode(&raw_frame(KIND_REPLY, &payload)),
-            Err(WireError::Malformed)
+            Err(WireError::Truncated)
         );
+        for tag in [16_u8, u8::MAX] {
+            payload[tag_at] = tag;
+            assert_eq!(
+                decode(&raw_frame(KIND_REPLY, &payload)),
+                Err(WireError::Malformed),
+                "unassigned reply tag {tag} must be rejected",
+            );
+        }
     }
 
     #[test]

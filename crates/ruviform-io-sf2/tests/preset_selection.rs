@@ -1,4 +1,4 @@
-//! Independent oracle authored with tests/fixtures/make_bank.py (synthetic
+//! Independent oracle authored with `tests/fixtures/make_bank.py` (synthetic
 //! PCM, two explicitly encoded presets). No synthesizer or device required.
 use ruviform_io_sf2::{BankIdentity, Error, MAX_BYTES, PARSER, inspect, inspect_reader};
 use sha2::{Digest, Sha256};
@@ -21,7 +21,7 @@ fn identify(data: &[u8]) -> BankIdentity {
     }
 }
 
-fn payload(tag: &[u8; 4]) -> usize {
+fn payload(tag: &[u8]) -> usize {
     BANK.windows(4).position(|x| x == tag).unwrap() + 8
 }
 

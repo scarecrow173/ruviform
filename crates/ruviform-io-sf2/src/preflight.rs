@@ -1,5 +1,5 @@
 //! Borrow the input; allocate nothing. These are admission checks for the
-//! pinned RustySynth reader, not a parallel soundfont decoder.
+//! pinned `RustySynth` reader, not a parallel soundfont decoder.
 use crate::Error;
 
 const TABLE_LIMIT: usize = 65_536;
@@ -42,11 +42,11 @@ fn chunk<'a>(cursor: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> {
     Ok((&header[..4], data))
 }
 
-fn list<'a>(cursor: &mut &'a [u8], expected: &[u8; 4]) -> Result<&'a [u8], Error> {
+fn list<'a>(cursor: &mut &'a [u8], expected: &[u8]) -> Result<&'a [u8], Error> {
     let (id, contents) = chunk(cursor)?;
     require(id == b"LIST")?;
     contents
-        .strip_prefix(expected.as_slice())
+        .strip_prefix(expected)
         .ok_or(Error::Malformed)
 }
 

@@ -1700,18 +1700,6 @@ impl Runner {
         let Some(entry) = instances.get_mut(&instance) else {
             return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
         };
-        // Refuse requested ownership before marshal or lazy GUI startup.
-        // An owner/owned cross-thread relationship joins Windows input queues.
-        if matches!(
-            &command,
-            WireCommand::OpenGui {
-                mode: wire::OpenGuiMode::Floating,
-                parent,
-                ..
-            } if parent.payload() != 0
-        ) {
-            return DispatchOutcome::Answer(Err(HostError::Unsupported));
-        }
         // `control.is_none()` only after the face was retired — the
         // entry is removed at teardown, so a live entry always has
         // `Some`; treat `None` as internal drift, the defined
@@ -1834,6 +1822,18 @@ impl Runner {
                 mode: wire::OpenGuiMode::Docked,
                 ..
             }
+        ) {
+            return DispatchOutcome::Answer(Err(HostError::Unsupported));
+        }
+        // Refuse requested ownership before marshal or lazy GUI startup.
+        // An owner/owned cross-thread relationship joins Windows input queues.
+        if matches!(
+            &command,
+            WireCommand::OpenGui {
+                mode: wire::OpenGuiMode::Floating,
+                parent,
+                ..
+            } if parent.payload() != 0
         ) {
             return DispatchOutcome::Answer(Err(HostError::Unsupported));
         }
