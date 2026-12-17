@@ -2629,8 +2629,8 @@ fn b2_outside_drag_capture(
                     }
                 }
             };
-            let capture_blind_proven =
-                verdict == "Fail" && classification.verdict == crate::drag_classify::DragVerdict::FailCaptureBlind;
+            let capture_blind_proven = verdict == "Fail"
+                && classification.verdict == crate::drag_classify::DragVerdict::FailCaptureBlind;
             json!({
                 "pass": verdict == "Pass",
                 "verdict": verdict,

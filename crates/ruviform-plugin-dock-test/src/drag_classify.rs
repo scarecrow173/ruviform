@@ -1156,7 +1156,10 @@ mod tests {
         // The reason strings are the machine-readable vocabulary the
         // evidence rows carry — pin every one.
         assert_eq!(IntervalFault::JournalGap.reason(), "journal-gap");
-        assert_eq!(IntervalFault::StartUnconfirmed.reason(), "start-unconfirmed");
+        assert_eq!(
+            IntervalFault::StartUnconfirmed.reason(),
+            "start-unconfirmed"
+        );
         assert_eq!(IntervalFault::EndUnconfirmed.reason(), "end-unconfirmed");
         assert_eq!(IntervalFault::JournalCorrupt.reason(), "journal-corrupt");
         assert_eq!(IntervalFault::ForeignRecord.reason(), "foreign-record");
