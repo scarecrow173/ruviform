@@ -45,9 +45,7 @@ fn chunk<'a>(cursor: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> {
 fn list<'a>(cursor: &mut &'a [u8], expected: &[u8]) -> Result<&'a [u8], Error> {
     let (id, contents) = chunk(cursor)?;
     require(id == b"LIST")?;
-    contents
-        .strip_prefix(expected)
-        .ok_or(Error::Malformed)
+    contents.strip_prefix(expected).ok_or(Error::Malformed)
 }
 
 fn info(mut data: &[u8]) -> Result<(), Error> {
