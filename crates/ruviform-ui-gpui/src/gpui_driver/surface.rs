@@ -567,6 +567,7 @@ impl GpuiSurfaceAdapter {
             // abandoned rather than double-destroyed.
             _ => {
                 if entry.container.is_alive() {
+                    #[cfg(target_os = "windows")]
                     drop(entry.container);
                     LeaseResourceResult::Destroyed
                 } else {

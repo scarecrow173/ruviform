@@ -353,7 +353,10 @@ mod fixed_theme {
         assert_eq!(after.focused, before.focused);
         assert_eq!(after.semantic, before.semantic);
         assert_eq!(inspect(&mut gui, &b).target(), &b);
-        assert!(gui.drain_intents().is_empty());
+        assert_eq!(
+            gui.drain_intents(),
+            [] as [ruviform_ui_test::MintedIntent; 0]
+        );
         send(&mut gui, &a, click());
         assert_eq!(gui.drain_intents().len(), 1);
     }
