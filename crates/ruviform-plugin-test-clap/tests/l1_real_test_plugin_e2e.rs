@@ -4910,18 +4910,15 @@ fn c5_editor_state_live_l1() {
     }
 }
 
-/// ABI/IPC control for the Windows-only pair lane. No GUI is opened, and
-/// these short host blocks are not WASAPI or device-continuity evidence.
+/// Builds the out-of-process host for the GUI-capable `test_editor`
+/// fixture with Dedicated isolation: descriptor registration, fixture
+/// presence assertion, and host construction in one place so the pair
+/// lane bodies stay within the line budget.
 #[cfg(feature = "c5-fixture")]
-#[test]
-#[ignore = "requires separately built c5-fixture and dedicated L1 runner"]
-fn c5_editor_pair_exit_and_recreate_preserves_other() {
-    const ID: &str = "org.ruviform-test.clap-test-editor";
-    const INITIAL: &[u8] = b"RCE1\x00\x00\x00\x00\xff\xff\xff\xff";
-    const MARKED: &[u8] = b"RCE1\x10\x32\x54\x76\xef\xcd\xab\x89";
+fn dedicated_editor_host(id: &'static str) -> PluginHost {
     let mut spec = OutOfProcessSpec::new(
         PluginDescriptor {
-            id: ID,
+            id,
             name: "test_editor",
             ..EXPECTED
         },
@@ -4931,6 +4928,19 @@ fn c5_editor_pair_exit_and_recreate_preserves_other() {
     assert_fixture_present();
     let mut host = PluginHost::new();
     host.register_out_of_process(spec).unwrap();
+    host
+}
+
+/// ABI/IPC control for the Windows-only pair lane. No GUI is opened, and
+/// these short host blocks are not WASAPI or device-continuity evidence.
+#[cfg(feature = "c5-fixture")]
+#[test]
+#[ignore = "requires separately built c5-fixture and dedicated L1 runner"]
+fn c5_editor_pair_exit_and_recreate_preserves_other() {
+    const ID: &str = "org.ruviform-test.clap-test-editor";
+    const INITIAL: &[u8] = b"RCE1\x00\x00\x00\x00\xff\xff\xff\xff";
+    const MARKED: &[u8] = b"RCE1\x10\x32\x54\x76\xef\xcd\xab\x89";
+    let mut host = dedicated_editor_host(ID);
     let first = instantiate(&mut host, ID);
     let sibling = instantiate(&mut host, ID);
     let snapshot = |h: &mut PluginHost, handle| match h.execute(HostCommand::SaveState { handle }) {
