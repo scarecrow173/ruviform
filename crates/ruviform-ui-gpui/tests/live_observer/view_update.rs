@@ -74,7 +74,10 @@ fn view_update_waits_for_apply_and_preserves_pin_focus_and_input() {
     let after = inspect(&mut gui, &target);
     assert_eq!(after.target(), &target);
     assert_eq!(after.focused, before.focused);
-    assert!(gui.drain_intents().is_empty());
+    assert_eq!(
+        gui.drain_intents(),
+        [] as [ruviform_ui_test::MintedIntent; 0]
+    );
     send(&mut gui, &target, click());
     assert_eq!(gui.drain_intents().len(), 1);
     assert!(reply.take().is_none());
@@ -143,7 +146,10 @@ fn view_update_invalid_spec_is_typed_and_old_projection_stays_operable() {
     assert_eq!(after.target(), &target);
     assert_eq!(after.focused, before.focused);
     assert_eq!(after.semantic, before.semantic);
-    assert!(gui.drain_intents().is_empty());
+    assert_eq!(
+        gui.drain_intents(),
+        [] as [ruviform_ui_test::MintedIntent; 0]
+    );
     send(&mut gui, &target, click());
     assert_eq!(gui.drain_intents().len(), 1);
 }
