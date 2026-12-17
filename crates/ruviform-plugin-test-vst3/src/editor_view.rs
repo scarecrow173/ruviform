@@ -691,7 +691,9 @@ mod win32 {
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         GetModuleHandleExW,
     };
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetCapture, ReleaseCapture, SetCapture, SetFocus,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT,
         GWLP_USERDATA, GWLP_WNDPROC, GetAncestor, GetClassInfoW, GetClientRect, GetWindowLongPtrW,
@@ -903,6 +905,22 @@ mod win32 {
         // SAFETY: `forward` is `DefWindowProcW` or the recorded
         // previous proc; arguments pass through unchanged.
         let result = unsafe { forward(hwnd, msg, wparam, lparam) };
+        // Plugin-owned mouse capture, the same pattern a real editor
+        // uses to keep a drag alive outside its client bounds: capture
+        // on left button down, release on up. The journal records the
+        // transition and every pointer record carries this thread's
+        // `GetCapture` observation, so a missing out-of-bounds delivery
+        // with capture held proves the delivery path is capture-blind
+        // rather than proving that nobody captured.
+        if msg == 0x0201 {
+            // SAFETY: `hwnd` is this thread's own live editor window.
+            unsafe { SetCapture(hwnd) };
+            record_capture_transition(hwnd, "set");
+        } else if msg == 0x0202 {
+            // SAFETY: releasing this thread's own capture is always safe.
+            unsafe { ReleaseCapture() };
+            record_capture_transition(hwnd, "release");
+        }
         #[cfg(feature = "c3-fixture")]
         super::display_marker::message(hwnd, msg, wparam, lparam);
         result
@@ -934,8 +952,42 @@ mod win32 {
         let direct = direct_mouse_receipt(hwnd, msg);
         #[cfg(not(feature = "c3-fixture"))]
         let direct = String::new();
+        // `GetCapture` is meaningful only on the thread that owns the
+        // capture — exactly this thread — so the per-record value is the
+        // honest capture owner at the moment the message was dispatched.
+        let capture = if (0x0200..=0x0215).contains(&msg) {
+            // SAFETY: no arguments; queries this thread's capture state.
+            unsafe { GetCapture() as usize }
+        } else {
+            0
+        };
         let line = format!(
-            "{{\"seq\":{seq},\"hwnd\":{},\"msg\":\"{name}\",\"msg_id\":\"0x{msg:04x}\",\"wp\":\"0x{wparam:08x}\",\"lp\":\"0x{lp32:08x}\",\"t_ms\":{t_ms}{direct}}}\n",
+            "{{\"seq\":{seq},\"hwnd\":{},\"msg\":\"{name}\",\"msg_id\":\"0x{msg:04x}\",\"wp\":\"0x{wparam:08x}\",\"lp\":\"0x{lp32:08x}\",\"t_ms\":{t_ms},\"capture\":{capture}{direct}}}\n",
+            hwnd as usize,
+        );
+        if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(path) {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+
+    /// Appends one capture-transition marker line in the same journal so
+    /// the orchestrator can sequence `SetCapture`/`ReleaseCapture`
+    /// against the wire-injected message stream.
+    fn record_capture_transition(hwnd: HWND, event: &str) {
+        let seq = INPUT_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+        if seq >= INPUT_LOG_MAX {
+            return;
+        }
+        let Some(path) = input_log_path() else {
+            return;
+        };
+        let t_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        // SAFETY: no arguments; queries this thread's capture state.
+        let capture = unsafe { GetCapture() as usize };
+        let line = format!(
+            "{{\"seq\":{seq},\"hwnd\":{},\"msg\":\"fixture_capture\",\"event\":\"{event}\",\"capture\":{capture},\"t_ms\":{t_ms}}}\n",
             hwnd as usize,
         );
         if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(path) {

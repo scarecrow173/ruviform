@@ -12,14 +12,15 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::Input::{
     GetCurrentInputMessageSource, IMDT_MOUSE, IMDT_UNAVAILABLE, IMO_HARDWARE, IMO_UNAVAILABLE,
-    INPUT_MESSAGE_SOURCE, KeyboardAndMouse::GetFocus,
+    INPUT_MESSAGE_SOURCE,
+    KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture, SetCapture},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GA_ROOT, GWLP_WNDPROC, GetAncestor, GetForegroundWindow, GetWindowLongPtrW,
     KillTimer, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDBLCLK,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
+    WM_CAPTURECHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_PAINT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
 };
 
 #[link(name = "kernel32")]
@@ -145,8 +146,13 @@ fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
                 if foreground == root { foreground as usize } else { 0 },
             )
         };
+        // `GetCapture` is meaningful only on the thread that owns the
+        // capture — exactly this thread — so the per-record value is the
+        // honest capture owner at the moment the message was dispatched.
+        // SAFETY: no arguments; queries this thread's capture state.
+        let capture = if pointer { unsafe { GetCapture() as usize } } else { 0 };
         // Commit an event only after its child-side observation is recorded.
-        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"origin_id\":{origin_id},\"device_type\":{device_type},\"root\":{root},\"foreground\":{foreground}}}",
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"origin_id\":{origin_id},\"device_type\":{device_type},\"root\":{root},\"foreground\":{foreground},\"capture\":{capture}}}",
             ed.marker.generation, lp.cast_unsigned() & 0xffff_ffff).is_ok()
         {
             ed.marker.event = event;
@@ -157,6 +163,20 @@ fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
 
 pub(super) fn control(hwnd: usize, kind: u8) {
     record(hwnd, kind, 0, 0, 0);
+}
+
+/// Appends one capture-transition marker line so the orchestrator can
+/// sequence the fixture's own `SetCapture`/`ReleaseCapture` against the
+/// wire-injected message stream.
+fn record_capture_transition(hwnd: usize, event: &str) {
+    TRACK.with_borrow_mut(|maybe| {
+        let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) else { return; };
+        let Some(stamp) = qpc() else { return; };
+        // SAFETY: no arguments; queries this thread's capture state.
+        let capture = unsafe { GetCapture() as usize };
+        let pid = std::process::id();
+        let _ = writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"capture_event\":\"{event}\",\"capture\":{capture},\"qpc\":{stamp}}}");
+    });
 }
 
 pub(super) fn focus(hwnd: usize) {
@@ -232,7 +252,25 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
     match msg {
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP
         | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK | WM_MOUSEWHEEL
-        | WM_MOUSEHWHEEL | WM_MOUSEMOVE => record(hwnd as usize, 3, msg, wp, lp),
+        | WM_MOUSEHWHEEL | WM_MOUSEMOVE => {
+            record(hwnd as usize, 3, msg, wp, lp);
+            // Plugin-owned mouse capture, the same pattern a real editor
+            // uses to keep a drag alive outside its client bounds:
+            // capture on left button down, release on up. A missing
+            // out-of-bounds delivery with capture held proves the
+            // delivery path is capture-blind rather than proving that
+            // nobody captured.
+            if msg == WM_LBUTTONDOWN {
+                // SAFETY: `hwnd` is this thread's own live editor window.
+                unsafe { SetCapture(hwnd) };
+                record_capture_transition(hwnd as usize, "set");
+            } else if msg == WM_LBUTTONUP {
+                // SAFETY: releasing this thread's own capture is always safe.
+                unsafe { ReleaseCapture() };
+                record_capture_transition(hwnd as usize, "release");
+            }
+        }
+        WM_CAPTURECHANGED => record(hwnd as usize, 3, msg, wp, lp),
         WM_TIMER if wp == TIMER => {
             // SAFETY: valid HWND and static local-region rectangle.
             unsafe { InvalidateRect(hwnd, &raw const BOX, 0) };

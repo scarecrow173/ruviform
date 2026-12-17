@@ -2308,23 +2308,19 @@ fn input_log_mark(path: &Path) -> usize {
 }
 
 /// Signed `MAKELPARAM` client coordinates packed into one mouse-message
-/// `lParam` — low word x, high word y.
+/// `lParam` — low word x, high word y. Shared decode lives in
+/// [`crate::input_lp`]; the `mouse_lp_*` names stay as thin aliases so
+/// the probe call sites read in this lane's vocabulary.
 fn mouse_lp_xy(lp: u32) -> (i32, i32) {
-    fn word(bits: u32) -> i32 {
-        i32::from((bits as u16).cast_signed())
-    }
-    (word(lp), word(lp >> 16))
+    crate::input_lp::lp_xy(lp)
 }
 
 fn mouse_lp_near(lp: u32, expected: (f64, f64), tolerance: i32) -> bool {
-    let (x, y) = mouse_lp_xy(lp);
-    (x - expected.0.round() as i32).abs() <= tolerance
-        && (y - expected.1.round() as i32).abs() <= tolerance
+    crate::input_lp::lp_near(lp, expected, tolerance)
 }
 
 fn ordered_input_subsequence(msgs: &[RawInputMsg], expected: &[&str]) -> bool {
-    let mut rest = msgs.iter();
-    expected.iter().all(|name| rest.any(|msg| msg.msg == *name))
+    crate::input_lp::ordered_subsequence(msgs, expected, |msg| msg.msg.as_str())
 }
 
 fn raw_input_msgs_json(msgs: &[RawInputMsg]) -> Value {
@@ -2376,6 +2372,39 @@ fn b2_send_wire_pointer(
     .map(|_| ())
 }
 
+/// Raw journal records for `hwnd` after `mark` lines — undecoded JSON,
+/// so fixture-owned marker lines that are not window messages (capture
+/// transitions) survive alongside the decoded message stream.
+fn raw_journal_lines(path: &Path, hwnd: u64, mark: usize) -> Vec<Value> {
+    let Ok(log) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    log.lines()
+        .skip(mark)
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| record["hwnd"].as_u64() == Some(hwnd))
+        .collect()
+}
+
+fn b2_wire_pointer_sequence_raw(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    abi: Abi,
+    editor: u64,
+    input_log: &Path,
+    steps: &[(GuiPointerKind, f64, f64, GuiModifiers)],
+) -> Result<(Vec<RawInputMsg>, Vec<Value>), String> {
+    let mark = input_log_mark(input_log);
+    for &(kind, x, y, modifiers) in steps {
+        b2_send_wire_pointer(lane, handle, kind, x, y, modifiers)?;
+    }
+    settle(300);
+    Ok((
+        raw_input_msgs(input_log, abi, editor, mark),
+        raw_journal_lines(input_log, editor, mark),
+    ))
+}
+
 fn b2_wire_pointer_sequence(
     lane: &mut B2Lane,
     handle: PluginHandle,
@@ -2384,12 +2413,7 @@ fn b2_wire_pointer_sequence(
     input_log: &Path,
     steps: &[(GuiPointerKind, f64, f64, GuiModifiers)],
 ) -> Result<Vec<RawInputMsg>, String> {
-    let mark = input_log_mark(input_log);
-    for &(kind, x, y, modifiers) in steps {
-        b2_send_wire_pointer(lane, handle, kind, x, y, modifiers)?;
-    }
-    settle(300);
-    Ok(raw_input_msgs(input_log, abi, editor, mark))
+    b2_wire_pointer_sequence_raw(lane, handle, abi, editor, input_log, steps).map(|(msgs, _)| msgs)
 }
 
 const WIRE_MK_LBUTTON: u32 = 0x0001;
@@ -2537,12 +2561,16 @@ fn b2_wire_pointer_probe(
         }
     );
 
-    // Capture honesty probe: after the button goes down inside the editor,
-    // move outside the editor but still inside the large host-owned dock
-    // container. Wire v17 hit-tests every event independently and never
-    // calls SetCapture, so the correct current measurement is ordinarily
-    // no delivery to the editor. That is recorded as a failed Required
-    // drag-capture property, not reinterpreted as a pass.
+    // Capture honesty probe: after the button goes down inside the
+    // editor, move outside the editor but still inside the large
+    // host-owned dock container. Both fixtures own capture exactly like
+    // a real plugin — `SetCapture` on left button down, `ReleaseCapture`
+    // on up — and journal the transition plus this thread's `GetCapture`
+    // observation, so capture existence is established evidence rather
+    // than an assumption. Wire v17 hit-tests every event independently
+    // with no capture-aware routing, so with capture provably held the
+    // measurement decides the Required drag-capture property in either
+    // direction instead of degenerating into "nobody captured".
     // 24 px past the editor's right edge but ordinarily still inside the
     // host-owned slot container (the editor no longer fills it after the
     // resize storm) — inside container / outside editor is the exact
@@ -2551,7 +2579,26 @@ fn b2_wire_pointer_probe(
         point.0 + f64::from(editor_client.width()) / 2.0 + 24.0,
         point.1,
     );
-    let capture_result = b2_wire_pointer_sequence(
+    // Premise proof, geometric in container client coordinates: the
+    // outside point must be inside the container's client area yet
+    // outside the editor's client area, otherwise the sequence does not
+    // measure the capture condition at all.
+    let container_client = win32::client_rect(container).ok();
+    let outside_in_container = container_client.as_ref().is_some_and(|rect| {
+        outside.0 >= 0.0
+            && outside.1 >= 0.0
+            && outside.0 < f64::from(rect.right)
+            && outside.1 < f64::from(rect.bottom)
+    });
+    let outside_editor_space = (
+        outside.0 - f64::from(origin.0),
+        outside.1 - f64::from(origin.1),
+    );
+    let outside_in_editor = outside_editor_space.0 >= 0.0
+        && outside_editor_space.1 >= 0.0
+        && outside_editor_space.0 < f64::from(editor_client.width())
+        && outside_editor_space.1 < f64::from(editor_client.height());
+    let capture_result = b2_wire_pointer_sequence_raw(
         lane,
         handle,
         abi,
@@ -2574,17 +2621,60 @@ fn b2_wire_pointer_probe(
         ],
     );
     match capture_result {
-        Ok(msgs) => {
+        Ok((msgs, raw_lines)) => {
             let move_outside_delivered = msgs.iter().any(|msg| msg.msg == "WM_MOUSEMOVE");
             let up_outside_delivered = msgs.iter().any(|msg| msg.msg == "WM_LBUTTONUP");
+            // Capture existence proof from the fixture's own thread:
+            // a `fixture_capture`/`capture_event` set marker whose
+            // `GetCapture` observation names this editor, plus the
+            // per-message capture owner carried on pointer records.
+            let mut capture_owner = 0_u64;
+            let mut capture_set_observed = false;
+            let mut capture_release_observed = false;
+            for line in &raw_lines {
+                let event = line["event"]
+                    .as_str()
+                    .or_else(|| line["capture_event"].as_str());
+                if line["msg"].as_str() == Some("fixture_capture") || event.is_some() {
+                    if event == Some("set") {
+                        capture_set_observed = true;
+                        capture_owner = line["capture"].as_u64().unwrap_or(0);
+                    } else if event == Some("release") {
+                        capture_release_observed = true;
+                    }
+                }
+            }
+            let capture_matches_editor = capture_set_observed && capture_owner == editor;
+            let capture_changed_count = msgs
+                .iter()
+                .filter(|msg| msg.msg == "WM_CAPTURECHANGED")
+                .count();
+            let capture_blind_proven =
+                capture_matches_editor && !move_outside_delivered && !up_outside_delivered;
+            let pass = capture_matches_editor && move_outside_delivered && up_outside_delivered;
             observations["outside_drag_capture"] = json!({
-                "pass": move_outside_delivered && up_outside_delivered,
+                "pass": pass,
                 "property": "a held drag must continue to the capturing editor outside its client bounds",
-                "observed_capture": move_outside_delivered || up_outside_delivered,
+                "premise": {
+                    "outside_point_container_client": [outside.0, outside.1],
+                    "outside_point_inside_container_client": outside_in_container,
+                    "outside_point_editor_space": [outside_editor_space.0, outside_editor_space.1],
+                    "outside_point_inside_editor_client": outside_in_editor,
+                    "container_client_rect": container_client.map(|rect| json!({"width": rect.right, "height": rect.bottom})),
+                },
+                "capture": {
+                    "ownership": "plugin-owned (fixture SetCapture/ReleaseCapture on left button drag, the real-plugin pattern)",
+                    "set_observed": capture_set_observed,
+                    "release_observed": capture_release_observed,
+                    "owner": capture_owner,
+                    "owner_matches_editor": capture_matches_editor,
+                    "capture_changed_messages": capture_changed_count,
+                },
                 "move_outside_delivered": move_outside_delivered,
                 "up_outside_delivered": up_outside_delivered,
+                "capture_blind_proven": capture_blind_proven,
                 "records": raw_input_msgs_json(&msgs),
-                "mechanism_note": "the current runner hit-tests every SendGuiPointer independently and has no SetCapture/ReleaseCapture ownership path",
+                "mechanism_note": "the current runner hit-tests every SendGuiPointer independently and never consults GetCapture, so a capture-owning editor cannot receive out-of-bounds drag continuation",
             });
         }
         Err(error) => {
@@ -2718,7 +2808,13 @@ fn b0_gpui_dock_probe(
         }
         _ => None,
     };
-    let split_geometry_observed = width_ratio.is_some_and(|r| (0.2..0.95).contains(&r));
+    // Tightened oracle: the measured slot-width/host-width ratio must
+    // land near the configured split ratio. ±0.03 covers title-bar and
+    // padding chrome (the exact relationship is layout internals) while
+    // still failing every broken projection — a full-width slot would
+    // measure ≈1.0 and an unsplit half-pane ≈0.5.
+    let split_geometry_observed =
+        width_ratio.is_some_and(|r| (r - B0_DOCK_SPLIT_RATIO).abs() <= 0.03);
 
     let visibility_of = |g: &RealOsGuiTest, slot: SurfaceSlotId| {
         g.native_slot_spec(slot)
@@ -3296,6 +3392,11 @@ fn teardown_backend(backend: &mut Backend, handle: PluginHandle) -> Value {
 /// The editor `NativeSlot` keeps the canonical plugin-dock key, so the
 /// existing lease/binding path is unchanged while tab suppression and
 /// split geometry become observable properties of the same container.
+/// Split ratio the B-arm dock view mounts with — shared between the
+/// spec and the geometry oracle so the oracle measures the configured
+/// value rather than a hard-coded copy.
+const B0_DOCK_SPLIT_RATIO: f64 = 0.68;
+
 fn b0_dock_view_spec(active: usize) -> ViewSpec {
     let editor = ComponentSpec::NativeSlot(NativeSlotSpec {
         key: ComponentKey(PLUGIN_DOCK_SLOT_KEY.to_string()),
@@ -3340,7 +3441,7 @@ fn b0_dock_view_spec(active: usize) -> ViewSpec {
         root: ComponentSpec::Split(SplitSpec {
             key: ComponentKey("b0.split".to_string()),
             axis: Axis::Horizontal,
-            ratio: 0.68,
+            ratio: B0_DOCK_SPLIT_RATIO,
             children: vec![tabs, sibling],
             visual: ComponentVisualState::default(),
             a11y: A11ySpec::default(),
@@ -3598,6 +3699,46 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                             "state_pass": state_pass,
                         }),
                     );
+                    // The wire-pointer and dock-layout probes are
+                    // independent matrix rows: their verdicts count in
+                    // the matrix totals instead of hiding inside the
+                    // normal row's nested metrics (rejection H2 — a
+                    // nested Required failure must never read as Pass).
+                    if let Some(wire) = editor.get("wire_pointer").filter(|w| w.is_object()) {
+                        let wire_pass = wire["pass"].as_bool() == Some(true);
+                        let capture = &wire["observations"]["outside_drag_capture"];
+                        let capture_blind = capture["capture_blind_proven"].as_bool() == Some(true);
+                        recorder.row(
+                            &format!("wire-pointer-{}-{}", abi.name(), arm.name()),
+                            if wire_pass { "Pass" } else { "Fail" },
+                            json!({
+                                "abi": abi.name(),
+                                "arm": arm.name(),
+                                "requirement": "wire SendGuiPointer must deliver move/click/drag/wheel/modifier semantics to the docked editor and honor plugin-owned mouse capture continuing outside the editor client bounds",
+                                "production_impact": "with capture-blind delivery a capture-owning editor cannot receive drag continuation outside its client bounds: knob drags, rubber-band selection, and any press-drag-release gesture crossing the editor edge break for real plugins under the B wire path",
+                                "adoption_blocker": capture_blind,
+                                "adoption_blocker_reason": if capture_blind {
+                                    "owner-contract-missing: neither the wire contract nor the child-runner delivery path owns capture-aware routing; the runner hit-tests every event independently and never consults GetCapture"
+                                } else {
+                                    ""
+                                },
+                                "metrics": wire,
+                            }),
+                        );
+                    }
+                    if let Some(layout) = editor.get("gpui_dock_layout").filter(|v| v.is_object()) {
+                        let layout_pass = layout["pass"].as_bool() == Some(true);
+                        recorder.row(
+                            &format!("gpui-dock-layout-{}-{}", abi.name(), arm.name()),
+                            if layout_pass { "Pass" } else { "Fail" },
+                            json!({
+                                "abi": abi.name(),
+                                "arm": arm.name(),
+                                "requirement": "the docked slot must track the GPUI split ratio and hide/restore the cross-process editor with tab switches, observed through independent Win32 visibility reads",
+                                "metrics": layout,
+                            }),
+                        );
+                    }
                 }
             }
         }
