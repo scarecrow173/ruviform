@@ -2,10 +2,11 @@
 //! interval. Everything here is a pure function over a normalized
 //! event trace — no I/O, no Win32 — so every verdict branch is
 //! reproducible in table-driven unit tests before any real window
-//! runs. The judgment chain is `AwaitSet → Held → Moved → Up →
-//! Released`; the proof of capture-blindness is only one specific
-//! terminal shape (complete interval, zero raw move/up deliveries, no
-//! mid-sequence loss, editor still owning capture at the end marker).
+//! runs. Pass is only the unique ordered chain `Start < ButtonDown <
+//! CaptureSet(editor) < valid Move < valid Up < Release < End(released)`;
+//! the proof of capture-blindness is only one specific terminal shape
+//! (complete interval, zero raw move/up deliveries, no mid-sequence
+//! loss, editor still owning capture at the end marker).
 
 /// One normalized event inside the capture-test interval, in journal
 /// order. Noise messages (focus, activate, and other recorded traffic
@@ -70,84 +71,59 @@ pub(crate) struct DragClassification {
     pub end_owner: u64,
 }
 
-/// The scan-pass findings over one trace: positions, counts, and
-/// anomaly flags the decision tree evaluates. Kept separate from the
-/// verdict logic so each half stays small enough to read in one
-/// sitting.
-/// Where the capture-establishment step stands: the chain starts in
-/// `AwaitSet` and a set is only meaningful when the editor itself owns
-/// it.
-#[derive(Default, PartialEq)]
-enum SetState {
-    #[default]
-    Awaiting,
-    EditorOwned,
-    WrongOwner,
-}
-
+/// The scan-pass findings over one trace: exact positions for every
+/// protocol event, plus the delivery-validity facts the decision tree
+/// evaluates. The classifier first establishes the protocol premise
+/// (one start, one down, one editor-owned set, one end, in order), then
+/// rejects malformed delivery, and only then accepts one of the two
+/// exact terminal shapes.
 #[derive(Default)]
 struct Scan {
-    set_state: SetState,
-    reacquired: bool,
-    first_move_pos: Option<usize>,
-    first_up_pos: Option<usize>,
-    valid_move_pos: Option<usize>,
-    valid_up_pos: Option<usize>,
-    valid_moves: usize,
-    valid_ups: usize,
+    start_positions: Vec<usize>,
+    down_positions: Vec<usize>,
+    set_positions: Vec<usize>,
+    editor_set_positions: Vec<usize>,
+    release_positions: Vec<usize>,
+    changed_positions: Vec<usize>,
+    end_positions: Vec<usize>,
+    move_positions: Vec<usize>,
+    up_positions: Vec<usize>,
+    valid_move_positions: Vec<usize>,
+    valid_up_positions: Vec<usize>,
     invalid_move: Option<&'static str>,
     invalid_up: Option<&'static str>,
-    loss_before_up: bool,
-    release_after_up: bool,
 }
 
-/// Single pass over the trace in journal order — the judgment chain
-/// `AwaitSet → Held → Moved → Up → Released` — collecting the facts
-/// the decision tree needs. Validity is per-record: editor-owned,
-/// signed-coordinate match against the outside point, `MK_LBUTTON`
-/// held for the move and released for the up.
+/// Single pass over the trace in journal order. Validity is per-record:
+/// editor-owned, signed-coordinate match against the outside point,
+/// `MK_LBUTTON` held for the move and released for the up.
 fn scan_drag_trace(trace: &[DragEvent], editor: u64, outside: (i32, i32), tolerance: i32) -> Scan {
     let near =
         |x: i32, y: i32| (x - outside.0).abs() <= tolerance && (y - outside.1).abs() <= tolerance;
     let mut scan = Scan::default();
-    let mut phase = 0_u8; // 0 AwaitSet, 1 Held, 2 Moved, 3 Up
-    let mut up_seen = false;
     for (index, event) in trace.iter().enumerate() {
         match *event {
-            DragEvent::Start { .. } | DragEvent::End { .. } | DragEvent::ButtonDown { .. } => {}
+            DragEvent::Start { .. } => scan.start_positions.push(index),
+            DragEvent::ButtonDown { .. } => scan.down_positions.push(index),
+            DragEvent::End { .. } => scan.end_positions.push(index),
             DragEvent::CaptureSet { owner } => {
-                if scan.set_state != SetState::Awaiting {
-                    // Any second SetCapture — with or without an
-                    // observed loss — is re-acquisition and can never
-                    // evidence an unbroken hold.
-                    scan.reacquired = true;
-                } else if owner == editor {
-                    scan.set_state = SetState::EditorOwned;
-                    if phase == 0 {
-                        phase = 1;
-                    }
-                } else {
-                    scan.set_state = SetState::WrongOwner;
+                scan.set_positions.push(index);
+                if owner == editor {
+                    scan.editor_set_positions.push(index);
                 }
             }
+            DragEvent::CaptureRelease => scan.release_positions.push(index),
+            DragEvent::CaptureChanged => scan.changed_positions.push(index),
             DragEvent::MouseMove {
                 x,
                 y,
                 owner,
                 lbutton,
             } => {
-                if scan.first_move_pos.is_none() {
-                    scan.first_move_pos = Some(index);
-                }
+                scan.move_positions.push(index);
                 let valid = owner == editor && lbutton && near(x, y);
                 if valid {
-                    scan.valid_moves += 1;
-                    if scan.valid_move_pos.is_none() {
-                        scan.valid_move_pos = Some(index);
-                    }
-                    if phase == 1 {
-                        phase = 2;
-                    }
+                    scan.valid_move_positions.push(index);
                 } else if scan.invalid_move.is_none() {
                     scan.invalid_move = Some(if owner != editor {
                         "move-owner-mismatch"
@@ -164,19 +140,10 @@ fn scan_drag_trace(trace: &[DragEvent], editor: u64, outside: (i32, i32), tolera
                 owner,
                 lbutton,
             } => {
-                up_seen = true;
-                if scan.first_up_pos.is_none() {
-                    scan.first_up_pos = Some(index);
-                }
+                scan.up_positions.push(index);
                 let valid = owner == editor && !lbutton && near(x, y);
                 if valid {
-                    scan.valid_ups += 1;
-                    if scan.valid_up_pos.is_none() {
-                        scan.valid_up_pos = Some(index);
-                    }
-                    if phase == 2 {
-                        phase = 3;
-                    }
+                    scan.valid_up_positions.push(index);
                 } else if scan.invalid_up.is_none() {
                     scan.invalid_up = Some(if owner != editor {
                         "up-owner-mismatch"
@@ -187,24 +154,210 @@ fn scan_drag_trace(trace: &[DragEvent], editor: u64, outside: (i32, i32), tolera
                     });
                 }
             }
-            DragEvent::CaptureRelease | DragEvent::CaptureChanged => {
-                if up_seen {
-                    // Any release/capture-changed after an up — valid
-                    // or not — is the fixture's response to that up.
-                    // The pair after a valid up collapses into one
-                    // release here, and a release right after an
-                    // invalid up never reclassifies as a loss.
-                    scan.release_after_up = true;
-                } else {
-                    scan.loss_before_up = true;
-                }
-            }
         }
     }
     scan
 }
 
-/// Classifies one capture-test trace against the judgment chain.
+fn single(positions: &[usize]) -> Option<usize> {
+    (positions.len() == 1).then(|| positions[0])
+}
+
+/// The only passing terminal shape: one start, down, editor-owned set,
+/// valid move, valid up, release, and released end in exactly that
+/// order. A capture-changed record immediately inside the up→release
+/// transition is part of that release, not an independent loss.
+fn exact_pass_trace(scan: &Scan, trace_len: usize, end_owner: u64) -> bool {
+    if end_owner != 0 || scan.changed_positions.len() > 1 {
+        return false;
+    }
+    if trace_len != 7 + scan.changed_positions.len() {
+        return false;
+    }
+    let (Some(start), Some(down), Some(set), Some(end)) = (
+        single(&scan.start_positions),
+        single(&scan.down_positions),
+        single(&scan.editor_set_positions),
+        single(&scan.end_positions),
+    ) else {
+        return false;
+    };
+    let (Some(mv), Some(up), Some(release)) = (
+        single(&scan.valid_move_positions),
+        single(&scan.valid_up_positions),
+        single(&scan.release_positions),
+    ) else {
+        return false;
+    };
+    if scan.move_positions != scan.valid_move_positions
+        || scan.up_positions != scan.valid_up_positions
+        || scan.set_positions != scan.editor_set_positions
+    {
+        return false;
+    }
+    if !(start < down && down < set && set < mv && mv < up && up < release && release < end) {
+        return false;
+    }
+    scan.changed_positions
+        .first()
+        .is_none_or(|changed| up < *changed && *changed < release)
+}
+
+/// The only non-delivery proof: a complete start→down→set→end interval,
+/// capture still editor-owned at end, and zero raw move/up deliveries.
+fn exact_blind_trace(scan: &Scan, trace_len: usize, editor: u64, end_owner: u64) -> bool {
+    if end_owner != editor || trace_len != 4 {
+        return false;
+    }
+    if !scan.move_positions.is_empty()
+        || !scan.up_positions.is_empty()
+        || !scan.release_positions.is_empty()
+        || !scan.changed_positions.is_empty()
+    {
+        return false;
+    }
+    let (Some(start), Some(down), Some(set), Some(end)) = (
+        single(&scan.start_positions),
+        single(&scan.down_positions),
+        single(&scan.editor_set_positions),
+        single(&scan.end_positions),
+    ) else {
+        return false;
+    };
+    scan.set_positions == scan.editor_set_positions && start < down && down < set && set < end
+}
+
+/// Release/capture-changed before the first raw up is capture loss.
+/// After any raw up — even an invalid one — the same records are the
+/// fixture's response to that up, so a delivery defect stays decisive.
+fn loss_before_up(scan: &Scan) -> bool {
+    let first_up = scan.up_positions.first().copied();
+    scan.release_positions
+        .iter()
+        .chain(scan.changed_positions.iter())
+        .any(|pos| first_up.is_none_or(|up| *pos < up))
+}
+
+#[derive(Clone, Copy)]
+struct ProtocolPositions {
+    set: usize,
+    end: usize,
+}
+
+/// Validates the non-delivery protocol premise and returns the two
+/// positions later stages need. Every fault here means the measurement
+/// itself was insufficient, never that the wire is defective.
+fn protocol_positions(scan: &Scan) -> Result<ProtocolPositions, &'static str> {
+    if scan.set_positions.is_empty() {
+        return Err("set-unconfirmed");
+    }
+    if scan.editor_set_positions.is_empty() {
+        return Err("set-not-editor-owned");
+    }
+    if scan.set_positions.len() != 1 {
+        return Err("capture-reacquired");
+    }
+    if scan.start_positions.is_empty() {
+        return Err("start-unconfirmed");
+    }
+    if scan.down_positions.is_empty() {
+        return Err("down-unconfirmed");
+    }
+    if scan.end_positions.is_empty() {
+        return Err("end-unconfirmed");
+    }
+    if scan.start_positions.len() != 1
+        || scan.down_positions.len() != 1
+        || scan.end_positions.len() != 1
+    {
+        return Err("duplicate-protocol-event");
+    }
+    let start = scan.start_positions[0];
+    let down = scan.down_positions[0];
+    let set = scan.editor_set_positions[0];
+    let end = scan.end_positions[0];
+    if !(start < down && down < set && set < end) {
+        return Err("protocol-order-invalid");
+    }
+    Ok(ProtocolPositions { set, end })
+}
+
+/// Delivery defects are decisive wire evidence: reversal, duplicates,
+/// invalid records, pre-set delivery, and partial delivery.
+fn delivery_fault(scan: &Scan, set: usize) -> Option<&'static str> {
+    if let (Some(mv), Some(up)) = (scan.move_positions.first(), scan.up_positions.first())
+        && up < mv
+    {
+        return Some("order-reversed");
+    }
+    if scan.move_positions.len() > 1 || scan.up_positions.len() > 1 {
+        return Some("duplicate-delivery");
+    }
+    if let Some(reason) = scan.invalid_move {
+        return Some(reason);
+    }
+    if let Some(reason) = scan.invalid_up {
+        return Some(reason);
+    }
+    if scan
+        .move_positions
+        .iter()
+        .chain(scan.up_positions.iter())
+        .any(|pos| *pos < set)
+    {
+        return Some("delivery-before-set");
+    }
+    match (scan.move_positions.is_empty(), scan.up_positions.is_empty()) {
+        (false, true) | (true, false) => Some("partial-delivery"),
+        _ => None,
+    }
+}
+
+/// Resolves the terminal shape after premise and delivery defects are
+/// ruled out. Only the two exact shapes may prove Pass or capture
+/// blindness; every other malformed ordering remains inconclusive.
+fn terminal_verdict(
+    scan: &Scan,
+    positions: ProtocolPositions,
+    trace_len: usize,
+    editor: u64,
+    end_owner: u64,
+) -> (DragVerdict, &'static str) {
+    if loss_before_up(scan) {
+        return (DragVerdict::Inconclusive, "capture-lost-early");
+    }
+    if exact_pass_trace(scan, trace_len, end_owner) {
+        return (DragVerdict::Pass, "drag-continued-and-released");
+    }
+    if exact_blind_trace(scan, trace_len, editor, end_owner) {
+        return (DragVerdict::FailCaptureBlind, "capture-blind-proven");
+    }
+    if scan.move_positions.is_empty() && scan.up_positions.is_empty() {
+        return if end_owner == editor {
+            (DragVerdict::Inconclusive, "protocol-order-invalid")
+        } else {
+            (DragVerdict::Inconclusive, "end-owner-mismatch")
+        };
+    }
+    if scan.valid_move_positions.len() == 1 && scan.valid_up_positions.len() == 1 {
+        let up = scan.valid_up_positions[0];
+        let release_in_interval = scan
+            .release_positions
+            .iter()
+            .any(|release| up < *release && *release < positions.end);
+        if !release_in_interval {
+            return (DragVerdict::Inconclusive, "release-unconfirmed");
+        }
+        if end_owner != 0 {
+            return (DragVerdict::Inconclusive, "end-owner-mismatch");
+        }
+        return (DragVerdict::Inconclusive, "protocol-order-invalid");
+    }
+    (DragVerdict::FailDelivery, "partial-delivery")
+}
+
+/// Classifies one capture-test trace against the strict ordered
+/// judgment chain.
 ///
 /// * `editor` — the editor HWND the capture must belong to.
 /// * `outside` — the outside point in signed editor client
@@ -212,21 +365,21 @@ fn scan_drag_trace(trace: &[DragEvent], editor: u64, outside: (i32, i32), tolera
 ///
 /// Branch contract (pinned by the table-driven tests below):
 ///
-/// * Pass requires the normal order — editor-owned set, valid move,
-///   valid up — plus release confirmation; the `WM_CAPTURECHANGED` +
-///   release pair after a valid up is one release, not two events.
-/// * `FailCaptureBlind` requires zero raw moves *and* zero raw ups in
-///   the complete interval, no mid-sequence loss, and the editor still
-///   owning capture at the end marker.
+/// * Pass is only the unique ordered shape `Start < ButtonDown <
+///   CaptureSet(editor) < valid Move < valid Up < Release <
+///   End(released)`. The synchronous `WM_CAPTURECHANGED` immediately
+///   inside the up→release transition is part of the release.
+/// * `FailCaptureBlind` is only the complete ordered shape `Start <
+///   ButtonDown < CaptureSet(editor) < End(editor)` with zero raw
+///   moves, zero raw ups, and no capture loss.
 /// * Order reversal, duplicates, coordinate/button/owner-invalid
-///   deliveries, and one-sided delivery are `FailDelivery` — never a
-///   capture-blindness proof. A release right after an invalid up is
-///   the fixture's correct response to that up and must not reclassify
-///   the outcome as inconclusive.
-/// * Early loss (release/capture-changed before any up), capture
-///   re-acquisition, a missing or foreign-owned set, a missing release
-///   after a valid up, and a non-editor end owner on the non-delivery
-///   path are `Inconclusive`.
+///   deliveries, pre-set delivery, and one-sided delivery are
+///   `FailDelivery` — never a capture-blindness proof. A release right
+///   after an invalid up is the fixture's correct response to that up
+///   and must not reclassify the outcome as inconclusive.
+/// * Missing or duplicated protocol events, capture re-acquisition,
+///   early loss, malformed release/end ordering, and wrong capture
+///   ownership at a proof boundary are `Inconclusive`.
 pub(crate) fn classify_drag(
     trace: &[DragEvent],
     editor: u64,
@@ -251,79 +404,20 @@ pub(crate) fn classify_drag(
             _ => None,
         })
         .unwrap_or(0);
-    let classification = |verdict, reason| DragClassification {
+    let scan = scan_drag_trace(trace, editor, outside, tolerance);
+    let (verdict, reason) = match protocol_positions(&scan) {
+        Err(reason) => (DragVerdict::Inconclusive, reason),
+        Ok(positions) => delivery_fault(&scan, positions.set).map_or_else(
+            || terminal_verdict(&scan, positions, trace.len(), editor, end_owner),
+            |reason| (DragVerdict::FailDelivery, reason),
+        ),
+    };
+    DragClassification {
         verdict,
         reason,
         raw_moves,
         raw_ups,
         end_owner,
-    };
-
-    let scan = scan_drag_trace(trace, editor, outside, tolerance);
-
-    // Inconclusive structural conditions first — except that a measured
-    // delivery defect is decisive evidence about the wire and outranks
-    // a later loss, so delivery failures are evaluated before the
-    // early-loss inconclusive below.
-    if scan.set_state == SetState::Awaiting {
-        return classification(DragVerdict::Inconclusive, "set-unconfirmed");
-    }
-    if scan.set_state == SetState::WrongOwner {
-        return classification(DragVerdict::Inconclusive, "set-not-editor-owned");
-    }
-    if scan.reacquired {
-        return classification(DragVerdict::Inconclusive, "capture-reacquired");
-    }
-
-    // Delivery defects: reversal, duplicates, invalid records, partial
-    // delivery — all FailDelivery, none a capture-blindness proof.
-    if let (Some(mv), Some(up)) = (scan.first_move_pos, scan.first_up_pos)
-        && up < mv
-    {
-        return classification(DragVerdict::FailDelivery, "order-reversed");
-    }
-    if scan.valid_moves > 1 || scan.valid_ups > 1 {
-        return classification(DragVerdict::FailDelivery, "duplicate-delivery");
-    }
-    if let Some(reason) = scan.invalid_move {
-        return classification(DragVerdict::FailDelivery, reason);
-    }
-    if let Some(reason) = scan.invalid_up {
-        return classification(DragVerdict::FailDelivery, reason);
-    }
-    match (scan.valid_move_pos, scan.valid_up_pos) {
-        (Some(_), None) if raw_ups == 0 => {
-            return classification(DragVerdict::FailDelivery, "partial-delivery");
-        }
-        (None, Some(_)) if raw_moves == 0 => {
-            return classification(DragVerdict::FailDelivery, "partial-delivery");
-        }
-        _ => {}
-    }
-
-    if scan.loss_before_up {
-        return classification(DragVerdict::Inconclusive, "capture-lost-early");
-    }
-
-    match (scan.valid_move_pos, scan.valid_up_pos) {
-        (Some(_), Some(_)) => {
-            if scan.release_after_up {
-                classification(DragVerdict::Pass, "drag-continued-and-released")
-            } else {
-                classification(DragVerdict::Inconclusive, "release-unconfirmed")
-            }
-        }
-        (None, None) if raw_moves == 0 && raw_ups == 0 => {
-            if end_owner == editor {
-                classification(DragVerdict::FailCaptureBlind, "capture-blind-proven")
-            } else {
-                classification(DragVerdict::Inconclusive, "end-owner-mismatch")
-            }
-        }
-        // Anything else — a valid move paired with a raw-but-invalid
-        // up is already caught above; mixed leftovers are delivery
-        // defects rather than proofs.
-        _ => classification(DragVerdict::FailDelivery, "partial-delivery"),
     }
 }
 
@@ -635,10 +729,11 @@ mod tests {
     /// One row of the verdict table: a named trace shape and the exact
     /// verdict + reason the classifier must produce. Every branch the
     /// judgment spec names is reproduced here before any real window
-    /// runs — missing confirmations, reversal, re-acquisition, invalid
-    /// up followed by release, normal release, non-delivery, early
-    /// loss, duplicates, coordinate/button invalidity, partial
-    /// delivery, and release-unconfirmed.
+    /// runs — missing confirmations, reversal, pre-set delivery,
+    /// re-acquisition, invalid up followed by release, normal release,
+    /// release boundary ordering, non-delivery, early loss, duplicates,
+    /// coordinate/button invalidity, partial delivery, and
+    /// release-unconfirmed.
     #[test]
     fn table_driven_verdicts() {
         let pass_trace = vec![
@@ -659,9 +754,9 @@ mod tests {
                 DragVerdict::Pass,
                 "drag-continued-and-released",
             ),
-            // The dedupe case: capturechanged + release after a valid
-            // up is one release — same trace without the release
-            // marker still passes on the capturechanged alone.
+            // Capturechanged after the up is part of the release
+            // transition, never a substitute for the fixture's own
+            // release confirmation.
             (
                 "release-by-capturechanged-only",
                 vec![
@@ -673,8 +768,8 @@ mod tests {
                     changed(),
                     end(0),
                 ],
-                DragVerdict::Pass,
-                "drag-continued-and-released",
+                DragVerdict::Inconclusive,
+                "release-unconfirmed",
             ),
             (
                 "non-delivery-proves-capture-blind",
@@ -693,6 +788,101 @@ mod tests {
                 vec![start(), down(), set(), valid_up(), valid_move(), end(0)],
                 DragVerdict::FailDelivery,
                 "order-reversed",
+            ),
+            // Regression: the scanner once ignored the set's position,
+            // so this exact out-of-order shape was a false Pass.
+            (
+                "late-set-after-release-is-not-pass",
+                vec![
+                    start(),
+                    down(),
+                    valid_move(),
+                    valid_up(),
+                    release(),
+                    set(),
+                    end(0),
+                ],
+                DragVerdict::FailDelivery,
+                "delivery-before-set",
+            ),
+            (
+                "move-before-set",
+                vec![
+                    start(),
+                    down(),
+                    valid_move(),
+                    set(),
+                    valid_up(),
+                    changed(),
+                    release(),
+                    end(0),
+                ],
+                DragVerdict::FailDelivery,
+                "delivery-before-set",
+            ),
+            (
+                "missing-down-is-inconclusive",
+                vec![
+                    start(),
+                    set(),
+                    valid_move(),
+                    valid_up(),
+                    changed(),
+                    release(),
+                    end(0),
+                ],
+                DragVerdict::Inconclusive,
+                "down-unconfirmed",
+            ),
+            (
+                "release-before-up-is-capture-loss",
+                vec![
+                    start(),
+                    down(),
+                    set(),
+                    valid_move(),
+                    release(),
+                    valid_up(),
+                    end(0),
+                ],
+                DragVerdict::Inconclusive,
+                "capture-lost-early",
+            ),
+            (
+                "release-after-end-is-not-in-interval",
+                vec![
+                    start(),
+                    down(),
+                    set(),
+                    valid_move(),
+                    valid_up(),
+                    changed(),
+                    end(EDITOR),
+                    release(),
+                ],
+                DragVerdict::Inconclusive,
+                "release-unconfirmed",
+            ),
+            (
+                "end-still-captured-is-not-pass",
+                vec![
+                    start(),
+                    down(),
+                    set(),
+                    valid_move(),
+                    valid_up(),
+                    changed(),
+                    release(),
+                    end(EDITOR),
+                ],
+                DragVerdict::Inconclusive,
+                "end-owner-mismatch",
+            ),
+            (
+                "duplicate-down-is-inconclusive",
+                vec![start(), down(), down(), set(), end(EDITOR)],
+                DragVerdict::Inconclusive,
+                "duplicate-protocol-event",
             ),
             (
                 "reacquisition-inconclusive",
