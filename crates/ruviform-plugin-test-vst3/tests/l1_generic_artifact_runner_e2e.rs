@@ -480,6 +480,7 @@ fn declared_tail_is_bound_to_the_live_instance_and_activation() {
         (48_000, TailFact::Zero),
         (32_001, TailFact::Finite(NonZeroU32::new(257).unwrap())),
         (32_002, TailFact::Unbounded),
+        (32_003, TailFact::Finite(NonZeroU32::new(257).unwrap())),
         (32_001, TailFact::Finite(NonZeroU32::new(257).unwrap())),
     ] {
         for h in [handle, other] {
@@ -522,7 +523,15 @@ fn declared_tail_is_bound_to_the_live_instance_and_activation() {
         );
         host.execute(HostCommand::StopProcessing { handle })
             .unwrap();
-        assert!(host.revalidate_l1_tail(handle, &before).unwrap());
+        let changed_after_block = rate == 32_003;
+        assert_eq!(
+            host.revalidate_l1_tail(handle, &before).unwrap(),
+            !changed_after_block
+        );
+        if changed_after_block {
+            assert_eq!(observed.tail_frames, 257);
+            assert_eq!(host.declared_tail(handle), Ok(DeclaredTail::Stale));
+        }
         for h in [handle, other] {
             host.execute(HostCommand::Deactivate { handle: h }).unwrap();
         }

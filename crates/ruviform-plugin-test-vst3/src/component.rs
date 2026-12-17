@@ -864,7 +864,7 @@ impl<P: PluginProcessor> IAudioProcessorTrait for TestComponent<P> {
         state.event_scratch.configure();
         if self.controller_cid == crate::controller::GAIN_CONTROLLER_CID {
             let declared = match rate {
-                32_001 => 257,
+                32_001 | 32_003 => 257,
                 32_002 => vst3::Steinberg::Vst::kInfiniteTail,
                 _ => 0,
             };
@@ -895,7 +895,19 @@ impl<P: PluginProcessor> IAudioProcessorTrait for TestComponent<P> {
             return kResultFalse;
         }
         match component.lifecycle.transition(event) {
-            Ok(_) => kResultOk,
+            Ok(_) => {
+                if state == 0
+                    && self.controller_cid == crate::controller::GAIN_CONTROLLER_CID
+                    && component
+                        .config
+                        .is_some_and(|c| c.sample_rate().get() == 32_003)
+                {
+                    // Only the live getter changes after the last block;
+                    // the normal per-block tail-conflict path cannot see it.
+                    self.fixed_gain_declaration.store(513, Ordering::Release);
+                }
+                kResultOk
+            }
             Err(_) => kResultFalse,
         }
     }

@@ -139,6 +139,7 @@ pub(crate) struct TestGainAudioProcessor<'a> {
     context: ProcessContext,
     config: ProcessConfig,
     scratch: BlockScratch,
+    stopped_with_new_tail: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -161,6 +162,7 @@ impl clack_extensions::tail::PluginTailImpl for TestGainAudioProcessor<'_> {
         match self.config.sample_rate().get() {
             32_001 => TailLength::Finite(257),
             32_002 => TailLength::Infinite,
+            32_003 => TailLength::Finite(if self.stopped_with_new_tail { 513 } else { 257 }),
             _ => TailLength::Finite(0),
         }
     }
@@ -412,6 +414,7 @@ impl<'a> TestGainAudioProcessor<'a> {
             context,
             config,
             scratch: BlockScratch::new(block::MAX_CHANNELS, block::MAX_EVENTS_PER_BLOCK),
+            stopped_with_new_tail: false,
         })
     }
 }
@@ -506,10 +509,17 @@ impl<'a> PluginAudioProcessor<'a, TestGainShared, TestGainMainThread<'a>>
     fn stop_processing(&mut self) {
         // No error channel — an illegal stop (e.g. never started) is a
         // recorded rejection; the machine stays honest.
-        let _ = self
+        if self
             .shared
             .lifecycle
-            .transition(LifecycleEvent::StopProcessing);
+            .transition(LifecycleEvent::StopProcessing)
+            .is_ok()
+            && self.config.sample_rate().get() == 32_003
+        {
+            // Simulate a lost notification: the live getter changes on each
+            // successful stop, but the host receives no tail-changed callback.
+            self.stopped_with_new_tail = !self.stopped_with_new_tail;
+        }
     }
 }
 

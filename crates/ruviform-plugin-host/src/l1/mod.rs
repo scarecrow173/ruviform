@@ -5374,6 +5374,46 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Ok(wire::Reply::Ok))));
     }
 
+    #[test]
+    fn delayed_tail_reply_never_satisfies_another_observation() {
+        use ruviform_plugin_core::{DeclaredTail, TailFact, TailSnapshot};
+        use std::num::NonZeroU32;
+
+        let tail = DeclaredTail::Snapshot(TailSnapshot {
+            generation: 1,
+            revision: 0,
+            rate_hz: NonZeroU32::new(48_000).unwrap(),
+            fact: TailFact::Zero,
+        });
+        // The new Query has instance 1 and sequence 8. Neither the old
+        // sequence nor another instance can corroborate that observation.
+        for (seq, instance, expected) in [
+            (7, 1, Verdict::Child),
+            (8, 0, Verdict::Child),
+            (8, 1, Verdict::Delivered),
+        ] {
+            let fixture = DemuxFixture::live(2, LifecycleState::Activated);
+            let (tx, rx) = mpsc::channel();
+            fixture.shared.lock().waiters.insert(8, Waiter::new(1, tx));
+            let verdict = demux_execute(
+                &fixture.shared,
+                &wire::Message::Reply {
+                    seq,
+                    instance,
+                    result: Ok(wire::Reply::DeclaredTail(tail)),
+                },
+                &mut HashMap::new(),
+            );
+            assert_eq!(verdict, expected);
+            match expected {
+                Verdict::Delivered => {
+                    assert_eq!(rx.try_recv(), Ok(Ok(wire::Reply::DeclaredTail(tail))));
+                }
+                _ => assert_eq!(rx.try_recv(), Ok(Err(HostError::Ipc))),
+            }
+        }
+    }
+
     /// A `Reply` echoing a different `instance` than its waiter's
     /// stamp is an attribution failure — child-scope convergence,
     /// and the doomed waiter still wakes `Err(Ipc)` now rather
@@ -8094,6 +8134,23 @@ mod tests {
             instance.execute(wire::Command::QueryDeclaredTail),
             Err(HostError::Ipc)
         );
+    }
+
+    #[test]
+    fn tail_activation_saturation_refuses_before_any_wire_write() {
+        let mut instance = L1Instance::test_fixture(LifecycleState::Initialized, None);
+        instance.staging_generation = u64::MAX;
+        let command = wire::Command::Activate {
+            config: ProcessConfig::new(
+                ruviform_audio_core::SampleRate::new(48_000).unwrap(),
+                1,
+                64,
+            )
+            .unwrap(),
+        };
+        assert_eq!(instance.execute(command), Err(HostError::Failed));
+        assert_eq!(instance.tail_activation(), u64::MAX);
+        assert_eq!(instance.lifecycle_state(), LifecycleState::Initialized);
     }
 
     #[test]
