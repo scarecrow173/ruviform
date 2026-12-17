@@ -192,17 +192,27 @@ function boundSnapshot(s, window) {
   return window && s.scheduled_qpc >= window.lo && s.read_end_qpc < window.hi;
 }
 
-function checkRecovery(name, base, after, result) {
+// Per-arm snapshots, not a leak/soak verdict. A small finite delta does
+// not establish that the same HWNDs or allocations survived or retired.
+function recovery(name, stats, windows, result) {
+  const base = stats?.base, after = stats?.last;
+  const bound = base && after?.phase === 'after_close' &&
+    boundSnapshot(base,windows?.before) && boundSnapshot(after,windows?.after_close);
+  const out = {};
+  if (!bound) result.gap(name + ': no lifecycle-bound before/after-close observations');
   for (const field of ['private_bytes', 'gpu_bytes', 'handles', 'hwnds', 'leases', 'textures']) {
-    if (!natural(base[field]) || !natural(after[field])) {
-      result.gap(name + ': missing cleanup counter ' + field);
+    if (!bound || !natural(base[field]) || !natural(after[field])) {
+      out[field] = {status:'NotRun'};
+      if (bound) result.gap(name + ': missing cleanup counter ' + field);
       continue;
     }
-    const delta = Math.abs(base[field] - after[field]);
-    const ok = field === 'handles' ? 20 * delta <= base[field] :
-      field.endsWith('_bytes') ? delta <= 32 * mib : delta === 0;
+    const delta = after[field] - base[field], abs = Math.abs(delta);
+    const ok = field === 'handles' ? 20n * BigInt(abs) <= BigInt(base.handles) :
+      field.endsWith('_bytes') ? abs <= 32 * mib : abs === 0;
+    out[field] = {status:ok ? 'WithinBudget' : 'Fail',before:base[field],after:after[field],delta};
     if (!ok) result.fail(name + ': not reclaimed: ' + field);
   }
+  return out;
 }
 
 // Rebuild the observer's totals from stable process identities. PDH values
@@ -254,6 +264,10 @@ export async function resources(dir, header, runs, result, observation = {}) {
   for await (const s of records(join(dir, 'resources.jsonl'), true)) {
     const row = bind(s, header, runs, observation);
     validateGroup(s, row, header, processes);
+    // The current independent sampler never enumerates leases or textures.
+    // Ownership receipts and GPU byte counters cannot manufacture these.
+    check(s.leases == null && s.textures == null && (s.hwnds == null || natural(s.hwnds)),
+      s.arm + ': unsupported lifetime counter or invalid HWND count');
     const key = s.arm;
     const stats = states.get(key) ?? {cpu: [], gpu: [], last: null, steady: null, base: null, warm: null};
     check(positive(s.qpc) && natural(s.cpu_100ns) && positive(s.private_bytes) &&
@@ -292,18 +306,14 @@ export async function resources(dir, header, runs, result, observation = {}) {
       check(!stats.warm && !stats.steady, key + ': misplaced warm sample');
       stats.warm = s;
     }
-    if (s.phase === 'after_close') {
-      const win = observation.recoveryWindows?.get(key);
-      if (stats.base && boundSnapshot(stats.base,win?.before) && boundSnapshot(s,win?.after_close))
-        checkRecovery(key, stats.base, s, result);
-      else result.gap(key + ': no lifecycle-bound before/after-close observations');
-    }
     stats.last = s;
     states.set(key, stats);
   }
   const summary = {};
   for (const arm of arms) {
     const stats = states.get(arm);
+    const close = recovery(arm,stats,observation.recoveryWindows?.get(arm),result);
+    summary[arm] = {recovery:close};
     if (!stats?.cpu.length) {
       result.gap(arm + ': no independent resource series');
       continue;
@@ -316,12 +326,12 @@ export async function resources(dir, header, runs, result, observation = {}) {
     else if (stats.warm) checkGrowth(arm, stats.warm, stats.steady, result);
     const cpu = quantiles(stats.cpu);
     const gpu = quantiles(stats.gpu);
-    summary[arm] = {cpu, mean: stats.cpu.reduce((a,b) => a+b, 0) / cpu.n, gpu,
+    summary[arm] = {recovery:close, cpu, mean: stats.cpu.reduce((a,b) => a+b, 0) / cpu.n, gpu,
       private_bytes: stats.steady.private_bytes, gpu_bytes: stats.steady.gpu_bytes};
   }
   for (const arm of screens) {
     const s = summary[arm], f = summary[two(arm) ? 'floating2' : 'floating'];
-    if (!s || !f) continue;
+    if (!s?.cpu || !f?.cpu) continue;
     if (s.mean - f.mean > 10 || s.cpu.p95 - f.cpu.p95 > 15)
       result.fail(arm + ': process-tree CPU delta');
     if (s.gpu && f.gpu && s.gpu.p95 - f.gpu.p95 > 10) result.fail(arm + ': GPU delta');
