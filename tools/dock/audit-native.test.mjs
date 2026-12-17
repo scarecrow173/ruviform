@@ -532,6 +532,51 @@ test('two bound snapshots enforce exact inclusive recovery budgets but cannot pr
   }
 });
 
+test('steady resource deltas use two adjacent in-arm reads, not late worker samples', async t => {
+  const dir = temporary(t);
+  const {samples} = await recoveryFixture(t);
+  const inspect = async change => {
+    const rows = [], data = runs();
+    for (const arm of ['floating','composed']) {
+      const run = data[arm];
+      const first = run.start_qpc + 30 * qpc_hz;
+      const pair = ['warm','steady'].map((phase,i) => {
+        const r = structuredClone(samples[i+1]);
+        const time = first + i*qpc_hz;
+        const cpu = (arm === 'floating' ? 0 : qpc_hz) + (arm === 'composed' ? i*qpc_hz/2 : 0);
+        for (const p of r.processes) p.cpu_100ns = cpu;
+        return {...r, arm, phase, cpu_100ns:2*cpu, qpc:time, scheduled_qpc:time, read_end_qpc:time+1};
+      });
+      if (arm === 'composed') change(pair,run);
+      rows.push(...pair);
+    }
+    writeFileSync(join(dir,'resources.jsonl'),jsonl(rows));
+    const result = findings(), summaries = await resources(dir,header,data,result);
+    return {summaries,...result.result()};
+  };
+  // The large in-arm CPU increase remains detectable; limits are unchanged.
+  const within = await inspect(()=>{});
+  assert.equal(within.summaries.composed.cpu.n,1);
+  assert.match(within.failures.join(),/process-tree CPU delta/);
+  for (const change of [
+    // Began inside, finished beyond the recorded stop (the real sampler's queued reads can lag).
+    ([,s],run)=>{ run.end_qpc=s.qpc+10; s.read_end_qpc=run.end_qpc+1; },
+    // First read missed its scheduled window, even though the second arrived on time.
+    ([w,s])=>{ w.qpc=w.read_end_qpc=s.qpc+1; s.qpc+=3; s.read_end_qpc=s.qpc+1; },
+    // The counter reads overlap even though both request timestamps are in the arm.
+    ([w,s])=>{ w.read_end_qpc=s.qpc+1; },
+    // Lost one poll; using the two-second CPU delta as a one-second sample is not valid.
+    ([,s])=>{ s.qpc+=qpc_hz; s.scheduled_qpc+=qpc_hz; s.read_end_qpc+=qpc_hz; },
+    // A steady reading after a missed warm-up is not anchored to another in-arm steady read.
+    ([w],run)=>{ w.phase='before'; w.qpc=w.scheduled_qpc=run.start_qpc-5; w.read_end_qpc=w.qpc+1; },
+  ]) {
+    const out = await inspect(change);
+    assert.equal(out.summaries.composed.cpu,undefined,String(change));
+    assert.doesNotMatch(out.failures.join(),/process-tree CPU delta/);
+    assert.match(out.not_run.join(),/composed: no independent resource series/);
+  }
+});
+
 test('foreign identities, invented counts and inconsistent source totals cannot enter the comparison', async t => {
   const {samples, inspect} = await recoveryFixture(t);
   for (const edit of [s=>s.processes[1].pid++, s=>s.processes[0].born_100ns='1',
