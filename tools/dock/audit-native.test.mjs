@@ -441,26 +441,105 @@ test('independent WGC path joins child markers to desktop and uses every WGC arr
   await assert.rejects(run(), /digest/);
 });
 
-test('a small number of CPU samples cannot prove soak or recovery; real overrun is visible', async t => {
-  const dir = temporary(t), data = runs(), f = findings();
+async function recoveryFixture(t) {
+  const dir = temporary(t), data = runs();
+  const row = data.closed;
+  const before = row.start_qpc - 3 * qpc_hz, post = row.end_qpc + qpc_hz;
+  row.ownership_before.qpc = before - 1;
+  const events = [['before',before],['ready',before+qpc_hz+1],['start',row.start_qpc],['stop',row.end_qpc],['post-close',post]]
+    .map(([stage,qpc]) => ({kind:'boundary',run_id,arm:'closed',stage,host_pid:17,pid:24,
+      handle:row.handle,sibling_pid:null,sibling_handle:null,qpc_hz,qpc,observed_qpc:qpc+1,observer_pid:50}));
+  const next = post + 2*qpc_hz;
+  data.floating.ownership_before.qpc = next - 1;
+  data.floating.start_qpc = next + 3*qpc_hz;
+  events.push({...events[0],arm:'floating',qpc:next,observed_qpc:next+1});
+  writeFileSync(join(dir,'observer.jsonl'),jsonl(events));
+  const observation = await boundaries(dir,header,data,findings(),findings());
+  const times = [before+2,row.start_qpc+30*qpc_hz,row.start_qpc+31*qpc_hz,post+qpc_hz];
   const samples = ['before','warm','steady','after_close'].map((phase,i) => ({
-    ...observed, scheduled_qpc:data.closed.start_qpc + qpc_hz*[-1,30,31,62][i], read_end_qpc:data.closed.start_qpc + qpc_hz*[-1,30,31,62][i] + 1,
+    ...observed, scheduled_qpc:times[i], read_end_qpc:times[i] + 1,
     processes:[17,24].map(pid => ({pid, born_100ns:String(pid*123456), cpu_100ns:25*i,
       handles:i===3?55:50, private_bytes:500, working_set_bytes:1000})),
-    run_id, arm:'closed', pid:24, qpc_hz, phase, qpc:data.closed.start_qpc + qpc_hz*[-1,30,31,62][i],
+    run_id, arm:'closed', pid:24, qpc_hz, phase, qpc:times[i],
     cpu_100ns:50*i, private_bytes:1000, working_set_bytes:2000, handles:i === 3 ? 110 : 100,
-    gpu_bytes:null, gpu_percent:null, textures:null, hwnds:0, leases:0,
+    gpu_bytes:null, gpu_percent:null, textures:null, hwnds:0, leases:null,
   }));
-  writeFileSync(join(dir,'resources.jsonl'),jsonl(samples));
-  await resources(dir,header,data,f);
-  assert.match(f.result().failures.join(), /handles/);
-  assert.match(f.result().not_run.join(), /GPU/);
+  const inspect = async (rows, obs = observation) => {
+    writeFileSync(join(dir,'resources.jsonl'),jsonl(rows));
+    const lane = findings();
+    const measured = await resources(dir,header,data,lane,obs);
+    return {measured, ...lane.result()};
+  };
+  return {samples, before, post, observation, inspect};
+}
+
+test('resource audit reports bound deltas separately from a full series or missing counters', async t => {
+  const {samples, inspect} = await recoveryFixture(t);
+  const {measured, failures, not_run} = await inspect(samples);
+  assert.deepEqual(measured.closed.recovery, {
+    private_bytes:{status:'WithinBudget',before:1000,after:1000,delta:0}, gpu_bytes:{status:'NotRun'},
+    handles:{status:'Fail',before:100,after:110,delta:10},
+    hwnds:{status:'WithinBudget',before:0,after:0,delta:0}, leases:{status:'NotRun'}, textures:{status:'NotRun'},
+  });
+  assert.deepEqual(measured.floating.recovery.handles,{status:'NotRun'});
+  assert.match(failures.join(), /handles/);
+  assert.match(not_run.join(), /GPU/);
+});
+
+test('recovery is NotRun for missing boundaries or misplaced/straddling reads', async t => {
+  const {samples, before, post, observation, inspect} = await recoveryFixture(t);
+  // Same counters, but too early, straddling the open/next-arm boundary,
+  // or absent independent observer evidence: never infer a recovery failure.
+  for (const [i, time, end, obs] of [
+    [3,post+qpc_hz-1,post+qpc_hz,observation],
+    [0,before+2,before+qpc_hz,observation],
+    [3,post+qpc_hz,post+2*qpc_hz,observation],
+    [0,before,before+1,observation],
+    [0,before+2,before+3,{}],
+  ]) {
+    const rows = structuredClone(samples);
+    Object.assign(rows[i],{qpc:time,scheduled_qpc:time,read_end_qpc:end});
+    const out = await inspect(rows,obs);
+    assert.deepEqual(out.measured.closed.recovery.handles,{status:'NotRun'});
+    assert.deepEqual(out.failures,[]);
+    assert.match(out.not_run.join(), /lifecycle-bound/);
+  }
+});
+
+test('two bound snapshots enforce exact inclusive recovery budgets but cannot prove a soak', async t => {
+  const {samples, inspect} = await recoveryFixture(t);
+  // Fixed pre-acquisition cleanup limits: ±32 MiB, ±5% handles, ±0 HWNDs.
+  // Both directions count; optional fields remain NotRun, including
+  // independently unavailable leases/textures. Two snapshots aren't a soak.
+  const mib32 = 32 * 1024**2;
+  for (const sign of [-1,1]) for (const extra of [0,1]) {
+    const rows = [structuredClone(samples[0]),structuredClone(samples[3])];
+    for (const [i,r] of rows.entries()) {
+      r.processes[0].handles = 50 + i * sign * (5 + extra);
+      r.processes[1].handles = 50;
+      r.handles = r.processes[0].handles + r.processes[1].handles;
+      r.processes[0].private_bytes = 2 * mib32 + i * sign * (mib32 + extra);
+      r.private_bytes = r.processes[0].private_bytes + r.processes[1].private_bytes;
+      r.hwnds = 2 + i * sign * extra;
+    }
+    const out = await inspect(rows), ret = out.measured;
+    for (const field of ['handles','private_bytes','hwnds']) {
+      assert.equal(ret.closed.recovery[field].status,extra ? 'Fail' : 'WithinBudget');
+      assert.equal(ret.closed.recovery[field].delta,rows[1][field]-rows[0][field]);
+    }
+    assert.equal(out.verdict,extra ? 'Fail' : 'NotRun');
+    assert.match(out.not_run.join(),/no independent resource series/);
+  }
+});
+
+test('foreign identities, invented counts and inconsistent source totals cannot enter the comparison', async t => {
+  const {samples, inspect} = await recoveryFixture(t);
   for (const edit of [s=>s.processes[1].pid++, s=>s.processes[0].born_100ns='1',
-    s=>s.gpu_bytes=0, s=>s.gpu_percent=0, s=>s.cpu_100ns--, s=>s.observer_pid=17]) {
+    s=>s.gpu_bytes=0, s=>s.gpu_percent=0, s=>s.textures=0, s=>s.leases=0, s=>s.hwnds=-1,
+    s=>s.cpu_100ns--, s=>s.observer_pid=17]) {
     const rows = structuredClone(samples);
     edit(rows[2]);
-    writeFileSync(join(dir,'resources.jsonl'),jsonl(rows));
-    await assert.rejects(resources(dir,header,data,findings()), Error, String(edit));
+    await assert.rejects(inspect(rows), Error, String(edit));
   }
 });
 

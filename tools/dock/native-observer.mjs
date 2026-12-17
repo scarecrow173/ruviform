@@ -11,7 +11,8 @@ export async function boundaries(dir, header, runs, visual, usage) {
   const stages = ['before','ready','start','stop','post-close'];
   const expected = arms.flatMap(arm => stages.map(stage => arm + '/' + stage)).concat('pair/end');
   const gaps = message => { visual.gap(message); usage.gap(message); };
-  let pid, last = -1, time = 0;
+  const recoveryWindows = new Map();
+  let pid, pending, last = -1, time = 0, observed = 0;
   for await (const s of records(join(dir, 'observer.jsonl'), true)) {
     actual(s);
     check(s.run_id === header.run_id && arms.includes(s.arm) && s.host_pid === header.host_pid &&
@@ -27,17 +28,40 @@ export async function boundaries(dir, header, runs, visual, usage) {
     const idx = expected.indexOf(s.arm + '/' + s.stage);
     check(s.kind === 'boundary' && idx > last && s.qpc > time, 'observer phase or time reversal');
     const r = runs[s.arm];
-    check(positive(s.observed_qpc) && s.observed_qpc >= s.qpc &&
+    check(positive(s.observed_qpc) && s.observed_qpc >= s.qpc && s.observed_qpc > observed &&
       (s.stage === 'end' ? s.error == null : s.pid === r.pid && s.handle === r.handle &&
         s.sibling_pid === r.sibling_pid && s.sibling_handle === r.sibling_handle) &&
       (s.stage !== 'start' || s.qpc === r.start_qpc) && (s.stage !== 'stop' || s.qpc === r.end_qpc),
     'observer boundary does not match runner');
     if (idx !== last + 1) gaps(s.arm + ': missed observer boundary');
+    if (pending && idx === last + 1) {
+      const {arm, phase, lo, hi} = pending;
+      const windows = recoveryWindows.get(arm) ?? {};
+      windows[phase] = {lo, hi:Math.min(hi,s.qpc)};
+      recoveryWindows.set(arm,windows);
+    }
+    pending = null;
+    // The C2 runner holds "before" for >=1s before opening, and
+    // "post-close" for >=2s after recording ownership_after. Only the
+    // second post-close second is sampled by the independent observer.
+    // Do not extrapolate a wider quiet interval from a delayed poll.
+    if (s.stage === 'before' || s.stage === 'post-close') {
+      const before = s.stage === 'before';
+      check(before ? s.qpc >= r.ownership_before.qpc && s.qpc < r.start_qpc :
+        s.qpc >= r.ownership_after.qpc && s.qpc > r.end_qpc,
+      s.arm + ': resource boundary outside runner lifecycle');
+      const hz = r.qpc_hz;
+      pending = {arm:s.arm, phase:before ? 'before' : 'after_close',
+        lo:Math.max(s.observed_qpc, before ? s.qpc : s.qpc + hz),
+        hi:before ? Math.min(r.start_qpc, s.qpc + hz) : s.qpc + 2 * hz,
+      };
+    }
     last = idx;
     time = s.qpc;
+    observed = s.observed_qpc;
   }
   if (last !== expected.length - 1) gaps('missing observer or terminal boundary');
-  return {pid, adapter: null};
+  return {pid, adapter: null, recoveryWindows};
 }
 
 function bind(s, header, runs, observation) {
@@ -164,17 +188,31 @@ function checkGrowth(name, warm, last, result) {
   }
 }
 
-function checkRecovery(name, base, after, result) {
+function boundSnapshot(s, window) {
+  return window && s.scheduled_qpc >= window.lo && s.read_end_qpc < window.hi;
+}
+
+// Per-arm snapshots, not a leak/soak verdict. A small finite delta does
+// not establish that the same HWNDs or allocations survived or retired.
+function recovery(name, stats, windows, result) {
+  const base = stats?.base, after = stats?.last;
+  const bound = base && after?.phase === 'after_close' &&
+    boundSnapshot(base,windows?.before) && boundSnapshot(after,windows?.after_close);
+  const out = {};
+  if (!bound) result.gap(name + ': no lifecycle-bound before/after-close observations');
   for (const field of ['private_bytes', 'gpu_bytes', 'handles', 'hwnds', 'leases', 'textures']) {
-    if (!natural(base[field]) || !natural(after[field])) {
-      result.gap(name + ': missing cleanup counter ' + field);
+    if (!bound || !natural(base[field]) || !natural(after[field])) {
+      out[field] = {status:'NotRun'};
+      if (bound) result.gap(name + ': missing cleanup counter ' + field);
       continue;
     }
-    const delta = Math.abs(base[field] - after[field]);
-    const ok = field === 'handles' ? 20 * delta <= base[field] :
-      field.endsWith('_bytes') ? delta <= 32 * mib : delta === 0;
+    const delta = after[field] - base[field], abs = Math.abs(delta);
+    const ok = field === 'handles' ? 20n * BigInt(abs) <= BigInt(base.handles) :
+      field.endsWith('_bytes') ? abs <= 32 * mib : abs === 0;
+    out[field] = {status:ok ? 'WithinBudget' : 'Fail',before:base[field],after:after[field],delta};
     if (!ok) result.fail(name + ': not reclaimed: ' + field);
   }
+  return out;
 }
 
 // Rebuild the observer's totals from stable process identities. PDH values
@@ -226,6 +264,10 @@ export async function resources(dir, header, runs, result, observation = {}) {
   for await (const s of records(join(dir, 'resources.jsonl'), true)) {
     const row = bind(s, header, runs, observation);
     validateGroup(s, row, header, processes);
+    // The current independent sampler never enumerates leases or textures.
+    // Ownership receipts and GPU byte counters cannot manufacture these.
+    check(s.leases == null && s.textures == null && (s.hwnds == null || natural(s.hwnds)),
+      s.arm + ': unsupported lifetime counter or invalid HWND count');
     const key = s.arm;
     const stats = states.get(key) ?? {cpu: [], gpu: [], last: null, steady: null, base: null, warm: null};
     check(positive(s.qpc) && natural(s.cpu_100ns) && positive(s.private_bytes) &&
@@ -264,16 +306,14 @@ export async function resources(dir, header, runs, result, observation = {}) {
       check(!stats.warm && !stats.steady, key + ': misplaced warm sample');
       stats.warm = s;
     }
-    if (s.phase === 'after_close') {
-      if (stats.base) checkRecovery(key, stats.base, s, result);
-      else result.gap(key + ': no before snapshot');
-    }
     stats.last = s;
     states.set(key, stats);
   }
   const summary = {};
   for (const arm of arms) {
     const stats = states.get(arm);
+    const close = recovery(arm,stats,observation.recoveryWindows?.get(arm),result);
+    summary[arm] = {recovery:close};
     if (!stats?.cpu.length) {
       result.gap(arm + ': no independent resource series');
       continue;
@@ -286,12 +326,12 @@ export async function resources(dir, header, runs, result, observation = {}) {
     else if (stats.warm) checkGrowth(arm, stats.warm, stats.steady, result);
     const cpu = quantiles(stats.cpu);
     const gpu = quantiles(stats.gpu);
-    summary[arm] = {cpu, mean: stats.cpu.reduce((a,b) => a+b, 0) / cpu.n, gpu,
+    summary[arm] = {recovery:close, cpu, mean: stats.cpu.reduce((a,b) => a+b, 0) / cpu.n, gpu,
       private_bytes: stats.steady.private_bytes, gpu_bytes: stats.steady.gpu_bytes};
   }
   for (const arm of screens) {
     const s = summary[arm], f = summary[two(arm) ? 'floating2' : 'floating'];
-    if (!s || !f) continue;
+    if (!s?.cpu || !f?.cpu) continue;
     if (s.mean - f.mean > 10 || s.cpu.p95 - f.cpu.p95 > 15)
       result.fail(arm + ': process-tree CPU delta');
     if (s.gpu && f.gpu && s.gpu.p95 - f.gpu.p95 > 10) result.fail(arm + ': GPU delta');
