@@ -259,6 +259,13 @@ function validateGroup(s, row, header, processes) {
     s.arm + ': wrong GPU use');
 }
 
+// The Windows worker reads counters after dequeuing a scheduled request. Its
+// phase label describes the request, not when the counters were measured.
+function inArmRead(s, row) {
+  return s.scheduled_qpc >= row.start_qpc && s.read_end_qpc <= row.end_qpc &&
+    s.read_end_qpc - s.scheduled_qpc <= row.qpc_hz;
+}
+
 export async function resources(dir, header, runs, result, observation = {}) {
   const states = new Map(), processes = new Map();
   for await (const s of records(join(dir, 'resources.jsonl'), true)) {
@@ -289,12 +296,16 @@ export async function resources(dir, header, runs, result, observation = {}) {
       check(s.qpc > stats.last.qpc && s.cpu_100ns >= stats.last.cpu_100ns &&
         stats.last.phase !== 'after_close', key + ': resource clock or sequence');
       if (s.phase === 'steady') {
-        if (s.qpc < row.start_qpc || s.qpc > row.end_qpc) result.gap(key + ': unbound observation');
-        if ((s.qpc - stats.last.qpc) > 2 * s.qpc_hz) result.gap(key + ': sampling gap');
-        stats.cpu.push((s.cpu_100ns - stats.last.cpu_100ns) / 1e5 * s.qpc_hz /
-          (s.qpc - stats.last.qpc));
-        if (s.gpu_percent != null) stats.gpu.push(s.gpu_percent);
-        stats.steady = s;
+        const prev = stats.last;
+        if ((prev.phase === 'warm' || prev.phase === 'steady') && inArmRead(prev,row) &&
+          inArmRead(s,row) && s.scheduled_qpc === prev.scheduled_qpc + row.qpc_hz &&
+          prev.read_end_qpc <= s.qpc && s.qpc - prev.qpc <= 2 * row.qpc_hz) {
+          stats.cpu.push((s.cpu_100ns - prev.cpu_100ns) / 1e5 * s.qpc_hz / (s.qpc - prev.qpc));
+          if (s.gpu_percent != null) stats.gpu.push(s.gpu_percent);
+          stats.steady = s;
+        } else {
+          result.gap(key + ': no adjacent, in-arm steady resource interval');
+        }
       }
     }
     if (s.phase === 'ramp') check(!stats.warm && !stats.steady, key + ': late ramp');
@@ -323,7 +334,7 @@ export async function resources(dir, header, runs, result, observation = {}) {
     if (stats.gpu.length !== stats.cpu.length || stats.steady.gpu_bytes == null ||
       stats.steady.textures == null) result.gap(arm + ': incomplete GPU or texture accounting');
     if (header.seconds !== 1800 || stats.cpu.length < 1769) result.gap(arm + ': no full resource soak');
-    else if (stats.warm) checkGrowth(arm, stats.warm, stats.steady, result);
+    else if (stats.warm && inArmRead(stats.warm,runs[arm])) checkGrowth(arm, stats.warm, stats.steady, result);
     const cpu = quantiles(stats.cpu);
     const gpu = quantiles(stats.gpu);
     summary[arm] = {recovery:close, cpu, mean: stats.cpu.reduce((a,b) => a+b, 0) / cpu.n, gpu,
