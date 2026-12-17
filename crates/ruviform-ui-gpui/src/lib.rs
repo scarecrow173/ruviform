@@ -3020,7 +3020,13 @@ mod gpui_driver {
                 event: WindowLifecycle::Moved { x, y },
             });
         }
-        if !is_popup && (scale.is_some() || size.is_some() || pos.is_some()) {
+        if !is_popup
+            && (scale.is_some() || size.is_some() || pos.is_some())
+            && guard
+                .popups
+                .values()
+                .any(|state| state.owner == id && state.close_reason.is_none())
+        {
             guard.ops.push_back(Op::SyncPopups { owner: id });
         }
     }

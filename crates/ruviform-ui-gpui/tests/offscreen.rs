@@ -4,10 +4,10 @@ use ruviform_ui::view::{
     A11ySpec, AttachEpochAllocator, ButtonSpec, ComponentSpec, ComponentVisualState, ViewHost,
     ViewSpec,
 };
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use ruviform_ui_gpui::OffscreenFrame;
 use ruviform_ui_gpui::{OffscreenError, ViewMount, render_offscreen};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use ruviform_ui_test::golden::{CapturePath, RgbaImage};
 
 fn mount(label: &str) -> ViewMount {
@@ -63,7 +63,7 @@ fn rejects_unmounted_view_without_creating_a_device() {
     ));
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[test]
 fn does_not_fallback_to_os_display() {
     assert!(matches!(
@@ -72,20 +72,66 @@ fn does_not_fallback_to_os_display() {
     ));
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[test]
-#[ignore = "requires a real GPUI offscreen GPU device; Linux software Vulkan is sufficient"]
+#[ignore = "requires a real GPUI offscreen GPU device"]
 fn actual_offscreen_frame_is_nonblank_repeatable_and_changes_with_the_view() {
     check_single_frame();
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn print_offscreen_environment() {
+    let backend = if cfg!(target_os = "windows") {
+        "D3D11"
+    } else if cfg!(target_os = "macos") {
+        "Metal"
+    } else {
+        "wgpu/Vulkan"
+    };
+    let text_system = if cfg!(target_os = "windows") {
+        "DirectWriteTextSystem"
+    } else if cfg!(target_os = "macos") {
+        "AppleTextSystem"
+    } else {
+        "CosmicTextSystem"
+    };
+    let renderer = gpui_platform::current_headless_renderer()
+        .expect("headless renderer factory")
+        .expect("supported headless renderer");
+    let adapter = renderer.gpu_specs().map_or_else(
+        || "unreported".to_string(),
+        |specs| {
+            format!(
+                "{}; driver {} {}; software_emulated={}",
+                specs.device_name, specs.driver_name, specs.driver_info, specs.is_software_emulated
+            )
+        },
+    );
+    println!(
+        "GPUI offscreen environment: os={}; backend={backend}; text={text_system}; logical_font=.SystemUIFont; adapter={adapter}",
+        std::env::consts::OS
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn changed_pixels(a: &RgbaImage, b: &RgbaImage) -> usize {
+    a.pixels()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.pixels().as_chunks::<4>().0)
+        .filter(|(a, b)| a != b)
+        .count()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) fn check_single_frame() {
     if cfg!(target_os = "linux") {
         assert_eq!(std::env::var_os("DISPLAY"), None);
         assert_eq!(std::env::var_os("WAYLAND_DISPLAY"), None);
     }
     let _ = env_logger::try_init();
+    print_offscreen_environment();
     assert_eq!(OffscreenFrame::CAPTURE_PATH, CapturePath::Offscreen);
     let a = render_offscreen(mount("Play"), 320, 200)
         .expect("use a platform with a GPU readback backend");
@@ -96,18 +142,13 @@ pub(crate) fn check_single_frame() {
         (320, 200, 1.0)
     );
     let base = a.image.pixels().as_chunks::<4>().0;
-    let changed_frame = c.image.pixels().as_chunks::<4>().0;
     // Inside the expected upper-left button inset, clear of its 1 px
     // border and left-hand label padding. Independent known fallback RGB.
     let interior = a.image.pixel(6, 6).expect("in viewport");
     assert_eq!(interior, [0x1d, 0x23, 0x2a, 255]);
     assert!(base.iter().any(|p| p != &base[0]));
     assert_eq!(a.image, b.image);
-    let changed = base
-        .iter()
-        .zip(changed_frame)
-        .filter(|(a, b)| a != b)
-        .count();
+    let changed = changed_pixels(&a.image, &c.image);
     assert!(changed > 0);
     println!(
         "GPUI offscreen 320x200 scale 1; repeat matched; upper-left button RGB verified; label mutation: {changed} changing pixels"
@@ -116,11 +157,12 @@ pub(crate) fn check_single_frame() {
     assert_eq!(RgbaImage::from_png(&png).unwrap(), a.image);
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) mod live {
     use super::{
         A11ySpec, AttachEpochAllocator, ButtonSpec, ComponentSpec, ComponentVisualState,
-        OffscreenError, RgbaImage, ViewHost, ViewInstanceId, ViewMount, ViewSpec, mount,
+        OffscreenError, RgbaImage, ViewHost, ViewInstanceId, ViewMount, ViewSpec, changed_pixels,
+        mount,
     };
     use ruviform_ui::view::{TabSpec, TabsSelectionSpec, TabsSpec};
     use ruviform_ui::{LogicalSize, WindowDriver, WindowId, WindowSpec};
@@ -194,7 +236,7 @@ pub(crate) mod live {
     }
 
     #[test]
-    #[ignore = "requires a production GPUI renderer; Linux software Vulkan is sufficient"]
+    #[ignore = "requires a production GPUI renderer"]
     fn repeated_readback_tracks_live_toolkit_input_and_never_reuses_lost_pixels() {
         check_live_input();
     }
@@ -253,16 +295,7 @@ pub(crate) mod live {
         assert_eq!(after.observation.generation, before.observation.generation);
         assert_eq!(selected(&after), Some(1));
         assert!(gui.capture_frame(&component).is_err());
-        let changed = before
-            .frame
-            .image
-            .pixels()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(after.frame.image.pixels().as_chunks::<4>().0)
-            .filter(|(a, b)| a != b)
-            .count();
+        let changed = changed_pixels(&before.frame.image, &after.frame.image);
         assert!(changed > 0);
         println!(
             "GPUI simulated right key, live selection 0 -> 1: {changed} changed pixels; independent second window stable"
@@ -305,7 +338,11 @@ pub(crate) mod live {
         assert_eq!(shot.observation.window, fresh);
         assert_eq!(shot.observation.view, retired.view);
         assert_eq!(shot.frame.image.pixel(6, 6), Some([0x1d, 0x23, 0x2a, 255]));
-        assert_ne!(shot.frame.image.pixels(), original.pixels());
+        let recreated_changed = changed_pixels(&shot.frame.image, original);
+        assert!(recreated_changed > 0);
+        println!(
+            "GPUI recreated window retained the logical view identity: {recreated_changed} changed pixels"
+        );
         let CaptureOutcome::Captured(repeated) = gui.capture_frame(&target).unwrap() else {
             panic!("recreated window must return current scene pixels");
         };
@@ -321,7 +358,7 @@ pub(crate) mod live {
     }
 
     #[test]
-    #[ignore = "requires a production GPUI renderer; Linux software Vulkan is sufficient"]
+    #[ignore = "requires a production GPUI renderer"]
     fn actual_scene_resizes_scales_and_rethemes_without_remounting() {
         check_viewport_and_theme();
     }
@@ -378,7 +415,9 @@ pub(crate) mod live {
             themed.frame.image.pixel(6, 6),
             Some([0x17, 0x1d, 0x25, 255])
         );
-        assert_ne!(themed.frame.image, base.frame.image);
+        let theme_changed = changed_pixels(&themed.frame.image, &base.frame.image);
+        assert!(theme_changed > 0);
+        println!("GPUI fixed dark theme without remount: {theme_changed} changed pixels");
         // Sample (6, 6) logical px inside the 8 px left padding at each scale.
         for (scale, w, h, inset) in [(1.5, 482, 317, 9), (2.0, 642, 422, 12), (1.0, 321, 211, 6)] {
             obs.set_offscreen_viewport(id, size, scale).unwrap();
@@ -405,9 +444,9 @@ pub(crate) mod live {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[test]
-#[ignore = "requires a production GPUI renderer; Linux software Vulkan is sufficient"]
+#[ignore = "requires a production GPUI renderer"]
 fn fixed_theme_batch_updates_real_pixels_only_after_all_mounts_validate() {
     use ruviform_ui::{LogicalSize, WindowSpec};
     use ruviform_ui_gpui::{FixedThemeTarget, GpuiGuiTest};
@@ -478,7 +517,12 @@ fn fixed_theme_batch_updates_real_pixels_only_after_all_mounts_validate() {
             if valid {
                 assert_eq!(shot.theme_mode.as_deref(), Some("dark"));
                 assert_eq!(shot.frame.image.pixel(6, 6), Some([0x17, 0x1d, 0x25, 255]));
-                assert_ne!(&shot.frame.image, old);
+                let changed = changed_pixels(&shot.frame.image, old);
+                assert!(changed > 0);
+                println!(
+                    "GPUI validated fixed-theme batch window {}: {changed} changed pixels",
+                    pin.window
+                );
             } else {
                 assert_eq!(shot.theme_mode, None);
                 assert_eq!(&shot.frame.image, old);
