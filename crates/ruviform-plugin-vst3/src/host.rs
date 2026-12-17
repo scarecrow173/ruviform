@@ -5151,6 +5151,31 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
         Ok(value)
     }
 
+    #[expect(unsafe_code)]
+    fn query_live_declared_tail(&mut self) -> Result<DeclaredTail, HostError> {
+        let cached = self.declared_tail()?;
+        let DeclaredTail::Snapshot(snapshot) = cached else {
+            return Ok(cached);
+        };
+        if self.shared.phase() != Phase::Activated {
+            return Ok(DeclaredTail::Unavailable);
+        }
+        let processor = self
+            .shared
+            .objects()
+            .processor
+            .clone()
+            .ok_or(HostError::PluginFailed)?;
+        // SAFETY: the owning control thread was checked by declared_tail;
+        // the cloned interface remains live and processing is quiescent.
+        let live = vst_tail(Some(unsafe { processor.getTailSamples() }));
+        if live != snapshot.fact {
+            self.shared.facts.invalidate_tail();
+        }
+        // Also reject changes/restart notices received while querying.
+        self.declared_tail()
+    }
+
     fn invalidate_tail(&mut self) -> Result<(), HostError> {
         self.shared.facts.invalidate_tail();
         Ok(())

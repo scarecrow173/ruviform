@@ -521,3 +521,103 @@ fn declared_tail_is_bound_to_the_live_instance_and_activation() {
     }
     assert!(host.revalidate_l1_tail(handle, &previous.unwrap()).is_err());
 }
+
+#[test]
+#[ignore = "requires the real CLAP artifact runner and test fixture"]
+fn declared_tail_recheck_rejects_a_silent_change_and_latches_stale() {
+    use ruviform_plugin_core::{DeclaredTail, TailFact};
+    use std::num::NonZeroU32;
+
+    let (_staging, artifact_path) = stage_artifact("silent-tail-change");
+    let descriptor = expected_descriptor();
+    let launcher = measured_launcher(descriptor, &artifact_path);
+    let mut host = PluginHost::new();
+    host.register_out_of_process(launcher.out_of_process_spec())
+        .unwrap();
+    let handle = instantiate(&mut host, descriptor.id).unwrap();
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    host.execute(HostCommand::Activate {
+        handle,
+        config: ProcessConfig::new(SampleRate::new(32_003).unwrap(), 1, FRAMES_U32).unwrap(),
+    })
+    .unwrap();
+    let before = host.observe_l1_tail(handle).unwrap();
+    let DeclaredTail::Snapshot(snapshot) = before.declaration() else {
+        panic!("expected a live initial declaration");
+    };
+    assert_eq!(
+        snapshot.fact,
+        TailFact::Finite(NonZeroU32::new(257).unwrap())
+    );
+    assert!(host.revalidate_l1_tail(handle, &before).unwrap());
+
+    // The first stop changes the ABI getter to 513 silently. The second
+    // puts 257 back. Neither stop changes the host activation.
+    for _ in 0..2 {
+        host.execute(HostCommand::StartProcessing { handle })
+            .unwrap();
+        assert_eq!(host.declared_tail(handle), Ok(DeclaredTail::Unavailable));
+        let mut endpoint = host
+            .prepare_endpoint_with_options(
+                handle,
+                EndpointBounds {
+                    max_frames: FRAMES_U32,
+                    channels: 2,
+                },
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            )
+            .unwrap();
+        assert_eq!(
+            require_observed_audio_block(&mut endpoint),
+            ProcessResult::CONTINUE
+        );
+        drop(endpoint);
+        host.execute(HostCommand::StopProcessing { handle })
+            .unwrap();
+        assert!(!host.revalidate_l1_tail(handle, &before).unwrap());
+        assert_eq!(host.declared_tail(handle), Ok(DeclaredTail::Stale));
+    }
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
+#[test]
+#[ignore = "requires the real CLAP artifact runner and test fixture"]
+fn declared_tail_distinguishes_absent_clap_extension_from_explicit_zero() {
+    use ruviform_plugin_core::{DeclaredTail, TailFact};
+
+    let (_staging, artifact_path) = stage_artifact("missing-tail");
+    let mut host = PluginHost::new();
+    let gain = expected_descriptor();
+    let no_extension = PluginDescriptor {
+        id: "org.ruviform-test.clap-test-fault",
+        name: "test_fault",
+        ..gain
+    };
+    for (descriptor, expected_fact) in [
+        (gain, TailFact::Zero),
+        (no_extension, TailFact::Unavailable),
+    ] {
+        let launcher = measured_launcher(descriptor, &artifact_path);
+        host.register_out_of_process(launcher.out_of_process_spec())
+            .unwrap();
+        let handle = instantiate(&mut host, descriptor.id).unwrap();
+        host.execute(HostCommand::Initialize { handle }).unwrap();
+        host.execute(HostCommand::Activate {
+            handle,
+            config: ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, FRAMES_U32).unwrap(),
+        })
+        .unwrap();
+        let observed = host.observe_l1_tail(handle).unwrap();
+        let DeclaredTail::Snapshot(snapshot) = observed.declaration() else {
+            panic!("expected the activation to identify the tail fact");
+        };
+        assert_eq!(snapshot.fact, expected_fact);
+        assert_eq!(
+            host.revalidate_l1_tail(handle, &observed).unwrap(),
+            expected_fact == TailFact::Zero,
+        );
+        host.execute(HostCommand::Deactivate { handle }).unwrap();
+        host.execute(HostCommand::Destroy { handle }).unwrap();
+    }
+}

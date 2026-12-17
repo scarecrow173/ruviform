@@ -2703,7 +2703,7 @@ pub(crate) fn run_control_on_face(
             _ => Err(HostError::Unsupported),
         },
         WireCommand::QueryDeclaredTail => Ok(ControlResult::Tail(
-            guarded(control, ErasedControlPlugin::declared_tail).and_then(|inner| inner),
+            guarded(control, ErasedControlPlugin::query_live_declared_tail).and_then(|inner| inner),
         )),
         WireCommand::ReenumerateParameters => Ok(ControlResult::Enumerated(
             guarded(control, ErasedControlPlugin::enumerate_parameters).and_then(|inner| inner),

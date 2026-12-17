@@ -2272,6 +2272,14 @@ fn resolve_tail(table: Option<ScanTail>, query: impl FnOnce(GetSamples) -> u32) 
 }
 
 #[expect(unsafe_code)]
+fn read_tail_declaration(handle: PluginMainThreadHandle<'_>) -> TailFact {
+    resolve_tail(handle.get_extension::<ScanTail>(), |get| {
+        // SAFETY: tail.h permits main-thread get. The caller owns this live
+        // activated instance, and its audio processor is not processing.
+        unsafe { get(handle.as_raw()) }
+    })
+}
+
 fn scan_declarations(
     handle: PluginMainThreadHandle<'_>,
 ) -> (Result<ProcessorLatency, HostError>, TailFact) {
@@ -2279,12 +2287,7 @@ fn scan_declarations(
         ext.get(&handle)
     });
 
-    let tail = resolve_tail(handle.get_extension::<ScanTail>(), |get| {
-        // SAFETY: tail.h permits main-thread get. This is the same live, activated
-        // instance and we have not yet handed its stopped processor to the audio face.
-        unsafe { get(handle.as_raw()) }
-    });
-    (latency, tail)
+    (latency, read_tail_declaration(handle))
 }
 
 impl ErasedControlPlugin for ClapControlPlugin {
@@ -2877,6 +2880,26 @@ impl ErasedControlPlugin for ClapControlPlugin {
             });
         }
         Ok(value)
+    }
+
+    fn query_live_declared_tail(&mut self) -> Result<DeclaredTail, HostError> {
+        let cached = self.declared_tail()?;
+        let DeclaredTail::Snapshot(snapshot) = cached else {
+            return Ok(cached);
+        };
+        let live = with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
+            if !instance.is_active() {
+                return Err(HostError::PluginFailed);
+            }
+            Ok(read_tail_declaration(instance.plugin_handle()))
+        })?;
+        if live != snapshot.fact {
+            // A missed notification must not make an old declaration current
+            // again, even if a later ABI read returns the old number.
+            self.shared.facts.invalidate_tail();
+        }
+        // Also recheck the revision and restart request after calling the ABI.
+        self.declared_tail()
     }
 
     fn invalidate_tail(&mut self) -> Result<(), HostError> {

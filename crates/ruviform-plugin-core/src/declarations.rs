@@ -213,6 +213,27 @@ mod tests {
     use super::*;
     use ruviform_audio_core::SampleRate;
     #[test]
+    fn saturated_tail_revision_never_becomes_current_in_a_fresh_activation() {
+        let facts = ActivationFacts::default();
+        let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 64).unwrap();
+        let query = || (Ok(ProcessorLatency::Reported(0)), TailFact::Zero);
+        facts.tail_revision.store(u64::MAX - 1, Ordering::Release);
+        facts.stage(config, query);
+        facts.publish(config);
+        assert!(matches!(facts.tail(), DeclaredTail::Snapshot(_)));
+
+        for _ in 0..2 {
+            facts.invalidate_tail();
+            assert_eq!(facts.tail_revision.load(Ordering::Acquire), u64::MAX);
+            facts.clear();
+            facts.stage(config, query);
+            facts.publish(config);
+            assert_eq!(facts.tail(), DeclaredTail::Stale);
+            assert_eq!(facts.latency(), query().0);
+        }
+    }
+
+    #[test]
     fn latency_sum_never_imputes_or_wraps() {
         use ProcessorLatency::{NotReady, Reported, Stale, Unsupported};
         for (pipe, latency, expected) in [
