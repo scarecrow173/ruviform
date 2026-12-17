@@ -1,4 +1,4 @@
-//! Shared scan-only launch grammar and bounded metadata. Wire v18 is unchanged.
+//! Shared scan-only launch grammar and bounded metadata. This scan-only grammar has no tail declaration or instance-creation path.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};

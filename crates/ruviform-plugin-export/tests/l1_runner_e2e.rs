@@ -245,8 +245,9 @@ impl MiniHost {
                     wire::WIRE_CAPABILITY_GUI_FLOATING
                         | wire::WIRE_CAPABILITY_STATE_CAPTURE
                         | wire::WIRE_CAPABILITY_PROVENANCE
-                        | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT,
-                    "the audio runner must advertise the floating GUI, capture, provenance, and parameter-snapshot mechanism bits on Windows"
+                        | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+                        | wire::WIRE_CAPABILITY_DECLARED_TAIL,
+                    "the audio runner must advertise the GUI, capture, provenance, parameter-snapshot and declared-tail mechanisms on Windows"
                 );
                 #[cfg(not(windows))]
                 assert_eq!(
@@ -254,6 +255,7 @@ impl MiniHost {
                     wire::WIRE_CAPABILITY_STATE_CAPTURE
                         | wire::WIRE_CAPABILITY_PROVENANCE
                         | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+                        | wire::WIRE_CAPABILITY_DECLARED_TAIL
                 );
             }
             other => panic!("expected Hello, got {other:?}"),
@@ -1287,6 +1289,18 @@ fn e2e_shm_header_mismatch_is_ipc_reply() {
     assert_eq!(host.wait_exit().code(), Some(0));
 }
 
+#[test]
+fn e2e_v19_hello_rejects_previous_v18_shm_header() {
+    let key = unique_key("v18-shm");
+    let _segment = create_segment_with(&key, IN_DEPTH, OUT_DEPTH, shm::MAGIC, 18);
+    let mut host = MiniHost::spawn_runner();
+    host.expect_hello();
+    assert_eq!(host.create_instance(0, GAIN_ID, &key), Err(HostError::Ipc));
+    assert_alive(&mut host);
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0));
+}
+
 /// A segment whose header `wire_version` differs from the runner's
 /// `WIRE_VERSION` → `Err(Ipc)`. The shm version check is the same
 /// strict-equality contract as the `Hello` handshake (Issue #119
@@ -2080,6 +2094,28 @@ fn e2e_gui_defined_rejections_are_window_independent() {
             },
         ),
         Err(HostError::Unsupported)
+    );
+
+    // A nonzero parent is refused regardless of its HWND validity, before
+    // any container exists. Not a same-thread or foreign-thread simulation.
+    assert_eq!(
+        host.command(
+            instance,
+            WireCommand::OpenGui {
+                mode: wire::OpenGuiMode::Floating,
+                parent: ParentLease::new(7, u64::MAX),
+                size: GuiSize {
+                    width: 320.0,
+                    height: 240.0,
+                },
+            },
+        ),
+        Err(HostError::Unsupported)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::CloseGui),
+        Err(HostError::InvalidValue),
+        "refusal must not create a surface"
     );
 
     // The handle check precedes the GUI vocabulary (the shared

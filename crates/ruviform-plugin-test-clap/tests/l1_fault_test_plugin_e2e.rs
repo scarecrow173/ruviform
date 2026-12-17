@@ -537,9 +537,16 @@ fn real_test_fault_l1_descriptor_and_clean_block() {
         "the L1 pipeline barely delivered — {delivered} non-silent calls"
     );
 
-    // Clean teardown — no `InstanceFailed` notification exists.
+    // A missing CLAP extension must survive the wire as Unavailable,
+    // never as zero or the last delivered block's status.
     host.execute(HostCommand::StopProcessing { handle })
         .unwrap();
+    let observed = host.observe_l1_tail(handle).unwrap();
+    let ruviform_plugin_core::DeclaredTail::Snapshot(snapshot) = observed.declaration() else {
+        panic!("expected an activation, even without the extension");
+    };
+    assert_eq!(snapshot.fact, ruviform_plugin_core::TailFact::Unavailable);
+    assert!(!host.revalidate_l1_tail(handle, &observed).unwrap());
     host.execute(HostCommand::Deactivate { handle }).unwrap();
     host.execute(HostCommand::Destroy { handle }).unwrap();
     assert_eq!(host.lifecycle_state(handle), None);

@@ -773,17 +773,19 @@ fn cross_kind_create_is_a_defined_rejection() {
     // shape needs no new arms there either.
     let mut audio = MiniHost::spawn(AUDIO_RUNNER, &[]);
     // The audio runner's Hello carries the wire-v11 capture, wire-v12
-    // provenance, and wire-v13 parameter-snapshot mechanism bits
+    // provenance, and wire-v13 parameter-snapshot and v19 declared-tail mechanism bits
     // everywhere and adds wire-v6 GUI floating on Windows.
     audio.expect_hello_caps(if cfg!(windows) {
         wire::WIRE_CAPABILITY_GUI_FLOATING
             | wire::WIRE_CAPABILITY_STATE_CAPTURE
             | wire::WIRE_CAPABILITY_PROVENANCE
             | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+            | wire::WIRE_CAPABILITY_DECLARED_TAIL
     } else {
         wire::WIRE_CAPABILITY_STATE_CAPTURE
             | wire::WIRE_CAPABILITY_PROVENANCE
             | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+            | wire::WIRE_CAPABILITY_DECLARED_TAIL
     });
     assert_eq!(
         audio.command(

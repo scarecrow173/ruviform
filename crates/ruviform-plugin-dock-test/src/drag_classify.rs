@@ -98,8 +98,10 @@ struct Scan {
 /// editor-owned, signed-coordinate match against the outside point,
 /// `MK_LBUTTON` held for the move and released for the up.
 fn scan_drag_trace(trace: &[DragEvent], editor: u64, outside: (i32, i32), tolerance: i32) -> Scan {
-    let near =
-        |x: i32, y: i32| (x - outside.0).abs() <= tolerance && (y - outside.1).abs() <= tolerance;
+    let near = |x: i32, y: i32| {
+        u32::try_from(tolerance)
+            .is_ok_and(|limit| x.abs_diff(outside.0) <= limit && y.abs_diff(outside.1) <= limit)
+    };
     let mut scan = Scan::default();
     for (index, event) in trace.iter().enumerate() {
         match *event {
@@ -675,7 +677,10 @@ pub(crate) fn validate_capture_interval(
                 .is_some_and(|seq| seq >= start_seq && seq <= end_seq)
         })
         .collect();
-    let expected = end_seq - start_seq + 1;
+    let expected = end_seq
+        .checked_sub(start_seq)
+        .and_then(|span| span.checked_add(1))
+        .ok_or(IntervalFault::JournalGap)?;
     if interval.len() as u64 != expected {
         return Err(IntervalFault::JournalGap);
     }
@@ -706,6 +711,97 @@ pub(crate) fn validate_capture_interval(
             records: interval.len(),
         },
     ))
+}
+
+/// The fixture's own incarnation, bound to the independently observed OS
+/// owner PID/TID and editor HWND. Never use the dispatcher's thread here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CaptureIdentity {
+    pub(crate) hwnd: u64,
+    pub(crate) pid: u32,
+    pub(crate) tid: u32,
+    pub(crate) generation: u64,
+}
+
+impl CaptureIdentity {
+    pub(crate) fn from_marker(
+        record: &serde_json::Value,
+        hwnd: u64,
+        pid: u32,
+        tid: u32,
+    ) -> Option<Self> {
+        let identity = Self {
+            hwnd,
+            pid,
+            tid,
+            generation: record["capture_generation"].as_u64()?,
+        };
+        (hwnd != 0 && pid != 0 && tid != 0 && identity.generation != 0 && identity.matches(record))
+            .then_some(identity)
+    }
+
+    pub(crate) fn matches(self, record: &serde_json::Value) -> bool {
+        record["hwnd"].as_u64() == Some(self.hwnd)
+            && record["capture_pid"].as_u64() == Some(u64::from(self.pid))
+            && record["capture_tid"].as_u64() == Some(u64::from(self.tid))
+            && record["capture_generation"].as_u64() == Some(self.generation)
+    }
+}
+
+/// Live #1763 measurements require identity on *every* interval record,
+/// not just a single capture-set marker. Legacy evidence is still readable
+/// with the original validator, never implicitly upgraded to this contract.
+pub(crate) fn validate_bound_interval(
+    lines: &[RawJournalLine],
+    attempt: u32,
+    identity: CaptureIdentity,
+) -> Result<(Vec<DragEvent>, IntervalMeta), IntervalFault> {
+    let mut open = false;
+    let mut closed = false;
+    let mut last = None;
+    for line in lines {
+        let RawJournalLine::Record(record) = line else {
+            // A corrupt row after the terminal marker could be a late delivery.
+            return Err(IntervalFault::JournalCorrupt);
+        };
+        let marker = record["capture_test"].as_str();
+        let ours = record["attempt"].as_u64() == Some(u64::from(attempt));
+        if ours && marker == Some("start") {
+            if open || closed || record["capture"].as_u64() != Some(0) {
+                return Err(IntervalFault::JournalCorrupt);
+            }
+            open = true;
+        }
+        if !open {
+            if ours && marker == Some("end") {
+                return Err(IntervalFault::JournalCorrupt);
+            }
+            continue;
+        }
+        if !ours || !identity.matches(record) {
+            return Err(IntervalFault::ForeignRecord);
+        }
+        if record["journal_fault"].as_bool() != Some(false) {
+            return Err(IntervalFault::JournalWriteFault);
+        }
+        let seq = record["seq"]
+            .as_u64()
+            .ok_or(IntervalFault::JournalCorrupt)?;
+        if last.is_some_and(|prior: u64| prior.checked_add(1) != Some(seq)) {
+            return Err(IntervalFault::JournalGap);
+        }
+        if record["capture"].as_u64().is_none()
+            || (is_raw_move_or_up(record) && decode_message(record).is_none())
+        {
+            return Err(IntervalFault::JournalCorrupt);
+        }
+        last = Some(seq);
+        if marker == Some("end") {
+            open = false;
+            closed = true;
+        }
+    }
+    validate_capture_interval(lines, attempt, identity.hwnd)
 }
 
 /// Interval bookkeeping echoed into the evidence record so reviewers
@@ -1203,6 +1299,75 @@ mod tests {
                 RawJournalLine::Record(serde_json::Value::Object(map))
             })
             .collect()
+    }
+
+    #[test]
+    fn bound_interval_rejects_foreign_owners_stale_generations_and_incomplete_records() {
+        let identity = CaptureIdentity {
+            hwnd: EDITOR,
+            pid: 7,
+            tid: 8,
+            generation: 9,
+        };
+        let mut clean = interval_lines(
+            5,
+            EDITOR,
+            &[(10, "start", 0), (11, "set", EDITOR), (12, "end", EDITOR)],
+        );
+        for line in &mut clean {
+            if let RawJournalLine::Record(value) = line {
+                value["capture_pid"] = 7.into();
+                value["capture_tid"] = 8.into();
+                value["capture_generation"] = 9.into();
+                value["journal_fault"] = false.into();
+            }
+        }
+        let RawJournalLine::Record(marker) = &clean[0] else {
+            unreachable!()
+        };
+        assert_eq!(
+            CaptureIdentity::from_marker(marker, EDITOR, 7, 8),
+            Some(identity)
+        );
+        assert!(CaptureIdentity::from_marker(marker, EDITOR, 7, 42).is_none());
+        assert!(validate_bound_interval(&clean, 5, identity).is_ok());
+        for field in [
+            "hwnd",
+            "capture_pid",
+            "capture_tid",
+            "capture_generation",
+            "attempt",
+        ] {
+            let mut changed = clean.clone();
+            if let RawJournalLine::Record(row) = &mut changed[1] {
+                row[field] = 42.into();
+            }
+            assert_eq!(
+                validate_bound_interval(&changed, 5, identity),
+                Err(IntervalFault::ForeignRecord)
+            );
+        }
+        for field in ["capture", "seq", "journal_fault"] {
+            let mut changed = clean.clone();
+            if let RawJournalLine::Record(row) = &mut changed[2] {
+                row.as_object_mut().unwrap().remove(field);
+            }
+            assert!(validate_bound_interval(&changed, 5, identity).is_err());
+        }
+        let mut trailing = clean.clone();
+        trailing.push(RawJournalLine::Corrupt);
+        assert_eq!(
+            validate_bound_interval(&trailing, 5, identity),
+            Err(IntervalFault::JournalCorrupt)
+        );
+        let mut reversed = clean;
+        if let RawJournalLine::Record(row) = &mut reversed[2] {
+            row["seq"] = 1.into();
+        }
+        assert_eq!(
+            validate_bound_interval(&reversed, 5, identity),
+            Err(IntervalFault::JournalGap)
+        );
     }
 
     #[test]

@@ -121,7 +121,7 @@ jobs:
       # requires the ALSA development headers (pkg-config).
       - name: Install ALSA development headers (Linux)
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -176,6 +176,10 @@ jobs:
       - name: Check config files with prek (Linux hygiene)
         if: matrix.os == 'ubuntu-latest'
         run: mise exec -- prek run --all-files
+
+      - name: Check Dock callback comparison controls (Linux; no native measurement)
+        if: matrix.os == 'ubuntu-latest'
+        run: mise exec -- node --test tools/dock/native-arm-budget.test.mjs
 
       - name: Check formatting (Linux rustfmt)
         if: matrix.os == 'ubuntu-latest'
@@ -377,7 +381,7 @@ jobs:
       # cpal's ALSA backend links via alsa-sys, whose build script
       # requires the ALSA development headers (pkg-config).
       - name: Install ALSA development headers (Linux)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -1025,7 +1029,7 @@ jobs:
       # cpal's ALSA backend links via alsa-sys, whose build script
       # requires the ALSA development headers (pkg-config).
       - name: Install ALSA development headers (Linux)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -1267,8 +1271,7 @@ jobs:
       - name: Install GPUI Linux build/runtime dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
             pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-dev libxi-dev libxtst-dev libwayland-dev wayland-protocols \
             libfontconfig1-dev libfreetype-dev libvulkan-dev libegl-dev \
@@ -1589,8 +1592,7 @@ jobs:
       # runner images, and x11-utils for the openbox readiness probe.
       - name: Install GPUI offscreen lane dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
             pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-dev libxi-dev libxtst-dev libwayland-dev wayland-protocols \
             libfontconfig1-dev libfreetype-dev libvulkan-dev libegl-dev \

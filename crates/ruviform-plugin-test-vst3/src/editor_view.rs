@@ -408,6 +408,8 @@ impl IPlugViewTrait for TestEditorView {
     /// defined `kResultFalse` rejection, never a faked success.
     #[expect(unsafe_code)]
     unsafe fn attached(&self, parent: *mut c_void, r#type: FIDString) -> tresult {
+        #[cfg(windows)]
+        crate::owner_sta::record("vst.attached");
         // SAFETY: `type` is a valid `FIDString` per contract.
         if !unsafe { cstring_eq(r#type, "HWND") } {
             return kResultFalse;
@@ -444,6 +446,8 @@ impl IPlugViewTrait for TestEditorView {
     /// into a failure.
     #[expect(unsafe_code)]
     unsafe fn removed(&self) -> tresult {
+        #[cfg(windows)]
+        crate::owner_sta::record("vst.removed");
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return kResultFalse;
         };
@@ -488,7 +492,14 @@ impl IPlugViewTrait for TestEditorView {
         // inside the plugin hook. Never returns; the runner's
         // documented wedge convergence (parent `command_timeout` →
         // kill) is what the lane measures.
-        if hang_on_keydown() == Some(key_code) {
+        if key_code == 0x58
+            && std::env::var_os("RVF_B3_BOUNDED_FIXTURE_PAUSE").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            // B3 exercises only this isolated fixture's UI callback. Bounded
+            // self-recovery matters even if there is no monitoring process.
+            std::thread::sleep(std::time::Duration::from_millis(1_800));
+        } else if hang_on_keydown() == Some(key_code) {
             loop {
                 std::hint::spin_loop();
             }
@@ -822,6 +833,28 @@ mod win32 {
     /// measurement interval. Zero means no test section is open.
     static INPUT_LOG_ATTEMPT: AtomicU64 = AtomicU64::new(0);
 
+    // One incarnation per instrumented fixture window, even when a recycled
+    // HWND reappears on this thread. The journal does not borrow any host ID.
+    static NEXT_CAPTURE_GENERATION: AtomicU64 = AtomicU64::new(1);
+    std::thread_local! {
+        static CAPTURE_GENERATIONS: std::cell::RefCell<std::collections::BTreeMap<usize, u64>> =
+            const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    }
+
+    fn capture_identity(hwnd: HWND, attempt: u64) -> String {
+        if attempt == 0 {
+            return String::new();
+        }
+        let pid = std::process::id();
+        // SAFETY: returns the identity of the actual calling fixture thread.
+        let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+        let generation = CAPTURE_GENERATIONS.with_borrow(|ids| ids.get(&(hwnd as usize)).copied());
+        format!(
+            ",\"capture_pid\":{pid},\"capture_tid\":{tid},\"capture_generation\":{}",
+            generation.unwrap_or(0)
+        )
+    }
+
     /// Sticky journal fault: once a write fails or the record cap
     /// overflows, every later record carries the flag and the
     /// measurement is inconclusive — degraded journals never silently
@@ -905,6 +938,9 @@ mod win32 {
         wparam: usize,
         lparam: isize,
     ) -> isize {
+        if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCDESTROY {
+            CAPTURE_GENERATIONS.with_borrow_mut(|ids| ids.remove(&(hwnd as usize)));
+        }
         if on_capture_test_message(hwnd, msg, wparam) {
             return 0;
         }
@@ -992,8 +1028,9 @@ mod win32 {
         };
         let attempt = INPUT_LOG_ATTEMPT.load(Ordering::Relaxed);
         let fault = INPUT_LOG_FAULT.load(Ordering::Relaxed);
+        let identity = capture_identity(hwnd, attempt);
         let line = format!(
-            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"msg\":\"{name}\",\"msg_id\":\"0x{msg:04x}\",\"wp\":\"0x{wparam:08x}\",\"lp\":\"0x{lp32:08x}\",\"t_ms\":{t_ms},\"capture\":{capture},\"journal_fault\":{fault}{direct}}}\n",
+            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"msg\":\"{name}\",\"msg_id\":\"0x{msg:04x}\",\"wp\":\"0x{wparam:08x}\",\"lp\":\"0x{lp32:08x}\",\"t_ms\":{t_ms},\"capture\":{capture},\"journal_fault\":{fault}{identity}{direct}}}\n",
             hwnd as usize,
         );
         write_line(&line);
@@ -1025,8 +1062,9 @@ mod win32 {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         let fault = INPUT_LOG_FAULT.load(Ordering::Relaxed);
+        let identity = capture_identity(hwnd, attempt);
         let line = format!(
-            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"capture_test\":\"{phase}\",\"capture\":{capture},\"t_ms\":{t_ms},\"journal_fault\":{fault}}}\n",
+            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"capture_test\":\"{phase}\",\"capture\":{capture},\"t_ms\":{t_ms},\"journal_fault\":{fault}{identity}}}\n",
             hwnd as usize,
         );
         write_line(&line);
@@ -1074,8 +1112,9 @@ mod win32 {
         let capture = unsafe { GetCapture() as usize };
         let attempt = INPUT_LOG_ATTEMPT.load(Ordering::Relaxed);
         let fault = INPUT_LOG_FAULT.load(Ordering::Relaxed);
+        let identity = capture_identity(hwnd, attempt);
         let line = format!(
-            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"msg\":\"fixture_capture\",\"event\":\"{event}\",\"capture\":{capture},\"t_ms\":{t_ms},\"journal_fault\":{fault}}}\n",
+            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"msg\":\"fixture_capture\",\"event\":\"{event}\",\"capture\":{capture},\"t_ms\":{t_ms},\"journal_fault\":{fault}{identity}}}\n",
             hwnd as usize,
         );
         write_line(&line);
@@ -1153,6 +1192,16 @@ mod win32 {
             let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (proc as usize).cast_signed());
             if prev != 0 {
                 let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, prev);
+                if input_log_path().is_some()
+                    && let Ok(generation) = NEXT_CAPTURE_GENERATION.try_update(
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                        |value| value.checked_add(1),
+                    )
+                {
+                    CAPTURE_GENERATIONS
+                        .with_borrow_mut(|ids| ids.insert(hwnd as usize, generation));
+                }
             }
         }
     }

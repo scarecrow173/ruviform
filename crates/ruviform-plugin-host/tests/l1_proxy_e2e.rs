@@ -610,13 +610,17 @@ fn handshake_descriptor_mismatch() {
 /// `SpawnFailed{cause: Handshake}`.
 #[test]
 fn handshake_version_mismatch() {
-    assert!(matches!(
-        L1Instance::spawn(&spec(&["--hello-version=99"]), &DiagRegistry::new(), None).map(|_| ()),
-        Err(HostError::SpawnFailed {
-            cause: FailureCause::Handshake,
-            ..
-        })
-    ));
+    // A stale matched-pair runner and a not-yet-known newer runner must
+    // both die at Hello, before the host can mint any instance.
+    for flag in ["--hello-version=18", "--hello-version=99"] {
+        assert!(matches!(
+            L1Instance::spawn(&spec(&[flag]), &DiagRegistry::new(), None).map(|_| ()),
+            Err(HostError::SpawnFailed {
+                cause: FailureCause::Handshake,
+                ..
+            })
+        ));
+    }
 }
 
 /// `Hello` arrives but `Scan` is never answered — the handshake

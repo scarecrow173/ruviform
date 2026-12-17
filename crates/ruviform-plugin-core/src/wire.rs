@@ -197,7 +197,11 @@ use crate::{
 /// stepped + `u32` level count, `3` = enumerated). The parameter
 /// snapshot reply payload is the only carrier; every other tag and
 /// payload is unchanged.
-pub const WIRE_VERSION: u16 = 18;
+/// `19` adds only the optional instance-scoped declared-tail query and reply
+/// (rf#1754). Host and audio/video runners are upgraded as a matched set:
+/// the v18/v19 Hello and SHM version checks reject mixed peers. There is no
+/// version negotiation or implicit fallback to scanning or block results.
+pub const WIRE_VERSION: u16 = 19;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the floating GUI mechanism: [`OpenGuiMode::Floating`] attach for
@@ -251,6 +255,10 @@ pub const WIRE_CAPABILITY_PARAMETER_SNAPSHOT: u32 = 0x8;
 /// post-open verb family — either GUI mechanism bit is enough once a
 /// surface exists; only the `OpenGui` mode split is bit-exclusive.
 pub const WIRE_CAPABILITY_GUI_DOCKED: u32 = 0x10;
+
+/// The audio runner can transport the adapter's control-side declaration.
+/// This does not mean the plugin supports tail reporting.
+pub const WIRE_CAPABILITY_DECLARED_TAIL: u32 = 0x20;
 
 /// The machine-readable contract identity of the opt-in frame-indexed
 /// PCM delivery contract (rf#1206, implementation slice impl-s4).
@@ -486,7 +494,8 @@ pub(crate) const WIRE_CAPABILITIES_ASSIGNED: u32 = WIRE_CAPABILITY_GUI_FLOATING
     | WIRE_CAPABILITY_STATE_CAPTURE
     | WIRE_CAPABILITY_PROVENANCE
     | WIRE_CAPABILITY_PARAMETER_SNAPSHOT
-    | WIRE_CAPABILITY_GUI_DOCKED;
+    | WIRE_CAPABILITY_GUI_DOCKED
+    | WIRE_CAPABILITY_DECLARED_TAIL;
 
 /// Maximum frames per processing block carried on the wire
 /// (`Activate` configs and shm block payloads share this bound).
@@ -1173,8 +1182,9 @@ pub enum Command {
         /// gate before any frame is written; no production runner
         /// advertises `GUI_DOCKED` today.
         mode: OpenGuiMode,
-        /// Generation-bound parent-window lease — the floating
-        /// mode's owner hint.
+        /// Generation-bound parent-window lease. The production Floating
+        /// route requires payload zero; nonzero requests receive
+        /// `Err(HostError::Unsupported)`. Docked semantics are unchanged.
         parent: ParentLease,
         /// Initial editor size — `{0, 0}` opens at the plugin's
         /// preferred size.
@@ -1396,6 +1406,8 @@ pub enum Command {
     /// atomically on success, and returns the resulting status. Failed,
     /// partial, or invalid scans publish nothing.
     ReenumerateParameters,
+    /// Query the live control face at this instance's current activation (tag 38).
+    QueryDeclaredTail,
     /// Deliver one pointer event to the open GUI → [`Reply::Ok`] —
     /// wire tag 37, wire v17 (rf#1242 Phase 3). Pointer delivery is
     /// HWND-message-level rather than a plugin-API hook — the formats
@@ -1523,6 +1535,8 @@ pub enum Reply {
         /// Instance-scoped provenance dimensions.
         provenance: Box<PluginProvenance>,
     },
+    /// Owner-side activation observation, not a block hint (tag 15).
+    DeclaredTail(crate::DeclaredTail),
     /// `GetParameterSnapshot`/`ReenumerateParameters` result — wire tag 14,
     /// wire v13. The status carries owned rows, host-owned capability
     /// generation, enumeration revision and invalidation reason losslessly.
@@ -2351,6 +2365,7 @@ fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), WireError>
         Command::DrainParamNotices => push_u8(out, 31),
         Command::BeginStateCapture | Command::CaptureState { .. } => encode_capture(command, out),
         Command::QueryProvenance => push_u8(out, 34),
+        Command::QueryDeclaredTail => push_u8(out, 38),
         Command::GetParameterSnapshot | Command::ReenumerateParameters => {
             encode_parameter_snapshot_command(command, out);
         }
@@ -2475,6 +2490,7 @@ fn decode_command(verb: u8, reader: &mut Reader<'_>) -> Result<Command, WireErro
         31 => Ok(Command::DrainParamNotices),
         32 | 33 => decode_state_capture_command(verb, reader),
         34 => Ok(Command::QueryProvenance),
+        38 => Ok(Command::QueryDeclaredTail),
         35 => Ok(Command::GetParameterSnapshot),
         36 => Ok(Command::ReenumerateParameters),
         37 => Ok(Command::SendGuiPointer {
@@ -2575,6 +2591,10 @@ fn encode_reply(reply: &Reply, out: &mut Vec<u8>) -> Result<(), WireError> {
             push_u8(out, 13);
             encode_plugin_provenance(provenance, out);
         }
+        Reply::DeclaredTail(value) => {
+            push_u8(out, 15);
+            encode_declared_tail(*value, out)?;
+        }
         Reply::ParameterSnapshot { status } => {
             push_u8(out, 14);
             encode_parameter_enumeration_status(status, out);
@@ -2670,9 +2690,72 @@ fn decode_reply(reader: &mut Reader<'_>) -> Result<Reply, WireError> {
         13 => Ok(Reply::Provenance {
             provenance: Box::new(decode_plugin_provenance(reader)?),
         }),
+        15 => decode_declared_tail(reader).map(Reply::DeclaredTail),
         14 => Ok(Reply::ParameterSnapshot {
             status: decode_parameter_enumeration_status(reader)?,
         }),
+        _ => Err(WireError::Malformed),
+    }
+}
+
+// Wire v19. Only the adapter maps raw SDK values to TailFact; neither
+// endpoint can turn a missing extension or stale observation into zero.
+fn encode_declared_tail(value: crate::DeclaredTail, out: &mut Vec<u8>) -> Result<(), WireError> {
+    use crate::{DeclaredTail, TailFact};
+    match value {
+        DeclaredTail::Unavailable => push_u8(out, 0),
+        DeclaredTail::Stale => push_u8(out, 1),
+        DeclaredTail::Snapshot(s) => {
+            if s.generation == u64::MAX || s.revision == u64::MAX {
+                return Err(WireError::Malformed);
+            }
+            push_u8(out, 2);
+            push_u64(out, s.generation);
+            push_u64(out, s.revision);
+            push_u32(out, s.rate_hz.get());
+            match s.fact {
+                TailFact::Unavailable => push_u8(out, 0),
+                TailFact::Zero => push_u8(out, 1),
+                TailFact::Finite(frames) => {
+                    push_u8(out, 2);
+                    push_u32(out, frames.get());
+                }
+                TailFact::Unbounded => push_u8(out, 3),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode_declared_tail(reader: &mut Reader<'_>) -> Result<crate::DeclaredTail, WireError> {
+    use crate::{DeclaredTail, TailFact, TailSnapshot};
+    use std::num::NonZeroU32;
+    match reader.read_u8()? {
+        0 => Ok(DeclaredTail::Unavailable),
+        1 => Ok(DeclaredTail::Stale),
+        2 => {
+            let generation = reader.read_u64()?;
+            let revision = reader.read_u64()?;
+            if generation == u64::MAX || revision == u64::MAX {
+                return Err(WireError::Malformed);
+            }
+            let rate_hz = NonZeroU32::new(reader.read_u32()?).ok_or(WireError::Malformed)?;
+            let fact = match reader.read_u8()? {
+                0 => TailFact::Unavailable,
+                1 => TailFact::Zero,
+                2 => TailFact::Finite(
+                    NonZeroU32::new(reader.read_u32()?).ok_or(WireError::Malformed)?,
+                ),
+                3 => TailFact::Unbounded,
+                _ => return Err(WireError::Malformed),
+            };
+            Ok(DeclaredTail::Snapshot(TailSnapshot {
+                generation,
+                revision,
+                rate_hz,
+                fact,
+            }))
+        }
         _ => Err(WireError::Malformed),
     }
 }
@@ -5328,7 +5411,7 @@ mod tests {
                 capabilities: WIRE_CAPABILITY_GUI_DOCKED,
             }
         );
-        for capabilities in [0b10_0000_u32, 0xFFFF_FFE0] {
+        for capabilities in [0b100_0000_u32, 0xFFFF_FFC0] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
@@ -5417,6 +5500,7 @@ mod tests {
             (Command::BeginStateCapture, 0),
             // Wire v12 (rf#1071) — instance-scoped provenance query.
             (Command::QueryProvenance, 0),
+            (Command::QueryDeclaredTail, 0),
             // Wire v13 (rf#1090) — parameter snapshot query/refresh.
             (Command::GetParameterSnapshot, 0),
             (Command::ReenumerateParameters, 0),
@@ -6715,7 +6799,7 @@ mod tests {
         // `FailureCause`/`diagnostics_id` ride the host-side
         // `HostError` only, so the variant itself never bumps
         // `WIRE_VERSION` (the current pin lives in
-        // `wire_version_is_v18`).
+        // `wire_version_is_v19`).
         let spawn_failed = HostError::SpawnFailed {
             cause: FailureCause::Handshake,
             diagnostics_id: 42,
@@ -7197,8 +7281,57 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v18() {
-        assert_eq!(WIRE_VERSION, 18);
+    fn declared_tail_v19_preserves_all_facts_and_rejects_invalid_snapshots() {
+        use crate::{DeclaredTail, TailFact, TailSnapshot};
+        use std::num::NonZeroU32;
+        let rate = NonZeroU32::new(48_000).unwrap();
+        let snapshot = |fact| TailSnapshot {
+            generation: 4,
+            revision: 7,
+            rate_hz: rate,
+            fact,
+        };
+        let frame = |decl| Message::Reply {
+            seq: 23,
+            instance: 2,
+            result: Ok(Reply::DeclaredTail(decl)),
+        };
+        for value in [
+            DeclaredTail::Unavailable,
+            DeclaredTail::Stale,
+            DeclaredTail::Snapshot(snapshot(TailFact::Unavailable)),
+            DeclaredTail::Snapshot(snapshot(TailFact::Zero)),
+            DeclaredTail::Snapshot(snapshot(TailFact::Finite(NonZeroU32::new(123).unwrap()))),
+            DeclaredTail::Snapshot(snapshot(TailFact::Unbounded)),
+        ] {
+            assert_eq!(roundtrip(&frame(value)), frame(value));
+        }
+        let mut raw = Vec::new();
+        encode_declared_tail(
+            DeclaredTail::Snapshot(snapshot(TailFact::Finite(rate))),
+            &mut raw,
+        )
+        .unwrap();
+        for (offset, replacement) in [
+            (0, &[3][..]),
+            (1, &[0xff; 8][..]),
+            (9, &[0xff; 8][..]),
+            (17, &[0; 4][..]),
+            (21, &[4][..]),
+            (22, &[0; 4][..]),
+        ] {
+            let mut bad = raw.clone();
+            bad[offset..offset + replacement.len()].copy_from_slice(replacement);
+            assert_eq!(
+                decode_declared_tail(&mut Reader::new(&bad)),
+                Err(WireError::Malformed)
+            );
+        }
+    }
+
+    #[test]
+    fn wire_version_is_v19() {
+        assert_eq!(WIRE_VERSION, 19);
     }
 
     #[test]
@@ -7287,19 +7420,27 @@ mod tests {
                 "ParamInfo presence tag {tag} must be rejected",
             );
         }
-        // Reply tags > 14 are outside the vocabulary (tags 8-10 are
-        // report/notice payloads; 11-12 are the wire-v11 capture
-        // agreement payloads; 13 is wire-v12 provenance; 14 is the
-        // wire-v13 parameter snapshot payload).
+        // v19 assigned reply tag 15 to DeclaredTail. A frame containing
+        // that known reply tag but no declaration body is truncated;
+        // an unassigned reply tag is malformed regardless of its body.
         let mut payload = Vec::new();
         push_u64(&mut payload, 1);
         push_u32(&mut payload, 0);
         push_u8(&mut payload, REPLY_OK);
+        let tag_at = payload.len();
         push_u8(&mut payload, 15);
         assert_eq!(
             decode(&raw_frame(KIND_REPLY, &payload)),
-            Err(WireError::Malformed)
+            Err(WireError::Truncated)
         );
+        for tag in [16_u8, u8::MAX] {
+            payload[tag_at] = tag;
+            assert_eq!(
+                decode(&raw_frame(KIND_REPLY, &payload)),
+                Err(WireError::Malformed),
+                "unassigned reply tag {tag} must be rejected",
+            );
+        }
     }
 
     #[test]
@@ -8042,10 +8183,10 @@ mod tests {
                 capabilities: 0
             }
         );
-        // Bits 0/1/2/3/4 are assigned (GUI floating/state capture/provenance/
-        // parameter snapshot/GUI docking); every unassigned bit stays the
+        // Bits 0–5 are assigned (GUI floating/state capture/provenance/
+        // parameter snapshot/GUI docking/declared tail); every unassigned bit stays the
         // defined reserved rejection.
-        for capabilities in [0b10_0000_u32, 0xFFFF_FFE0] {
+        for capabilities in [0b100_0000_u32, 0xFFFF_FFC0] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {

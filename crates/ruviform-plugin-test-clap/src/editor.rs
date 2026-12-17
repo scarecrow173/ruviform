@@ -198,6 +198,24 @@ fn hang_on_keydown() -> Option<i16> {
     })
 }
 
+// An unconfigured key is not the same thing as an unrepresentable key.
+fn matches_hang_key(configured: Option<i16>, delivered: u32) -> bool {
+    configured.is_some_and(|key| i16::try_from(delivered) == Ok(key))
+}
+
+#[cfg(test)]
+mod hang_key_tests {
+    use super::matches_hang_key;
+    #[test]
+    fn unconfigured_or_wide_key_never_selects_the_fault() {
+        assert!(!matches_hang_key(None, 0xffff));
+        assert!(!matches_hang_key(None, 0x58));
+        assert!(!matches_hang_key(Some(0x58), 0xffff));
+        assert!(!matches_hang_key(Some(0x58), 0x59));
+        assert!(matches_hang_key(Some(0x58), 0x58));
+    }
+}
+
 /// Interior-mutable GUI state — every [`PluginGuiImpl`] method takes
 /// `&self`, so the fields live behind `RefCell` (the VST3
 /// `editor_view.rs` `ViewState` precedent).
@@ -434,6 +452,8 @@ impl TestEditorShared {
 
 impl Drop for TestEditorShared {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        crate::owner_sta::record("clap.destroy");
         self.destroy();
     }
 }
@@ -447,7 +467,12 @@ pub(crate) struct TestEditorMainThread<'a> {
     shared: &'a TestEditorShared,
 }
 
-impl<'a> PluginMainThread<'a, TestEditorShared> for TestEditorMainThread<'a> {}
+impl<'a> PluginMainThread<'a, TestEditorShared> for TestEditorMainThread<'a> {
+    #[cfg(windows)]
+    fn on_main_thread(&self) {
+        crate::owner_sta::record("clap.callback");
+    }
+}
 
 /// The audio-thread object (`[audio-thread]`): owns the neutral
 /// [`TestEditorProcessor`], its context and all per-block scratch.
@@ -482,6 +507,8 @@ mod c5_state {
 
     impl PluginStateImpl for TestEditorMainThread<'_> {
         fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
+            #[cfg(windows)]
+            crate::owner_sta::record("clap.state");
             let value = self.gui.try_borrow().map_err(|_| INVALID)?.bookmark;
             let mut bytes = *b"RCE1........";
             bytes[4..8].copy_from_slice(&value.to_le_bytes());
@@ -554,9 +581,18 @@ impl clack_plugin::entry::DefaultPluginFactory for TestEditorClapPlugin {
     }
 
     fn new_main_thread<'a>(
-        _host: HostMainThreadHandle<'a>,
+        host: HostMainThreadHandle<'a>,
         shared: &'a TestEditorShared,
     ) -> Result<TestEditorMainThread<'a>, PluginError> {
+        #[cfg(windows)]
+        if crate::owner_sta::record("clap.init") {
+            if crate::owner_sta::reject_init() {
+                return Err(PluginError::Message("owner test: deliberate init refusal"));
+            }
+            host.shared().request_callback();
+        }
+        #[cfg(not(windows))]
+        let _ = host;
         Ok(TestEditorMainThread {
             gui: RefCell::new(GuiState::default()),
             shared,
@@ -718,6 +754,8 @@ impl PluginGuiImpl for TestEditorMainThread<'_> {
     /// and records the lifecycle edge. Double `create` and
     /// unsupported configurations are defined rejections.
     fn create(&self, configuration: GuiConfiguration) -> Result<(), PluginError> {
+        #[cfg(windows)]
+        crate::owner_sta::record("clap.gui-create");
         if !self.is_api_supported(configuration) {
             return Err(PluginError::Message("unsupported gui configuration"));
         }
@@ -740,6 +778,8 @@ impl PluginGuiImpl for TestEditorMainThread<'_> {
     /// idempotent, so a host `destroy` after a failed
     /// `set_parent`/`show` rollback is safe.
     fn destroy(&self) {
+        #[cfg(windows)]
+        crate::owner_sta::record("clap.gui-destroy");
         let Ok(mut state) = self.gui.try_borrow_mut() else {
             return;
         };
@@ -815,6 +855,8 @@ impl PluginGuiImpl for TestEditorMainThread<'_> {
     /// parent; on any failure nothing is created and the host's
     /// `destroy` rollback stays a no-op.
     fn set_parent(&self, window: Window) -> Result<(), PluginError> {
+        #[cfg(windows)]
+        crate::owner_sta::record("clap.gui-parent");
         let parent = window
             .as_win32_hwnd()
             .ok_or(PluginError::Message("set_parent: not a win32 window"))?;
@@ -1178,7 +1220,16 @@ impl RuviformEditorOpsImpl for TestEditorMainThread<'_> {
         // C3.3-mirror injection — hang the calling (editor/UI) thread
         // inside the plugin hook. Never returns; the runner's wedge
         // convergence is what the real-ABI lane measures.
-        if direction == EDITOR_OPS_KEY_DOWN && hang_on_keydown() == i16::try_from(key_code).ok() {
+        if direction == EDITOR_OPS_KEY_DOWN
+            && key_code == 0x58
+            && std::env::var_os("RVF_B3_BOUNDED_FIXTURE_PAUSE").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            // Dedicated B3 test editor only. No spin or process-wide stop;
+            // the callback returns even if the observing harness disappears.
+            std::thread::sleep(std::time::Duration::from_millis(1_800));
+        } else if direction == EDITOR_OPS_KEY_DOWN && matches_hang_key(hang_on_keydown(), key_code)
+        {
             loop {
                 std::hint::spin_loop();
             }

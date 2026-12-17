@@ -178,12 +178,14 @@ const EXIT_USAGE: u8 = 2;
 const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_GUI_FLOATING
     | wire::WIRE_CAPABILITY_STATE_CAPTURE
     | wire::WIRE_CAPABILITY_PROVENANCE
-    | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT;
+    | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+    | wire::WIRE_CAPABILITY_DECLARED_TAIL;
 /// The non-Windows counterpart — see the Windows arm above.
 #[cfg(not(windows))]
 const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_STATE_CAPTURE
     | wire::WIRE_CAPABILITY_PROVENANCE
-    | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT;
+    | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+    | wire::WIRE_CAPABILITY_DECLARED_TAIL;
 
 /// The child-process entry point — a plugin binary calls this from
 /// `main` and returns the result as the process exit code.
@@ -663,6 +665,8 @@ pub(crate) enum ControlResult {
     StateBytes(Result<Vec<u8>, HostError>),
     /// `restore_state` verdict.
     Restored(Result<(), HostError>),
+    /// Live adapter observation; marshaled to the control owner.
+    Tail(Result<ruviform_plugin_core::DeclaredTail, HostError>),
     /// `enumerate_parameters` rows.
     Enumerated(Result<Vec<ParamInfoOwned>, HostError>),
     /// `drain_dirty_notices` since-last-drain batch.
@@ -739,6 +743,8 @@ enum PendingOp {
         /// The lifecycle boundary at dispatch time.
         boundary: LifecycleState,
     },
+    /// `QueryDeclaredTail` — return exactly the live control face's result.
+    QueryDeclaredTail,
     /// `ReenumerateParameters` — apply the scan to the tracker.
     ReenumerateParameters,
     /// `DrainDirtyNotices` — backlog + chunk.
@@ -1819,6 +1825,18 @@ impl Runner {
         ) {
             return DispatchOutcome::Answer(Err(HostError::Unsupported));
         }
+        // Refuse requested ownership before marshal or lazy GUI startup.
+        // An owner/owned cross-thread relationship joins Windows input queues.
+        if matches!(
+            &command,
+            WireCommand::OpenGui {
+                mode: wire::OpenGuiMode::Floating,
+                parent,
+                ..
+            } if parent.payload() != 0
+        ) {
+            return DispatchOutcome::Answer(Err(HostError::Unsupported));
+        }
         // `control.is_none()` only after the face was retired — the
         // entry is removed at teardown, so a live entry always has
         // `Some`; treat `None` as internal drift, the defined
@@ -2684,6 +2702,9 @@ pub(crate) fn run_control_on_face(
             }
             _ => Err(HostError::Unsupported),
         },
+        WireCommand::QueryDeclaredTail => Ok(ControlResult::Tail(
+            guarded(control, ErasedControlPlugin::declared_tail).and_then(|inner| inner),
+        )),
         WireCommand::ReenumerateParameters => Ok(ControlResult::Enumerated(
             guarded(control, ErasedControlPlugin::enumerate_parameters).and_then(|inner| inner),
         )),
@@ -2790,6 +2811,21 @@ impl InstanceEntry {
             },
             WireCommand::BeginStateCapture => self.prep_begin_capture(),
             WireCommand::CaptureState { mode } => self.prep_capture_state(mode),
+            WireCommand::QueryDeclaredTail => match self.lifecycle.state() {
+                LifecycleState::Activated => EntryDispatch::Control {
+                    request: ControlRequest {
+                        command: WireCommand::QueryDeclaredTail,
+                        context: None,
+                    },
+                    op: PendingOp::QueryDeclaredTail,
+                },
+                // With a live processing leg the host cannot promise that the
+                // last block is quiescent. StopProcessing before final lookup;
+                // Deactivate would retire the generation we need to compare.
+                _ => EntryDispatch::Answer(Ok(WireReply::DeclaredTail(
+                    ruviform_plugin_core::DeclaredTail::Unavailable,
+                ))),
+            },
             WireCommand::ReenumerateParameters => EntryDispatch::Control {
                 request: ControlRequest {
                     command: WireCommand::ReenumerateParameters,
@@ -3104,6 +3140,9 @@ impl InstanceEntry {
                         },
                     },
                 })
+            }
+            (PendingOp::QueryDeclaredTail, ControlResult::Tail(result)) => {
+                result.map(WireReply::DeclaredTail)
             }
             (PendingOp::ReenumerateParameters, ControlResult::Enumerated(rows)) => {
                 let rows = rows?;
@@ -4107,6 +4146,7 @@ mod tests {
                 | wire::WIRE_CAPABILITY_STATE_CAPTURE
                 | wire::WIRE_CAPABILITY_PROVENANCE
                 | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+                | wire::WIRE_CAPABILITY_DECLARED_TAIL
         );
         #[cfg(not(windows))]
         assert_eq!(
@@ -4114,6 +4154,7 @@ mod tests {
             wire::WIRE_CAPABILITY_STATE_CAPTURE
                 | wire::WIRE_CAPABILITY_PROVENANCE
                 | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
+                | wire::WIRE_CAPABILITY_DECLARED_TAIL
         );
     }
 }

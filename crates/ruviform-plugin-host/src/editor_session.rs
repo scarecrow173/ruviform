@@ -2268,10 +2268,12 @@ impl<'a> L1EditorOps<'a> {
 
     /// [`Self::new`] plus a lease redeemer — `open` redeems the
     /// session's opaque [`ParentSlotLease`] into the [`ParentLease`]
-    /// the wire `OpenGui` payload carries (the floating owner hint,
-    /// or the dock parent for a `GUI_DOCKED`-advertising child —
+    /// the wire `OpenGui` payload carries. For Floating the redeemer
+    /// must issue a zero payload; a nonzero owner request returns
+    /// [`EditorOpError::Unsupported`]. A `GUI_DOCKED`-advertising child
+    /// can receive its own dock parent lease —
     /// Issue #115's banned `SetParent` topology stays refused
-    /// wherever the bit is unadvertised).
+    /// wherever the bit is unadvertised.
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     #[must_use]

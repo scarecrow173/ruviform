@@ -311,13 +311,13 @@ test('p99 exact boundary, additional misses and independent second route', () =>
   const data = comparisons();
   data.pair.measured.callback_ticks.p99 = 110;
   let f = findings();
-  compareAudio(data,f);
+  compareAudio(data,f, header);
   assert.deepEqual(f.result().failures, []);
   data.pair.measured.callback_ticks.p99 = 111;
   data.pair.measured.legs[1].Missing = 1;
   data.closed.measured.late = data.keys.measured.late = 1;
   f = findings();
-  compareAudio(data,f);
+  compareAudio(data,f, header);
   assert.equal(f.result().failures.length,3);
 });
 
@@ -343,7 +343,7 @@ test('independent normalized ETW requires session, coverage, detected stress con
     writeFileSync(join(dir,'etw.jsonl'), jsonl(rows));
     const f = findings();
     await attachEtw(dir, header, data, f, detector);
-    compareAudio(data, f);
+    compareAudio(data, f, header);
     return f.result();
   };
   assert.equal((await issue(() => {})).verdict, 'NotRun');
@@ -486,7 +486,7 @@ test('incomplete or lossy observer cannot promote even otherwise clean metrics',
 function clap() {
   return [
     {sub:'identity', fixture_id:'org.ruviform-test.clap-test-editor', editor_class:'RuviformClapTestEditor',
-      ...hashes, exe_sha256:'b'.repeat(64), wire:18, runner_pid:5},
+      ...hashes, exe_sha256:'b'.repeat(64), wire:19, runner_pid:5},
     {sub:'floating-wgc',runner_pid:5, container_pid:5, editor_pid:5, attach_seq:1,
       floating:true, docked:false, frames:2, direct_blue:0.9, resize_width:704, resize_height:512, blue:0.9, dock_blue:0.9},
     {sub:'audio',blocks:24, matched:24, exact:24, substituted:0, dropped:0, failed:0},
@@ -506,6 +506,18 @@ test('CLAP controls are separate and synthetic relay remains explicitly non-admi
   writeFileSync(file,jsonl(data));
   assert.equal(cli('--clap',file).status,2);
   assert.equal(clapControls(data).native_dock_pass,false);
+  assert.throws(() => clapControls(data, 'historical-v18'));
+  const old = clap();
+  old[0].wire = 18;
+  assert.throws(() => clapControls(old));
+  assert.equal(clapControls(old, 'historical-v18').wire_mode, 'historical-v18');
+  assert.equal(clapControls(old, 'historical-v18').native_dock_pass, false);
+  writeFileSync(file,jsonl(old));
+  assert.equal(cli('--clap',file).status,1);
+  assert.equal(cli('--historical-v18','--clap',file).status,2);
+  old[0].wire = 20;
+  assert.throws(() => clapControls(old));
+  assert.throws(() => clapControls(old, 'historical-v18'));
   for (const edit of [x => x[0].abi = 'vst3', x => x[0].editor_class = 'vst3',
     x => x[1].resize_width++, x => x[1].direct_blue=0, x => x[4].stale_rejected=false,
     x => x[1].editor_pid++, x => x[1].blue = 0.1, x => x[2].dropped++,

@@ -104,6 +104,8 @@ pub enum HostCommand {
         mode: StateCaptureMode,
     },
     /// Open the plugin GUI under an opaque parent-window lease.
+    /// For L1 standalone Floating the lease payload must be zero; a
+    /// requested owner returns [`HostError::Unsupported`]. L0 is unchanged.
     OpenGui {
         /// Target instance.
         handle: PluginHandle,
@@ -116,8 +118,8 @@ pub enum HostCommand {
     /// Open the plugin GUI with an explicit attach mode.
     ///
     /// The legacy [`HostCommand::OpenGui`] keeps its L0 plain-docked and
-    /// L1 floating-era meanings unchanged; this additive variant carries the
-    /// typed mode a caller negotiated. `Floating` requires the child's
+    /// L1 floating mode selection; this additive variant carries the typed
+    /// mode a caller negotiated. A nonzero Floating parent is unsupported. `Floating` requires the child's
     /// `WIRE_CAPABILITY_GUI_FLOATING`, `Docked` requires
     /// `WIRE_CAPABILITY_GUI_DOCKED`; neither mode silently substitutes the
     /// other.

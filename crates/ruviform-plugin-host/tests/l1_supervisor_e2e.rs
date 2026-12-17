@@ -2080,14 +2080,36 @@ fn monitor_does_not_require_ui_heartbeats_for_gui_less_runner() {
         .watch_with_monitor(&mut host, h, minimal_recipe(), monitor_policy())
         .unwrap();
 
+    // Observe past one complete command-probe timeout. The GUI-less
+    // contract is that no UI evidence is required, not that the worker
+    // must answer within the advisory slow threshold on a loaded runner.
     let deadline = Instant::now() + Duration::from_millis(300);
     let mut events = Vec::new();
     while Instant::now() < deadline {
         events.extend(sup.poll(&mut host, Instant::now()));
         thread::sleep(Duration::from_millis(5));
     }
+    events.extend(sup.poll(&mut host, Instant::now()));
+    let current = sup
+        .health_status(id)
+        .expect("watch keeps its health status");
+    assert!(
+        health_events(&events, id)
+            .into_iter()
+            .chain(std::iter::once(current))
+            .all(|status| matches!(
+                status,
+                HealthStatus::Responsive
+                    | HealthStatus::Slow {
+                        channel: HealthChannel::CommandIpc,
+                        ..
+                    }
+            )),
+        "GUI-less runner reported unexpected health: {current:?}; {events:?}"
+    );
     assert_eq!(termination_requested(&events, id), None);
-    assert_eq!(sup.health_status(id), Some(HealthStatus::Responsive));
+    assert_eq!(sup.operation_gate(id), Some(OperationGate::Open));
+    assert_eq!(host.lifecycle_state(h), Some(LifecycleState::Initialized));
     assert_eq!(sup.unwatch(id), Some(h));
 
     // Opting into a plugin-UI probe on a runner that negotiated no GUI

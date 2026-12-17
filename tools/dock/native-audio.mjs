@@ -2,6 +2,7 @@
 // ETW stream are separate measurements. No inferred device zeros.
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { compareCallbackArm } from './native-arm-budget.mjs';
 import { actual, arms, check, digest, natural, positive, quantiles, records, two } from './native-common.mjs';
 
 const guid = id => typeof id === 'string' &&
@@ -237,7 +238,7 @@ export async function attachEtw(dir, header, runs, findings, detector) {
   if (seen.size !== arms.length + 1) findings.gap('missing ETW windows or CPU load detection control');
 }
 
-export function compareAudio(runs, findings) {
+export function compareAudio(runs, findings, header) {
   for (const name of arms) {
     if (!runs[name]) continue;
     const pair = two(name);
@@ -248,15 +249,10 @@ export function compareAudio(runs, findings) {
     if (['closed','floating','closed2','floating2'].includes(name)) continue;
     const base = runs[pair ? 'closed2' : 'closed'].measured;
     const floating = runs[pair ? 'floating2' : 'floating'].measured;
-    if (m.callback_ticks.p99 * 10 > base.callback_ticks.p99 * 11)
-      findings.fail(name + ': callback p99 > closed + 10%');
-    if (m.late > Math.min(base.late, floating.late)) findings.fail(name + ': added deadline misses');
-    m.legs.forEach((leg,i) => {
-      for (const field of ['Missing', 'SubmitDropped']) {
-        if (leg[field] > Math.min(base.legs[i][field], floating.legs[i][field]))
-          findings.fail(name + ': route ' + i + ' added ' + field);
-      }
-    });
+    const workload = name === 'composed' ? 'idle' : name;
+    const comparison = compareCallbackArm('C2', workload, header, runs[pair ? 'closed2' : 'closed'],
+      runs[pair ? 'floating2' : 'floating'], s);
+    for (const reason of comparison.failures) findings.fail(name + ': ' + reason);
     if (m.unverified_etw && base.unverified_etw && floating.unverified_etw) {
       for (const key of ['xrun', 'underrun']) {
         if (m.unverified_etw[key] > Math.min(base.unverified_etw[key], floating.unverified_etw[key]))

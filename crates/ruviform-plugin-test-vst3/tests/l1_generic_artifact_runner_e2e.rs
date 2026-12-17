@@ -424,3 +424,113 @@ fn one_shot_scan_reports_real_fixture_classes_without_creating_a_live_host() {
         Err(ArtifactScanError::AdapterMismatch)
     );
 }
+
+fn require_observed_audio_block(endpoint: &mut PluginEndpoint) -> ProcessResult {
+    use ruviform_plugin_host::ProcessOutcomeProvenance;
+    use std::time::Instant;
+
+    let end = Instant::now() + Duration::from_secs(4);
+    let input = [&[0.25_f32; FRAMES][..], &[-0.25_f32; FRAMES][..]];
+    let input_view = PlanarBufferView::new(&input[..]).unwrap();
+    let inputs = [HostInput(&input_view)];
+    loop {
+        let mut left = [0.0_f32; FRAMES];
+        let mut right = [0.0_f32; FRAMES];
+        let mut channels = [&mut left[..], &mut right[..]];
+        let mut view = PlanarBufferViewMut::new(&mut channels[..]).unwrap();
+        let mut outputs = [HostOutput(&mut view)];
+        let outcome = endpoint
+            .process_with_provenance(&inputs, &mut outputs, EventList::empty(FRAMES_U32), None)
+            .unwrap();
+        if outcome.provenance == ProcessOutcomeProvenance::Observed {
+            return outcome.result;
+        }
+        assert!(
+            Instant::now() < end,
+            "no exact real-ABI block outcome before tail revalidation"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A real ABI declaration is observed on one live runner/activation before
+/// processing, then independently queried after Stop and before Deactivate.
+/// Equal declarations on a sibling, replacement, or later activation cannot
+/// authenticate this observation.
+#[test]
+#[ignore = "requires workspace fixture + generic runner; mise run test-l1-real-plugin"]
+fn declared_tail_is_bound_to_the_live_instance_and_activation() {
+    use ruviform_plugin_core::{DeclaredTail, TailFact};
+    use std::num::NonZeroU32;
+
+    let (_staging, artifact_path) = stage_artifact("live-tail");
+    let descriptor = expected_descriptor();
+    let launcher = measured_launcher(descriptor, &artifact_path);
+    let mut host = PluginHost::new();
+    host.register_out_of_process(launcher.out_of_process_spec())
+        .unwrap();
+    let handle = instantiate(&mut host, descriptor.id).unwrap();
+    let other = instantiate(&mut host, descriptor.id).unwrap();
+    for h in [handle, other] {
+        host.execute(HostCommand::Initialize { handle: h }).unwrap();
+    }
+    assert_eq!(host.declared_tail(handle), Ok(DeclaredTail::Unavailable));
+    let mut previous = None;
+    for (rate, expected) in [
+        (48_000, TailFact::Zero),
+        (32_001, TailFact::Finite(NonZeroU32::new(257).unwrap())),
+        (32_002, TailFact::Unbounded),
+        (32_001, TailFact::Finite(NonZeroU32::new(257).unwrap())),
+    ] {
+        for h in [handle, other] {
+            host.execute(HostCommand::Activate {
+                handle: h,
+                config: ProcessConfig::new(SampleRate::new(rate).unwrap(), 1, FRAMES_U32).unwrap(),
+            })
+            .unwrap();
+        }
+        if let Some(old) = previous.as_ref() {
+            assert!(!host.revalidate_l1_tail(handle, old).unwrap());
+        }
+        let before = host.observe_l1_tail(handle).unwrap();
+        let DeclaredTail::Snapshot(snapshot) = before.declaration() else {
+            panic!("expected a live declaration at {rate} Hz");
+        };
+        assert_eq!(snapshot.fact, expected);
+        assert_eq!(snapshot.rate_hz.get(), rate);
+        assert!(!host.revalidate_l1_tail(other, &before).unwrap());
+        host.execute(HostCommand::StartProcessing { handle })
+            .unwrap();
+        assert_eq!(host.declared_tail(handle), Ok(DeclaredTail::Unavailable));
+        // Observed provenance excludes transport fallback, which can otherwise
+        // return the same Continue result without executing an ABI block.
+        let mut endpoint = host
+            .prepare_endpoint_with_options(
+                handle,
+                EndpointBounds {
+                    max_frames: FRAMES_U32,
+                    channels: 2,
+                },
+                EndpointAttachOptions::frame_indexed_pcm_v1(),
+            )
+            .unwrap();
+        let observed = require_observed_audio_block(&mut endpoint);
+        drop(endpoint);
+        assert_eq!(
+            observed.status,
+            ruviform_plugin_core::ProcessStatus::Continue
+        );
+        host.execute(HostCommand::StopProcessing { handle })
+            .unwrap();
+        assert!(host.revalidate_l1_tail(handle, &before).unwrap());
+        for h in [handle, other] {
+            host.execute(HostCommand::Deactivate { handle: h }).unwrap();
+        }
+        assert!(!host.revalidate_l1_tail(handle, &before).unwrap());
+        previous = Some(before);
+    }
+    for h in [handle, other] {
+        host.execute(HostCommand::Destroy { handle: h }).unwrap();
+    }
+    assert!(host.revalidate_l1_tail(handle, &previous.unwrap()).is_err());
+}

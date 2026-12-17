@@ -119,6 +119,8 @@
 //! may depend on this crate; nothing here ships.
 
 pub mod artifact;
+#[cfg(any(test, all(windows, feature = "b0-poc")))]
+mod b3_ui_evidence;
 #[cfg(feature = "c2-poc")]
 pub mod c2_poc;
 

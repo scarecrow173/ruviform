@@ -4703,3 +4703,26 @@ fn real_vst3_raw_duplicate_pitch_refuses_unbound_expression() {
     host.execute(HostCommand::Deactivate { handle }).unwrap();
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
+
+#[cfg(all(windows, feature = "c3-fixture"))]
+const OWNER_TEST_IS_CLAP: bool = false;
+
+#[cfg(all(windows, feature = "c3-fixture"))]
+fn owner_test_descriptor() -> PluginDescriptor {
+    use std::fmt::Write as _;
+    let mut id = String::with_capacity(32);
+    for octet in vst3::uid(0x3F8A_4C62, 0x9D1E_7B05, 0xA6F3_48D9, 0xC2E7_5B81) {
+        write!(id, "{:02x}", octet.cast_unsigned()).unwrap();
+    }
+    PluginDescriptor {
+        id: String::leak(id),
+        name: "test_editor",
+        vendor: "Ruviform Test",
+        version: "0.0.0",
+        features: &["Fx"],
+    }
+}
+
+#[cfg(all(windows, feature = "c3-fixture"))]
+#[path = "../../../tools/plugin-fixtures/owner_sta_case.rs"]
+mod owner_sta_case;

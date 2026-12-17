@@ -1,0 +1,17 @@
+[package]
+name = "ruviform-io-sf2"
+description = "Bounded offline inspection and exact preset selection for PCM SoundFont 2 banks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# MIT, no transitive dependencies. The preflight models this revision's
+# indexing, chunk and allocation behavior; review both on version changes.
+rustysynth = { git = "https://github.com/sinshu/rustysynth", rev = "8aa60afb3c14be0fd53d3ef40ef44a7ff8b72a45" }
+sha2 = "0.10"
+
+[lints]
+workspace = true

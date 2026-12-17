@@ -143,3 +143,14 @@ frame-indexed PCM v1 の L1 RT leg は host-owned ring observation の producer�
 video instance は RT leg・endpoint 経路を持たず、`prepare_endpoint`/
 `process`/`plugin_mut` への video handle は `Err(EndpointUnavailable)`/
 `Err(Unsupported)`/`None` の定義済みの答え。
+
+### L1 オフライン処理の tail 宣言
+
+`Activate` 後に `PluginHost::observe_l1_tail(handle)`、最終ブロック完了後の
+`StopProcessing` と `Deactivate` の間に `revalidate_l1_tail(handle, &before)`
+を呼ぶ。実際のインスタンスと activation が一致し、同じ有効な宣言の場合だけ
+`true` になる。エラー・未取得・失効は明示ゼロではない。RT callback やスキャンで呼ばない。
+
+wire v19 は #119 の単一版ペアとして配布する。外部で保持した v18 runner は
+対応する v18 host に残し、更新時は host と runner の双方を同じ RF コミットから
+再ビルドして runner の識別情報を再取得する。v18 と v19 の混在・自動交渉はしない。

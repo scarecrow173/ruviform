@@ -200,7 +200,7 @@ pub use command::{
 };
 pub use composite::{
     AudioCounterSnapshot, ChildExit, ENDPOINT_DETACH_RECEIPT_CAPACITY, HostNotification,
-    OutOfProcessIsolation, OutOfProcessSpec, PluginHost, RunnerSharing,
+    L1TailObservation, OutOfProcessIsolation, OutOfProcessSpec, PluginHost, RunnerSharing,
 };
 // The diagnostics query surface (Issue #121): `PluginHost`'s
 // `diagnostics_*` methods return these — re-exported here because
