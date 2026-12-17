@@ -46,27 +46,28 @@ use ruviform_plugin_core::{
 use ruviform_plugin_host::{
     AttachMode, AudioCounterSnapshot, EditorOpError, EditorSessionError, EditorSessionOps,
     EditorSize, EndpointBounds, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
-    GuiPopupKind, HostCommand, HostError, HostNotification, HostReply, InProcessEditorOps,
-    InProcessHost, L1EditorOps, MonitoredCommandError, OutOfProcessIsolation, OutOfProcessSpec,
-    ParentLease, ParentSlotLease, PluginEditorSessionId, PluginEditorSessions, PluginEndpoint,
-    PluginHandle, PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
-    ProcessOutcomeUnobservability, ResponsivenessPolicy, RestartPolicy, RestartRecipe,
-    SupervisedId, SupervisionEvent,
+    GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiPopupKind, HostCommand, HostError,
+    HostNotification, HostReply, InProcessEditorOps, InProcessHost, L1EditorOps,
+    MonitoredCommandError, OutOfProcessIsolation, OutOfProcessSpec, ParentLease, ParentSlotLease,
+    PluginEditorSessionId, PluginEditorSessions, PluginEndpoint, PluginHandle, PluginHost,
+    ProcessOutcomeProvenance, ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
+    ResponsivenessPolicy, RestartPolicy, RestartRecipe, SupervisedId, SupervisionEvent,
 };
 use ruviform_plugin_vst3::host::Vst3Library;
-use ruviform_ui::dock::ViewInstanceId;
+use ruviform_ui::dock::{Axis, ViewInstanceId};
 use ruviform_ui::native_slot::{
     LeaseRetirementOutcome, LogicalRect, SlotCapabilities, SlotGeometry, SlotLease, SlotSpec,
     SlotVisibility, Support, SurfaceSlotId,
 };
-use ruviform_ui::view::{AttachEpochAllocator, ComponentKey, ViewHost};
+use ruviform_ui::view::{
+    A11ySpec, AttachEpochAllocator, ComponentKey, ComponentSpec, ComponentVisualState,
+    NativeSlotSpec, PanelSpec, SplitSpec, TabSpec, TabsSpec, ViewHost, ViewSpec,
+};
 use ruviform_ui::{LogicalPosition, WindowId, WindowSpec};
 use ruviform_ui_gpui::{
     OsForegroundState, RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount,
 };
-use ruviform_ui_test::scenario::plugin_dock::{
-    PLUGIN_DOCK_SLOT_KEY, PluginArtifactEvidence, plugin_dock_view_spec,
-};
+use ruviform_ui_test::scenario::plugin_dock::{PLUGIN_DOCK_SLOT_KEY, PluginArtifactEvidence};
 use ruviform_ui_test::{SemanticGuiTest, try_settle_until};
 use serde_json::{Value, json};
 
@@ -2227,6 +2228,585 @@ fn physical_input_probe(editor: u64, abi: Abi, input_log: &Path) -> Value {
     })
 }
 
+/// One decoded raw window-message journal record relevant to pointer
+/// delivery. The VST3 recorder stores names and hex strings; the CLAP c5
+/// recorder stores numeric message/wparam/lparam fields. Both shapes are
+/// normalized here rather than treated as interchangeable text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RawInputMsg {
+    msg_id: u32,
+    msg: String,
+    wp: u32,
+    lp: u32,
+}
+
+fn mouse_message_name(msg: u32) -> Option<&'static str> {
+    Some(match msg {
+        0x0200 => "WM_MOUSEMOVE",
+        0x0201 => "WM_LBUTTONDOWN",
+        0x0202 => "WM_LBUTTONUP",
+        0x0203 => "WM_LBUTTONDBLCLK",
+        0x0204 => "WM_RBUTTONDOWN",
+        0x0205 => "WM_RBUTTONUP",
+        0x0206 => "WM_RBUTTONDBLCLK",
+        0x0207 => "WM_MBUTTONDOWN",
+        0x0208 => "WM_MBUTTONUP",
+        0x0209 => "WM_MBUTTONDBLCLK",
+        0x020A => "WM_MOUSEWHEEL",
+        0x020E => "WM_MOUSEHWHEEL",
+        0x0215 => "WM_CAPTURECHANGED",
+        _ => return None,
+    })
+}
+
+fn parse_hex_u32(value: &str) -> Option<u32> {
+    u32::from_str_radix(value.strip_prefix("0x")?, 16).ok()
+}
+
+fn raw_input_msgs(path: &Path, abi: Abi, hwnd: u64, mark: usize) -> Vec<RawInputMsg> {
+    let Ok(log) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    log.lines()
+        .skip(mark)
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| record["hwnd"].as_u64() == Some(hwnd))
+        .filter_map(|record| {
+            let (msg_id, msg) = match abi {
+                Abi::Vst3 => {
+                    let msg = record["msg"].as_str()?.to_string();
+                    let msg_id =
+                        u32::from_str_radix(record["msg_id"].as_str()?.strip_prefix("0x")?, 16)
+                            .ok()?;
+                    (msg_id, msg)
+                }
+                Abi::Clap => {
+                    let msg_id = u32::try_from(record["msg"].as_u64()?).ok()?;
+                    (msg_id, mouse_message_name(msg_id)?.to_string())
+                }
+            };
+            let wp = match abi {
+                Abi::Vst3 => parse_hex_u32(record["wp"].as_str()?)?,
+                Abi::Clap => u32::try_from(record["wp"].as_u64()?).ok()?,
+            };
+            let lp = match abi {
+                Abi::Vst3 => parse_hex_u32(record["lp"].as_str()?)?,
+                Abi::Clap => u32::try_from(record["lp"].as_u64()?).ok()?,
+            };
+            Some(RawInputMsg {
+                msg_id,
+                msg,
+                wp,
+                lp,
+            })
+        })
+        .collect()
+}
+
+fn input_log_mark(path: &Path) -> usize {
+    std::fs::read_to_string(path).map_or(0, |log| log.lines().count())
+}
+
+/// Signed `MAKELPARAM` client coordinates packed into one mouse-message
+/// `lParam` — low word x, high word y.
+fn mouse_lp_xy(lp: u32) -> (i32, i32) {
+    fn word(bits: u32) -> i32 {
+        i32::from((bits as u16).cast_signed())
+    }
+    (word(lp), word(lp >> 16))
+}
+
+fn mouse_lp_near(lp: u32, expected: (f64, f64), tolerance: i32) -> bool {
+    let (x, y) = mouse_lp_xy(lp);
+    (x - expected.0.round() as i32).abs() <= tolerance
+        && (y - expected.1.round() as i32).abs() <= tolerance
+}
+
+fn ordered_input_subsequence(msgs: &[RawInputMsg], expected: &[&str]) -> bool {
+    let mut rest = msgs.iter();
+    expected.iter().all(|name| rest.any(|msg| msg.msg == *name))
+}
+
+fn raw_input_msgs_json(msgs: &[RawInputMsg]) -> Value {
+    json!(
+        msgs.iter()
+            .map(|msg| json!({
+                "msg": msg.msg,
+                "msg_id": format!("0x{:04x}", msg.msg_id),
+                "wp": format!("0x{:08x}", msg.wp),
+                "lp": format!("0x{:08x}", msg.lp),
+                "lp_xy": mouse_lp_xy(msg.lp),
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn raw_input_summary(
+    msgs: &[RawInputMsg],
+    expected: &[&str],
+    extra_pass: impl Fn(&[RawInputMsg]) -> bool,
+) -> Value {
+    json!({
+        "pass": ordered_input_subsequence(msgs, expected) && extra_pass(msgs),
+        "expected_ordered_messages": expected,
+        "records": raw_input_msgs_json(msgs),
+    })
+}
+
+fn b2_send_wire_pointer(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    kind: GuiPointerKind,
+    x: f64,
+    y: f64,
+    modifiers: GuiModifiers,
+) -> Result<(), String> {
+    lane.control_host(
+        "wire-pointer",
+        HostCommand::SendGuiPointer {
+            handle,
+            event: GuiPointerEvent {
+                kind,
+                x,
+                y,
+                modifiers,
+            },
+        },
+    )
+    .map(|_| ())
+}
+
+fn b2_wire_pointer_sequence(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    abi: Abi,
+    editor: u64,
+    input_log: &Path,
+    steps: &[(GuiPointerKind, f64, f64, GuiModifiers)],
+) -> Result<Vec<RawInputMsg>, String> {
+    let mark = input_log_mark(input_log);
+    for &(kind, x, y, modifiers) in steps {
+        b2_send_wire_pointer(lane, handle, kind, x, y, modifiers)?;
+    }
+    settle(300);
+    Ok(raw_input_msgs(input_log, abi, editor, mark))
+}
+
+const WIRE_MK_LBUTTON: u32 = 0x0001;
+const WIRE_MK_SHIFT: u32 = 0x0004;
+const WIRE_MK_CONTROL: u32 = 0x0008;
+
+/// Measures the B-arm wire-v17 pointer path against the fixture's own
+/// raw Win32-message journal. This is deliberately not OS focus/input
+/// evidence: every event is a host-wire `SendGuiPointer` delivered by
+/// the child runner through `PostMessageW` after its container-local hit
+/// test. Coordinate units are the runner's documented logical-unit≈device
+/// pixel surface units at the measured DPI, so the result is a 96-DPI
+/// baseline unless the window facts say otherwise.
+#[expect(clippy::too_many_lines)]
+fn b2_wire_pointer_probe(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    abi: Abi,
+    container: u64,
+    editor: u64,
+    vst3_input_log: &Path,
+) -> Value {
+    let input_log = match abi {
+        Abi::Vst3 => vst3_input_log.to_path_buf(),
+        Abi::Clap => vst3_input_log
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("clap-input-os-messages.jsonl"),
+    };
+    if editor == 0 {
+        return json!({"pass": false, "verdict": "NotRun", "reason": "editor HWND unavailable"});
+    }
+    if abi == Abi::Clap && !input_log.exists() {
+        return json!({
+            "pass": false,
+            "verdict": "Unsupported",
+            "reason": "CLAP input journal absent; build ruviform-plugin-test-clap with --features c5-fixture",
+            "journal": input_log.display().to_string(),
+        });
+    }
+    let (editor_client, editor_rect) = match (
+        win32::client_rect(editor),
+        win32::client_screen_rect(editor),
+    ) {
+        (Ok(client), Ok(screen)) => (client, screen),
+        (Err(error), _) | (_, Err(error)) => {
+            return json!({"pass": false, "verdict": "NotRun", "reason": error});
+        }
+    };
+    let Some(origin) = win32::screen_to_client(container, editor_rect.left, editor_rect.top) else {
+        return json!({"pass": false, "verdict": "NotRun", "reason": "editor origin did not map into container client coordinates"});
+    };
+    let child_center = (
+        f64::from(editor_client.width()) / 2.0,
+        f64::from(editor_client.height()) / 2.0,
+    );
+    let point = (
+        f64::from(origin.0) + child_center.0,
+        f64::from(origin.1) + child_center.1,
+    );
+    let none = GuiModifiers::NONE;
+    let mut observations = json!({});
+    let mut wire_errors: Vec<String> = Vec::new();
+
+    macro_rules! run_probe {
+        ($name:literal, $steps:expr, $expected:expr, $extra:expr) => {{
+            let result =
+                b2_wire_pointer_sequence(lane, handle, abi, editor, &input_log, $steps);
+            match result {
+                Ok(msgs) => observations[$name] = raw_input_summary(&msgs, $expected, $extra),
+                Err(error) => {
+                    wire_errors.push(format!("{}: {}", $name, error));
+                    observations[$name] = json!({"pass": false, "wire_error": error});
+                }
+            }
+        }};
+    }
+
+    run_probe!(
+        "move",
+        &[(GuiPointerKind::Move, point.0, point.1, none)],
+        &["WM_MOUSEMOVE"],
+        |msgs: &[RawInputMsg]| {
+            msgs.iter()
+                .find(|msg| msg.msg == "WM_MOUSEMOVE")
+                .is_some_and(|msg| mouse_lp_near(msg.lp, child_center, 4))
+        }
+    );
+    run_probe!(
+        "left_click",
+        &[
+            (
+                GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+                point.0,
+                point.1,
+                none,
+            ),
+            (
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                point.0,
+                point.1,
+                none,
+            ),
+        ],
+        &["WM_LBUTTONDOWN", "WM_LBUTTONUP"],
+        |msgs: &[RawInputMsg]| {
+            msgs.iter()
+                .find(|msg| msg.msg == "WM_LBUTTONDOWN")
+                .is_some_and(|msg| {
+                    msg.wp & WIRE_MK_LBUTTON != 0 && mouse_lp_near(msg.lp, child_center, 4)
+                })
+                && msgs
+                    .iter()
+                    .find(|msg| msg.msg == "WM_LBUTTONUP")
+                    .is_some_and(|msg| msg.wp & WIRE_MK_LBUTTON == 0)
+        }
+    );
+
+    let drag_point = (point.0 + 20.0, point.1 + 12.0);
+    let drag_child = (child_center.0 + 20.0, child_center.1 + 12.0);
+    run_probe!(
+        "drag_inside",
+        &[
+            (
+                GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+                point.0,
+                point.1,
+                none,
+            ),
+            (GuiPointerKind::Move, drag_point.0, drag_point.1, none),
+            (
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                drag_point.0,
+                drag_point.1,
+                none,
+            ),
+        ],
+        &["WM_LBUTTONDOWN", "WM_MOUSEMOVE", "WM_LBUTTONUP"],
+        |msgs: &[RawInputMsg]| {
+            msgs.iter()
+                .find(|msg| msg.msg == "WM_MOUSEMOVE")
+                .is_some_and(|msg| {
+                    msg.wp & WIRE_MK_LBUTTON != 0 && mouse_lp_near(msg.lp, drag_child, 5)
+                })
+        }
+    );
+
+    // Capture honesty probe: after the button goes down inside the editor,
+    // move outside the editor but still inside the large host-owned dock
+    // container. Wire v17 hit-tests every event independently and never
+    // calls SetCapture, so the correct current measurement is ordinarily
+    // no delivery to the editor. That is recorded as a failed Required
+    // drag-capture property, not reinterpreted as a pass.
+    // 24 px past the editor's right edge but ordinarily still inside the
+    // host-owned slot container (the editor no longer fills it after the
+    // resize storm) — inside container / outside editor is the exact
+    // condition a captured drag must still deliver.
+    let outside = (
+        point.0 + f64::from(editor_client.width()) / 2.0 + 24.0,
+        point.1,
+    );
+    let capture_result = b2_wire_pointer_sequence(
+        lane,
+        handle,
+        abi,
+        editor,
+        &input_log,
+        &[
+            (
+                GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+                point.0,
+                point.1,
+                none,
+            ),
+            (GuiPointerKind::Move, outside.0, outside.1, none),
+            (
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                outside.0,
+                outside.1,
+                none,
+            ),
+        ],
+    );
+    match capture_result {
+        Ok(msgs) => {
+            let move_outside_delivered = msgs.iter().any(|msg| msg.msg == "WM_MOUSEMOVE");
+            let up_outside_delivered = msgs.iter().any(|msg| msg.msg == "WM_LBUTTONUP");
+            observations["outside_drag_capture"] = json!({
+                "pass": move_outside_delivered && up_outside_delivered,
+                "property": "a held drag must continue to the capturing editor outside its client bounds",
+                "observed_capture": move_outside_delivered || up_outside_delivered,
+                "move_outside_delivered": move_outside_delivered,
+                "up_outside_delivered": up_outside_delivered,
+                "records": raw_input_msgs_json(&msgs),
+                "mechanism_note": "the current runner hit-tests every SendGuiPointer independently and has no SetCapture/ReleaseCapture ownership path",
+            });
+        }
+        Err(error) => {
+            wire_errors.push(format!("outside_drag_capture: {error}"));
+            observations["outside_drag_capture"] = json!({"pass": false, "wire_error": error});
+        }
+    }
+
+    run_probe!(
+        "wheel",
+        &[(GuiPointerKind::Wheel { delta: 120 }, point.0, point.1, none,)],
+        &["WM_MOUSEWHEEL"],
+        |msgs: &[RawInputMsg]| {
+            msgs.iter()
+                .find(|msg| msg.msg == "WM_MOUSEWHEEL")
+                .is_some_and(|msg| ((msg.wp >> 16) as u16).cast_signed() == 120)
+        }
+    );
+    run_probe!(
+        "modifiers",
+        &[(
+            GuiPointerKind::Move,
+            point.0,
+            point.1,
+            GuiModifiers::SHIFT
+                .union(GuiModifiers::COMMAND)
+                .union(GuiModifiers::ALTERNATE),
+        )],
+        &["WM_MOUSEMOVE"],
+        |msgs: &[RawInputMsg]| {
+            msgs.iter()
+                .find(|msg| msg.msg == "WM_MOUSEMOVE")
+                .is_some_and(|msg| msg.wp & WIRE_MK_SHIFT != 0 && msg.wp & WIRE_MK_CONTROL != 0)
+        }
+    );
+
+    let oob_result = b2_wire_pointer_sequence(
+        lane,
+        handle,
+        abi,
+        editor,
+        &input_log,
+        &[(
+            GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+            -8.0,
+            point.1,
+            none,
+        )],
+    );
+    match oob_result {
+        Ok(msgs) => {
+            observations["negative_coordinate_drop"] = json!({
+                "pass": msgs.is_empty(),
+                "property": "out-of-container negative coordinates are a defined drop, never clamped into the editor",
+                "records": raw_input_msgs_json(&msgs),
+            });
+        }
+        Err(error) => {
+            wire_errors.push(format!("negative_coordinate_drop: {error}"));
+            observations["negative_coordinate_drop"] = json!({"pass": false, "wire_error": error});
+        }
+    }
+
+    let pass_names = [
+        "move",
+        "left_click",
+        "drag_inside",
+        "outside_drag_capture",
+        "wheel",
+        "modifiers",
+        "negative_coordinate_drop",
+    ];
+    let pass = wire_errors.is_empty()
+        && pass_names
+            .iter()
+            .all(|name| observations[name]["pass"].as_bool() == Some(true));
+    json!({
+        "pass": pass,
+        "verdict": if pass { "Pass" } else { "Fail" },
+        "provenance": "host-wire SendGuiPointer through the B2/B3 dispatcher; child-runner container hit-test plus PostMessageW synthesis; independent fixture raw-window-message journal; no SendInput or physical input",
+        "journal": input_log.display().to_string(),
+        "coordinate_space": {
+            "wire_xy": "container-client logical units, currently mapped 1:1 to device pixels by the runner",
+            "editor_client_center": child_center,
+            "editor_origin_in_container": origin,
+            "wire_point": point,
+            "window_dpi": hwnd_facts(editor)["window_dpi"],
+        },
+        "observations": observations,
+        "wire_errors": wire_errors,
+    })
+}
+
+/// GPUI Dock layout behavior against the live cross-process editor:
+/// split-geometry projection, tab-away suppression, and tab-back
+/// restore. The oracle is the port-side slot spec plus independent
+/// Win32 visibility reads of the real container and the foreign-process
+/// editor child — never a screenshot-only claim. Clip/overhang of the
+/// layout itself is measured by the poc-native-dock windowing lane; this
+/// probe records the B-arm wiring underneath the same mechanism.
+fn b0_gpui_dock_probe(
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    slot: SurfaceSlotId,
+    editor: u64,
+    container: u64,
+) -> Value {
+    let initial_spec = gui.native_slot_spec(slot).ok().flatten();
+    let host_geometry = gui.window_geometry(window).ok();
+    let scale = initial_spec
+        .as_ref()
+        .map_or(1.0, |s| s.geometry.scale_factor);
+    let initial_rect = initial_spec.as_ref().map(|s| {
+        json!({
+            "x": s.geometry.rect.x,
+            "y": s.geometry.rect.y,
+            "width": s.geometry.rect.width,
+            "height": s.geometry.rect.height,
+            "scale_factor": s.geometry.scale_factor,
+            "visibility": format!("{:?}", s.visibility),
+        })
+    });
+    // Split proof: inside the horizontal split the slot width is a
+    // fraction of the host client width, not the full panel the simple
+    // plugin_dock_view_spec would project. The exact ratio depends on
+    // chrome/padding, so the oracle is a bounded range plus the recorded
+    // exact values.
+    let width_ratio = match (&initial_spec, &host_geometry) {
+        (Some(spec), Some(geom)) if geom.width > 0 => {
+            Some(spec.geometry.rect.width / (f64::from(geom.width) / scale))
+        }
+        _ => None,
+    };
+    let split_geometry_observed = width_ratio.is_some_and(|r| (0.2..0.95).contains(&r));
+
+    let visibility_of = |g: &RealOsGuiTest, slot: SurfaceSlotId| {
+        g.native_slot_spec(slot)
+            .ok()
+            .flatten()
+            .map(|s| s.visibility)
+    };
+
+    let away_update = gui.update_view(window, b0_dock_view_spec(1));
+    let hidden_projected = away_update.is_ok()
+        && matches!(
+            try_settle_until(
+                gui,
+                |g| Ok(visibility_of(g, slot) == Some(SlotVisibility::Hidden)),
+                120,
+            ),
+            Ok(true)
+        );
+    settle(GUI_SETTLE.as_millis() as u64);
+    let editor_hidden_after_away = !win32::is_visible(editor);
+    let container_hidden_after_away = !win32::is_visible(container);
+
+    let back_update = gui.update_view(window, b0_dock_view_spec(0));
+    let shown_projected = back_update.is_ok()
+        && matches!(
+            try_settle_until(
+                gui,
+                |g| Ok(visibility_of(g, slot) == Some(SlotVisibility::Visible)),
+                120,
+            ),
+            Ok(true)
+        );
+    settle(GUI_SETTLE.as_millis() as u64);
+    let editor_shown_after_back = win32::is_visible(editor);
+    let container_shown_after_back = win32::is_visible(container);
+    let final_spec = gui.native_slot_spec(slot).ok().flatten();
+    let final_rect = final_spec.as_ref().map(|s| {
+        json!({
+            "x": s.geometry.rect.x,
+            "y": s.geometry.rect.y,
+            "width": s.geometry.rect.width,
+            "height": s.geometry.rect.height,
+            "scale_factor": s.geometry.scale_factor,
+            "visibility": format!("{:?}", s.visibility),
+        })
+    });
+
+    let tab_away_pass = hidden_projected && editor_hidden_after_away && container_hidden_after_away;
+    let tab_back_pass = shown_projected && editor_shown_after_back && container_shown_after_back;
+    let pass = split_geometry_observed && tab_away_pass && tab_back_pass;
+    json!({
+        "pass": pass,
+        "provenance": "port-side slot spec visibility/geometry plus independent Win32 IsWindowVisible reads of the host-owned container and the foreign-process editor child; tab switching through ViewSpec replacement (the renderer's update path), never pixels",
+        "split": {
+            "pass": split_geometry_observed,
+            "slot_width_over_host_logical_width": width_ratio,
+            "initial_slot_rect": initial_rect,
+            "host_client_geometry": host_geometry.map(|g| json!({
+                "width": g.width,
+                "height": g.height,
+                "scale_factor": g.scale_factor,
+                "origin_x": g.origin_x,
+                "origin_y": g.origin_y,
+            })),
+            "oracle": "the horizontal split places the tab strip in a fraction of the window; a full-width slot would mean the split was not projected",
+        },
+        "tab_away": {
+            "pass": tab_away_pass,
+            "update_view_ok": away_update.is_ok(),
+            "slot_hidden_projected": hidden_projected,
+            "editor_invisible": editor_hidden_after_away,
+            "container_invisible": container_hidden_after_away,
+        },
+        "tab_back": {
+            "pass": tab_back_pass,
+            "update_view_ok": back_update.is_ok(),
+            "slot_visible_projected": shown_projected,
+            "editor_visible": editor_shown_after_back,
+            "container_visible": container_shown_after_back,
+        },
+        "final_slot_rect": final_rect,
+        "clip": {
+            "verdict": "NotRun",
+            "reason": "RealOsGuiTest exposes no port-side clip observation; clip/overhang of the same surface mechanism is measured by the poc-native-dock windowing lane instead",
+        },
+    })
+}
+
 fn error_is_unsupported<T>(result: &Result<T, EditorSessionError>) -> bool {
     matches!(
         result,
@@ -2712,13 +3292,69 @@ fn teardown_backend(backend: &mut Backend, handle: PluginHandle) -> Value {
     })
 }
 
+/// The B-arm dock layout: a real split whose left side is a tab strip.
+/// The editor `NativeSlot` keeps the canonical plugin-dock key, so the
+/// existing lease/binding path is unchanged while tab suppression and
+/// split geometry become observable properties of the same container.
+fn b0_dock_view_spec(active: usize) -> ViewSpec {
+    let editor = ComponentSpec::NativeSlot(NativeSlotSpec {
+        key: ComponentKey(PLUGIN_DOCK_SLOT_KEY.to_string()),
+        min_size: Some([400.0, 300.0]),
+        visual: ComponentVisualState::default(),
+        a11y: A11ySpec::default(),
+    });
+    let other = ComponentSpec::Panel(PanelSpec {
+        key: ComponentKey("b0.other".to_string()),
+        title: None,
+        children: vec![],
+        visual: ComponentVisualState::default(),
+        a11y: A11ySpec::default(),
+    });
+    let tabs = ComponentSpec::Tabs(TabsSpec {
+        key: ComponentKey("b0.tabs".to_string()),
+        active,
+        tabs: vec![
+            TabSpec {
+                key: ComponentKey("b0.tab.editor".to_string()),
+                title: "Editor".to_string(),
+                child: Box::new(editor),
+            },
+            TabSpec {
+                key: ComponentKey("b0.tab.other".to_string()),
+                title: "Other".to_string(),
+                child: Box::new(other),
+            },
+        ],
+        selection: None,
+        visual: ComponentVisualState::default(),
+        a11y: A11ySpec::default(),
+    });
+    let sibling = ComponentSpec::Panel(PanelSpec {
+        key: ComponentKey("b0.split.sibling".to_string()),
+        title: Some("Split sibling".to_string()),
+        children: vec![],
+        visual: ComponentVisualState::default(),
+        a11y: A11ySpec::default(),
+    });
+    ViewSpec {
+        root: ComponentSpec::Split(SplitSpec {
+            key: ComponentKey("b0.split".to_string()),
+            axis: Axis::Horizontal,
+            ratio: 0.68,
+            children: vec![tabs, sibling],
+            visual: ComponentVisualState::default(),
+            a11y: A11ySpec::default(),
+        }),
+    }
+}
+
 fn real_window_mounts(title: &str) -> Result<Vec<RealWindowMount>, String> {
     let view = ViewInstanceId::new(1726).expect("non-zero view id");
     let mut epochs = AttachEpochAllocator::new();
     let mut host_view = ViewHost::new(view, epochs.mint());
     host_view
-        .mount(plugin_dock_view_spec())
-        .map_err(|e| format!("mount plugin dock view spec: {e}"))?;
+        .mount(b0_dock_view_spec(0))
+        .map_err(|e| format!("mount B0 dock view spec: {e}"))?;
     host_view.drain_events();
     Ok(vec![RealWindowMount {
         window: WindowSpec {
@@ -2788,10 +3424,27 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
     // The VST3 fixture resolves this path once per process. One lane-wide
     // file is intentional: records carry their HWND, so per-instance rows
     // filter the same independent OS-message journal without synchronizing
-    // with the plugin. CLAP ignores the variable.
+    // with the plugin.
     // SAFETY: set once before any fixture instance is created; the lane
     // never mutates it afterwards.
     unsafe { env::set_var("RVF_TEST_EDITOR_INPUT_LOG", &input_log) };
+
+    let clap_input_log = options
+        .out
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("clap-input-os-messages.jsonl");
+    if clap_input_log.exists() {
+        return Err(format!(
+            "CLAP input log {} already exists; choose a fresh evidence output directory",
+            clap_input_log.display()
+        ));
+    }
+    // The c5 CLAP fixture installs the same kind of window-message journal
+    // under its own opt-in variable. Records carry pid+HWND and input-source
+    // provenance; the lane still injects no physical input.
+    // SAFETY: same lane-wide immutable environment contract as the VST3 log.
+    unsafe { env::set_var("RVF_CLAP_FUNCTIONAL_INPUT_LOG", &clap_input_log) };
 
     let fixtures = options
         .abis
@@ -6329,6 +6982,9 @@ fn b2_close_editor(lane: &mut B2Lane, handle: PluginHandle) -> Option<u64> {
 #[expect(clippy::too_many_arguments)]
 fn b2_exercise_editor(
     lane: &mut B2Lane,
+    gui: &mut RealOsGuiTest,
+    window: WindowId,
+    slot: SurfaceSlotId,
     handle: PluginHandle,
     lease: ParentSlotLease,
     abi: Abi,
@@ -6508,6 +7164,12 @@ fn b2_exercise_editor(
             }
         }
 
+        if editor != 0 {
+            out["wire_pointer"] =
+                b2_wire_pointer_probe(lane, handle, abi, parent, editor, input_log);
+            out["gpui_dock_layout"] = b0_gpui_dock_probe(gui, window, slot, editor, parent);
+        }
+
         let close_id = b2_close_editor(lane, handle);
         if editor != 0 {
             let destroyed = wait_window_gone(editor);
@@ -6621,6 +7283,9 @@ fn run_editor_arm_b2(
 
     let editor = b2_exercise_editor(
         &mut lane,
+        gui,
+        window,
+        native_lease.slot,
         handle,
         parent_slot_lease,
         abi,

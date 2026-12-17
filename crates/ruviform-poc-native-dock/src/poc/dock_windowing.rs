@@ -282,6 +282,12 @@ impl Windowing {
         ));
     }
 
+    /// Records a check whose input provenance is prohibited in this
+    /// run. `NotRun` is evidence, not a failure of the windowing lane.
+    fn notrun(id: &str, detail: &str) {
+        ev(&format!("check={id} result=notrun {detail}"));
+    }
+
     fn enter(&mut self, stage: Stage) {
         self.stage = stage;
         self.ticks = 0;
@@ -740,7 +746,22 @@ impl Windowing {
             region_box(self.container).is_none(),
             &format!("region={:?}", region_box(self.container)),
         );
-        self.enter(Stage::FocusContainer);
+        if std::env::var("RVF_POC_NO_PHYSICAL_INPUT").is_ok_and(|v| v == "1") {
+            for id in [
+                "key_to_container_not_plugin",
+                "click_focuses_plugin",
+                "key_reaches_plugin",
+                "key_boundary_return",
+            ] {
+                Self::notrun(
+                    id,
+                    "reason=physical-input-prohibited approved_lane_requires_postmessage_or_wire_input",
+                );
+            }
+            self.enter(Stage::RedockMove);
+        } else {
+            self.enter(Stage::FocusContainer);
+        }
     }
 
     /// `request_focus` must land on the slot container, not the

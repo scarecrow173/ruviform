@@ -17,7 +17,9 @@ use windows_sys::Win32::UI::Input::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GA_ROOT, GWLP_WNDPROC, GetAncestor, GetForegroundWindow, GetWindowLongPtrW,
     KillTimer, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_TIMER,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDBLCLK,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
 };
 
 #[link(name = "kernel32")]
@@ -60,8 +62,13 @@ pub(super) fn install(hwnd: HWND) -> bool {
         (None, None) => return true,
         (Some(_), Some(_)) => return false,
     };
+    // The dedicated production runner and the Issue #1732 test-only B0
+    // direct-attach copy are the two runner identities this journal may
+    // install in. Arbitrary hosts loading the cdylib never match.
     if !std::env::current_exe().is_ok_and(|p| {
-        p.file_stem() == Some(std::ffi::OsStr::new("ruviform-plugin-test-clap-l1-runner"))
+        let stem = p.file_stem();
+        stem == Some(std::ffi::OsStr::new("ruviform-plugin-test-clap-l1-runner"))
+            || stem == Some(std::ffi::OsStr::new("plugin-dock-b0-l1-runner"))
     }) {
         return false;
     }
@@ -111,7 +118,21 @@ fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
         let mut source = INPUT_MESSAGE_SOURCE::default();
         // SAFETY: ownership was checked above; no raw handles leave the
         // child except its own IDs and one bounded current message record.
-        let pointer = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE);
+        let pointer = matches!(
+            msg,
+            WM_MOUSEMOVE
+                | WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_LBUTTONDBLCLK
+                | WM_RBUTTONDOWN
+                | WM_RBUTTONUP
+                | WM_RBUTTONDBLCLK
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONUP
+                | WM_MBUTTONDBLCLK
+                | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL
+        );
         let (hardware, origin_id, device_type, root, foreground) = unsafe {
             let root = GetAncestor(hwnd as HWND, GA_ROOT);
             let foreground = GetForegroundWindow();
@@ -209,8 +230,9 @@ unsafe extern "system" fn popup_wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_LBUTTONDOWN | WM_LBUTTONUP => record(hwnd as usize, 3, msg, wp, lp),
-        WM_MOUSEMOVE if wp == 1 => record(hwnd as usize, 3, msg, wp, lp),
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP
+        | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK | WM_MOUSEWHEEL
+        | WM_MOUSEHWHEEL | WM_MOUSEMOVE => record(hwnd as usize, 3, msg, wp, lp),
         WM_TIMER if wp == TIMER => {
             // SAFETY: valid HWND and static local-region rectangle.
             unsafe { InvalidateRect(hwnd, &raw const BOX, 0) };
