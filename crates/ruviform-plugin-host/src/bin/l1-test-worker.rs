@@ -91,6 +91,28 @@ const WORKER_GAIN: f32 = 0.5;
 /// seq was never doorbell'd".
 const ZERO_DIM_RESULT: ProcessResult = ProcessResult::new(ProcessStatus::Sleep, 0xDEAD);
 
+fn probe_open_gui(
+    mode: wire::OpenGuiMode,
+    parent: ruviform_plugin_core::ParentLease,
+) -> Result<wire::Reply, HostError> {
+    // Two distinct controls: only the explicit test lease is a Dock
+    // parent; standalone Floating carries neither a parent nor an epoch.
+    let expected = match mode {
+        wire::OpenGuiMode::Docked => (7, 42),
+        wire::OpenGuiMode::Floating => (0, 0),
+        _ => return Err(HostError::Unsupported),
+    };
+    if (parent.generation(), parent.payload()) != expected {
+        return Err(HostError::InvalidValue);
+    }
+    Ok(wire::Reply::Opened {
+        gui: ruviform_plugin_core::GuiHandle::new(1),
+        // Per-editor Dock, Float, Resize. The ops must still intersect
+        // the attach modes with the routes this host can actually open.
+        capabilities: 0b111,
+    })
+}
+
 /// Parsed CLI flags.
 ///
 /// The injected-failure knobs are flat bools by design — argv is a
@@ -107,6 +129,8 @@ struct Flags {
     /// Whether to advertise GUI capability. This only makes the wire
     /// GUI marshal/pump path answerable; no real window is created.
     gui_capable: bool,
+    /// Exercise the dock parent lease contract over IPC without an actual window.
+    dock_lease_probe: bool,
     /// Independent UI-pump wedge: GUI verbs stop answering while
     /// command IPC and block dispatch continue normally.
     hang_gui: bool,
@@ -194,6 +218,7 @@ fn parse_flags() -> Flags {
         crash_exit_code: 3,
         hang_after_msgs: None,
         gui_capable: false,
+        dock_lease_probe: false,
         hang_gui: false,
         probe_delay_ms: 0,
         reject_blocks_after_msgs: None,
@@ -238,6 +263,8 @@ fn parse_flags() -> Flags {
             flags.spawn_heir = true;
         } else if arg == "--gui-capable" {
             flags.gui_capable = true;
+        } else if arg == "--dock-lease-probe" {
+            flags.dock_lease_probe = true;
         } else if arg == "--hang-gui" {
             flags.hang_gui = true;
         } else if let Some(value) = arg.strip_prefix("--probe-delay-ms=") {
@@ -498,6 +525,10 @@ impl WorkerEntry {
                 self.state.clone_from(bytes);
                 Ok(wire::Reply::Ok)
             }
+            wire::Command::OpenGui { mode, parent, .. } if flags.dock_lease_probe => {
+                probe_open_gui(*mode, *parent)
+            }
+            wire::Command::CloseGui if flags.dock_lease_probe => Ok(wire::Reply::Ok),
             wire::Command::SetGuiVisibility { .. } if flags.gui_capable => Ok(wire::Reply::Ok),
             // `ReenumerateParameters` joins the wildcard deliberately:
             // this fixture is static-only, so explicit refresh is
@@ -993,6 +1024,11 @@ fn main() -> ExitCode {
                 | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
                 | if flags.gui_capable {
                     wire::WIRE_CAPABILITY_GUI_FLOATING
+                } else {
+                    0
+                }
+                | if flags.dock_lease_probe {
+                    wire::WIRE_CAPABILITY_GUI_DOCKED
                 } else {
                     0
                 },
