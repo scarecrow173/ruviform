@@ -470,6 +470,17 @@ fn is_raw_move_or_up(record: &serde_json::Value) -> bool {
     }
 }
 
+/// Unlike the post-end timing check, the live interval must also account
+/// for every down and capture-loss notification when decoding its payload.
+fn is_drag_protocol_message(record: &serde_json::Value) -> bool {
+    is_raw_move_or_up(record)
+        || matches!(
+            record["msg"].as_str(),
+            Some("WM_LBUTTONDOWN" | "WM_CAPTURECHANGED")
+        )
+        || matches!(record["msg"].as_u64(), Some(0x0201 | 0x0215))
+}
+
 /// Scans the snapshotted journal window for a delivery that arrived
 /// only after the end marker. Pure over the raw lines. The input must
 /// be exactly the snapshot taken before the next operation starts —
@@ -772,15 +783,15 @@ pub(crate) fn validate_bound_interval(
             }
             open = true;
         }
-        if !open {
-            if ours && marker == Some("end") {
-                return Err(IntervalFault::JournalCorrupt);
-            }
+        if !open && ours && marker == Some("end") {
+            return Err(IntervalFault::JournalCorrupt);
+        }
+        if !open && !closed {
             continue;
         }
-        if !ours || !identity.matches(record) {
-            return Err(IntervalFault::ForeignRecord);
-        }
+        // Every row from start through the snapshot, including post-end
+        // noise, must account for its sequence and sticky write status.
+        // Otherwise a missing row could have held a late move or up.
         if record["journal_fault"].as_bool() != Some(false) {
             return Err(IntervalFault::JournalWriteFault);
         }
@@ -790,12 +801,21 @@ pub(crate) fn validate_bound_interval(
         if last.is_some_and(|prior: u64| prior.checked_add(1) != Some(seq)) {
             return Err(IntervalFault::JournalGap);
         }
+        last = Some(seq);
+        if closed {
+            if record["attempt"].as_u64().is_none() {
+                return Err(IntervalFault::JournalCorrupt);
+            }
+            continue;
+        }
+        if !ours || !identity.matches(record) {
+            return Err(IntervalFault::ForeignRecord);
+        }
         if record["capture"].as_u64().is_none()
-            || (is_raw_move_or_up(record) && decode_message(record).is_none())
+            || (is_drag_protocol_message(record) && decode_message(record).is_none())
         {
             return Err(IntervalFault::JournalCorrupt);
         }
-        last = Some(seq);
         if marker == Some("end") {
             open = false;
             closed = true;
@@ -1360,6 +1380,44 @@ mod tests {
             validate_bound_interval(&trailing, 5, identity),
             Err(IntervalFault::JournalCorrupt)
         );
+        // The bounded snapshot also certifies *no late delivery*: a missing
+        // post-end row could have been the move or up. Focus traffic with an
+        // intact sequence is harmless and is not an interval protocol event.
+        let mut tail = clean.clone();
+        let RawJournalLine::Record(mut noise) = tail.last().unwrap().clone() else {
+            unreachable!()
+        };
+        noise.as_object_mut().unwrap().remove("capture_test");
+        noise["msg"] = "WM_KILLFOCUS".into();
+        noise["seq"] = 13.into();
+        tail.push(RawJournalLine::Record(noise.clone()));
+        assert_eq!(
+            validate_bound_interval(&tail, 5, identity),
+            validate_bound_interval(&clean, 5, identity)
+        );
+        for (field, value, error) in [
+            ("seq", serde_json::json!(14), IntervalFault::JournalGap),
+            (
+                "journal_fault",
+                serde_json::json!(true),
+                IntervalFault::JournalWriteFault,
+            ),
+            (
+                "attempt",
+                serde_json::Value::Null,
+                IntervalFault::JournalCorrupt,
+            ),
+        ] {
+            let mut bad = noise.clone();
+            bad[field] = value;
+            let mut snapshot = clean.clone();
+            snapshot.push(RawJournalLine::Record(bad));
+            assert_eq!(
+                validate_bound_interval(&snapshot, 5, identity),
+                Err(error),
+                "post-end {field}"
+            );
+        }
         let mut reversed = clean;
         if let RawJournalLine::Record(row) = &mut reversed[2] {
             row["seq"] = 1.into();
@@ -1563,6 +1621,98 @@ mod tests {
             "capture": EDITOR,
             "journal_fault": false,
         }))
+    }
+
+    /// A known drag record with an incomplete payload is not noise. In
+    /// particular, dropping an early capture change can manufacture a Pass.
+    #[test]
+    fn incomplete_drag_records_do_not_disappear_in_a_passing_bound_trace() {
+        let attempt = 7;
+        let identity = CaptureIdentity {
+            hwnd: EDITOR,
+            pid: 3,
+            tid: 4,
+            generation: 5,
+        };
+        for clap in [false, true] {
+            let mouse = |seq, name, id, x, y, wp| {
+                if clap {
+                    clap_mouse_line(seq, attempt, id, x, y, wp)
+                } else {
+                    mouse_line(seq, attempt, name, x, y, wp)
+                }
+            };
+            let mut lines = interval_lines(
+                attempt,
+                EDITOR,
+                &[
+                    (1, "start", 0),
+                    (3, "set", EDITOR),
+                    (7, "release", 0),
+                    (8, "end", 0),
+                ],
+            );
+            if clap {
+                for (i, event) in [(1, "set"), (2, "release")] {
+                    let RawJournalLine::Record(row) = &mut lines[i] else {
+                        unreachable!()
+                    };
+                    row.as_object_mut().unwrap().remove("msg");
+                    row.as_object_mut().unwrap().remove("event");
+                    row["capture_event"] = event.into();
+                }
+            }
+            lines.insert(1, mouse(2, "WM_LBUTTONDOWN", 0x0201, 100, 146, 1));
+            lines.insert(3, mouse(4, "WM_SETFOCUS", 0x0007, 0, 0, 0));
+            lines.insert(4, mouse(5, "WM_MOUSEMOVE", 0x0200, OUTSIDE.0, OUTSIDE.1, 1));
+            lines.insert(5, mouse(6, "WM_LBUTTONUP", 0x0202, OUTSIDE.0, OUTSIDE.1, 0));
+            if let RawJournalLine::Record(down) = &mut lines[1] {
+                down["capture"] = 0.into();
+            }
+            for line in &mut lines {
+                let RawJournalLine::Record(row) = line else {
+                    unreachable!()
+                };
+                row["capture_pid"] = identity.pid.into();
+                row["capture_tid"] = identity.tid.into();
+                row["capture_generation"] = identity.generation.into();
+                row["journal_fault"] = false.into();
+            }
+            let bound =
+                |lines: &[RawJournalLine]| validate_bound_interval(lines, attempt, identity);
+            assert_eq!(
+                classify(&bound(&lines).unwrap().0).verdict,
+                DragVerdict::Pass
+            );
+            for (name, id) in [
+                ("WM_CAPTURECHANGED", 0x0215),
+                ("WM_LBUTTONDOWN", 0x0201),
+                ("WM_MOUSEMOVE", 0x0200),
+                ("WM_LBUTTONUP", 0x0202),
+            ] {
+                let mut protocol = lines.clone();
+                let RawJournalLine::Record(row) = &mut protocol[3] else {
+                    unreachable!()
+                };
+                row["msg"] = if clap { id.into() } else { name.into() };
+                assert_ne!(
+                    classify(&bound(&protocol).unwrap().0).verdict,
+                    DragVerdict::Pass
+                );
+                for field in ["wp", "lp"] {
+                    let mut incomplete = protocol.clone();
+                    let RawJournalLine::Record(row) = &mut incomplete[3] else {
+                        unreachable!()
+                    };
+                    row.as_object_mut().unwrap().remove(field);
+                    assert_eq!(
+                        bound(&incomplete),
+                        Err(IntervalFault::JournalCorrupt),
+                        "clap={clap} {name} missing {field}"
+                    );
+                }
+            }
+        }
     }
 
     /// Inside the snapshot boundary every post-end move/up carrying the
