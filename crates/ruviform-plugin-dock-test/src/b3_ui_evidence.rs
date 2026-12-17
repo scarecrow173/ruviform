@@ -81,13 +81,15 @@ pub(crate) fn saw_timeout(raw: &str, child: u32, after: u64) -> bool {
 }
 
 pub(crate) fn brackets_action(phase: &Value, begin: u64, end: u64) -> bool {
+    // Only consecutive timeout observations may witness the *same* pause.
+    // Any editor reply or inconclusive live probe separates the runs.
     begin <= end
-        && phase["first_timeout_end"]
-            .as_u64()
-            .is_some_and(|t| t < begin)
-        && phase["last_timeout_begin"]
-            .as_u64()
-            .is_some_and(|t| t > end)
+        && phase["timeout_runs"].as_array().is_some_and(|runs| {
+            runs.iter().any(|run| {
+                run["first_timeout_end"].as_u64().is_some_and(|t| t < begin)
+                    && run["last_timeout_begin"].as_u64().is_some_and(|t| t > end)
+            })
+        })
 }
 
 /// Samples overlapping either boundary cannot establish the fault. Missing,
@@ -117,8 +119,8 @@ pub(crate) fn editor_phase(
     let mut ended = false;
     let mut baseline = 0_u32;
     let mut live_timeouts = 0_u32;
-    let mut first_timeout_end = None;
-    let mut last_timeout_begin = None;
+    let mut timeout_runs = Vec::new();
+    let mut current_run: Option<(u64, u64)> = None;
     for parsed in rows {
         let row = parsed.map_err(|_| "malformed observer row")?;
         let end = row["t_unix_ms"]
@@ -152,8 +154,9 @@ pub(crate) fn editor_phase(
                         && row["editor"].get("probe_ms").is_some_and(Value::is_null)
                     {
                         live_timeouts += 1;
-                        first_timeout_end.get_or_insert(end);
-                        last_timeout_begin = Some(begin);
+                        current_run.get_or_insert((end, begin)).1 = begin;
+                    } else if let Some(run) = current_run.take() {
+                        timeout_runs.push(run);
                     }
                 }
             }
@@ -167,9 +170,15 @@ pub(crate) fn editor_phase(
     if baseline == 0 || live_timeouts == 0 {
         return Err("no healthy control or no live editor timeout inside the fault interval");
     }
+    timeout_runs.extend(current_run);
+    let runs: Vec<_> = timeout_runs
+        .iter()
+        .map(|(first, last)| json!({"first_timeout_end":first, "last_timeout_begin":last}))
+        .collect();
     Ok(
         json!({"healthy_pre_trigger_samples":baseline, "live_editor_timeout_samples":live_timeouts,
-              "first_timeout_end":first_timeout_end, "last_timeout_begin":last_timeout_begin,
+              "first_timeout_end":timeout_runs.first().map(|run| run.0),
+              "last_timeout_begin":timeout_runs.last().map(|run| run.1), "timeout_runs":runs,
               "trigger_unix_ms":trigger, "detection_unix_ms":detection, "child_pid":child}),
     )
 }
@@ -232,6 +241,56 @@ mod tests {
         assert!(!brackets_action(&p, 13, 17));
         assert!(!brackets_action(&p, 15, 18));
         assert!(!brackets_action(&p, 17, 15));
+    }
+
+    fn retime(row: &Value, begin: u64, end: u64) -> Value {
+        let mut row = row.clone();
+        row["sample_started_unix_ms"] = json!(begin);
+        row["t_unix_ms"] = json!(end);
+        row
+    }
+
+    #[test]
+    fn interrupted_timeouts_cannot_bracket_a_host_action() {
+        let base = journal();
+        for editor in [
+            base[1]["editor"].clone(), // observed recovery
+            json!({"alive":true,"probe_error":"access denied","probe_ms":null}),
+            json!({"alive":true}), // liveness alone is not a dispatcher timeout
+            json!({"alive":true,"probe_error":TIMED_OUT,"probe_ms":2}),
+        ] {
+            let mut rows = base.clone();
+            let mut interruption = retime(&rows[2], 15, 16);
+            interruption["editor"] = editor;
+            rows.splice(3..3, [interruption, retime(&base[2], 18, 19)]);
+            let proof = editor_phase(&lines(&rows), 5, 6, 7, 10, 21).unwrap();
+            assert_eq!(proof["live_editor_timeout_samples"], 2);
+            assert!(!brackets_action(&proof, 15, 17));
+        }
+    }
+
+    #[test]
+    fn a_recovery_separates_two_independently_bracketed_actions() {
+        let mut rows = journal();
+        let timeout = rows[2].clone();
+        let recovery = rows[1].clone();
+        rows[3]["t_unix_ms"] = json!(50);
+        rows.splice(
+            3..3,
+            [
+                retime(&timeout, 18, 19),
+                retime(&recovery, 20, 21),
+                retime(&timeout, 23, 24),
+                retime(&timeout, 29, 30),
+            ],
+        );
+        let proof = editor_phase(&lines(&rows), 5, 6, 7, 10, 40).unwrap();
+        assert!(brackets_action(&proof, 15, 17));
+        assert!(brackets_action(&proof, 25, 28));
+        assert!(!brackets_action(&proof, 17, 23));
+        assert!(!brackets_action(&proof, 19, 22));
+        assert!(!brackets_action(&proof, 24, 28)); // touches rather than follows the timeout
+        assert!(!brackets_action(&proof, 25, 29)); // touches rather than precedes the timeout
     }
 
     #[test]
