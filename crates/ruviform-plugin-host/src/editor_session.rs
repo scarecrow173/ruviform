@@ -2253,7 +2253,8 @@ pub struct L1EditorOps<'a> {
 impl<'a> L1EditorOps<'a> {
     /// Wraps `host` to drive editor ops for the out-of-process
     /// `instance` with no owner hint — `open` passes
-    /// `ParentLease::new(0, 0)`, a standalone floating toplevel.
+    /// `ParentLease::new(0, 0)`, a standalone floating toplevel. Docked
+    /// opens require [`Self::with_redeemer`].
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     #[must_use]
@@ -2290,42 +2291,21 @@ impl<'a> L1EditorOps<'a> {
         }
     }
 
-    /// `true` while the instance's child advertises `bit` — the
-    /// negotiated mechanism bits the `L1Instance::execute` gate
-    /// applies per command (`OpenGui` mode-specific; the post-open
-    /// verb family accepts either GUI bit). Host-side query errors
-    /// surface mapped like the ops' own commands.
-    fn gui_bit_advertised(&self, bit: u32) -> Result<bool, EditorOpError> {
-        self.host
+    /// A Hello bit is necessary, but the adapter also needs a way to
+    /// redeem the session's parent slot before it can offer Docked.
+    fn attach_mechanisms(&self) -> Result<EditorCapabilities, EditorOpError> {
+        let mask = self
+            .host
             .negotiated_gui_capabilities(self.instance)
-            .map(|mask| mask & bit != 0)
-            .map_err(map_host_error)
-    }
-
-    fn floating_advertised(&self) -> Result<bool, EditorOpError> {
-        self.gui_bit_advertised(wire::WIRE_CAPABILITY_GUI_FLOATING)
-    }
-
-    fn docked_advertised(&self) -> Result<bool, EditorOpError> {
-        self.gui_bit_advertised(wire::WIRE_CAPABILITY_GUI_DOCKED)
-    }
-}
-
-impl EditorSessionOps for L1EditorOps<'_> {
-    fn capabilities(
-        &self,
-        _session: PluginEditorSessionId,
-    ) -> Result<EditorCapabilities, EditorOpError> {
-        let floating = self.floating_advertised()?;
-        let docked = self.docked_advertised()?;
-        if !floating && !docked {
+            .map_err(map_host_error)?;
+        let docked = mask & wire::WIRE_CAPABILITY_GUI_DOCKED != 0 && self.redeemer.is_some();
+        let floating = mask & wire::WIRE_CAPABILITY_GUI_FLOATING != 0;
+        // Shared post-open verbs also work on an already attached editor:
+        // a fresh ops without a redeemer can still close a Docked-only child.
+        if mask & (wire::WIRE_CAPABILITY_GUI_DOCKED | wire::WIRE_CAPABILITY_GUI_FLOATING) == 0 {
             return Err(EditorOpError::Unsupported);
         }
-        // Pre-open the advertisement only proves mechanism support. A
-        // completed open supersedes it with the child's
-        // `Opened.capabilities` report; verb-level support is never
-        // upgraded from mechanism bits.
-        Ok(self.opened_capabilities.unwrap_or(EditorCapabilities {
+        Ok(EditorCapabilities {
             dock: if docked {
                 Support::Supported
             } else {
@@ -2338,7 +2318,17 @@ impl EditorSessionOps for L1EditorOps<'_> {
             },
             close: Support::Supported,
             ..EditorCapabilities::default()
-        }))
+        })
+    }
+}
+
+impl EditorSessionOps for L1EditorOps<'_> {
+    fn capabilities(
+        &self,
+        _session: PluginEditorSessionId,
+    ) -> Result<EditorCapabilities, EditorOpError> {
+        let mechanisms = self.attach_mechanisms()?;
+        Ok(self.opened_capabilities.unwrap_or(mechanisms))
     }
 
     fn open(
@@ -2348,15 +2338,16 @@ impl EditorSessionOps for L1EditorOps<'_> {
         size: EditorSize,
         mode: AttachMode,
     ) -> Result<EditorCapabilities, EditorOpError> {
-        let (wire_mode, advertised) = match mode {
-            AttachMode::Floating => (wire::OpenGuiMode::Floating, self.floating_advertised()?),
-            AttachMode::Docked => (wire::OpenGuiMode::Docked, self.docked_advertised()?),
+        let mechanisms = self.attach_mechanisms()?;
+        let (wire_mode, available) = match mode {
+            AttachMode::Floating => (wire::OpenGuiMode::Floating, mechanisms.float),
+            AttachMode::Docked => (wire::OpenGuiMode::Docked, mechanisms.dock),
         };
         // The negotiated check precedes the redeem: an unadvertised
         // child must not spend a lease on an op the wire gate will
         // refuse anyway. A missing docked bit is the typed
         // capability-unsupported verdict, never a floating substitution.
-        if !advertised {
+        if available == Support::Unsupported {
             return Err(EditorOpError::Unsupported);
         }
         let parent = match &mut self.redeemer {
@@ -2373,7 +2364,15 @@ impl EditorSessionOps for L1EditorOps<'_> {
             },
         }) {
             Ok(HostReply::Opened { capabilities, .. }) => {
-                let capabilities = capabilities_from_bits(capabilities);
+                let mut capabilities = capabilities_from_bits(capabilities);
+                // A per-editor reply can narrow its attach modes, never add
+                // a route missing from the handshake or this adapter.
+                if mechanisms.dock == Support::Unsupported {
+                    capabilities.dock = Support::Unsupported;
+                }
+                if mechanisms.float == Support::Unsupported {
+                    capabilities.float = Support::Unsupported;
+                }
                 self.opened_capabilities = Some(capabilities);
                 Ok(capabilities)
             }
