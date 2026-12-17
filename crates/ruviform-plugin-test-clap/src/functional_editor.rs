@@ -44,7 +44,23 @@ struct Editor {
     marker: State,
     log: std::fs::File,
     popup: usize,
+    /// The active capture-test attempt id, stamped onto every journal
+    /// record so the orchestrator can reject foreign contamination
+    /// inside the measurement interval. Zero means no test is open.
+    attempt: u64,
+    /// Sticky journal fault: once a write fails, every later record
+    /// carries the flag and the measurement is inconclusive — degraded
+    /// journals never silently pass as complete ones.
+    fault: bool,
 }
+
+/// Capture-test protocol messages (`WM_APP` range), posted by the
+/// orchestrator with the attempt id in `wParam`. The editor's own
+/// window proc answers them with start/end journal records — proof the
+/// editor thread pumped the message — carrying the thread's
+/// `GetCapture` observation at that instant.
+const CAPTURE_TEST_START_MSG: u32 = 0x8040;
+const CAPTURE_TEST_END_MSG: u32 = 0x8041;
 
 fn qpc() -> Option<i64> {
     let mut value = 0;
@@ -104,6 +120,8 @@ pub(super) fn install(hwnd: HWND) -> bool {
             },
             log,
             popup: 0,
+            attempt: 0,
+            fault: false,
         });
         // SAFETY: message timer for the currently owned HWND, no callback.
         unsafe { SetTimer(hwnd, TIMER, 16, None) != 0 }
@@ -151,12 +169,18 @@ fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
         // honest capture owner at the moment the message was dispatched.
         // SAFETY: no arguments; queries this thread's capture state.
         let capture = if pointer { unsafe { GetCapture() as usize } } else { 0 };
-        // Commit an event only after its child-side observation is recorded.
-        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"origin_id\":{origin_id},\"device_type\":{device_type},\"root\":{root},\"foreground\":{foreground},\"capture\":{capture}}}",
-            ed.marker.generation, lp.cast_unsigned() & 0xffff_ffff).is_ok()
+        // Pre-write numbering: the sequence is committed before the
+        // write, so a failed write leaves a visible gap instead of
+        // renumbering later records — the orchestrator's completeness
+        // oracle depends on exactly this.
+        ed.marker.event = event;
+        ed.marker.kind = kind;
+        let attempt = ed.attempt;
+        let fault = ed.fault;
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"seq\":{event},\"attempt\":{attempt},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"origin_id\":{origin_id},\"device_type\":{device_type},\"root\":{root},\"foreground\":{foreground},\"capture\":{capture},\"journal_fault\":{fault}}}",
+            ed.marker.generation, lp.cast_unsigned() & 0xffff_ffff).is_err()
         {
-            ed.marker.event = event;
-            ed.marker.kind = kind;
+            ed.fault = true;
         }
     });
 }
@@ -172,11 +196,60 @@ fn record_capture_transition(hwnd: usize, event: &str) {
     TRACK.with_borrow_mut(|maybe| {
         let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) else { return; };
         let Some(stamp) = qpc() else { return; };
+        let Some(seq) = ed.marker.event.checked_add(1) else { return; };
+        ed.marker.event = seq;
         // SAFETY: no arguments; queries this thread's capture state.
         let capture = unsafe { GetCapture() as usize };
         let pid = std::process::id();
-        let _ = writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"capture_event\":\"{event}\",\"capture\":{capture},\"qpc\":{stamp}}}");
+        let attempt = ed.attempt;
+        let fault = ed.fault;
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"seq\":{seq},\"attempt\":{attempt},\"capture_event\":\"{event}\",\"capture\":{capture},\"qpc\":{stamp},\"journal_fault\":{fault}}}").is_err() {
+            ed.fault = true;
+        }
     });
+}
+
+/// Journals one capture-test protocol marker (start/end) inside the
+/// editor's window proc — the same-thread confirmation the measurement
+/// uses to prove the marker was pumped, with `GetCapture` at that
+/// instant. The marker consumes the same pre-write sequence as every
+/// other record so the interval stays gap-checkable.
+fn record_capture_test_marker(hwnd: usize, phase: &str) {
+    TRACK.with_borrow_mut(|maybe| {
+        let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) else { return; };
+        let Some(stamp) = qpc() else { return; };
+        let Some(seq) = ed.marker.event.checked_add(1) else { return; };
+        ed.marker.event = seq;
+        // SAFETY: no arguments; queries this thread's capture state.
+        let capture = unsafe { GetCapture() as usize };
+        let pid = std::process::id();
+        let attempt = ed.attempt;
+        let fault = ed.fault;
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"seq\":{seq},\"attempt\":{attempt},\"capture_test\":\"{phase}\",\"capture\":{capture},\"qpc\":{stamp},\"journal_fault\":{fault}}}").is_err() {
+            ed.fault = true;
+        }
+    });
+}
+
+/// Handles one capture-test protocol message: start opens the attempt
+/// (its id lands in `wParam`), end closes it, and both journal the
+/// same-thread confirmation. Returns true when the message belonged to
+/// the protocol.
+fn on_capture_test_message(hwnd: usize, msg: u32, wparam: usize) -> bool {
+    let phase = match msg {
+        CAPTURE_TEST_START_MSG => "start",
+        CAPTURE_TEST_END_MSG => "end",
+        _ => return false,
+    };
+    if msg == CAPTURE_TEST_START_MSG {
+        TRACK.with_borrow_mut(|maybe| {
+            if let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) {
+                ed.attempt = wparam as u64;
+            }
+        });
+    }
+    record_capture_test_marker(hwnd, phase);
+    true
 }
 
 pub(super) fn focus(hwnd: usize) {
@@ -271,6 +344,10 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             }
         }
         WM_CAPTURECHANGED => record(hwnd as usize, 3, msg, wp, lp),
+        CAPTURE_TEST_START_MSG | CAPTURE_TEST_END_MSG => {
+            on_capture_test_message(hwnd as usize, msg, wp);
+            return 0;
+        }
         WM_TIMER if wp == TIMER => {
             // SAFETY: valid HWND and static local-region rectangle.
             unsafe { InvalidateRect(hwnd, &raw const BOX, 0) };

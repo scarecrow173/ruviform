@@ -2240,25 +2240,6 @@ struct RawInputMsg {
     lp: u32,
 }
 
-fn mouse_message_name(msg: u32) -> Option<&'static str> {
-    Some(match msg {
-        0x0200 => "WM_MOUSEMOVE",
-        0x0201 => "WM_LBUTTONDOWN",
-        0x0202 => "WM_LBUTTONUP",
-        0x0203 => "WM_LBUTTONDBLCLK",
-        0x0204 => "WM_RBUTTONDOWN",
-        0x0205 => "WM_RBUTTONUP",
-        0x0206 => "WM_RBUTTONDBLCLK",
-        0x0207 => "WM_MBUTTONDOWN",
-        0x0208 => "WM_MBUTTONUP",
-        0x0209 => "WM_MBUTTONDBLCLK",
-        0x020A => "WM_MOUSEWHEEL",
-        0x020E => "WM_MOUSEHWHEEL",
-        0x0215 => "WM_CAPTURECHANGED",
-        _ => return None,
-    })
-}
-
 fn parse_hex_u32(value: &str) -> Option<u32> {
     u32::from_str_radix(value.strip_prefix("0x")?, 16).ok()
 }
@@ -2282,7 +2263,10 @@ fn raw_input_msgs(path: &Path, abi: Abi, hwnd: u64, mark: usize) -> Vec<RawInput
                 }
                 Abi::Clap => {
                     let msg_id = u32::try_from(record["msg"].as_u64()?).ok()?;
-                    (msg_id, mouse_message_name(msg_id)?.to_string())
+                    (
+                        msg_id,
+                        crate::input_lp::mouse_message_name(msg_id)?.to_string(),
+                    )
                 }
             };
             let wp = match abi {
@@ -2386,61 +2370,293 @@ fn raw_journal_lines(path: &Path, hwnd: u64, mark: usize) -> Vec<Value> {
         .collect()
 }
 
-/// One event in the ordered wire-probe journal window — either a
-/// decoded window message or a fixture capture marker. Sequencing
-/// capture transitions against deliveries in journal order is what
-/// makes "capture was held through the outside move/up" decidable
-/// rather than merely counted.
-enum SeqEvent {
-    /// A decoded window message with the wparam/lparam the delivery
-    /// match asserts on.
-    Msg { name: String, wp: u32, lp: u32 },
-    /// The fixture's `SetCapture` marker with the owning HWND its own
-    /// thread observed through `GetCapture`.
-    CaptureSet { owner: u64 },
-    /// The fixture's `ReleaseCapture` marker.
-    CaptureRelease,
+/// Capture-test protocol message ids (`WM_APP` range) — the same
+/// values both fixtures implement. `wParam` carries the attempt id.
+static ATTEMPT_COUNTER: AtomicU64 = AtomicU64::new(0);
+const CAPTURE_TEST_START_MSG: u32 = 0x8040;
+const CAPTURE_TEST_END_MSG: u32 = 0x8041;
+
+/// Polls the fixture journal after `mark` for one record matching
+/// `matches`, pumping this thread's messages while waiting. This is
+/// the positive-confirmation primitive of the capture-test protocol:
+/// no step completes on a synchronous send or a sleep alone — every
+/// one waits for the editor thread's own journal record.
+fn wait_journal_record(
+    path: &Path,
+    mark: usize,
+    timeout_ms: u64,
+    matches: impl Fn(&Value) -> bool,
+) -> Option<Value> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let _ = win32::pump_messages();
+        if let Ok(log) = std::fs::read_to_string(path) {
+            for line in log.lines().skip(mark) {
+                if let Some(record) = serde_json::from_str::<Value>(line)
+                    .ok()
+                    .filter(|record| matches(record))
+                {
+                    return Some(record);
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
 }
 
-/// Parses the raw journal window into the ordered event stream for
-/// either ABI's journal dialect. Marker lines carry no wp/lp and
-/// message lines carry no capture event, so the two never confuse.
-fn sequence_events(lines: &[Value], abi: Abi) -> Vec<SeqEvent> {
-    lines
-        .iter()
-        .filter_map(|line| {
-            let event = line["event"]
-                .as_str()
-                .or_else(|| line["capture_event"].as_str());
-            if line["msg"].as_str() == Some("fixture_capture")
-                || line.get("capture_event").is_some()
-            {
-                return match event {
-                    Some("set") => Some(SeqEvent::CaptureSet {
-                        owner: line["capture"].as_u64().unwrap_or(0),
-                    }),
-                    Some("release") => Some(SeqEvent::CaptureRelease),
-                    _ => None,
-                };
-            }
-            let (name, wp, lp) = match abi {
-                Abi::Vst3 => (
-                    line["msg"].as_str()?.to_string(),
-                    parse_hex_u32(line["wp"].as_str()?)?,
-                    parse_hex_u32(line["lp"].as_str()?)?,
-                ),
-                Abi::Clap => {
-                    let id = u32::try_from(line["msg"].as_u64()?).ok()?;
-                    (
-                        mouse_message_name(id)?.to_string(),
-                        u32::try_from(line["wp"].as_u64()?).ok()?,
-                        u32::try_from(line["lp"].as_u64()?).ok()?,
-                    )
-                }
-            };
-            Some(SeqEvent::Msg { name, wp, lp })
+/// Reads the raw journal window after `mark`, preserving unparseable
+/// lines as explicit corruption instead of dropping them — the
+/// interval validator's completeness oracle needs the distinction.
+fn raw_journal_window(path: &Path, mark: usize) -> Vec<crate::drag_classify::RawJournalLine> {
+    let Ok(log) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    log.lines()
+        .skip(mark)
+        .map(|line| match serde_json::from_str::<Value>(line) {
+            Ok(value) => crate::drag_classify::RawJournalLine::Record(value),
+            Err(_) => crate::drag_classify::RawJournalLine::Corrupt,
         })
         .collect()
+}
+
+/// The round-4 interactive outside-drag capture measurement. Protocol:
+///
+/// 1. Post the start marker with a fresh attempt id; the editor
+///    thread's own start record is the same-thread confirmation that
+///    the section is open. No confirmation, no measurement.
+/// 2. Wire the button-down at the editor center, then wait for the
+///    fixture's set marker *confirming editor ownership* — only then
+///    are the outside move and up sent, so a capture that never took
+///    cannot fake a delivery absence.
+/// 3. After the up, wait briefly for any delivery (the pass path),
+///    then post the end marker onto the same queue. The end record —
+///    with the processing thread's `GetCapture` and sequence number —
+///    closes the interval before any cleanup happens.
+/// 4. The raw window goes through `validate_capture_interval` (gaps,
+///    corruption, foreign records, write faults all inconclusive) and
+///    the pure `classify_drag` state machine — every verdict branch is
+///    the one the table-driven tests pin.
+#[expect(clippy::too_many_arguments)]
+fn b2_outside_drag_capture(
+    lane: &mut B2Lane,
+    handle: PluginHandle,
+    editor: u64,
+    input_log: &Path,
+    center: (f64, f64),
+    outside: (f64, f64),
+    outside_editor_space: (f64, f64),
+    premise_valid: bool,
+    premise: &Value,
+) -> Value {
+    if !premise_valid {
+        return json!({
+            "pass": false,
+            "verdict": "NotRun",
+            "reason": "premise-invalid",
+            "property": "a held drag must continue to the capturing editor outside its client bounds",
+            "premise": premise,
+            "capture_blind_proven": false,
+        });
+    }
+    let none = GuiModifiers::NONE;
+    // Attempt ids never reuse: nanosecond clock mixed with a process
+    // counter, so back-to-back lanes in the same millisecond still
+    // differ.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let attempt =
+        (u64::from(nanos) ^ (ATTEMPT_COUNTER.fetch_add(1, Ordering::Relaxed) << 20)) as u32 | 1;
+    let mark = input_log_mark(input_log);
+    let attempt_match =
+        move |record: &Value| record["attempt"].as_u64() == Some(u64::from(attempt));
+
+    let mut protocol = json!({
+        "attempt": attempt,
+        "start_posted": false,
+        "start_confirmed": false,
+        "down_sent": false,
+        "set_confirmed_editor": false,
+        "move_up_sent": false,
+        "end_posted": false,
+        "end_confirmed": false,
+    });
+    let mut wire_send_error = false;
+
+    let posted_start = win32::post_message(editor, CAPTURE_TEST_START_MSG, attempt as usize, 0);
+    protocol["start_posted"] = json!(posted_start);
+    let start_record = posted_start.then(|| {
+        wait_journal_record(input_log, mark, 3_000, |record| {
+            record["capture_test"].as_str() == Some("start") && attempt_match(record)
+        })
+    });
+    protocol["start_confirmed"] = json!(start_record.is_some());
+
+    if start_record.is_some() {
+        if b2_send_wire_pointer(
+            lane,
+            handle,
+            GuiPointerKind::ButtonDown(GuiPointerButton::Left),
+            center.0,
+            center.1,
+            none,
+        )
+        .is_err()
+        {
+            wire_send_error = true;
+        }
+        protocol["down_sent"] = json!(!wire_send_error);
+        // Confirm the editor-owned set before any outside traffic:
+        // the measurement is only meaningful with capture provably
+        // in place first.
+        let set_record = wait_journal_record(input_log, mark, 3_000, |record| {
+            let event = record["event"]
+                .as_str()
+                .or_else(|| record["capture_event"].as_str());
+            event == Some("set") && attempt_match(record)
+        });
+        let set_owner_editor = set_record
+            .as_ref()
+            .is_some_and(|record| record["capture"].as_u64() == Some(editor));
+        protocol["set_confirmed_editor"] = json!(set_owner_editor);
+        if set_owner_editor {
+            let move_sent = b2_send_wire_pointer(
+                lane,
+                handle,
+                GuiPointerKind::Move,
+                outside.0,
+                outside.1,
+                none,
+            )
+            .is_ok();
+            let up_sent = b2_send_wire_pointer(
+                lane,
+                handle,
+                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
+                outside.0,
+                outside.1,
+                none,
+            )
+            .is_ok();
+            wire_send_error |= !(move_sent && up_sent);
+            protocol["move_up_sent"] = json!(move_sent && up_sent);
+            // Positive-ordering wait for the pass path: when a delivery
+            // does arrive it lands before the end marker in journal
+            // order because the end is only posted after this wait.
+            // The blind path simply pays the bound — non-delivery can
+            // never be confirmed in zero time, and the end marker plus
+            // the post-end late-delivery scan below keep the negative
+            // honest.
+            let _ = wait_journal_record(input_log, mark, 1_500, |record| {
+                let msg = record["msg"].as_str().unwrap_or("");
+                (msg == "WM_MOUSEMOVE"
+                    || msg == "WM_LBUTTONUP"
+                    || record["msg"].as_u64() == Some(0x0200)
+                    || record["msg"].as_u64() == Some(0x0202))
+                    && attempt_match(record)
+            });
+        }
+    }
+
+    let posted_end = win32::post_message(editor, CAPTURE_TEST_END_MSG, attempt as usize, 0);
+    protocol["end_posted"] = json!(posted_end);
+    let end_record = posted_end.then(|| {
+        wait_journal_record(input_log, mark, 3_000, |record| {
+            record["capture_test"].as_str() == Some("end") && attempt_match(record)
+        })
+    });
+    protocol["end_confirmed"] = json!(end_record.is_some());
+
+    // Late-delivery scan window: anything the wire trickles in after
+    // the end record still lands in the raw window and invalidates the
+    // interval timing rather than faking a proof.
+    settle(250);
+    let window = raw_journal_window(input_log, mark);
+    let validation = crate::drag_classify::validate_capture_interval(&window, attempt, editor);
+    let signed_outside = (
+        outside_editor_space.0.round() as i32,
+        outside_editor_space.1.round() as i32,
+    );
+    match validation {
+        Err(fault) => json!({
+            "pass": false,
+            "verdict": "NotRun",
+            "reason": fault.reason(),
+            "property": "a held drag must continue to the capturing editor outside its client bounds",
+            "premise": premise,
+            "protocol": protocol,
+            "capture_blind_proven": false,
+        }),
+        Ok((trace, meta)) => {
+            let classification =
+                crate::drag_classify::classify_drag(&trace, editor, signed_outside, 5);
+            // A delivery that arrived only after the end record means
+            // the interval timing — not the wire — failed; never a
+            // proof in either direction.
+            let late_delivery = {
+                let end_pos = window.iter().position(|line| {
+                    matches!(line, crate::drag_classify::RawJournalLine::Record(value)
+                        if value["capture_test"].as_str() == Some("end") && attempt_match(value))
+                });
+                end_pos.is_some_and(|pos| {
+                    window.iter().skip(pos + 1).any(|line| {
+                        matches!(line, crate::drag_classify::RawJournalLine::Record(value)
+                            if (value["msg"].as_str() == Some("WM_MOUSEMOVE")
+                                || value["msg"].as_str() == Some("WM_LBUTTONUP")
+                                || value["msg"].as_u64() == Some(0x0200)
+                                || value["msg"].as_u64() == Some(0x0202))
+                                && attempt_match(value))
+                    })
+                })
+            };
+            let (verdict, reason) = if wire_send_error {
+                ("Fail", "wire-send-error")
+            } else if late_delivery {
+                ("NotRun", "late-delivery-after-end")
+            } else {
+                match classification.verdict {
+                    crate::drag_classify::DragVerdict::Pass => ("Pass", classification.reason),
+                    crate::drag_classify::DragVerdict::FailCaptureBlind
+                    | crate::drag_classify::DragVerdict::FailDelivery => {
+                        ("Fail", classification.reason)
+                    }
+                    crate::drag_classify::DragVerdict::Inconclusive => {
+                        ("NotRun", classification.reason)
+                    }
+                }
+            };
+            let capture_blind_proven =
+                verdict == "Fail" && classification.verdict == crate::drag_classify::DragVerdict::FailCaptureBlind;
+            json!({
+                "pass": verdict == "Pass",
+                "verdict": verdict,
+                "reason": reason,
+                "property": "a held drag must continue to the capturing editor outside its client bounds",
+                "premise": premise,
+                "protocol": protocol,
+                "interval": {
+                    "start_seq": meta.start_seq,
+                    "end_seq": meta.end_seq,
+                    "records": meta.records,
+                    "complete": true,
+                },
+                "classification": {
+                    "raw_moves": classification.raw_moves,
+                    "raw_ups": classification.raw_ups,
+                    "end_owner": classification.end_owner,
+                    "end_owner_is_editor": classification.end_owner == editor,
+                    "late_delivery_after_end": late_delivery,
+                    "delivery_match": "WM_MOUSEMOVE/WM_LBUTTONUP at the outside point in signed editor client coordinates (tolerance 5px), editor-owned, MK_LBUTTON held for the move and released for the up",
+                },
+                "capture_blind_proven": capture_blind_proven,
+                "mechanism_note": "the current runner hit-tests every SendGuiPointer independently and never consults GetCapture, so a capture-owning editor cannot receive out-of-bounds drag continuation",
+            })
+        }
+    }
 }
 
 fn b2_wire_pointer_sequence_raw(
@@ -2618,20 +2834,17 @@ fn b2_wire_pointer_probe(
         }
     );
 
-    // Capture honesty probe: after the button goes down inside the
-    // editor, move outside the editor but still inside the large
-    // host-owned dock container. Both fixtures own capture exactly like
-    // a real plugin — `SetCapture` on left button down, `ReleaseCapture`
-    // on up — and journal the transition plus this thread's `GetCapture`
-    // observation, so capture existence is established evidence rather
-    // than an assumption. Wire v17 hit-tests every event independently
-    // with no capture-aware routing, so with capture provably held the
-    // measurement decides the Required drag-capture property in either
-    // direction instead of degenerating into "nobody captured".
-    // 24 px past the editor's right edge but ordinarily still inside the
-    // host-owned slot container (the editor no longer fills it after the
-    // resize storm) — inside container / outside editor is the exact
-    // condition a captured drag must still deliver.
+    // Capture honesty probe — the round-4 interactive protocol. After
+    // the button goes down inside the editor, the outside move/up are
+    // sent only once the fixture's editor-owned `SetCapture` is
+    // journal-confirmed; a start/end marker pair posted onto the same
+    // queue brackets the measurement interval, and the pure
+    // `classify_drag` state machine decides the verdict from the
+    // validated trace. 24 px past the editor's right edge but
+    // ordinarily still inside the host-owned slot container (the
+    // editor no longer fills it after the resize storm) — inside
+    // container / outside editor is the exact condition a captured
+    // drag must still deliver.
     let outside = (
         point.0 + f64::from(editor_client.width()) / 2.0 + 24.0,
         point.1,
@@ -2639,7 +2852,7 @@ fn b2_wire_pointer_probe(
     // Premise proof, geometric in container client coordinates: the
     // outside point must be inside the container's client area yet
     // outside the editor's client area, otherwise the sequence does not
-    // measure the capture condition at all.
+    // measure the capture condition at all and the row is NotRun.
     let container_client = win32::client_rect(container).ok();
     let outside_in_container = container_client.as_ref().is_some_and(|rect| {
         outside.0 >= 0.0
@@ -2655,153 +2868,26 @@ fn b2_wire_pointer_probe(
         && outside_editor_space.1 >= 0.0
         && outside_editor_space.0 < f64::from(editor_client.width())
         && outside_editor_space.1 < f64::from(editor_client.height());
-    let capture_result = b2_wire_pointer_sequence_raw(
+    let premise_valid = outside_in_container && !outside_in_editor;
+    let premise = json!({
+        "valid": premise_valid,
+        "outside_point_container_client": [outside.0, outside.1],
+        "outside_point_inside_container_client": outside_in_container,
+        "outside_point_editor_space": [outside_editor_space.0, outside_editor_space.1],
+        "outside_point_inside_editor_client": outside_in_editor,
+        "container_client_rect": container_client.map(|rect| json!({"width": rect.right, "height": rect.bottom})),
+    });
+    observations["outside_drag_capture"] = b2_outside_drag_capture(
         lane,
         handle,
-        abi,
         editor,
         &input_log,
-        &[
-            (
-                GuiPointerKind::ButtonDown(GuiPointerButton::Left),
-                point.0,
-                point.1,
-                none,
-            ),
-            (GuiPointerKind::Move, outside.0, outside.1, none),
-            (
-                GuiPointerKind::ButtonUp(GuiPointerButton::Left),
-                outside.0,
-                outside.1,
-                none,
-            ),
-        ],
+        point,
+        outside,
+        outside_editor_space,
+        premise_valid,
+        &premise,
     );
-    match capture_result {
-        Ok((msgs, raw_lines)) => {
-            // The geometric premise gates everything: if the outside
-            // point is not inside the container or still inside the
-            // editor, the sequence never measured the capture condition
-            // and no verdict — pass, fail, or proof — may be drawn.
-            let premise_valid = outside_in_container && !outside_in_editor;
-            // Ordered event stream: delivery matching, capture
-            // ownership, and capture-loss sequencing all read the same
-            // journal order so unrelated traffic and reordered loss
-            // events cannot satisfy or fake the proof.
-            let events = sequence_events(&raw_lines, abi);
-            let is_msg =
-                |e: &SeqEvent, want: &str| matches!(e, SeqEvent::Msg { name, .. } if name == want);
-            // Tightened delivery: the move must land at the outside
-            // point in editor client coordinates with the left button
-            // held; the up must land there with the button released.
-            let move_outside_delivered = events.iter().any(|e| {
-                matches!(e, SeqEvent::Msg { name, wp, lp }
-                    if name == "WM_MOUSEMOVE"
-                        && wp & WIRE_MK_LBUTTON != 0
-                        && mouse_lp_near(*lp, outside_editor_space, 5))
-            });
-            let up_index = events.iter().position(|e| {
-                matches!(e, SeqEvent::Msg { name, wp, lp }
-                    if name == "WM_LBUTTONUP"
-                        && wp & WIRE_MK_LBUTTON == 0
-                        && mouse_lp_near(*lp, outside_editor_space, 5))
-            });
-            let up_outside_delivered = up_index.is_some();
-            // Capture ownership in journal order.
-            let set_index = events
-                .iter()
-                .position(|e| matches!(e, SeqEvent::CaptureSet { .. }));
-            let capture_set_observed = set_index.is_some();
-            let capture_owner = events.iter().find_map(|e| match e {
-                SeqEvent::CaptureSet { owner } => Some(*owner),
-                _ => None,
-            });
-            let capture_release_observed =
-                events.iter().any(|e| matches!(e, SeqEvent::CaptureRelease));
-            let capture_matches_editor = capture_set_observed && capture_owner == Some(editor);
-            let capture_changed_count = events
-                .iter()
-                .filter(|e| is_msg(e, "WM_CAPTURECHANGED"))
-                .count();
-            // Capture loss sequencing: a release marker or a
-            // WM_CAPTURECHANGED before the outside up delivery (or
-            // anywhere in the window when no up arrived) means capture
-            // was not held through the measurement and nothing can be
-            // proven in either direction. Loss *after* a delivered up
-            // is the fixture's own correct release.
-            let loss_index = events.iter().position(|e| {
-                matches!(e, SeqEvent::CaptureRelease) || is_msg(e, "WM_CAPTURECHANGED")
-            });
-            let capture_loss_before_end = match (set_index, up_index) {
-                (Some(_), Some(up)) => loss_index.is_some_and(|loss| loss < up),
-                (Some(_), None) => loss_index.is_some(),
-                _ => false,
-            };
-            let capture_held_through = capture_matches_editor && !capture_loss_before_end;
-            // Verdict composition: inconclusive whenever the premise or
-            // the capture-held-through condition does not hold — the
-            // measurement then says nothing about the wire. Proven-fail
-            // only with premise, ownership, and held-through all true
-            // and neither delivery observed.
-            let inconclusive = !premise_valid || !capture_held_through;
-            let capture_blind_proven =
-                !inconclusive && !move_outside_delivered && !up_outside_delivered;
-            let pass = !inconclusive && move_outside_delivered && up_outside_delivered;
-            let verdict = if inconclusive {
-                "NotRun"
-            } else if pass {
-                "Pass"
-            } else {
-                "Fail"
-            };
-            let inconclusive_reason = if premise_valid {
-                if !capture_matches_editor {
-                    "capture was never established on the editor — the fixture-side ownership contract broke, so the measurement is invalid"
-                } else if capture_loss_before_end {
-                    "capture was lost (release or WM_CAPTURECHANGED) before the outside move/up — held-through does not hold, so the measurement is invalid"
-                } else {
-                    ""
-                }
-            } else {
-                "outside point is not inside-container/outside-editor — the sequence did not measure the capture condition"
-            };
-            observations["outside_drag_capture"] = json!({
-                "pass": pass,
-                "verdict": verdict,
-                "inconclusive_reason": inconclusive_reason,
-                "property": "a held drag must continue to the capturing editor outside its client bounds",
-                "premise": {
-                    "valid": premise_valid,
-                    "outside_point_container_client": [outside.0, outside.1],
-                    "outside_point_inside_container_client": outside_in_container,
-                    "outside_point_editor_space": [outside_editor_space.0, outside_editor_space.1],
-                    "outside_point_inside_editor_client": outside_in_editor,
-                    "container_client_rect": container_client.map(|rect| json!({"width": rect.right, "height": rect.bottom})),
-                },
-                "capture": {
-                    "ownership": "plugin-owned (fixture SetCapture/ReleaseCapture on left button drag, the real-plugin pattern)",
-                    "set_observed": capture_set_observed,
-                    "release_observed": capture_release_observed,
-                    "owner": capture_owner,
-                    "owner_matches_editor": capture_matches_editor,
-                    "capture_changed_messages": capture_changed_count,
-                    "loss_before_end": capture_loss_before_end,
-                    "held_through": capture_held_through,
-                },
-                "move_outside_delivered": move_outside_delivered,
-                "up_outside_delivered": up_outside_delivered,
-                "delivery_match": "WM_MOUSEMOVE/WM_LBUTTONUP at the outside point in editor client coordinates (tolerance 5px) with MK_LBUTTON held/released respectively",
-                "capture_blind_proven": capture_blind_proven,
-                "records": raw_input_msgs_json(&msgs),
-                "mechanism_note": "the current runner hit-tests every SendGuiPointer independently and never consults GetCapture, so a capture-owning editor cannot receive out-of-bounds drag continuation",
-            });
-        }
-        Err(error) => {
-            wire_errors.push(format!("outside_drag_capture: {error}"));
-            observations["outside_drag_capture"] =
-                json!({"pass": false, "verdict": "Fail", "wire_error": error});
-        }
-    }
 
     run_probe!(
         "wheel",

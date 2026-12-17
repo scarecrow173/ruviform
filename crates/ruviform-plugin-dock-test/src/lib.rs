@@ -155,7 +155,9 @@ mod dock_routing;
 #[cfg(any(test, all(windows, feature = "c2-poc")))]
 #[path = "c2_poc/shutdown.rs"]
 mod dock_shutdown;
-#[cfg(any(feature = "c2-poc", all(windows, feature = "b0-poc")))]
+#[cfg(any(test, all(windows, feature = "b0-poc")))]
+mod drag_classify;
+#[cfg(any(test, feature = "c2-poc", all(windows, feature = "b0-poc")))]
 mod input_lp;
 pub mod jsonl;
 #[cfg(feature = "os-probe")]
