@@ -691,7 +691,9 @@ mod win32 {
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         GetModuleHandleExW,
     };
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetCapture, ReleaseCapture, SetCapture, SetFocus,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT,
         GWLP_USERDATA, GWLP_WNDPROC, GetAncestor, GetClassInfoW, GetClientRect, GetWindowLongPtrW,
@@ -811,7 +813,28 @@ mod win32 {
 
     /// Monotonic record sequence — one counter shared by every
     /// subclassed HWND in this process so interleaving stays ordered.
+    /// The number is taken before the write, so a failed write leaves
+    /// a visible gap instead of renumbering later records.
     static INPUT_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    /// The active capture-test attempt id — stamped onto every record
+    /// so the orchestrator can reject foreign contamination inside the
+    /// measurement interval. Zero means no test section is open.
+    static INPUT_LOG_ATTEMPT: AtomicU64 = AtomicU64::new(0);
+
+    /// Sticky journal fault: once a write fails or the record cap
+    /// overflows, every later record carries the flag and the
+    /// measurement is inconclusive — degraded journals never silently
+    /// pass as complete ones.
+    static INPUT_LOG_FAULT: AtomicBool = AtomicBool::new(false);
+
+    /// Capture-test protocol messages (`WM_APP` range), posted by the
+    /// orchestrator with the attempt id in `wParam`. The subclass proc
+    /// answers them with start/end journal records written on the
+    /// editor thread itself — proof the thread pumped the message —
+    /// carrying the thread's `GetCapture` observation at that instant.
+    const CAPTURE_TEST_START_MSG: u32 = 0x8040;
+    const CAPTURE_TEST_END_MSG: u32 = 0x8041;
 
     /// Log path resolved once — the env var is set before the runner
     /// spawns this module and never changes afterwards.
@@ -882,6 +905,9 @@ mod win32 {
         wparam: usize,
         lparam: isize,
     ) -> isize {
+        if on_capture_test_message(hwnd, msg, wparam) {
+            return 0;
+        }
         record_input_message(hwnd, msg, wparam, lparam);
         #[cfg(feature = "c3-fixture")]
         if let Some(value) = native_popups::on_editor_message(hwnd, msg, lparam) {
@@ -903,6 +929,22 @@ mod win32 {
         // SAFETY: `forward` is `DefWindowProcW` or the recorded
         // previous proc; arguments pass through unchanged.
         let result = unsafe { forward(hwnd, msg, wparam, lparam) };
+        // Plugin-owned mouse capture, the same pattern a real editor
+        // uses to keep a drag alive outside its client bounds: capture
+        // on left button down, release on up. The journal records the
+        // transition and every pointer record carries this thread's
+        // `GetCapture` observation, so a missing out-of-bounds delivery
+        // with capture held proves the delivery path is capture-blind
+        // rather than proving that nobody captured.
+        if msg == 0x0201 {
+            // SAFETY: `hwnd` is this thread's own live editor window.
+            unsafe { SetCapture(hwnd) };
+            record_capture_transition(hwnd, "set");
+        } else if msg == 0x0202 {
+            // SAFETY: releasing this thread's own capture is always safe.
+            unsafe { ReleaseCapture() };
+            record_capture_transition(hwnd, "release");
+        }
         #[cfg(feature = "c3-fixture")]
         super::display_marker::message(hwnd, msg, wparam, lparam);
         result
@@ -919,11 +961,16 @@ mod win32 {
         };
         let seq = INPUT_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
         if seq >= INPUT_LOG_MAX {
+            // Overflow is sticky exactly once: the first dropped record
+            // writes the overflow marker (consuming this sequence
+            // number, so the file stays gapless up to it) and every
+            // later measurement sees the fault.
+            INPUT_LOG_FAULT.store(true, Ordering::Relaxed);
+            if seq == INPUT_LOG_MAX {
+                write_journal_line(seq, hwnd, "overflow", 0, 0);
+            }
             return;
         }
-        let Some(path) = input_log_path() else {
-            return;
-        };
         let t_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
@@ -934,13 +981,104 @@ mod win32 {
         let direct = direct_mouse_receipt(hwnd, msg);
         #[cfg(not(feature = "c3-fixture"))]
         let direct = String::new();
+        // `GetCapture` is meaningful only on the thread that owns the
+        // capture — exactly this thread — so the per-record value is the
+        // honest capture owner at the moment the message was dispatched.
+        let capture = if (0x0200..=0x0215).contains(&msg) {
+            // SAFETY: no arguments; queries this thread's capture state.
+            unsafe { GetCapture() as usize }
+        } else {
+            0
+        };
+        let attempt = INPUT_LOG_ATTEMPT.load(Ordering::Relaxed);
+        let fault = INPUT_LOG_FAULT.load(Ordering::Relaxed);
         let line = format!(
-            "{{\"seq\":{seq},\"hwnd\":{},\"msg\":\"{name}\",\"msg_id\":\"0x{msg:04x}\",\"wp\":\"0x{wparam:08x}\",\"lp\":\"0x{lp32:08x}\",\"t_ms\":{t_ms}{direct}}}\n",
+            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"msg\":\"{name}\",\"msg_id\":\"0x{msg:04x}\",\"wp\":\"0x{wparam:08x}\",\"lp\":\"0x{lp32:08x}\",\"t_ms\":{t_ms},\"capture\":{capture},\"journal_fault\":{fault}{direct}}}\n",
             hwnd as usize,
         );
-        if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(path) {
-            let _ = file.write_all(line.as_bytes());
+        write_line(&line);
+    }
+
+    /// One open/write/close of the journal file; a failed write raises
+    /// the sticky fault so later records — including the capture-test
+    /// end marker — evidence the degradation.
+    fn write_line(line: &str) {
+        let Some(path) = input_log_path() else {
+            return;
+        };
+        let written = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(line.as_bytes()));
+        if written.is_err() {
+            INPUT_LOG_FAULT.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Writes one capture-test protocol record (start/end/overflow) in
+    /// journal order on the calling thread — for start/end that is the
+    /// editor thread inside the subclass proc, which is exactly the
+    /// "the editor thread pumped this marker" proof.
+    fn write_journal_line(seq: u64, hwnd: HWND, phase: &str, capture: usize, attempt: u64) {
+        let t_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let fault = INPUT_LOG_FAULT.load(Ordering::Relaxed);
+        let line = format!(
+            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"capture_test\":\"{phase}\",\"capture\":{capture},\"t_ms\":{t_ms},\"journal_fault\":{fault}}}\n",
+            hwnd as usize,
+        );
+        write_line(&line);
+    }
+
+    /// Handles one capture-test protocol message inside the subclass
+    /// proc: start opens the attempt (its id lands in `wParam`), end
+    /// closes it, and both journal the thread's `GetCapture` at
+    /// processing time. Returns true when the message belonged to the
+    /// protocol and is fully consumed.
+    fn on_capture_test_message(hwnd: HWND, msg: u32, wparam: usize) -> bool {
+        let phase = match msg {
+            CAPTURE_TEST_START_MSG => "start",
+            CAPTURE_TEST_END_MSG => "end",
+            _ => return false,
+        };
+        if msg == CAPTURE_TEST_START_MSG {
+            INPUT_LOG_ATTEMPT.store(wparam as u64, Ordering::Relaxed);
+        }
+        let attempt = INPUT_LOG_ATTEMPT.load(Ordering::Relaxed);
+        let seq = INPUT_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+        if seq < INPUT_LOG_MAX {
+            // SAFETY: no arguments; queries this thread's capture state.
+            let capture = unsafe { GetCapture() as usize };
+            write_journal_line(seq, hwnd, phase, capture, attempt);
+        } else {
+            INPUT_LOG_FAULT.store(true, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Appends one capture-transition marker line in the same journal so
+    /// the orchestrator can sequence `SetCapture`/`ReleaseCapture`
+    /// against the wire-injected message stream.
+    fn record_capture_transition(hwnd: HWND, event: &str) {
+        let seq = INPUT_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+        if seq >= INPUT_LOG_MAX {
+            INPUT_LOG_FAULT.store(true, Ordering::Relaxed);
+            return;
+        }
+        let t_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        // SAFETY: no arguments; queries this thread's capture state.
+        let capture = unsafe { GetCapture() as usize };
+        let attempt = INPUT_LOG_ATTEMPT.load(Ordering::Relaxed);
+        let fault = INPUT_LOG_FAULT.load(Ordering::Relaxed);
+        let line = format!(
+            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"msg\":\"fixture_capture\",\"event\":\"{event}\",\"capture\":{capture},\"t_ms\":{t_ms},\"journal_fault\":{fault}}}\n",
+            hwnd as usize,
+        );
+        write_line(&line);
     }
 
     #[cfg(feature = "c3-fixture")]

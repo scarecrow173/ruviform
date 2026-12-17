@@ -44,9 +44,11 @@
 //! failure after a successful publish is `Err` with
 //! [`PublishEffect::Published`] — never a false `Ok`, never a false
 //! "not published". An indeterminate publish result is reported as
-//! [`PublishEffect::Indeterminate`], and its leftovers are **not**
-//! automatically deleted by `Drop`; recovery goes through
-//! [`RecoveryHandle::inspect`] / [`RecoveryHandle::cleanup`].
+//! [`PublishEffect::Indeterminate`]. Dropping the result never unlinks
+//! a named stage or destination; an anonymous unlinked stage can disappear
+//! on last close. While a recovery handle is held,
+//! [`RecoveryHandle::inspect`] / [`RecoveryHandle::cleanup`] concern only
+//! the stage, not the outcome at the destination.
 //!
 //! `Write::flush`, file sync, directory sync, atomic visibility and
 //! power-failure durability are distinct guarantees; this crate never
@@ -98,6 +100,7 @@
 //! ```
 #![allow(clippy::module_name_repetitions)]
 
+mod anchored;
 mod error;
 #[cfg(any(test, feature = "fault-injection"))]
 #[doc(hidden)]
@@ -113,6 +116,7 @@ mod staged;
 #[doc(hidden)]
 pub mod vfs;
 
+pub use anchored::PublishParent;
 pub use error::{FileError, FileErrorKind};
 pub use options::{Durability, PublishMode, PublishOptions, VisibilityRequirement};
 pub use outcome::{

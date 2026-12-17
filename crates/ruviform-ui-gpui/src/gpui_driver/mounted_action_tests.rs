@@ -128,7 +128,7 @@ fn mounted_action_refuses_old_queued_origin_even_before_flush() {
     assert_eq!(action.pin().view, ViewInstanceId::new(1).unwrap());
     assert_eq!(action.pin().attach_epoch, AttachEpoch::new(1));
     assert!(action.pin().generation > 1);
-    assert!(!action.command_id().is_empty());
+    assert_ne!(action.command_id(), "");
     assert!(matches!(
         action.into_intent(),
         CommandIntent::Action { target, action, params, .. }
@@ -233,7 +233,7 @@ fn mounted_action_never_adopts_pending_input_from_before_window_binding() {
     // The genuine ViewHost command predates the driver binding. Flush it
     // explicitly on the real window so the test would catch restamping.
     let view = f.driver.view_for_test(&mut f.cx, f.window).unwrap();
-    f.cx.update(|app| view.update(app, |view, cx| view.flush_events(cx)));
+    f.cx.update(|app| view.update(app, crate::render::RvfView::flush_events));
     f.drain();
     assert!(f.seen.borrow().is_empty());
     assert!(f.raw.borrow().is_empty());
@@ -253,7 +253,7 @@ fn mounted_action_leaves_non_selected_host_targets_on_the_legacy_wire() {
     let raw = f.raw.borrow();
     assert_eq!(raw.len(), 1);
     let wire = &raw[0];
-    assert!(!wire.id.is_empty());
+    assert_ne!(wire.id, "");
     assert_eq!(wire.op, COMMAND_INTENT_OP);
     assert_eq!(wire.params["command_id"], wire.id);
     assert_eq!(wire.params.as_object().unwrap().len(), 3);
@@ -370,7 +370,7 @@ fn live_origin_tuple(host: &ViewHost) -> (ViewInstanceId, AttachEpoch, u64) {
 
 fn assert_popup_transport_wire(wire: &Intent) {
     assert_eq!(wire.op, COMMAND_INTENT_OP);
-    assert!(!wire.id.is_empty());
+    assert_ne!(wire.id, "");
     assert_eq!(wire.params.as_object().unwrap().len(), 3);
     assert_eq!(wire.params["command_id"], wire.id);
     assert_eq!(wire.params["expect_receipt"].as_bool(), Some(true));

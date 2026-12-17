@@ -8,8 +8,16 @@
 //! `min_size`, so the renderer projects a real clip) with a direct
 //! `set_clip` port call; key routing is observed through a
 //! `WH_GETMESSAGE` hook scoped to this thread's queue plus a real
-//! mouse click; re-dock drives the real `DockWorkspace` model while
+//! mouse click (SendInput-class injection — manual-interactive evidence
+//! only); re-dock drives the real `DockWorkspace` model while
 //! `update_view` suppresses/restores the `NativeSlot` component.
+//!
+//! With `RVF_POC_NO_PHYSICAL_INPUT=1` (the `mise run
+//! poc-native-dock-windowing-no-input` canonical form) every stage
+//! that would inject physical input is skipped and recorded as
+//! `result=notrun reason=physical-input-prohibited`; checks needing no
+//! injection — clip/overhang, the surface-API `focus_container` check,
+//! and the redock moves — still run and measure.
 //!
 //! Reports `[poc] check=…` lines only — the capability-matrix verdict
 //! is taken from the evidence report, not this process exit alone.
@@ -280,6 +288,12 @@ impl Windowing {
             "check={id} result={} {detail}",
             if ok { "pass" } else { "fail" }
         ));
+    }
+
+    /// Records a check whose input provenance is prohibited in this
+    /// run. `NotRun` is evidence, not a failure of the windowing lane.
+    fn notrun(id: &str, detail: &str) {
+        ev(&format!("check={id} result=notrun {detail}"));
     }
 
     fn enter(&mut self, stage: Stage) {
@@ -757,6 +771,24 @@ impl Windowing {
                 self.container
             ),
         );
+        if std::env::var("RVF_POC_NO_PHYSICAL_INPUT").is_ok_and(|v| v == "1") {
+            // The focus_container check above is surface-API only and
+            // always runs; everything past this point injects physical
+            // input, which the approved evaluation protocol forbids.
+            for id in [
+                "key_to_container_not_plugin",
+                "click_focuses_plugin",
+                "key_reaches_plugin",
+                "key_boundary_return",
+            ] {
+                Self::notrun(
+                    id,
+                    "reason=physical-input-prohibited approved_lane_requires_postmessage_or_wire_input",
+                );
+            }
+            self.enter(Stage::RedockMove);
+            return;
+        }
         // Baseline: a key sent while the container holds focus must be
         // delivered to the container HWND, never into the plugin tree.
         drain_msg_log();
