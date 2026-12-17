@@ -421,6 +421,83 @@ pub(crate) fn classify_drag(
     }
 }
 
+/// The single place the evidence row's final verdict, machine-readable
+/// reason, and capture-blind proof flag are decided. Pure: every lane
+/// outcome — the premise-invalid early return, the interval-integrity
+/// fault, and the classified measurement — funnels through here, and
+/// the downstream adoption blocker reads only what this function
+/// produces.
+///
+/// Precedence:
+///
+/// * a wire send error is a measured wire failure regardless of what
+///   the journal shows: `(Fail, wire-send-error, false)`;
+/// * a drag-shaped delivery that trickled in after the end marker
+///   invalidates the interval timing, never the wire: `(NotRun,
+///   late-delivery-after-end, false)`;
+/// * otherwise the classification converts directly, and only
+///   `FailCaptureBlind` carries the proof flag.
+pub(crate) fn final_outcome(
+    wire_send_error: bool,
+    late_delivery: bool,
+    verdict: DragVerdict,
+    reason: &'static str,
+) -> (&'static str, &'static str, bool) {
+    if wire_send_error {
+        return ("Fail", "wire-send-error", false);
+    }
+    if late_delivery {
+        return ("NotRun", "late-delivery-after-end", false);
+    }
+    match verdict {
+        DragVerdict::Pass => ("Pass", reason, false),
+        DragVerdict::FailCaptureBlind => ("Fail", reason, true),
+        DragVerdict::FailDelivery => ("Fail", reason, false),
+        DragVerdict::Inconclusive => ("NotRun", reason, false),
+    }
+}
+
+/// Scans the raw journal window for a drag delivery that arrived only
+/// after the end marker. Pure over the raw lines. The fixture keeps
+/// stamping the capture test's attempt id after the end record, so the
+/// attempt alone cannot separate a late drag delivery from the moves
+/// later probes legitimately generate — only records shaped like the
+/// drag itself (a move or up landing within `tolerance` of the outside
+/// point in signed editor client coordinates) count. Later probes never
+/// target the outside point, so this keeps the measured interval and
+/// the subsequent operations unmixed.
+pub(crate) fn late_delivery_after_end(
+    lines: &[RawJournalLine],
+    attempt: u32,
+    outside: (i32, i32),
+    tolerance: i32,
+) -> bool {
+    let end_pos = lines.iter().position(|line| {
+        matches!(line, RawJournalLine::Record(value)
+            if value["capture_test"].as_str() == Some("end")
+                && value["attempt"].as_u64() == Some(u64::from(attempt)))
+    });
+    let Some(end_pos) = end_pos else {
+        return false;
+    };
+    lines.iter().skip(end_pos + 1).any(|line| {
+        let RawJournalLine::Record(value) = line else {
+            return false;
+        };
+        if value["attempt"].as_u64() != Some(u64::from(attempt)) {
+            return false;
+        }
+        let Some((msg, _wp, lp)) = decode_message(value) else {
+            return false;
+        };
+        if msg != "WM_MOUSEMOVE" && msg != "WM_LBUTTONUP" {
+            return false;
+        }
+        let (x, y) = crate::input_lp::lp_xy(lp);
+        (x - outside.0).abs() <= tolerance && (y - outside.1).abs() <= tolerance
+    })
+}
+
 /// Interval integrity failure — every one of these makes the
 /// measurement `Inconclusive` before the state machine even runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1209,6 +1286,226 @@ mod tests {
         assert_eq!(
             validate_capture_interval(&faulted, 7, EDITOR),
             Err(IntervalFault::JournalWriteFault)
+        );
+    }
+
+    /// One mouse-message journal line in the VST3 dialect (string
+    /// message name, hex wp/lp), stamped like the fixture stamps every
+    /// record while a capture-test attempt is current. The `MAKELPARAM`
+    /// packing is defined truncation to the low/high 16 bits — the same
+    /// cast the decode side documents in `input_lp`.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn mouse_line(seq: u64, attempt: u32, msg: &str, x: i32, y: i32, wp: u32) -> RawJournalLine {
+        let lp = (u32::from(y as u16) << 16) | u32::from(x as u16);
+        RawJournalLine::Record(serde_json::json!({
+            "seq": seq,
+            "hwnd": EDITOR,
+            "attempt": attempt,
+            "msg": msg,
+            "wp": format!("0x{wp:08x}"),
+            "lp": format!("0x{lp:08x}"),
+            "capture": EDITOR,
+            "journal_fault": false,
+        }))
+    }
+
+    /// The final verdict, reason, and proof flag are decided in exactly
+    /// one place. Every send-failure shape collapses into the same wire
+    /// failure; late delivery invalidates the timing without indicting
+    /// the wire; only a capture-blind classification carries the proof
+    /// flag.
+    #[test]
+    fn final_outcome_table() {
+        // A zero-event trace classifies inconclusive on its own — the
+        // send-failure cases pin how the wire error overrides it.
+        let empty = classify(&[]);
+        assert_eq!(empty.verdict, DragVerdict::Inconclusive);
+        for (name, wire_error) in [
+            ("move-send-failure", true),
+            ("up-send-failure", true),
+            ("both-send-failures", true),
+        ] {
+            assert_eq!(
+                final_outcome(wire_error, false, empty.verdict, empty.reason),
+                ("Fail", "wire-send-error", false),
+                "case {name}"
+            );
+        }
+        // Late delivery alone never indicts the wire, even when the
+        // classification itself is the capture-blind shape.
+        assert_eq!(
+            final_outcome(
+                false,
+                true,
+                DragVerdict::FailCaptureBlind,
+                "capture-blind-proven"
+            ),
+            ("NotRun", "late-delivery-after-end", false)
+        );
+        // Both flags: the wire error is decisive over the timing fault.
+        assert_eq!(
+            final_outcome(true, true, empty.verdict, empty.reason),
+            ("Fail", "wire-send-error", false)
+        );
+        // Normal sends, zero deliveries: the blind classification is
+        // the only outcome that carries the proof flag.
+        let blind = classify(&[start(), down(), set(), end(EDITOR)]);
+        assert_eq!(blind.verdict, DragVerdict::FailCaptureBlind);
+        assert_eq!(
+            final_outcome(false, false, blind.verdict, blind.reason),
+            ("Fail", "capture-blind-proven", true)
+        );
+        assert_eq!(
+            final_outcome(
+                false,
+                false,
+                DragVerdict::Pass,
+                "drag-continued-and-released"
+            ),
+            ("Pass", "drag-continued-and-released", false)
+        );
+        assert_eq!(
+            final_outcome(false, false, DragVerdict::FailDelivery, "partial-delivery"),
+            ("Fail", "partial-delivery", false)
+        );
+        assert_eq!(
+            final_outcome(false, false, empty.verdict, empty.reason),
+            ("NotRun", empty.reason, false)
+        );
+    }
+
+    /// The post-end scan must separate a late drag delivery from the
+    /// moves later probes generate. The fixture keeps stamping the
+    /// attempt id after the end record — the saved fix3 logs carry a
+    /// modifiers-probe move at the editor center with the same attempt
+    /// id — so only the drag shape (move/up at the outside point) may
+    /// count as late.
+    #[test]
+    fn late_delivery_scan_table() {
+        let attempt = 7;
+        let base = interval_lines(
+            attempt,
+            EDITOR,
+            &[(10, "start", 0), (11, "set", EDITOR), (12, "end", EDITOR)],
+        );
+        let scan = |lines: &[RawJournalLine]| late_delivery_after_end(lines, attempt, OUTSIDE, TOL);
+
+        // Saved-log shape: a post-end wheel record and a modifiers-probe
+        // move at the editor center, both stamped with the measurement's
+        // own attempt id — subsequent operations, never late deliveries.
+        let mut subsequent = base.clone();
+        subsequent.push(mouse_line(
+            13,
+            attempt,
+            "WM_MOUSEWHEEL",
+            195,
+            147,
+            0x0078_0000,
+        ));
+        subsequent.push(mouse_line(14, attempt, "WM_MOUSEMOVE", 195, 147, 0x000c));
+        assert!(!scan(&subsequent));
+
+        // A move trickling in at the outside point after the end marker
+        // is a late delivery; so is a late up.
+        let mut late_move = base.clone();
+        late_move.push(mouse_line(
+            13,
+            attempt,
+            "WM_MOUSEMOVE",
+            OUTSIDE.0,
+            OUTSIDE.1,
+            1,
+        ));
+        assert!(scan(&late_move));
+        let mut late_up = base.clone();
+        late_up.push(mouse_line(
+            13,
+            attempt,
+            "WM_LBUTTONUP",
+            OUTSIDE.0,
+            OUTSIDE.1,
+            0,
+        ));
+        assert!(scan(&late_up));
+        // Within tolerance still counts; outside tolerance does not.
+        let mut near = base.clone();
+        near.push(mouse_line(
+            13,
+            attempt,
+            "WM_MOUSEMOVE",
+            OUTSIDE.0 + TOL,
+            OUTSIDE.1 - TOL,
+            1,
+        ));
+        assert!(scan(&near));
+        let mut far = base.clone();
+        far.push(mouse_line(
+            13,
+            attempt,
+            "WM_MOUSEMOVE",
+            OUTSIDE.0 + TOL + 1,
+            OUTSIDE.1,
+            1,
+        ));
+        assert!(!scan(&far));
+
+        // A foreign attempt's move at the outside point is not this
+        // measurement's delivery.
+        let mut foreign = base.clone();
+        foreign.push(mouse_line(13, 999, "WM_MOUSEMOVE", OUTSIDE.0, OUTSIDE.1, 1));
+        assert!(!scan(&foreign));
+
+        // Deliveries before the end marker are the interval's business,
+        // never the late scan's.
+        let mut in_interval = base.clone();
+        in_interval.insert(
+            2,
+            mouse_line(11, attempt, "WM_MOUSEMOVE", OUTSIDE.0, OUTSIDE.1, 1),
+        );
+        assert!(!scan(&in_interval));
+
+        // No end marker at all: nothing is late, the interval itself is
+        // unconfirmed.
+        let no_end = interval_lines(attempt, EDITOR, &[(10, "start", 0), (11, "set", EDITOR)]);
+        assert!(!scan(&no_end));
+    }
+
+    /// The measured interval is sealed at the end marker: subsequent
+    /// operations stamped with the same attempt id — the exact shape the
+    /// saved fix3 logs carry — must not mix into the trace, the
+    /// completeness check, or the verdict.
+    #[test]
+    fn post_end_operations_do_not_mix_into_interval() {
+        let attempt = 7;
+        let mut lines = interval_lines(
+            attempt,
+            EDITOR,
+            &[(10, "start", 0), (12, "set", EDITOR), (13, "end", EDITOR)],
+        );
+        // Insert the button-down the blind shape needs, then append the
+        // post-end traffic of the probes that follow the capture test.
+        lines.insert(1, mouse_line(11, attempt, "WM_LBUTTONDOWN", 100, 146, 1));
+        lines.push(mouse_line(
+            14,
+            attempt,
+            "WM_MOUSEWHEEL",
+            195,
+            147,
+            0x0078_0000,
+        ));
+        lines.push(mouse_line(15, attempt, "WM_MOUSEMOVE", 195, 147, 0x000c));
+
+        let (trace, meta) = validate_capture_interval(&lines, attempt, EDITOR).unwrap();
+        assert_eq!(meta.end_seq, 13);
+        assert_eq!(meta.records, 4);
+        let classification = classify(&trace);
+        assert_eq!(classification.verdict, DragVerdict::FailCaptureBlind);
+        assert_eq!(classification.raw_moves, 0);
+        assert_eq!(classification.raw_ups, 0);
+        assert!(!late_delivery_after_end(&lines, attempt, OUTSIDE, TOL));
+        assert_eq!(
+            final_outcome(false, false, classification.verdict, classification.reason),
+            ("Fail", "capture-blind-proven", true)
         );
     }
 }

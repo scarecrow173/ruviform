@@ -2453,13 +2453,19 @@ fn b2_outside_drag_capture(
     premise: &Value,
 ) -> Value {
     if !premise_valid {
+        let (verdict, reason, capture_blind_proven) = crate::drag_classify::final_outcome(
+            false,
+            false,
+            crate::drag_classify::DragVerdict::Inconclusive,
+            "premise-invalid",
+        );
         return json!({
             "pass": false,
-            "verdict": "NotRun",
-            "reason": "premise-invalid",
+            "verdict": verdict,
+            "reason": reason,
             "property": "a held drag must continue to the capturing editor outside its client bounds",
             "premise": premise,
-            "capture_blind_proven": false,
+            "capture_blind_proven": capture_blind_proven,
         });
     }
     let none = GuiModifiers::NONE;
@@ -2581,56 +2587,40 @@ fn b2_outside_drag_capture(
         outside_editor_space.0.round() as i32,
         outside_editor_space.1.round() as i32,
     );
+    // A delivery that arrived only after the end record means the
+    // interval timing — not the wire — failed; never a proof in either
+    // direction. The scan matches only the drag shape: the fixture
+    // keeps stamping this attempt id after the end record, so the
+    // moves later probes generate must not count.
+    let late_delivery =
+        crate::drag_classify::late_delivery_after_end(&window, attempt, signed_outside, 5);
     match validation {
-        Err(fault) => json!({
-            "pass": false,
-            "verdict": "NotRun",
-            "reason": fault.reason(),
-            "property": "a held drag must continue to the capturing editor outside its client bounds",
-            "premise": premise,
-            "protocol": protocol,
-            "capture_blind_proven": false,
-        }),
+        Err(fault) => {
+            let (verdict, reason, capture_blind_proven) = crate::drag_classify::final_outcome(
+                wire_send_error,
+                late_delivery,
+                crate::drag_classify::DragVerdict::Inconclusive,
+                fault.reason(),
+            );
+            json!({
+                "pass": verdict == "Pass",
+                "verdict": verdict,
+                "reason": reason,
+                "property": "a held drag must continue to the capturing editor outside its client bounds",
+                "premise": premise,
+                "protocol": protocol,
+                "capture_blind_proven": capture_blind_proven,
+            })
+        }
         Ok((trace, meta)) => {
             let classification =
                 crate::drag_classify::classify_drag(&trace, editor, signed_outside, 5);
-            // A delivery that arrived only after the end record means
-            // the interval timing — not the wire — failed; never a
-            // proof in either direction.
-            let late_delivery = {
-                let end_pos = window.iter().position(|line| {
-                    matches!(line, crate::drag_classify::RawJournalLine::Record(value)
-                        if value["capture_test"].as_str() == Some("end") && attempt_match(value))
-                });
-                end_pos.is_some_and(|pos| {
-                    window.iter().skip(pos + 1).any(|line| {
-                        matches!(line, crate::drag_classify::RawJournalLine::Record(value)
-                            if (value["msg"].as_str() == Some("WM_MOUSEMOVE")
-                                || value["msg"].as_str() == Some("WM_LBUTTONUP")
-                                || value["msg"].as_u64() == Some(0x0200)
-                                || value["msg"].as_u64() == Some(0x0202))
-                                && attempt_match(value))
-                    })
-                })
-            };
-            let (verdict, reason) = if wire_send_error {
-                ("Fail", "wire-send-error")
-            } else if late_delivery {
-                ("NotRun", "late-delivery-after-end")
-            } else {
-                match classification.verdict {
-                    crate::drag_classify::DragVerdict::Pass => ("Pass", classification.reason),
-                    crate::drag_classify::DragVerdict::FailCaptureBlind
-                    | crate::drag_classify::DragVerdict::FailDelivery => {
-                        ("Fail", classification.reason)
-                    }
-                    crate::drag_classify::DragVerdict::Inconclusive => {
-                        ("NotRun", classification.reason)
-                    }
-                }
-            };
-            let capture_blind_proven = verdict == "Fail"
-                && classification.verdict == crate::drag_classify::DragVerdict::FailCaptureBlind;
+            let (verdict, reason, capture_blind_proven) = crate::drag_classify::final_outcome(
+                wire_send_error,
+                late_delivery,
+                classification.verdict,
+                classification.reason,
+            );
             json!({
                 "pass": verdict == "Pass",
                 "verdict": verdict,
@@ -3958,8 +3948,11 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                             _ => "Fail",
                         };
                         let capture = &wire["observations"]["outside_drag_capture"];
-                        let capture_blind = wire_verdict == "Fail"
-                            && capture["capture_blind_proven"].as_bool() == Some(true);
+                        // The blocker derives only from the capture
+                        // measurement's final outcome: the proof flag is
+                        // set in exactly one place (`final_outcome`) and
+                        // already implies the measurement failed.
+                        let capture_blind = capture["capture_blind_proven"].as_bool() == Some(true);
                         recorder.row(
                             &format!("wire-pointer-{}-{}", abi.name(), arm.name()),
                             wire_verdict,
