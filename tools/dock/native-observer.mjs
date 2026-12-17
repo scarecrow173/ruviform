@@ -11,7 +11,8 @@ export async function boundaries(dir, header, runs, visual, usage) {
   const stages = ['before','ready','start','stop','post-close'];
   const expected = arms.flatMap(arm => stages.map(stage => arm + '/' + stage)).concat('pair/end');
   const gaps = message => { visual.gap(message); usage.gap(message); };
-  let pid, last = -1, time = 0;
+  const recoveryWindows = new Map();
+  let pid, pending, last = -1, time = 0, observed = 0;
   for await (const s of records(join(dir, 'observer.jsonl'), true)) {
     actual(s);
     check(s.run_id === header.run_id && arms.includes(s.arm) && s.host_pid === header.host_pid &&
@@ -27,17 +28,40 @@ export async function boundaries(dir, header, runs, visual, usage) {
     const idx = expected.indexOf(s.arm + '/' + s.stage);
     check(s.kind === 'boundary' && idx > last && s.qpc > time, 'observer phase or time reversal');
     const r = runs[s.arm];
-    check(positive(s.observed_qpc) && s.observed_qpc >= s.qpc &&
+    check(positive(s.observed_qpc) && s.observed_qpc >= s.qpc && s.observed_qpc > observed &&
       (s.stage === 'end' ? s.error == null : s.pid === r.pid && s.handle === r.handle &&
         s.sibling_pid === r.sibling_pid && s.sibling_handle === r.sibling_handle) &&
       (s.stage !== 'start' || s.qpc === r.start_qpc) && (s.stage !== 'stop' || s.qpc === r.end_qpc),
     'observer boundary does not match runner');
     if (idx !== last + 1) gaps(s.arm + ': missed observer boundary');
+    if (pending && idx === last + 1) {
+      const {arm, phase, lo, hi} = pending;
+      const windows = recoveryWindows.get(arm) ?? {};
+      windows[phase] = {lo, hi:Math.min(hi,s.qpc)};
+      recoveryWindows.set(arm,windows);
+    }
+    pending = null;
+    // The C2 runner holds "before" for >=1s before opening, and
+    // "post-close" for >=2s after recording ownership_after. Only the
+    // second post-close second is sampled by the independent observer.
+    // Do not extrapolate a wider quiet interval from a delayed poll.
+    if (s.stage === 'before' || s.stage === 'post-close') {
+      const before = s.stage === 'before';
+      check(before ? s.qpc >= r.ownership_before.qpc && s.qpc < r.start_qpc :
+        s.qpc >= r.ownership_after.qpc && s.qpc > r.end_qpc,
+      s.arm + ': resource boundary outside runner lifecycle');
+      const hz = r.qpc_hz;
+      pending = {arm:s.arm, phase:before ? 'before' : 'after_close',
+        lo:Math.max(s.observed_qpc, before ? s.qpc : s.qpc + hz),
+        hi:before ? Math.min(r.start_qpc, s.qpc + hz) : s.qpc + 2 * hz,
+      };
+    }
     last = idx;
     time = s.qpc;
+    observed = s.observed_qpc;
   }
   if (last !== expected.length - 1) gaps('missing observer or terminal boundary');
-  return {pid, adapter: null};
+  return {pid, adapter: null, recoveryWindows};
 }
 
 function bind(s, header, runs, observation) {
@@ -164,6 +188,10 @@ function checkGrowth(name, warm, last, result) {
   }
 }
 
+function boundSnapshot(s, window) {
+  return window && s.scheduled_qpc >= window.lo && s.read_end_qpc < window.hi;
+}
+
 function checkRecovery(name, base, after, result) {
   for (const field of ['private_bytes', 'gpu_bytes', 'handles', 'hwnds', 'leases', 'textures']) {
     if (!natural(base[field]) || !natural(after[field])) {
@@ -265,8 +293,10 @@ export async function resources(dir, header, runs, result, observation = {}) {
       stats.warm = s;
     }
     if (s.phase === 'after_close') {
-      if (stats.base) checkRecovery(key, stats.base, s, result);
-      else result.gap(key + ': no before snapshot');
+      const win = observation.recoveryWindows?.get(key);
+      if (stats.base && boundSnapshot(stats.base,win?.before) && boundSnapshot(s,win?.after_close))
+        checkRecovery(key, stats.base, s, result);
+      else result.gap(key + ': no lifecycle-bound before/after-close observations');
     }
     stats.last = s;
     states.set(key, stats);

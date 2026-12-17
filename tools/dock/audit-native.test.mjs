@@ -443,18 +443,48 @@ test('independent WGC path joins child markers to desktop and uses every WGC arr
 
 test('a small number of CPU samples cannot prove soak or recovery; real overrun is visible', async t => {
   const dir = temporary(t), data = runs(), f = findings();
+  const row = data.closed;
+  const before = row.start_qpc - 3 * qpc_hz, post = row.end_qpc + qpc_hz;
+  row.ownership_before.qpc = before - 1;
+  const events = [['before',before],['ready',before+qpc_hz+1],['start',row.start_qpc],['stop',row.end_qpc],['post-close',post]]
+    .map(([stage,qpc]) => ({kind:'boundary',run_id,arm:'closed',stage,host_pid:17,pid:24,
+      handle:row.handle,sibling_pid:null,sibling_handle:null,qpc_hz,qpc,observed_qpc:qpc+1,observer_pid:50}));
+  const next = post + 2*qpc_hz;
+  data.floating.ownership_before.qpc = next - 1;
+  data.floating.start_qpc = next + 3*qpc_hz;
+  events.push({...events[0],arm:'floating',qpc:next,observed_qpc:next+1});
+  writeFileSync(join(dir,'observer.jsonl'),jsonl(events));
+  const observation = await boundaries(dir,header,data,findings(),findings());
+  const times = [before+2,row.start_qpc+30*qpc_hz,row.start_qpc+31*qpc_hz,post+qpc_hz];
   const samples = ['before','warm','steady','after_close'].map((phase,i) => ({
-    ...observed, scheduled_qpc:data.closed.start_qpc + qpc_hz*[-1,30,31,62][i], read_end_qpc:data.closed.start_qpc + qpc_hz*[-1,30,31,62][i] + 1,
+    ...observed, scheduled_qpc:times[i], read_end_qpc:times[i] + 1,
     processes:[17,24].map(pid => ({pid, born_100ns:String(pid*123456), cpu_100ns:25*i,
       handles:i===3?55:50, private_bytes:500, working_set_bytes:1000})),
-    run_id, arm:'closed', pid:24, qpc_hz, phase, qpc:data.closed.start_qpc + qpc_hz*[-1,30,31,62][i],
+    run_id, arm:'closed', pid:24, qpc_hz, phase, qpc:times[i],
     cpu_100ns:50*i, private_bytes:1000, working_set_bytes:2000, handles:i === 3 ? 110 : 100,
     gpu_bytes:null, gpu_percent:null, textures:null, hwnds:0, leases:0,
   }));
   writeFileSync(join(dir,'resources.jsonl'),jsonl(samples));
-  await resources(dir,header,data,f);
+  await resources(dir,header,data,f,observation);
   assert.match(f.result().failures.join(), /handles/);
   assert.match(f.result().not_run.join(), /GPU/);
+  // Same counters, but too early, straddling the open/next-arm boundary,
+  // or absent independent observer evidence: never infer a recovery failure.
+  for (const [i, time, end, obs] of [
+    [3,post+qpc_hz-1,post+qpc_hz,observation],
+    [0,before+2,before+qpc_hz,observation],
+    [3,post+qpc_hz,post+2*qpc_hz,observation],
+    [0,before,before+1,observation],
+    [0,before+2,before+3,{}],
+  ]) {
+    const rows = structuredClone(samples);
+    Object.assign(rows[i],{qpc:time,scheduled_qpc:time,read_end_qpc:end});
+    writeFileSync(join(dir,'resources.jsonl'),jsonl(rows));
+    const out = findings();
+    await resources(dir,header,data,out,obs);
+    assert.deepEqual(out.result().failures,[]);
+    assert.match(out.result().not_run.join(), /lifecycle-bound/);
+  }
   for (const edit of [s=>s.processes[1].pid++, s=>s.processes[0].born_100ns='1',
     s=>s.gpu_bytes=0, s=>s.gpu_percent=0, s=>s.cpu_100ns--, s=>s.observer_pid=17]) {
     const rows = structuredClone(samples);
