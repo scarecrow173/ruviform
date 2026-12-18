@@ -35,11 +35,11 @@ export function planSeries(args, env, platform = process.platform, arch = proces
     throw Error('set RVF_C4_MACHINE: actual OS, CPU, GPU, driver and display; no personal identifiers');
   const out = resolve(args[2]);
   if (existsSync(out)) throw Error('new series output root required; refusing to overwrite');
-  return {abi:'vst3', out, schedule:SERIES_SCHEDULE};
+  return {abi:'vst3', out, schedule:SERIES_SCHEDULE, machine:env.RVF_C4_MACHINE};
 }
 
-function writeSeriesPlan(plan) {
-  mkdirSync(plan.out);
+export function writeSeriesPlan(plan) {
+  mkdirSync(plan.out,{recursive:true});
   const threshold = join(root,'tools','dock','rf1795-tail-soak-pre-measurement.md');
   copyFileSync(threshold,join(plan.out,'rf1795-tail-soak-pre-measurement.md'));
   const value = {
@@ -48,7 +48,7 @@ function writeSeriesPlan(plan) {
     created_utc:new Date().toISOString(),
     thresholds_file:'rf1795-tail-soak-pre-measurement.md',
     thresholds_sha256:sha256File(join(plan.out,'rf1795-tail-soak-pre-measurement.md')),
-    machine:process.env.RVF_C4_MACHINE,
+    machine:plan.machine,
     schedule:plan.schedule,
     note:'schedule fixed before acquisition; reverse repetitions R1-R5 are excluded from full-order position statistics',
   };

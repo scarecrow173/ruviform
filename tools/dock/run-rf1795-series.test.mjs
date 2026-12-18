@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { SERIES_SCHEDULE, planSeries } from './run-rf1795-series.mjs';
+import { SERIES_SCHEDULE, planSeries, writeSeriesPlan } from './run-rf1795-series.mjs';
 
 test('rf1795 series preflight fixes the interleaved full-order/repetition design before launch', () => {
   const dir = mkdtempSync(join(tmpdir(),'rf1795-plan-'));
   try {
     const env = {RVF_C4_MACHINE:'Windows x64 lab; CPU; GPU; driver; display'};
-    const out = join(dir,'new-series');
+    const out = join(dir,'nested','new-series');
     assert.throws(() => planSeries(['--abi','vst3',out],env,'linux','x64'), /NotRun/);
     assert.throws(() => planSeries(['--abi','clap',out],env,'win32','x64'), /usage/);
     assert.throws(() => planSeries(['--abi','vst3',out],{RVF_C4_MACHINE:'synthetic'},'win32','x64'));
@@ -27,5 +27,10 @@ test('rf1795 series preflight fixes the interleaved full-order/repetition design
       'reverse','floating-prod-closed','reverse','prod-closed-floating','reverse',
     ]);
     assert.throws(() => planSeries(['--abi','vst3',dir],env,'win32','x64'), /overwrite/);
-  } finally { rmdirSync(dir); }
+    writeSeriesPlan(plan);
+    assert.equal(existsSync(join(out,'series-plan.json')),true);
+    const written = JSON.parse(readFileSync(join(out,'series-plan.json'),'utf8'));
+    assert.equal(written.machine,env.RVF_C4_MACHINE);
+    assert.match(written.thresholds_sha256,/^[0-9a-f]{64}$/);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
 });

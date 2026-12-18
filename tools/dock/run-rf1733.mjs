@@ -226,7 +226,7 @@ async function run() {
   if (suite === 'production' || suite === 'production-soak') names.push(productionRunnerStem(abi) + '.exe');
   const sha256 = Object.fromEntries(names.map(name =>
     [name, createHash('sha256').update(readFileSync(join(bin,name))).digest('hex')]));
-  mkdirSync(out);
+  mkdirSync(out,{recursive:true});
   const thresholdSource = suite === 'separation' ?
     'rf1733-separation-pre-measurement.md' : suite === 'production' ?
     'rf1735-production-pre-measurement.md' : suite === 'production-soak' ?
