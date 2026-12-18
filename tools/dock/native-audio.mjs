@@ -157,7 +157,8 @@ export async function measureAudio(dir, header, row) {
   check(claimed?.late === late && agrees(callbackTicks, claimed.callback_ticks) &&
     Array.isArray(claimed.legs) && claimed.legs.length === legs.length &&
     legs.every((leg,i) => agrees(leg, claimed.legs[i])), invalid('runner budget does not match samples'));
-  return {callback_ticks: callbackTicks, qpc_hz: a.qpc_hz, frames, min_frames: minFrames,
+  return {callback_ticks: callbackTicks, callback_mean: ticks.reduce((a,b) => a + b, 0) / ticks.length,
+    qpc_hz: a.qpc_hz, frames, min_frames: minFrames,
     max_frames: maxFrames, late, legs, first_qpc: first, last_qpc: previous.end_qpc,
     callback_span_ticks:span, target_ticks:targetTicks, tail_callbacks:ticks.length - Math.ceil(target / a.period_frames),
     ...(resize && {resize:resize.report()}), short, device: null};

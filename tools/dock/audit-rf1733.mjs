@@ -10,9 +10,14 @@ import { measureAudio } from './native-audio.mjs';
 import { compareCallbackArm } from './native-arm-budget.mjs';
 
 export const RF1733_SCHEMA = 'rf1733-direct-callback-v1';
+export const RF1733_SEPARATION_SCHEMA = 'rf1733-separation-callback-v1';
 export const RF1733_WORKLOAD_SHA256 = '9295982f8dafbbff92c092ba526cd6fd196d5928bc43389b1205a8f3d190e455';
-const ARMS = ['closed', 'floating', 'b0-keys'];
-const EDITOR_ARMS = ['floating', 'b0-keys'];
+const CANONICAL_ARMS = ['closed', 'floating', 'b0-keys'];
+const SEPARATION_FORWARD = ['closed', 'floating', 'floating-320x240', 'b0-keys', 'b0-320x240'];
+const SEPARATION_REVERSE = [...SEPARATION_FORWARD].reverse();
+const CANONICAL_EDITOR_ARMS = ['floating', 'b0-keys'];
+const SEPARATION_EDITOR_ARMS = ['floating', 'floating-320x240', 'b0-keys', 'b0-320x240'];
+const SMALL_ARMS = ['floating-320x240', 'b0-320x240'];
 const TICK_NS = 16_666_667n;
 const WARMUP_TICKS = 60n;
 const KEY_EVERY_TICKS = 60n;
@@ -64,11 +69,29 @@ function provenance(dir, names) {
   return out;
 }
 
+function schemaInfo(header) {
+  if (header.schema === RF1733_SCHEMA)
+    return {schema:header.schema, arms:CANONICAL_ARMS, editorArms:CANONICAL_EDITOR_ARMS, separation:false};
+  if (header.schema === RF1733_SEPARATION_SCHEMA) {
+    const expected = header.arm_order === 'forward' ? SEPARATION_FORWARD :
+      header.arm_order === 'reverse' ? SEPARATION_REVERSE : null;
+    check(header.suite === 'separation' && Array.isArray(expected) &&
+      JSON.stringify(header.arm_sequence) === JSON.stringify(expected),
+      'not a predeclared RF#1733 separation order');
+    return {schema:header.schema, arms:expected, editorArms:SEPARATION_EDITOR_ARMS, separation:true};
+  }
+  check(false, 'not a predeclared RF#1733 schema');
+}
+
 function validateHeader(header) {
   actual(header, header.abi);
-  check(header.kind === 'run' && header.schema === RF1733_SCHEMA && header.method === 'B0' &&
-    header.workload === 'keys' && header.workload_sha256 === RF1733_WORKLOAD_SHA256,
+  check(header.kind === 'run' && [RF1733_SCHEMA,RF1733_SEPARATION_SCHEMA].includes(header.schema) &&
+    header.method === 'B0' && header.workload === 'keys' &&
+    header.workload_sha256 === RF1733_WORKLOAD_SHA256,
     'not a predeclared RF#1733 B0 keys run');
+  const info = schemaInfo(header);
+  if (!info.separation) check(header.arm_order == null || header.arm_order === 'forward',
+    'canonical RF#1733 run uses the fixed forward order');
   check(header.machine !== 'unrecorded', 'hardware/machine identity unrecorded');
   check(header.os === 'windows' && header.release === true && header.seconds === 60,
     'not the fixed 60 second Windows release acquisition');
@@ -76,25 +99,30 @@ function validateHeader(header) {
     'missing ABI, host or clock identity');
   check(digest(header.fixture_sha256) && digest(header.runner_sha256) && digest(header.executable_sha256),
     'missing executable/fixture hashes');
+  return info;
 }
 
-function validateArmRows(all) {
+function validateArmRows(all, info) {
   const arms = all.filter(row => row.kind === 'arm');
-  check(arms.length === 3 && ARMS.every((name,i) => arms[i].arm === name),
-    'expected exactly closed/floating/b0-keys arm rows in order');
-  for (const row of arms) {
-    check(row.schema === RF1733_SCHEMA && row.method === 'B0' &&
+  check(arms.length === info.arms.length && info.arms.every((name,i) => arms[i].arm === name),
+    'arm rows do not match the predeclared execution order');
+  for (const [i,row] of arms.entries()) {
+    check(row.schema === info.schema && row.method === 'B0' &&
       row.workload_sha256 === RF1733_WORKLOAD_SHA256 && positive(row.pid) &&
       positive(row.start_qpc) && row.end_qpc >= row.start_qpc + 60 * row.qpc_hz,
       'malformed RF#1733 arm row');
+    if (info.separation)
+      check(row.sequence_index === i && row.sequence_len === info.arms.length &&
+        row.arm_order === (info.arms === SEPARATION_FORWARD ? 'forward' : 'reverse'),
+        'separation sequence metadata mismatch');
     check(row.ownership?.sessions_registered_end === true, `${row.arm}: editor session ownership was not retired`);
     if (row.arm !== 'closed') check(row.editor_destroyed === true, `${row.arm}: editor HWND survived close`);
   }
   return Object.fromEntries(arms.map(row => [row.arm, row]));
 }
 
-async function auditAudio(dir, header, armRows) {
-  for (const name of ARMS) {
+async function auditAudio(dir, header, armRows, info) {
+  for (const name of info.arms) {
     const row = armRows[name];
     actual(row, header.abi);
     row.measured = await measureAudio(dir, header, row);
@@ -137,8 +165,8 @@ async function auditAudio(dir, header, armRows) {
     budget:compared,
     positive_control:positiveControl,
     negative_control:negativeControl,
-    measured:Object.fromEntries(ARMS.map(name => [name,armRows[name].measured])),
-    endpoint:Object.fromEntries(ARMS.map(name => [name,{
+    measured:Object.fromEntries(info.arms.map(name => [name,armRows[name].measured])),
+    endpoint:Object.fromEntries(info.arms.map(name => [name,{
       period_frames:armRows[name].audio.period_frames,
       buffer_frames:armRows[name].audio.buffer_frames,
       session_guid:armRows[name].audio.session_guid,
@@ -250,7 +278,7 @@ function matchVisual(armRow, displayRows, inputs, gaps) {
     missing_inputs:missing, latency_ms:stats, max_latency_ms:stats?.max ?? null};
 }
 
-async function auditVisual(dir, armRows) {
+async function auditVisual(dir, armRows, info) {
   const displayPath = path.join(dir,'display.jsonl');
   const observerPath = path.join(dir,'observer.jsonl');
   if (!existsSync(displayPath) || !existsSync(observerPath))
@@ -258,16 +286,21 @@ async function auditVisual(dir, armRows) {
   const displayRows = await rows(displayPath,true);
   const observerRows = await rows(observerPath,true);
   const activity = {};
-  for (const arm of ARMS) {
+  for (const arm of info.arms) {
     const file = path.join(dir,`${arm}.activity.jsonl`);
     activity[arm] = validateActivity(await rows(file),armRows[arm],armRows[arm].qpc_hz);
   }
   const visualGap = reason => /desktop|dock|marker|HWND|token|output|frame|DPI|clipped|occluded|foreign/i.test(reason);
   const arms = {};
-  for (const arm of EDITOR_ARMS) {
+  for (const arm of info.editorArms) {
     const rowsForArm = visualRowsFor(displayRows,armRows[arm]);
     const gaps = observerRows.filter(row => row.kind === 'gap' && row.arm === arm &&
       row.stage === 'start' && visualGap(row.reason ?? ''));
+    if (SMALL_ARMS.includes(arm)) {
+      const controlled = rowsForArm.filter(row => row.width === 320 && row.height === 240).length;
+      if (!rowsForArm.length || controlled / rowsForArm.length < 0.95)
+        gaps.push({reason:`controlled editor surface is 320x240 in ${controlled}/${rowsForArm.length} desktop rows`});
+    }
     const journal = activity[arm];
     if (journal.verdict === 'NotRun') {
       arms[arm] = {...journal, matches:0};
@@ -282,13 +315,13 @@ async function auditVisual(dir, armRows) {
     matches:arms.floating?.matches ?? 0,
   };
   if (!positiveControl.pass) {
-    for (const arm of EDITOR_ARMS) {
+    for (const arm of info.editorArms) {
       arms[arm] = {verdict:'NotRun', failures:[], not_run:['Floating visual positive control produced no correlation'],
         raw_arm_result:arms[arm], matches:arms[arm].matches ?? 0};
     }
   }
   const combined = findings();
-  for (const arm of EDITOR_ARMS) {
+  for (const arm of info.editorArms) {
     if (arms[arm].verdict === 'Fail') combined.fail(`${arm}: ${arms[arm].failures.join('; ')}`);
     if (arms[arm].verdict === 'NotRun') combined.gap(`${arm}: ${arms[arm].not_run.join('; ')}`);
   }
@@ -298,9 +331,9 @@ async function auditVisual(dir, armRows) {
     negative_control:{verdict:'NotRun', reason:'resource/visual negative-control hooks are not implemented; endpoint negative control is the predeclared oracle control'}};
 }
 
-function resourceRowsByArm(resourceRows, armRows) {
+function resourceRowsByArm(resourceRows, armRows, info) {
   const out = {};
-  for (const arm of ARMS) {
+  for (const arm of info.arms) {
     const rowsForArm = resourceRows.filter(row => row.arm === arm && row.run_id === armRows[arm].run_id);
     rowsForArm.sort((a,b) => a.qpc - b.qpc);
     for (const row of rowsForArm) {
@@ -338,10 +371,10 @@ function resourceStats(rowsForArm) {
     first_steady:first, last_steady:last, before_open:beforeOpen, after_close:afterClose};
 }
 
-function compareResources(byArm, gaps) {
+function compareResources(byArm, gaps, info) {
   const f = findings();
   const stats = {}, retirement = {}, gpu = {observed:true};
-  for (const arm of ARMS) {
+  for (const arm of info.arms) {
     stats[arm] = resourceStats(byArm[arm]);
     if (stats[arm].error) f.gap(`${arm}: ${stats[arm].error}`);
   }
@@ -353,13 +386,13 @@ function compareResources(byArm, gaps) {
     if (cpuMeanDelta > 10) f.fail(`B0 CPU mean delta ${cpuMeanDelta.toFixed(3)}% exceeds +10% of one core`);
     if (cpuP95Delta > 15) f.fail(`B0 CPU p95 delta ${cpuP95Delta.toFixed(3)}% exceeds +15% of one core`);
     if (memoryDelta > 256 * 1024 * 1024) f.fail('B0 private memory delta exceeds +256 MiB');
-    for (const arm of ARMS) {
+    for (const arm of info.arms) {
       const growth = stats[arm].growth;
       if ((growth.private_bytes ?? 0) >= 0.05 || (growth.handles ?? 0) >= 0.05)
         f.fail(`${arm}: steady resource growth exceeds 5%`);
     }
 
-    const gpuPairs = ARMS.map(arm => {
+    const gpuPairs = ['floating','b0-keys'].map(arm => {
       const steady = byArm[arm].filter(row => row.phase === 'steady');
       return steady.length > 0 && steady.every(row => row.gpu_percent != null && row.gpu_bytes != null);
     });
@@ -380,10 +413,56 @@ function compareResources(byArm, gaps) {
       gpu.bytes_delta = memoryDeltaGpu;
     } else {
       gpu.observed = false;
-      f.gap('GPU utilization/bytes attribution unavailable for one or more arms');
+      gpu.coverage = Object.fromEntries(['floating','b0-keys'].map(arm => {
+        const steady = byArm[arm].filter(row => row.phase === 'steady');
+        const pids = new Set();
+        let sharedBytes = 0, engineRows = 0, memoryRows = 0;
+        for (const row of steady) {
+          for (const key of Object.keys(row.gpu_engines ?? {})) {
+            const pid = Number(/^pid_(\d+)_/.exec(key)?.[1]);
+            if (pid) pids.add(pid);
+          }
+          engineRows += Object.keys(row.gpu_engines ?? {}).length ? 1 : 0;
+          memoryRows += Object.keys(row.gpu_dedicated ?? {}).length ? 1 : 0;
+          sharedBytes += Object.values(row.gpu_shared ?? {}).some(value => value !== 0) ? 1 : 0;
+        }
+        return [arm,{steady_rows:steady.length, rows_with_engine_counters:engineRows,
+          rows_with_memory_counters:memoryRows, rows_with_nonzero_shared_bytes:sharedBytes,
+          counter_process_ids:[...pids].sort((a,b) => a-b)}];
+      }));
+      f.gap('GPU utilization/bytes attribution unavailable: PDH omits idle process instances without an independent zero/non-enumeration discriminator, and shared GPU memory is not exclusively attributable to the measured processes');
     }
 
-    for (const arm of ARMS) {
+    if (info.separation) {
+      const hostPairs = ['floating','b0-keys'].map(arm => {
+        const steady = byArm[arm].filter(row => row.phase === 'steady');
+        return steady.length > 0 && steady.every(row =>
+          row.gpu_host_percent != null && row.gpu_host_dedicated_bytes != null);
+      });
+      if (hostPairs.every(Boolean)) {
+        const percent = arm => byArm[arm].filter(row => row.phase === 'steady')
+          .map(row => row.gpu_host_percent);
+        const bytes = arm => byArm[arm].filter(row => row.phase === 'steady')
+          .map(row => row.gpu_host_dedicated_bytes);
+        const floatingQ = quantiles([...percent('floating')]);
+        const b0Q = quantiles([...percent('b0-keys')]);
+        const bytesDelta = mean(bytes('b0-keys')) - mean(bytes('floating'));
+        if (b0Q.p95 - floatingQ.p95 > 10)
+          f.fail('B0 host-scope GPU utilization p95 delta exceeds +10 points');
+        if (bytesDelta > 256 * 1024 * 1024)
+          f.fail('B0 host-scope dedicated GPU memory delta exceeds +256 MiB');
+        gpu.host_scope = {
+          utilization:{floating:floatingQ,b0_keys:b0Q},
+          dedicated_bytes_delta:bytesDelta,
+          scope:'measured host process only; child and DWM/compositor GPU work remain unobserved',
+        };
+      } else {
+        f.gap('host-scope PDH GPU counters missing in one or more canonical comparison arms');
+      }
+      f.gap('child-process and DWM/compositor GPU work are outside host-scope attribution and remain unobserved');
+    }
+
+    for (const arm of info.arms) {
       const before = stats[arm].before_open, after = stats[arm].after_close;
       if (!before || !after) {
         f.gap(`${arm}: missing before-open or post-close+1s resource sample`);
@@ -405,7 +484,6 @@ function compareResources(byArm, gaps) {
       if (item.gpu_bytes_delta == null) f.gap(`${arm}: GPU byte retirement unobserved`);
       else if (Math.abs(item.gpu_bytes_delta) > 32 * 1024 * 1024)
         f.fail(`${arm}: GPU bytes did not retire within ±32 MiB`);
-      f.gap(`${arm}: texture/lease retirement cannot be independently counted by this observer`);
     }
   }
   const result = f.result();
@@ -415,7 +493,99 @@ function compareResources(byArm, gaps) {
   }])), retirement, gpu};
 }
 
-async function auditResources(dir, armRows) {
+function pointer(value) {
+  return typeof value === 'string' && /^0x[0-9A-F]+$/.test(value);
+}
+
+function auditTextureRetirement(dir, armRows) {
+  const metaPath = path.join(dir,'d3d11-resource-etw.json');
+  const eventsPath = path.join(dir,'d3d11-resource-events.jsonl');
+  if (!existsSync(metaPath) || !existsSync(eventsPath))
+    return {verdict:'NotRun', not_run:['D3D11 Resources ETW capture is absent']};
+  const meta = JSON.parse(readFileSync(metaPath,'utf8'));
+  check(meta.schema === 'rf1733-d3d11-resource-etw-v1' &&
+    meta.provider?.toUpperCase() === '{DB6F6DDB-AC77-4E88-8253-819DF9BBF140}' &&
+    meta.keyword === '0x4' && digest(meta.etl_sha256) && digest(meta.events_sha256),
+    'malformed D3D11 resource capture metadata');
+  const rows = parseJsonLines(readFileSync(eventsPath,'utf8'),eventsPath);
+  const eventsHash = createHash('sha256').update(readFileSync(eventsPath)).digest('hex');
+  check(eventsHash === meta.events_sha256 && rows.length === meta.event_rows,
+    'D3D11 resource event file does not match capture metadata');
+  const loss = Number(meta.events_lost ?? 0) + Number(meta.buffers_lost ?? 0);
+  if (loss !== 0 || meta.stop_status !== 0)
+    return {verdict:'NotRun', not_run:[`D3D11 ETW capture incomplete: lost=${loss}, stop=${meta.stop_status}`]};
+
+  const allowedPids = new Set();
+  for (const row of Object.values(armRows)) {
+    allowedPids.add(row.pid);
+    allowedPids.add(row.host_pid);
+  }
+  const key = row => `${row.pid}:${row.device}:${row.object}`;
+  const starts = new Map(), preexisting = new Map(), pairs = [], unmatchedStops = [];
+  const push = (map,row) => {
+    const id = key(row);
+    if (!map.has(id)) map.set(id,[]);
+    map.get(id).push(row);
+  };
+  for (const [index,row] of rows.entries()) {
+    check(row.schema === 'rf1733-d3d11-resource-event-v1' && allowedPids.has(row.pid) &&
+      positive(row.qpc) && [12,13,14,18].includes(row.event_id) && pointer(row.object) && pointer(row.device),
+      `malformed D3D11 resource event ${index}`);
+    if (row.event_id === 12) push(starts,row);
+    if (row.event_id === 14) push(preexisting,row);
+    if (row.event_id === 13) {
+      const id = key(row);
+      const creation = starts.get(id)?.shift() ?? preexisting.get(id)?.shift() ?? null;
+      if (creation) pairs.push({creation, destruction:row});
+      else unmatchedStops.push(row);
+    }
+  }
+
+  const arms = {};
+  for (const arm of Object.keys(armRows)) {
+    const armRow = armRows[arm];
+    const before = armRow.before_open_qpc ?? armRow.start_qpc;
+    const close = armRow.post_close_qpc ?? armRow.end_qpc;
+    const end = close + armRow.qpc_hz;
+    const inWindow = row => row.qpc >= before && row.qpc <= end;
+    const created = rows.filter(row => row.event_id === 12 && inWindow(row));
+    const destroyed = rows.filter(row => row.event_id === 13 && inWindow(row));
+    const createdKeys = new Set(created.map(key));
+    arms[arm] = {
+      window_qpc:{before,close,end},
+      texture2d_created:created.length,
+      texture2d_destroyed:destroyed.length,
+      created_destroyed_in_window:destroyed.filter(row => createdKeys.has(key(row))).length,
+      dcstart_seen:rows.filter(row => row.event_id === 14 && inWindow(row)).length,
+    };
+  }
+
+  const positive_control = {};
+  for (const arm of SMALL_ARMS) {
+    const armRow = armRows[arm];
+    if (!armRow) continue;
+    const openEnd = armRow.start_qpc + armRow.qpc_hz;
+    const retireEnd = (armRow.post_close_qpc ?? armRow.end_qpc) + armRow.qpc_hz;
+    const candidates = rows.filter(row => row.event_id === 12 && row.width === 320 && row.height === 240 &&
+      row.qpc >= (armRow.before_open_qpc ?? armRow.start_qpc) && row.qpc <= openEnd);
+    const retired = candidates.filter(candidate => pairs.some(pair =>
+      pair.creation.qpc === candidate.qpc && pair.creation.object === candidate.object &&
+      pair.creation.pid === candidate.pid && pair.destruction.qpc <= retireEnd));
+    positive_control[arm] = {candidates:candidates.length, retired:retired.length,
+      pass:retired.length > 0};
+  }
+  const positivePass = Object.values(positive_control).length === SMALL_ARMS.length &&
+    Object.values(positive_control).every(control => control.pass);
+  if (!rows.length) return {verdict:'NotRun', not_run:['D3D11 Resources capture contained no target-process Texture2D events'], positive_control};
+  if (!positivePass)
+    return {verdict:'Unsupported', unsupported:['320x240 Texture2D creation/destruction positive control did not pass for both controlled-size arms; surface attribution is not established'],
+      positive_control, arms, unmatched_stops:unmatchedStops.length,
+      scope:'ETW object identity and dimensions are inferred editor evidence, not semantic editor leases'};
+  return {verdict:'Pass', positive_control, arms, unmatched_stops:unmatchedStops.length,
+    scope:'Texture2D object lifetimes filtered to measured process IDs; editor attribution remains dimension-inferred and lease semantics are not observed'};
+}
+
+async function auditResources(dir, armRows, info) {
   const resourcePath = path.join(dir,'resources.jsonl');
   const observerPath = path.join(dir,'observer.jsonl');
   if (!existsSync(resourcePath) || !existsSync(observerPath))
@@ -425,17 +595,45 @@ async function auditResources(dir, armRows) {
   if (!resourceRows.length) return {verdict:'NotRun', not_run:['resource observer wrote no samples']};
   const resourceGap = row => row.kind === 'gap' &&
     /resource|process|sampler|target executable|device runner/i.test(row.reason ?? '');
-  return compareResources(resourceRowsByArm(resourceRows,armRows),observerRows.filter(resourceGap));
+  const result = compareResources(resourceRowsByArm(resourceRows,armRows,info),observerRows.filter(resourceGap),info);
+  const texture = info.separation ? auditTextureRetirement(dir,armRows) :
+    {verdict:'NotRun', not_run:['texture/lease retirement cannot be independently counted by this observer']};
+  result.texture = texture;
+  if (texture.verdict !== 'Pass') {
+    if (result.verdict === 'Pass') result.verdict = 'NotRun';
+    result.not_run = [...(result.not_run ?? []),
+      ...(texture.not_run ?? texture.unsupported ?? ['texture retirement oracle unsupported'])];
+  } else {
+    result.not_run = [...(result.not_run ?? []),'editor lease retirement semantics remain unobserved even when Texture2D object lifetimes are counted'];
+    if (result.verdict === 'Pass') result.verdict = 'NotRun';
+  }
+  return result;
+}
+
+function separationDeltas(audio) {
+  const metric = (arm, field) => field === 'mean' ? audio.measured[arm].callback_mean :
+    audio.measured[arm].callback_ticks[field];
+  const delta = (a,b,field) => metric(a,field) - metric(b,field);
+  const out = {};
+  for (const field of ['mean','p50','p99']) {
+    out[field] = {
+      canonical_paired_b0_minus_floating:delta('b0-keys','floating',field),
+      topology_at_fixed_size_b0_minus_floating:delta('b0-320x240','floating-320x240',field),
+      b0_size_effect_large_minus_control:delta('b0-keys','b0-320x240',field),
+      floating_size_effect_natural_minus_control:delta('floating','floating-320x240',field),
+    };
+  }
+  return out;
 }
 
 export async function auditRf1733(dir) {
   const all = await rows(path.join(dir,'run.jsonl'));
   const header = all.find(row => row.kind === 'run');
-  validateHeader(header);
-  const armRows = validateArmRows(all);
-  const audio = await auditAudio(dir,header,armRows);
-  const visual = await auditVisual(dir,armRows);
-  const resources = await auditResources(dir,armRows);
+  const info = validateHeader(header);
+  const armRows = validateArmRows(all,info);
+  const audio = await auditAudio(dir,header,armRows,info);
+  const visual = await auditVisual(dir,armRows,info);
+  const resources = await auditResources(dir,armRows,info);
   const combined = findings();
   for (const [lane,result] of Object.entries({audio,visual,resources})) {
     if (result.verdict === 'Fail') combined.fail(`${lane}: ${(result.failures ?? []).join('; ') || 'lane failed'}`);
@@ -447,7 +645,9 @@ export async function auditRf1733(dir) {
   const result = combined.result();
   return {
     oracle:'rf1733-independent-audit-v1',
-    schema:RF1733_SCHEMA,
+    schema:info.schema,
+    suite:info.separation ? 'separation' : 'canonical',
+    arm_order:header.arm_order ?? 'forward',
     verdict:result.verdict,
     failures:result.failures,
     not_run:result.not_run,
@@ -460,13 +660,18 @@ export async function auditRf1733(dir) {
       audio:audio.negative_control,
       visual:visual.negative_control,
     },
+    separation:info.separation ? {
+      unit:'QPC ticks; positive means the first arm is slower',
+      deltas:separationDeltas(audio),
+      interpretation:'run-level raw deltas only; forward/reverse series classification is performed by the independent series auditor',
+    } : null,
     audio,
     visual,
     resources,
     artifacts:provenance(dir,[
       'run.jsonl','live.json','observer.jsonl','display.jsonl','resources.jsonl',
-      'closed.audio.jsonl','floating.audio.jsonl','b0-keys.audio.jsonl',
-      'closed.activity.jsonl','floating.activity.jsonl','b0-keys.activity.jsonl',
+      ...info.arms.flatMap(arm => [`${arm}.audio.jsonl`,`${arm}.activity.jsonl`]),
+      'd3d11-resource-etw.json','d3d11-resource-events.jsonl','audio-glitch-etw.json','audio-glitch-events.jsonl','audio-glitch-control.json','audio-glitch-oracle.json',
     ]),
   };
 }

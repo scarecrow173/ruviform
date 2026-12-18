@@ -28,6 +28,11 @@ test('rf1733 preflight isolates ABI, artifacts, machine identity and output befo
     assert.ok(vst3.builds[2].includes('tools/dock/observer/Cargo.toml'));
     const clap = plan(['--abi','clap',fresh],env,'win32','x64');
     assert.ok(clap.builds[0].includes('ruviform-plugin-test-clap') && clap.builds[0].includes('c5-fixture'));
+    const separation = plan([...vst3Args,'--suite','separation','--order','reverse'],env,'win32','x64');
+    assert.equal(separation.suite,'separation');
+    assert.equal(separation.order,'reverse');
+    assert.throws(() => plan([...vst3Args,'--suite','separation','--order','random'],env,'win32','x64'), /order/);
+    assert.throws(() => plan([...vst3Args,'--suite','canonical','--order','reverse'],env,'win32','x64'), /only --suite separation/);
   } finally { rmdirSync(dir); }
 });
 

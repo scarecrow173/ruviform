@@ -279,7 +279,7 @@ impl DeviceArm {
 
     // Invoked separately, after all measurement arms, only if explicitly
     // enabled. Do not import this stream's glitch into any measured arm.
-    pub(super) fn control() -> Result<Value, String> {
+    pub(crate) fn control() -> Result<Value, String> {
         let limit = Instant::now() + Duration::from_secs(5);
         let worker = thread::Builder::new()
             .name("c4-etw-control".to_owned())

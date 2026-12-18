@@ -35,18 +35,19 @@ export function compareCallbackArm(method, workload, header, closed, floating, c
     hashes.every(digest) && new Set(hashes).size === 3, 'missing run/fixture provenance');
   const direct = method !== 'C2';
   if (direct) {
-    check(header.schema === 'rf1733-direct-callback-v1' && header.method === method &&
-      header.workload === workload && digest(header.workload_sha256), 'predeclared direct-Dock workload required');
+    check(['rf1733-direct-callback-v1','rf1733-separation-callback-v1'].includes(header.schema) &&
+      header.method === method && header.workload === workload && digest(header.workload_sha256),
+      'predeclared direct-Dock workload required');
   } else {
     check(header.schema === 'rf1242-native-v1' && header.abi === 'vst3', 'not the legacy C2 acquisition');
   }
-  const routes = plan.routes, sessions = new Set();
+  const routes = plan.routes, sessions = new Set(), attachments = new Set();
   for (const [i,r] of rows.entries()) {
     const a = r?.audio, m = r?.measured;
     check(clean(r) && clean(a) && clean(m) && r.kind === 'arm' && r.arm === names[i] && r.endpoint_returned === true &&
       r.run_id === header.run_id && r.qpc_hz === header.qpc_hz && (r.abi == null || r.abi === header.abi) &&
-      positive(r.start_qpc) && r.end_qpc > r.start_qpc && positive(r.end_qpc) &&
-      (!i || rows[i-1].end_qpc <= r.start_qpc), 'mismatched role, run or arm chronology');
+      positive(r.start_qpc) && r.end_qpc > r.start_qpc && positive(r.end_qpc),
+      'mismatched role, run or arm chronology');
     if (direct) {
       check(r.method === method && r.abi === header.abi && r.workload_sha256 === header.workload_sha256 &&
         a.coverage === 'frames+qpc-v1' && m.target_ticks === header.seconds * header.qpc_hz &&
@@ -67,16 +68,21 @@ export function compareCallbackArm(method, workload, header, closed, floating, c
       'incomplete callback observation');
     for (let j = 0; j < routes; ++j) {
       const stream = a.streams[j], leg = m.legs[j];
+      const attachment = stream && `${stream.host_run}:${stream.slot}:${stream.attach_sequence}`;
       check(stream && positive(stream.pid) && named(stream.handle) && natural(stream.generation) &&
         stream.pid === (j ? r.sibling_pid : r.pid) && stream.handle === (j ? r.sibling_handle : r.handle) &&
         named(stream.host_run) && natural(stream.slot) && positive(stream.attach_sequence) &&
         same(stream,closed.audio.streams[j],['pid','handle','generation','host_run','slot']) &&
-        (!i || stream.attach_sequence > rows[i-1].audio.streams[j].attach_sequence) &&
+        !attachments.has(attachment) &&
         (!j || (stream.pid !== a.streams[0].pid && stream.slot !== a.streams[0].slot)) &&
         leg && positive(leg.Observed) && natural(leg.Missing) && natural(leg.SubmitDropped),
       'changed instance, aliased route or absent callback counters');
+      attachments.add(attachment);
     }
   }
+  for (const [i,a] of rows.entries()) for (const b of rows.slice(i + 1))
+    check(a.end_qpc <= b.start_qpc || b.end_qpc <= a.start_qpc,
+      'mismatched role, run or arm chronology');
   const [base,flt,m] = rows.map(r => r.measured);
   const failures = [];
   if (BigInt(m.callback_ticks.p99) * 10n > BigInt(base.callback_ticks.p99) * 11n)
