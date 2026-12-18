@@ -52,6 +52,20 @@
 //! cross-process mechanism rf#1735 integrates; it is not the banned
 //! child-created owner/owned floating topology.
 //!
+//! Docked open also creates one runner-owned hidden input-owner window on
+//! this UI thread. Windows was measured to materialize the thread's IMM32/TSF
+//! IME objects only once that thread owns a non-child window; a child editor
+//! alone does not trigger that materialization. This is an observed OS
+//! implementation behavior, not a documented public contract, so the runner
+//! keeps it isolated here and exposes no dependency on it in the wire or
+//! plugin-facing vocabulary. The input owner is thread-scoped rather than
+//! surface-scoped: every docked instance on the runner shares it, and it
+//! stays alive across close/reopen until UI-thread teardown. It has no
+//! parent or owner, uses its own window class so floating-container discovery
+//! cannot confuse it with a surface, and is created regardless of the IME
+//! layout active at open time because users can switch input locale while an
+//! editor is already open.
+//!
 //! UX inventory for the ownerless topology: there is no OS-supplied host
 //! Z-order follow, minimize/restore follow, activation coupling, or close
 //! propagation from a host window. Visibility, size, and focus use the
@@ -101,7 +115,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_OVERLAPPED,
+    WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 
 /// The `Opened.capabilities` bitfields this runner reports, in
@@ -562,6 +576,12 @@ fn ui_thread_main_with_com(
     observe_owner("owner.ready", None);
 
     let mut surfaces: HashMap<u32, GuiSurface> = HashMap::new();
+    // Thread-scoped IME input owner. It is populated lazily by the first
+    // docked open and intentionally survives every surface close/reopen;
+    // the single teardown at the end of this function is its only destroy
+    // point, so multiple instances can share it without reference-count
+    // ordering coupling to plugin hooks.
+    let mut input_owner: Option<InputOwner> = None;
     // The pump loop returns `true` only on a clean `Shutdown` request —
     // every other exit (a `GetMessageW` `WM_QUIT`/error, or a caught
     // panic) is a death the serve loop must hear about.
@@ -592,7 +612,8 @@ fn ui_thread_main_with_com(
                         reply_id,
                         reply,
                     } => {
-                        let result = run_verb(&mut surfaces, instance, plugin, command);
+                        let result =
+                            run_verb(&mut surfaces, &mut input_owner, instance, plugin, command);
                         // The deferred verdict rides the serve loop's
                         // channel — the command loop (single stdout
                         // writer) emits the `Reply` itself, so a wedged
@@ -676,6 +697,11 @@ fn ui_thread_main_with_com(
     // evidence ordered after last-resort teardown without catching or
     // relabeling a teardown panic.
     drop(requests);
+    // Retire every plugin face before removing the thread-wide input owner.
+    // The owner is infrastructural, never a surface, so surface close/open
+    // cycles never reach this teardown.
+    drop(surfaces);
+    drop(input_owner);
     observe_owner("owner.exit", None);
     // A caught panic still kills the thread — resume it so the default
     // hook reports the payload and the join observes the death. The
@@ -718,6 +744,7 @@ fn control_event_name(request: &crate::OwnerRequest) -> &'static str {
 #[expect(clippy::too_many_lines)]
 fn run_verb(
     surfaces: &mut HashMap<u32, GuiSurface>,
+    input_owner: &mut Option<InputOwner>,
     instance: u32,
     plugin: SendControlPtr,
     command: WireCommand,
@@ -749,7 +776,7 @@ fn run_verb(
             mode: wire::OpenGuiMode::Docked,
             parent,
             size,
-        } => open_docked(surfaces, instance, plugin, parent, size),
+        } => open_docked(surfaces, input_owner, instance, plugin, parent, size),
         WireCommand::CloseGui => {
             // The command thread only marshals a close with a live
             // surface; a missing map entry is the same defined
@@ -856,8 +883,16 @@ fn run_verb(
 /// container is created, no owner-hint rewrite occurs, and the host remains
 /// the owner of the parent HWND. The runner records the parent only as the
 /// coordinate/delivery root for later wire input verbs.
+///
+/// Before the plugin hook creates its child editor, ensure this UI thread has
+/// its one hidden input owner. Creating it first keeps the ordering simple:
+/// when window creation fails the open reports the child-side OS-resource
+/// `Ipc` vocabulary and no half-attached editor has to be rolled back. The
+/// owner is thread-wide, so a second docked instance reuses it rather than
+/// taking a per-surface reference.
 fn open_docked(
     surfaces: &mut HashMap<u32, GuiSurface>,
+    input_owner: &mut Option<InputOwner>,
     instance: u32,
     plugin: &mut (dyn ErasedControlPlugin + 'static),
     parent: ParentLease,
@@ -865,6 +900,9 @@ fn open_docked(
 ) -> Result<WireReply, HostError> {
     if parent.payload() == 0 {
         return Err(HostError::InvalidValue);
+    }
+    if !ensure_input_owner(input_owner) {
+        return Err(HostError::Ipc);
     }
     // A second open on a live surface receives the plugin's own defined
     // decline, the same policy `open_floating` implements.
@@ -1232,11 +1270,98 @@ fn deliver_pointer(surface: &mut GuiSurface, event: GuiPointerEvent) {
     }
 }
 
+// --- hidden input owner --------------------------------------------------
+
+/// The runner UI thread's one hidden non-child input-owner window. It is not
+/// a surface and never receives plugin input directly: its only role is to
+/// make the thread eligible for the per-thread IMM32/TSF window objects that
+/// Windows was observed to materialize for a non-child-window owner. That
+/// materialization is an OS implementation behavior rather than a documented
+/// contract, which is why this type stays private to the runner and no wire
+/// capability is upgraded from its presence.
+struct InputOwner {
+    hwnd: HWND,
+}
+
+impl InputOwner {
+    /// Creates the hidden owner. `WS_EX_TOOLWINDOW` keeps it out of shell
+    /// task switching and `WS_EX_NOACTIVATE` bars activation even if the OS
+    /// ever shows it; it is born hidden, untitled, unowned, unparented, and
+    /// one pixel large. `EnumWindows` can still enumerate any top-level
+    /// window, so discovery separation is carried by the dedicated class name
+    /// rather than by pretending the window is invisible to the OS.
+    fn create() -> Option<Self> {
+        if !ensure_input_owner_class() {
+            return None;
+        }
+        let name = input_owner_class_name();
+        // SAFETY: the class is registered, `name` outlives the synchronous
+        // call, and the returned HWND is owned by this thread until `Drop`.
+        // Both parent and owner are null; passing an owner would create the
+        // cross-thread owner/owned edge this window deliberately avoids.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                name.as_ptr(),
+                ptr::null(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                1,
+                1,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                module_instance(),
+                ptr::null(),
+            )
+        };
+        if hwnd.is_null() {
+            None
+        } else {
+            Some(Self { hwnd })
+        }
+    }
+}
+
+impl Drop for InputOwner {
+    fn drop(&mut self) {
+        // SAFETY: `InputOwner` never leaves the UI thread that created the
+        // HWND, so this is the owning-thread `DestroyWindow` contract.
+        unsafe {
+            DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+/// Lazily creates or reuses the UI thread's input owner. Reuse is the core
+/// design point: default IME infrastructure is per-thread, not per editor
+/// surface, so simultaneous docked instances share one owner and close/reopen
+/// does not destroy it out from under another instance or force IME objects
+/// to be materialized again.
+fn ensure_input_owner(input_owner: &mut Option<InputOwner>) -> bool {
+    if input_owner.is_none() {
+        *input_owner = InputOwner::create();
+    }
+    input_owner.is_some()
+}
+
 // --- container toplevel -------------------------------------------------
 
 /// The wide container class name — `"RuviformL1GuiContainer"`.
 fn class_name() -> Vec<u16> {
     "RuviformL1GuiContainer"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// The wide hidden-input-owner class name —
+/// `"RuviformL1GuiInputOwner"`. The distinct class is the discovery boundary:
+/// floating-container lookup keys on `RuviformL1GuiContainer`, so this window
+/// can never be mistaken for a surface even though `EnumWindows` may still
+/// enumerate it as a hidden top-level.
+fn input_owner_class_name() -> Vec<u16> {
+    "RuviformL1GuiInputOwner"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect()
@@ -1271,49 +1396,58 @@ fn module_instance() -> HINSTANCE {
 /// already registered — a second copy of this module in one process
 /// cannot exist, but `RegisterClassW` failure is still checked
 /// through `GetClassInfoW` like the `test_editor` precedent).
-static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
+static CONTAINER_CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
+/// Same registration fact for the distinct hidden-input-owner class.
+static INPUT_OWNER_CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
-/// Registers the container class once per process. The class's
-/// `lpfnWndProc` is `DefWindowProcW` — the container is a
-/// message-receiving toplevel that needs no custom behavior, and a
-/// `DefWindowProcW` class can never dangle a proc pointer the way a
-/// module-local `wnd_proc` could if this code were ever moved into
-/// an unloadable module (the `test_editor` rationale, kept).
+/// Registers one `DefWindowProcW` class. These windows need no custom
+/// behavior, and a `DefWindowProcW` class can never dangle a proc pointer
+/// the way a module-local `wnd_proc` could if this code were ever moved
+/// into an unloadable module (the `test_editor` rationale, kept).
+fn register_defwindow_class(name: Vec<u16>, registered: &AtomicBool) {
+    // SAFETY: `name`/`class` outlive the calls (Windows copies neither
+    // `lpszClassName` nor the struct — the name is kept alive by
+    // `mem::forget` below); `hInstance` is this module's own.
+    // `hbrBackground` stays NULL — neither class paints content of its own.
+    unsafe {
+        let hinstance = module_instance();
+        let class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(DefWindowProcW),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: ptr::null_mut(),
+            hCursor: ptr::null_mut(),
+            hbrBackground: ptr::null_mut(),
+            lpszMenuName: ptr::null(),
+            lpszClassName: name.as_ptr(),
+        };
+        if RegisterClassW(&raw const class) != 0 {
+            registered.store(true, Ordering::Release);
+        } else {
+            let mut existing: WNDCLASSW = std::mem::zeroed();
+            let exists = GetClassInfoW(hinstance, name.as_ptr(), &raw mut existing) != 0;
+            registered.store(exists, Ordering::Release);
+        }
+    }
+    std::mem::forget(name);
+}
+
+/// Registers the floating container class once per process.
 fn ensure_container_class() -> bool {
     static ONCE: Once = Once::new();
+    ONCE.call_once(|| register_defwindow_class(class_name(), &CONTAINER_CLASS_REGISTERED));
+    CONTAINER_CLASS_REGISTERED.load(Ordering::Acquire)
+}
+
+/// Registers the hidden input owner class once per process.
+fn ensure_input_owner_class() -> bool {
+    static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let name = class_name();
-        // SAFETY: `name`/`class` outlive the calls (Windows copies
-        // neither `lpszClassName` nor the struct — the name is kept
-        // alive by `mem::forget` below); `hInstance` is this module's
-        // own. `hbrBackground` stays NULL — the container is always
-        // hidden or covered by the plugin child, so it needs no
-        // brush.
-        unsafe {
-            let hinstance = module_instance();
-            let class = WNDCLASSW {
-                style: CS_HREDRAW | CS_VREDRAW,
-                lpfnWndProc: Some(DefWindowProcW),
-                cbClsExtra: 0,
-                cbWndExtra: 0,
-                hInstance: hinstance,
-                hIcon: ptr::null_mut(),
-                hCursor: ptr::null_mut(),
-                hbrBackground: ptr::null_mut(),
-                lpszMenuName: ptr::null(),
-                lpszClassName: name.as_ptr(),
-            };
-            if RegisterClassW(&raw const class) != 0 {
-                CLASS_REGISTERED.store(true, Ordering::Release);
-            } else {
-                let mut existing: WNDCLASSW = std::mem::zeroed();
-                let exists = GetClassInfoW(hinstance, name.as_ptr(), &raw mut existing) != 0;
-                CLASS_REGISTERED.store(exists, Ordering::Release);
-            }
-        }
-        std::mem::forget(name);
+        register_defwindow_class(input_owner_class_name(), &INPUT_OWNER_CLASS_REGISTERED);
     });
-    CLASS_REGISTERED.load(Ordering::Acquire)
+    INPUT_OWNER_CLASS_REGISTERED.load(Ordering::Acquire)
 }
 
 /// Creates one invisible container toplevel for `instance`'s editor.
@@ -1495,6 +1629,69 @@ mod tests {
                 "a thread that never became ready must not report UiDied"
             );
         }
+    }
+
+    /// The input owner uses a separate discovery key from the floating
+    /// surface container. This pure check is the regression gate for the
+    /// class-collision failure the rf#1797 diagnosis prototype carried.
+    #[test]
+    fn input_owner_class_is_not_the_floating_container_class() {
+        let name = input_owner_class_name();
+        assert_ne!(class_name(), name);
+        assert_eq!(name.last(), Some(&0));
+        assert_eq!(
+            String::from_utf16_lossy(&name[..name.len() - 1]),
+            "RuviformL1GuiInputOwner"
+        );
+    }
+
+    // Hidden-owner topology/style readback. This is an OS facts check only:
+    // IME materialization itself remains an implementation behavior and is
+    // verified through the real production lane, not inferred from styles.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn input_owner_is_hidden_unowned_and_nonactivating() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
+            GetWindowLongPtrW, IsWindowVisible,
+        };
+        let owner =
+            InputOwner::create().expect("interactive Windows should create the input owner");
+        let mut class = [0u16; 128];
+        // SAFETY: all queries are read-only against the live HWND this test
+        // thread owns; `class` is a valid writable buffer of the passed len.
+        let class_capacity = i32::try_from(class.len()).unwrap_or(i32::MAX);
+        let (window_owner, exstyle, visible, foreground, class_len) = unsafe {
+            (
+                GetWindow(owner.hwnd, GW_OWNER),
+                GetWindowLongPtrW(owner.hwnd, GWL_EXSTYLE),
+                IsWindowVisible(owner.hwnd),
+                GetForegroundWindow(),
+                GetClassNameW(owner.hwnd, class.as_mut_ptr(), class_capacity),
+            )
+        };
+        assert!(window_owner.is_null(), "input owner must have no owner");
+        assert_eq!(visible, 0, "input owner must stay hidden");
+        assert_ne!(foreground, owner.hwnd, "input owner must not activate");
+        let exstyle = exstyle.cast_unsigned();
+        let toolwindow = usize::try_from(WS_EX_TOOLWINDOW).unwrap_or_default();
+        let noactivate = usize::try_from(WS_EX_NOACTIVATE).unwrap_or_default();
+        assert_ne!(
+            exstyle & toolwindow,
+            0,
+            "toolwindow style keeps shell/task-switcher exposure minimal"
+        );
+        assert_ne!(
+            exstyle & noactivate,
+            0,
+            "noactivate style prevents OS focus theft"
+        );
+        assert!(class_len > 0);
+        let class_len = usize::try_from(class_len).unwrap_or(0);
+        assert_eq!(
+            String::from_utf16_lossy(&class[..class_len]),
+            "RuviformL1GuiInputOwner"
+        );
     }
 
     // Ownership readback is a topology check, not evidence of input-queue,
