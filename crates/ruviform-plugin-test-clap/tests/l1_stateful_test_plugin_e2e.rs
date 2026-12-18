@@ -1517,3 +1517,7 @@ fn restoring_identical_state_invalidates_the_observed_l1_tail() {
     host.execute(HostCommand::Deactivate { handle }).unwrap();
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
+
+#[cfg(feature = "stateful-tail-fixture")]
+#[path = "l1_stateful_test_plugin_e2e/stateful_tail.rs"]
+mod stateful_tail;

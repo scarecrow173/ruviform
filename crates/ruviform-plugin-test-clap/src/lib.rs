@@ -131,6 +131,8 @@ use instrument::TestInstrumentClapPlugin;
 use plugin::TestGainClapPlugin;
 use preset::TestPresetDiscoveryFactory;
 use stateful::TestStatefulClapPlugin;
+#[cfg(feature = "stateful-tail-fixture")]
+use stateful::TestStatefulTailClapPlugin;
 
 /// rf#1242 negative-control probe: when the harness deliberately supplies a
 /// wrong artifact digest, executing the module entry path writes this marker.
@@ -187,6 +189,8 @@ struct TestSuiteFactory {
     /// oracle).
     spawn_fail: PluginDescriptor,
     dynamic: PluginDescriptor,
+    #[cfg(feature = "stateful-tail-fixture")]
+    stateful_tail: PluginDescriptor,
 }
 
 impl TestSuiteFactory {
@@ -208,13 +212,15 @@ impl TestSuiteFactory {
             )
             .with_features([features::AUDIO_EFFECT, features::STEREO]),
             dynamic: TestDynamicClapPlugin::get_descriptor(),
+            #[cfg(feature = "stateful-tail-fixture")]
+            stateful_tail: TestStatefulTailClapPlugin::get_descriptor(),
         }
     }
 }
 
 impl PluginFactoryImpl for TestSuiteFactory {
     fn plugin_count(&self) -> u32 {
-        7
+        7 + u32::from(cfg!(feature = "stateful-tail-fixture"))
     }
 
     fn plugin_descriptor(&self, index: u32) -> Option<&PluginDescriptor> {
@@ -226,6 +232,8 @@ impl PluginFactoryImpl for TestSuiteFactory {
             4 => Some(&self.editor),
             5 => Some(&self.spawn_fail),
             6 => Some(&self.dynamic),
+            #[cfg(feature = "stateful-tail-fixture")]
+            7 => Some(&self.stateful_tail),
             _ => None,
         }
     }
@@ -278,6 +286,15 @@ impl PluginFactoryImpl for TestSuiteFactory {
                 TestDynamicClapPlugin::new_main_thread,
             ))
         } else {
+            #[cfg(feature = "stateful-tail-fixture")]
+            if plugin_id == self.stateful_tail.id().unwrap_or_default() {
+                return Some(PluginInstance::new::<TestStatefulTailClapPlugin>(
+                    host_info,
+                    &self.stateful_tail,
+                    TestStatefulTailClapPlugin::new_shared,
+                    TestStatefulTailClapPlugin::new_main_thread,
+                ));
+            }
             None
         }
     }

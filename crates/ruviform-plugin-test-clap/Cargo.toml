@@ -31,6 +31,9 @@ required-features = ["l1-runner"]
 # #1242: keep the C5 editor state probe out of ordinary ABI fixtures.
 c5-fixture = ["l1-runner"]
 
+# Append a stateful CLAP fixture with an explicit zero tail only when requested.
+stateful-tail-fixture = []
+
 # `l1-runner` — the out-of-process L1 path: the runner binary plus the
 # production host bridge (`host` feature of `ruviform-plugin-clap`) and
 # the wire runtime (`ruviform-plugin-export`) it serves. Optional dep

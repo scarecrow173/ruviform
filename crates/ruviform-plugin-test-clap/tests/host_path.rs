@@ -57,6 +57,10 @@ fn load_library() -> ClapLibrary {
     ClapLibrary::load(&path).expect("fixture dlopen succeeds")
 }
 
+fn expected_suite_size() -> usize {
+    7 + usize::from(cfg!(feature = "stateful-tail-fixture"))
+}
+
 /// The full legal handshake through the production host bridge:
 /// `ClapLibrary::load` → `factories()` → `create()` → `init` →
 /// `prepare` → `start_processing` — the same sequence the L1 runner
@@ -67,7 +71,7 @@ fn load_library() -> ClapLibrary {
 fn prepared_plugin_at(index: usize) -> Box<dyn ErasedPlugin> {
     let library = load_library();
     let factories = library.factories();
-    assert_eq!(factories.len(), 7, "the entry exposes seven plugins");
+    assert_eq!(factories.len(), expected_suite_size());
     let mut plugin = factories[index].create();
     plugin.init().expect("init");
     let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, FRAMES_U32).unwrap();
@@ -326,11 +330,32 @@ fn attach_gain_bus_validation_reaches_endpoint_preparation() {
 fn discovers_suite_plugins_through_production_host() {
     let library = load_library();
     let descriptors = library.descriptors();
+    assert_eq!(descriptors.len(), expected_suite_size());
+    let legacy_ids: Vec<_> = descriptors[..7]
+        .iter()
+        .map(|descriptor| descriptor.id)
+        .collect();
     assert_eq!(
-        descriptors.len(),
-        7,
-        "the entry exposes exactly seven plugin descriptors"
+        legacy_ids,
+        [
+            "org.ruviform-test.clap-test-gain",
+            "org.ruviform-test.clap-test-fault",
+            "org.ruviform-test.clap-test-stateful",
+            "org.ruviform-test.clap-test-instrument",
+            "org.ruviform-test.clap-test-editor",
+            "org.ruviform-test.clap-test-spawn-fail",
+            "org.ruviform-test.clap-test-dynamic-params",
+        ]
     );
+    #[cfg(feature = "stateful-tail-fixture")]
+    {
+        let stateful_tail = descriptors[7];
+        assert_eq!(
+            stateful_tail.id,
+            "org.ruviform-test.clap-test-stateful-tail"
+        );
+        assert_eq!(stateful_tail.name, "test_stateful_tail");
+    }
     let gain = descriptors[0];
     assert_eq!(gain.name, "test_gain");
     assert_eq!(gain.vendor, "Ruviform Test");
