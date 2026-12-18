@@ -2592,21 +2592,44 @@ fn input_queue_api_control() -> Value {
     })
 }
 
-fn find_editor_child(
+fn find_editor_child_excluding(
     parent: u64,
     class: &str,
     expected_pid: Option<u32>,
     require_same_pid: bool,
+    exclude: &[u64],
 ) -> Option<u64> {
     if parent == 0 {
         return None;
     }
     win32::enum_children(parent).into_iter().find(|&child| {
-        class_is(child, class)
+        !exclude.contains(&child)
+            && class_is(child, class)
             && direct_parent(child) == parent
             && expected_pid.is_none_or(|pid| win32::window_pid(child) == pid)
             && (!require_same_pid || win32::window_pid(child) == win32::window_pid(parent))
     })
+}
+
+fn wait_editor_child_excluding(
+    parent: u64,
+    class: &str,
+    expected_pid: Option<u32>,
+    require_same_pid: bool,
+    exclude: &[u64],
+) -> Option<u64> {
+    let deadline = Instant::now() + WINDOW_WAIT;
+    loop {
+        if let Some(child) =
+            find_editor_child_excluding(parent, class, expected_pid, require_same_pid, exclude)
+        {
+            return Some(child);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        settle(40);
+    }
 }
 
 fn wait_editor_child(
@@ -2615,16 +2638,7 @@ fn wait_editor_child(
     expected_pid: Option<u32>,
     require_same_pid: bool,
 ) -> Option<u64> {
-    let deadline = Instant::now() + WINDOW_WAIT;
-    loop {
-        if let Some(child) = find_editor_child(parent, class, expected_pid, require_same_pid) {
-            return Some(child);
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        settle(40);
-    }
+    wait_editor_child_excluding(parent, class, expected_pid, require_same_pid, &[])
 }
 
 fn wait_window_gone_within(hwnd: u64, timeout: Duration) -> bool {
@@ -4387,6 +4401,12 @@ fn exercise_editor<O: EditorSessionOps>(
                         });
                         if reopened_editor != 0 {
                             reopen["display"] = capture_editor_color_observed(reopened_editor, abi);
+                            reopen["ime"] = production_ime_probe(
+                                reopened_editor,
+                                open_capabilities,
+                                abi,
+                                input_log,
+                            );
                             let close_again = session.close(ops);
                             reopen["close"] = json!({
                                 "api": status(close_again.as_ref()),
@@ -4408,6 +4428,7 @@ fn exercise_editor<O: EditorSessionOps>(
                     && reopen["topology"]["distinct_editor_hwnd_after_close"].as_bool()
                         == Some(true)
                     && reopen["display"]["pass"].as_bool() == Some(true)
+                    && reopen["ime"]["verdict"].as_str() == Some("Pass")
                     && reopen["close"]["api"].as_str() == Some("ok")
                     && reopen["close"]["editor_destroyed"].as_bool() == Some(true)
             );
@@ -4590,7 +4611,7 @@ fn run_editor_arm(
         "negotiated_gui_capabilities": negotiated_gui_capabilities,
     });
 
-    let editor = {
+    let mut editor = {
         match &mut backend {
             Backend::L0(host) => {
                 let gui_ref: &RealOsGuiTest = gui;
@@ -4675,6 +4696,26 @@ fn run_editor_arm(
             }
         }
     };
+
+    if arm == Arm::Production {
+        let multi_instance = production_multi_instance_ime_probe(
+            gui,
+            parent_slot_lease,
+            container_hwnd,
+            host_root,
+            abi,
+            fixture,
+            input_log,
+        );
+        if let Some(adoption) = editor
+            .get_mut("production_adoption")
+            .and_then(Value::as_object_mut)
+        {
+            adoption.insert("multi-instance-ime".into(), multi_instance);
+        } else {
+            editor["production_multi_instance_ime"] = multi_instance;
+        }
+    }
 
     let cleanup = teardown_backend(&mut backend, instance.handle);
     let release = release_native_slot(gui, window, &native_lease);
@@ -5202,6 +5243,10 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                             (
                                 "accessibility",
                                 "accessibility must have a defined projection/ownership contract and an OS oracle before adoption",
+                            ),
+                            (
+                                "multi-instance-ime",
+                                "simultaneous docked instances sharing one runner UI thread must keep IME composition delivery alive on each editor while sharing exactly one hidden input owner",
                             ),
                         ] {
                             let concern = &adoption[key];
@@ -6277,6 +6322,7 @@ fn instantiate_l1(
 struct OpenL1Session {
     sessions: PluginEditorSessions,
     session_id: PluginEditorSessionId,
+    handle: PluginHandle,
     editor: u64,
     metrics: Value,
 }
@@ -6292,6 +6338,33 @@ fn open_l1_session(
     child_pid: Option<u32>,
     container_hwnd: u64,
     host_root: u64,
+) -> Result<OpenL1Session, String> {
+    open_l1_session_excluding(
+        host,
+        gui,
+        handle,
+        lease,
+        arm,
+        abi,
+        child_pid,
+        container_hwnd,
+        host_root,
+        &[],
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+fn open_l1_session_excluding(
+    host: &mut PluginHost,
+    gui: &RealOsGuiTest,
+    handle: PluginHandle,
+    lease: ParentSlotLease,
+    arm: Arm,
+    abi: Abi,
+    child_pid: Option<u32>,
+    container_hwnd: u64,
+    host_root: u64,
+    exclude_editors: &[u64],
 ) -> Result<OpenL1Session, String> {
     let mut sessions = PluginEditorSessions::new();
     let session_id = sessions
@@ -6332,7 +6405,9 @@ fn open_l1_session(
         Arm::Floating => (child_pid.and_then(win32::container).unwrap_or(0), true),
         Arm::A0 => (container_hwnd, true),
     };
-    let editor = wait_editor_child(parent, class, child_pid, require_same_pid).unwrap_or(0);
+    let editor =
+        wait_editor_child_excluding(parent, class, child_pid, require_same_pid, exclude_editors)
+            .unwrap_or(0);
     if editor == 0 {
         return Err(format!(
             "editor child {class} not found below parent {parent:#x}"
@@ -6372,6 +6447,7 @@ fn open_l1_session(
     Ok(OpenL1Session {
         sessions,
         session_id,
+        handle,
         editor,
         metrics,
     })
@@ -6394,6 +6470,72 @@ fn close_l1_session(
         "end_session": status(end.as_ref()),
         "end_error": end.err().map(|e| format!("{e:?}")),
     })
+}
+
+/// Best-effort owner for the bundled two-instance measurement. The lane
+/// must never leave a pooled runner or editor behind when a middle step
+/// fails; normal teardown removes entries explicitly so this `Drop` is
+/// only the error-path net.
+struct BundledMultiInstanceCleanup {
+    host: PluginHost,
+    handles: Vec<PluginHandle>,
+    opens: Vec<OpenL1Session>,
+}
+
+impl BundledMultiInstanceCleanup {
+    fn close_last_open(&mut self, handle: PluginHandle) -> Option<Value> {
+        let mut open = self.opens.pop()?;
+        Some(close_l1_session(
+            &mut self.host,
+            &mut open.sessions,
+            open.session_id,
+            handle,
+        ))
+    }
+
+    fn teardown_handle_at(&mut self, index: usize) -> Option<Value> {
+        let handle = *self.handles.get(index)?;
+        let close = self.host.execute(HostCommand::CloseGui { handle });
+        let stop = self.host.execute(HostCommand::StopProcessing { handle });
+        let deactivate = self.host.execute(HostCommand::Deactivate { handle });
+        let mut destroy = self.host.execute(HostCommand::Destroy { handle });
+        let mut kill_used = false;
+        if destroy.is_err() {
+            kill_used = self.host.kill_child(handle).is_ok();
+            settle(200);
+            destroy = self.host.execute(HostCommand::Destroy { handle });
+        }
+        settle(100);
+        let slot_freed = self.host.lifecycle_state(handle).is_none();
+        if slot_freed {
+            self.handles.remove(index);
+        }
+        Some(json!({
+            "close_gui": status(close.as_ref()),
+            "stop_processing": status(stop.as_ref()),
+            "deactivate": status(deactivate.as_ref()),
+            "destroy": status(destroy.as_ref()),
+            "destroy_error": destroy.err().map(|e| format!("{e}")),
+            "external_safe_kill_used": kill_used,
+            "slot_freed": slot_freed,
+        }))
+    }
+}
+
+impl Drop for BundledMultiInstanceCleanup {
+    fn drop(&mut self) {
+        while let Some(mut open) = self.opens.pop() {
+            let _ = close_l1_session(
+                &mut self.host,
+                &mut open.sessions,
+                open.session_id,
+                open.handle,
+            );
+        }
+        for index in (0..self.handles.len()).rev() {
+            let _ = self.teardown_handle_at(index);
+        }
+    }
 }
 
 fn fixture_aux_window_facts(editor: u64) -> Value {
@@ -6782,6 +6924,185 @@ fn production_ime_probe(
         "measurement_boundary": "Pass means the OS composition pipeline itself delivered a result string or committed text to the plugin-owned docked editor window procedure after a real ImmSetCompositionStringW drive. It does not claim TSF end-to-end routing from physical typing, which stays NotRun above, and it does not promote host-wire keys to IME.",
         "fixture_oracle": "test_editor subclasses its own editor HWND only when the lane opt-in journal variable is set and records the IME/keyboard window messages it actually receives",
     })
+}
+
+/// Measures IME continuation when two instances of the production fixture
+/// are bundled onto one runner process and therefore share the runner UI
+/// thread. The production lane's normal isolation remains per-instance;
+/// this probe intentionally registers a separate bundled route because the
+/// input owner is thread-scoped. Pass requires both simultaneous docked
+/// editors to receive the real fixture-driven composition commit and the
+/// shared UI thread to own exactly one dedicated input-owner window.
+#[expect(clippy::too_many_lines)]
+fn production_multi_instance_ime_probe(
+    gui: &RealOsGuiTest,
+    lease: ParentSlotLease,
+    container_hwnd: u64,
+    host_root: u64,
+    abi: Abi,
+    fixture: &Fixture,
+    input_log: &Path,
+) -> Value {
+    let measurement = (|| -> Result<Value, String> {
+        let (mut spec, runner_file, runner_evidence) =
+            l1_out_of_process_spec(Arm::Production, abi, fixture)?;
+        spec.isolation = OutOfProcessIsolation::Bundled;
+        let mut host = PluginHost::new();
+        host.register_out_of_process(spec)
+            .map_err(|error| format!("register bundled production route: {error}"))?;
+        let first = instantiate_l1(&mut host, fixture, &runner_file, &[])?;
+        let mut cleanup = BundledMultiInstanceCleanup {
+            host,
+            handles: vec![first.handle],
+            opens: Vec::new(),
+        };
+        let second = instantiate_l1(&mut cleanup.host, fixture, &runner_file, &[])?;
+        cleanup.handles.push(second.handle);
+        drive_to_processing(&mut cleanup.host, first.handle)
+            .map_err(|error| format!("drive first instance to processing: {error}"))?;
+        drive_to_processing(&mut cleanup.host, second.handle)
+            .map_err(|error| format!("drive second instance to processing: {error}"))?;
+
+        let first_open = open_l1_session_excluding(
+            &mut cleanup.host,
+            gui,
+            first.handle,
+            lease,
+            Arm::Production,
+            abi,
+            first.child_pid,
+            container_hwnd,
+            host_root,
+            &[],
+        )
+        .map_err(|error| format!("open first bundled editor: {error}"))?;
+        let first_editor = first_open.editor;
+        cleanup.opens.push(first_open);
+        let first_pid = win32::window_pid(first_editor);
+        let first_thread = window_thread(first_editor);
+        let second_open = open_l1_session_excluding(
+            &mut cleanup.host,
+            gui,
+            second.handle,
+            lease,
+            Arm::Production,
+            abi,
+            Some(first_pid),
+            container_hwnd,
+            host_root,
+            &[first_editor],
+        )
+        .map_err(|error| format!("open second bundled editor: {error}"))?;
+        let second_editor = second_open.editor;
+        cleanup.opens.push(second_open);
+        let second_pid = win32::window_pid(second_editor);
+        let second_thread = window_thread(second_editor);
+
+        let input_owner_hwnds: Vec<u64> = win32::enum_windows()
+            .into_iter()
+            .filter(|&hwnd| {
+                class_is(hwnd, "RuviformL1GuiInputOwner")
+                    && win32::window_pid(hwnd) == first_pid
+                    && window_thread(hwnd) == first_thread
+            })
+            .collect();
+        let input_owner_facts: Vec<Value> = input_owner_hwnds
+            .iter()
+            .map(|&hwnd| hwnd_facts(hwnd))
+            .collect();
+        let input_owner_hidden_unowned = input_owner_hwnds.iter().all(|&hwnd| {
+            !win32::is_visible(hwnd) && direct_parent(hwnd) == 0 && owner_handle(hwnd) == 0
+        });
+        let first_editor_facts = hwnd_facts(first_editor);
+        let second_editor_facts = hwnd_facts(second_editor);
+        let first_ime = production_ime_probe(first_editor, None, abi, input_log);
+        let second_ime = production_ime_probe(second_editor, None, abi, input_log);
+
+        let same_runner_process = first_pid != 0 && first_pid == second_pid;
+        let same_ui_thread = first_thread != 0 && first_thread == second_thread;
+        let distinct_editors = first_editor != 0 && first_editor != second_editor;
+        let one_input_owner = input_owner_hwnds.len() == 1;
+        let first_ime_pass = first_ime["verdict"].as_str() == Some("Pass");
+        let second_ime_pass = second_ime["verdict"].as_str() == Some("Pass");
+
+        let second_close = cleanup.close_last_open(second.handle);
+        let first_close = cleanup.close_last_open(first.handle);
+        let second_teardown = cleanup.teardown_handle_at(1);
+        let first_teardown = cleanup.teardown_handle_at(0);
+        let closes_ok = [first_close.as_ref(), second_close.as_ref()]
+            .into_iter()
+            .all(|close| {
+                close.is_some_and(|close| {
+                    close["close"].as_str() == Some("ok")
+                        && close["end_session"].as_str() == Some("ok")
+                })
+            });
+        let teardowns_ok = [first_teardown.as_ref(), second_teardown.as_ref()]
+            .into_iter()
+            .all(|teardown| {
+                teardown.is_some_and(|teardown| teardown["slot_freed"].as_bool() == Some(true))
+            });
+        let pass = same_runner_process
+            && same_ui_thread
+            && distinct_editors
+            && one_input_owner
+            && input_owner_hidden_unowned
+            && first_ime_pass
+            && second_ime_pass
+            && closes_ok
+            && teardowns_ok;
+        Ok(json!({
+            "verdict": if pass { "Pass" } else { "Fail" },
+            "scope": "two simultaneous production docked instances bundled onto one runner process/UI thread; fixture-driven IMM32 composition delivery is measured independently on each editor",
+            "runner_file": runner_file,
+            "runner": runner_evidence,
+            "instances": {
+                "first": {
+                    "handle": format!("{:?}", first.handle),
+                    "instantiate_child_pid": first.child_pid,
+                    "editor": first_editor,
+                    "editor_facts": first_editor_facts,
+                    "ime": first_ime,
+                },
+                "second": {
+                    "handle": format!("{:?}", second.handle),
+                    "instantiate_child_pid": second.child_pid,
+                    "editor": second_editor,
+                    "editor_facts": second_editor_facts,
+                    "ime": second_ime,
+                },
+            },
+            "topology": {
+                "same_runner_process": same_runner_process,
+                "same_ui_thread": same_ui_thread,
+                "distinct_editors": distinct_editors,
+                "first_pid": first_pid,
+                "second_pid": second_pid,
+                "first_tid": first_thread,
+                "second_tid": second_thread,
+            },
+            "input_owner": {
+                "class": "RuviformL1GuiInputOwner",
+                "matches": input_owner_facts,
+                "exactly_one_on_shared_ui_thread": one_input_owner,
+                "hidden_unparented_and_unowned": input_owner_hidden_unowned,
+            },
+            "cleanup": {
+                "first_close": first_close,
+                "second_close": second_close,
+                "first_teardown": first_teardown,
+                "second_teardown": second_teardown,
+            },
+        }))
+    })();
+    match measurement {
+        Ok(metrics) => metrics,
+        Err(error) => json!({
+            "verdict": "Fail",
+            "scope": "two simultaneous production docked instances bundled onto one runner process/UI thread",
+            "runtime_outcome": error,
+        }),
+    }
 }
 
 /// Measures the observable accessibility boundary of the production

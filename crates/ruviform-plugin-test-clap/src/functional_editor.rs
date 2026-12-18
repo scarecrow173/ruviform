@@ -51,7 +51,7 @@ static BOX: RECT = RECT {
 };
 static GENERATION: AtomicU16 = AtomicU16::new(0);
 thread_local! {
-    static TRACK: RefCell<Option<Editor>> = const { RefCell::new(None) };
+    static TRACK: RefCell<Vec<Editor>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Editor {
@@ -108,14 +108,16 @@ pub(super) fn install(hwnd: HWND) -> bool {
         (None, None) => return true,
         (Some(_), Some(_)) => return false,
     };
-    // The dedicated production runner and the Issue #1732 test-only B0
-    // direct-attach copy are the two runner identities this journal may
-    // install in. Arbitrary hosts loading the cdylib never match.
+    // The dedicated production runner, the Issue #1732 test-only B0
+    // direct-attach copy, and the B0 orchestrator's in-process control arm
+    // are the runner identities this journal may install in. Arbitrary
+    // hosts loading the cdylib never match.
     if !std::env::current_exe().is_ok_and(|p| {
         let stem = p.file_stem();
         stem == Some(std::ffi::OsStr::new("ruviform-plugin-test-clap-l1-runner"))
             || stem == Some(std::ffi::OsStr::new("ruviform-plugin-clap-artifact-runner"))
             || stem == Some(std::ffi::OsStr::new("plugin-dock-b0-l1-runner"))
+            || stem == Some(std::ffi::OsStr::new("plugin-dock-b0-poc"))
     }) {
         return false;
     }
@@ -132,7 +134,7 @@ pub(super) fn install(hwnd: HWND) -> bool {
         return false;
     };
     TRACK.with_borrow_mut(|current| {
-        if current.is_some() {
+        if current.iter().any(|editor| editor.window == hwnd as usize) {
             return false;
         }
         // SAFETY: own fresh child, created on this thread; the original
@@ -142,7 +144,7 @@ pub(super) fn install(hwnd: HWND) -> bool {
         {
             return false;
         }
-        *current = Some(Editor {
+        current.push(Editor {
             window: hwnd as usize,
             generation: prior + 1,
             #[cfg(feature = "c5-fixture")]
@@ -160,6 +162,12 @@ pub(super) fn install(hwnd: HWND) -> bool {
         {
             // SAFETY: message timer for the currently owned HWND, no callback.
             if unsafe { SetTimer(hwnd, TIMER, 16, None) } == 0 {
+                // SAFETY: this install failure rolls back the subclass it just
+                // installed on its own fresh child.
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, DefWindowProcW as *const () as isize)
+                };
+                current.pop();
                 return false;
             }
         }
@@ -181,8 +189,8 @@ fn capture_identity(editor: &Editor) -> String {
 }
 
 fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
-    TRACK.with_borrow_mut(|maybe| {
-        let Some(ed) = maybe.as_mut().filter(|e| e.window == hwnd) else { return; };
+    TRACK.with_borrow_mut(|tracked| {
+        let Some(ed) = tracked.iter_mut().find(|e| e.window == hwnd) else { return; };
         let Some(stamp) = qpc() else { return; };
         let Some(event) = ed.event.checked_add(1) else { return; };
         let pid = std::process::id();
@@ -250,8 +258,8 @@ pub(super) fn control(hwnd: usize, kind: u8) {
 /// sequence the fixture's own `SetCapture`/`ReleaseCapture` against the
 /// wire-injected message stream.
 fn record_capture_transition(hwnd: usize, event: &str) {
-    TRACK.with_borrow_mut(|maybe| {
-        let Some(ed) = maybe.as_mut().filter(|e| e.window == hwnd) else { return; };
+    TRACK.with_borrow_mut(|tracked| {
+        let Some(ed) = tracked.iter_mut().find(|e| e.window == hwnd) else { return; };
         let Some(stamp) = qpc() else { return; };
         let Some(seq) = ed.event.checked_add(1) else { return; };
         ed.event = seq;
@@ -273,8 +281,8 @@ fn record_capture_transition(hwnd: usize, event: &str) {
 /// instant. The marker consumes the same pre-write sequence as every
 /// other record so the interval stays gap-checkable.
 fn record_capture_test_marker(hwnd: usize, phase: &str) {
-    TRACK.with_borrow_mut(|maybe| {
-        let Some(ed) = maybe.as_mut().filter(|e| e.window == hwnd) else { return; };
+    TRACK.with_borrow_mut(|tracked| {
+        let Some(ed) = tracked.iter_mut().find(|e| e.window == hwnd) else { return; };
         let Some(stamp) = qpc() else { return; };
         let Some(seq) = ed.event.checked_add(1) else { return; };
         ed.event = seq;
@@ -384,8 +392,8 @@ fn drive_imm32_composition(hwnd: HWND) {
             )
         }
     };
-    TRACK.with_borrow_mut(|maybe| {
-        let Some(ed) = maybe.as_mut().filter(|e| e.window == hwnd as usize) else { return; };
+    TRACK.with_borrow_mut(|tracked| {
+        let Some(ed) = tracked.iter_mut().find(|e| e.window == hwnd as usize) else { return; };
         let Some(stamp) = qpc() else { return; };
         let Some(seq) = ed.event.checked_add(1) else { return; };
         ed.event = seq;
@@ -410,8 +418,8 @@ fn on_capture_test_message(hwnd: usize, msg: u32, wparam: usize) -> bool {
         _ => return false,
     };
     if msg == CAPTURE_TEST_START_MSG {
-        TRACK.with_borrow_mut(|maybe| {
-            if let Some(ed) = maybe.as_mut().filter(|e| e.window == hwnd) {
+        TRACK.with_borrow_mut(|tracked| {
+            if let Some(ed) = tracked.iter_mut().find(|e| e.window == hwnd) {
                 ed.attempt = wparam as u64;
             }
         });
@@ -432,8 +440,8 @@ pub(super) fn focus(hwnd: usize) {
 pub(super) fn prepare_popup(editor: usize, popup: usize) {
     TRACK.with_borrow_mut(|tracked| {
         let Some(ed) = tracked
-            .as_mut()
-            .filter(|e| e.window == editor && e.popup == 0)
+            .iter_mut()
+            .find(|e| e.window == editor && e.popup == 0)
         else {
             return;
         };
@@ -478,11 +486,11 @@ unsafe extern "system" fn popup_wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         return 0;
     } else if msg == WM_NCDESTROY {
-        TRACK.with_borrow_mut(|s| {
-            if let Some(e) = s.as_mut()
-                && e.popup == hwnd as usize
-            {
-                e.popup = 0;
+        TRACK.with_borrow_mut(|tracked| {
+            for editor in tracked.iter_mut() {
+                if editor.popup == hwnd as usize {
+                    editor.popup = 0;
+                }
             }
         });
         // SAFETY: the fixture owns this HWND on this thread.
@@ -563,12 +571,21 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 KillTimer(hwnd, TIMER);
                 SetWindowLongPtrW(hwnd, GWLP_WNDPROC, DefWindowProcW as *const () as isize);
             }
-            TRACK.with_borrow_mut(|s| *s = None);
+            TRACK.with_borrow_mut(|tracked| {
+                if let Some(index) = tracked
+                    .iter()
+                    .position(|editor| editor.window == hwnd as usize)
+                {
+                    tracked.remove(index);
+                }
+            });
         }
         #[cfg(feature = "c5-fixture")]
         WM_PAINT => {
-            let state = TRACK.with_borrow_mut(|maybe| {
-                let editor = maybe.as_mut()?;
+            let state = TRACK.with_borrow_mut(|tracked| {
+                let editor = tracked
+                    .iter_mut()
+                    .find(|editor| editor.window == hwnd as usize)?;
                 editor.seq = editor.seq.checked_add(1)?;
                 Some(State {
                     window: editor.window,
