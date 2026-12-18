@@ -1320,6 +1320,34 @@ fn acquire_body(
     let parent = native_lease.session;
     let host_container = native_lease.container;
 
+    if options.suite == Suite::Production {
+        // The docked candidate lives inside the GPUI host window, so a
+        // foreign desktop window can occlude the fixture token unless the
+        // host is raised — the same control the floating reference arm
+        // applies to its own container. Applied once before the first arm
+        // so every arm of the run shares one z-order precondition, and
+        // restricted to this process tree: no foreign window is touched.
+        let host_root = win32::root_ancestor(host_container);
+        win32::set_window_pos(
+            host_root,
+            0,
+            0,
+            0,
+            0,
+            win32::SWP_NOMOVE | win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
+            win32::HWND_TOPMOST,
+        )
+        .map_err(|e| format!("raise host window: {e}"))?;
+        run.row(json!({
+            "kind":"z-order-control",
+            "schema":schema,
+            "host_root_hwnd":host_root,
+            "z_order":"HWND_TOPMOST",
+            "scope":"own process tree only; uniform z-order precondition for every arm of the production run",
+            "qpc":now()?,
+        }))?;
+    }
+
     let input_log = run.dir.join(format!("{}-fixture-input.jsonl", abi.name()));
     let mut spawn_env: Vec<(&str, String)> = match abi {
         Abi::Vst3 => vec![
