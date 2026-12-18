@@ -3115,6 +3115,1119 @@ fn e2e_owner_affinity_scan_only_never_starts_owner() {
     let _ = std::fs::remove_file(log_path);
 }
 
+// --- rf#1727 owner/owned input-queue contrast -------------------------
+
+/// Windows-only test harness for the rf#1727 real-window contrast. The
+/// shipping wire path is never used to carry the foreign owner: the
+/// foreign arm reconstructs the old, now-refused topology through the
+/// mock fixture's explicit test-only env hook after the runner has
+/// created its ordinary unowned container. Every input-like message is
+/// `PostMessageW` to a test-owned target; no physical input or
+/// `SendInput` is used.
+#[cfg(windows)]
+mod rf1727_owner_probe {
+    use super::*;
+    use std::fs::OpenOptions;
+    use std::io::Write as _;
+    use std::ptr;
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, SetLastError};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GA_ROOT, GUITHREADINFO,
+        GW_OWNER, GetAncestor, GetClassNameW, GetGUIThreadInfo, GetMessageW, GetParent, GetWindow,
+        GetWindowTextW, GetWindowThreadProcessId, IsWindow, MSG, PostMessageW, PostThreadMessageW,
+        RegisterClassW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, TranslateMessage,
+        WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_QUIT, WNDCLASSW, WS_OVERLAPPED,
+    };
+    use windows_sys::core::BOOL;
+
+    static WINDOW_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn unix_ms() -> u128 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+    }
+
+    /// Append-only key/value evidence rows. `evidence/` is local-only in
+    /// this repository, so the PR links the run artifact rather than
+    /// committing it; the schema stays stable enough for later audit.
+    struct Evidence {
+        file: std::fs::File,
+        path: std::path::PathBuf,
+    }
+
+    impl Evidence {
+        fn create() -> Result<Self, String> {
+            Self::create_named("owner-queue-contrast")
+        }
+
+        fn create_named(stem: &str) -> Result<Self, String> {
+            let dir =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evidence/rf1727");
+            std::fs::create_dir_all(&dir)
+                .map_err(|error| format!("create {}: {error}", dir.display()))?;
+            let path = dir.join(format!("{stem}-{}.log", std::process::id()));
+            let file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&path)
+                .map_err(|error| format!("create {}: {error}", path.display()))?;
+            Ok(Self { file, path })
+        }
+
+        fn row(&mut self, arm: &str, stage: &str, verdict: &str, fields: &str) {
+            let line = format!(
+                "rvf1727-owner-queue-v1 t_unix_ms={} arm={arm} stage={stage} verdict={verdict} {fields}\n",
+                unix_ms()
+            );
+            let _ = self.file.write_all(line.as_bytes());
+            let _ = self.file.flush();
+        }
+    }
+
+    fn bit(value: bool) -> &'static str {
+        if value { "1" } else { "0" }
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// A hidden top-level window owned by a dedicated test thread. The
+    /// window stands in for the host UI window; the thread's pump is the
+    /// host responsiveness plane. Hidden windows avoid desktop noise and
+    /// still create exactly the thread/input-queue topology under test.
+    struct ProbeWindow {
+        hwnd: u64,
+        tid: u32,
+        join: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ProbeWindow {
+        fn spawn(arm: &str) -> Result<Self, String> {
+            let seq = WINDOW_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+            let title = format!("rvf1727-owner-probe-{arm}-{seq}");
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let join = std::thread::Builder::new()
+                .name(format!("rf1727-owner-{arm}-{seq}"))
+                .spawn(move || probe_window_thread(title, ready_tx))
+                .map_err(|error| format!("spawn owner probe thread: {error}"))?;
+            let (hwnd, tid) = ready_rx
+                .recv_timeout(Duration::from_secs(3))
+                .map_err(|error| format!("owner probe readiness: {error}"))??;
+            Ok(Self {
+                hwnd,
+                tid,
+                join: Some(join),
+            })
+        }
+    }
+
+    impl Drop for ProbeWindow {
+        fn drop(&mut self) {
+            // SAFETY: both posts are asynchronous and target only this
+            // test-owned window/thread. WM_CLOSE destroys the window via
+            // DefWindowProcW; WM_QUIT is the bounded fallback that ends
+            // the pump even if the close cannot be dispatched first.
+            #[expect(unsafe_code)]
+            unsafe {
+                let _ = PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0);
+                let _ = PostThreadMessageW(self.tid, WM_QUIT, 0, 0);
+            }
+            if let Some(join) = self.join.take() {
+                // Keep cleanup bounded even if the deliberately coupled
+                // foreign-owner topology wedges this host-proxy thread. A
+                // still-running thread is detached here; process teardown
+                // remains the final scope and the residue row reports it.
+                for _ in 0..100 {
+                    if join.is_finished() {
+                        let _ = join.join();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+
+    /// The dedicated host-window thread body. `DefWindowProcW` is
+    /// sufficient: the measurement is queue dispatch responsiveness,
+    /// not application behavior.
+    #[expect(clippy::needless_pass_by_value)]
+    fn probe_window_thread(title: String, ready: mpsc::Sender<Result<(u64, u32), String>>) {
+        let class = wide("Rvf1727OwnerProbeWindow");
+        let title_w = wide(&title);
+        let class_def = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(DefWindowProcW),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: ptr::null_mut(),
+            hIcon: ptr::null_mut(),
+            hCursor: ptr::null_mut(),
+            hbrBackground: ptr::null_mut(),
+            lpszMenuName: ptr::null(),
+            lpszClassName: class.as_ptr(),
+        };
+        // SAFETY: `class_def` is a valid stack object for the duration
+        // of registration. Registration may fail because an earlier arm
+        // already registered this same test class; CreateWindowExW below
+        // is the authoritative success check.
+        #[expect(unsafe_code)]
+        unsafe {
+            let instance = GetModuleHandleW(ptr::null());
+            let mut class_def = class_def;
+            class_def.hInstance = instance;
+            let _ = RegisterClassW(&raw const class_def);
+            let hwnd = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title_w.as_ptr(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                96,
+                64,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                instance,
+                ptr::null(),
+            );
+            if hwnd.is_null() {
+                let error = GetLastError();
+                let _ = ready.send(Err(format!("CreateWindowExW failed: win32 error {error}")));
+                return;
+            }
+            // Windows does not copy the class name. The test process is
+            // short-lived and creates only two of these classes; leaking
+            // the tiny backing string keeps the registered class valid.
+            std::mem::forget(class);
+            let tid = GetCurrentThreadId();
+            if ready.send(Ok((hwnd as usize as u64, tid))).is_err() {
+                let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            }
+            let mut msg = MSG::default();
+            loop {
+                let got = GetMessageW(&raw mut msg, ptr::null_mut(), 0, 0);
+                if got <= 0 {
+                    break;
+                }
+                TranslateMessage(&raw const msg);
+                DispatchMessageW(&raw const msg);
+            }
+        }
+    }
+
+    /// Kills a wedged child on every exit path. Normal non-wedged tests
+    /// own their shutdown discipline; this probe intentionally wedges
+    /// the UI thread, so process death is the defined convergence.
+    struct MiniHostReaper(MiniHost);
+
+    impl Drop for MiniHostReaper {
+        fn drop(&mut self) {
+            if matches!(self.0.child.try_wait(), Ok(None)) {
+                let _ = self.0.child.kill();
+                let _ = self.0.child.wait();
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Default)]
+    struct WindowFacts {
+        hwnd: u64,
+        alive: bool,
+        pid: u32,
+        tid: u32,
+        parent: u64,
+        owner: u64,
+        root: u64,
+    }
+
+    fn hwnd_u64(hwnd: HWND) -> u64 {
+        hwnd as usize as u64
+    }
+
+    fn window_facts(hwnd: u64) -> WindowFacts {
+        let mut pid = 0_u32;
+        // SAFETY: pure queries on an opaque window handle; `pid` is a
+        // valid out-param. Dead handles produce zero/false facts rather
+        // than panicking, which is exactly what cleanup residue checks need.
+        #[expect(unsafe_code)]
+        unsafe {
+            let hwnd = hwnd as HWND;
+            let tid = GetWindowThreadProcessId(hwnd, &raw mut pid);
+            WindowFacts {
+                hwnd: hwnd as usize as u64,
+                alive: IsWindow(hwnd) != 0,
+                pid,
+                tid,
+                parent: hwnd_u64(GetParent(hwnd)),
+                owner: hwnd_u64(GetWindow(hwnd, GW_OWNER)),
+                root: hwnd_u64(GetAncestor(hwnd, GA_ROOT)),
+            }
+        }
+    }
+
+    struct ContainerSearch {
+        pid: u32,
+        hwnd: HWND,
+    }
+
+    #[expect(unsafe_code)]
+    unsafe extern "system" fn find_container_window(hwnd: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: EnumWindows invokes this synchronously with the exact
+        // search pointer passed by `find_container_once`; the pointer is
+        // valid for the enumeration call and is not retained.
+        #[expect(unsafe_code)]
+        unsafe {
+            let search = &mut *(lp as *mut ContainerSearch);
+            let mut pid = 0_u32;
+            let _ = GetWindowThreadProcessId(hwnd, &raw mut pid);
+            if pid == search.pid {
+                let mut class = [0_u16; 256];
+                let len = GetClassNameW(
+                    hwnd,
+                    class.as_mut_ptr(),
+                    i32::try_from(class.len()).unwrap_or(i32::MAX),
+                );
+                if len > 0 {
+                    let name =
+                        String::from_utf16_lossy(&class[..usize::try_from(len).unwrap_or(0)]);
+                    if name == "RuviformL1GuiContainer" {
+                        search.hwnd = hwnd;
+                        return 0;
+                    }
+                }
+            }
+            1
+        }
+    }
+
+    fn find_container_once(pid: u32) -> Option<u64> {
+        let mut search = ContainerSearch {
+            pid,
+            hwnd: ptr::null_mut(),
+        };
+        // SAFETY: `search` is a valid mutable out-param for the duration
+        // of the synchronous enumeration; the callback does not retain it.
+        #[expect(unsafe_code)]
+        unsafe {
+            let _ = EnumWindows(Some(find_container_window), &raw mut search as LPARAM);
+        }
+        (!search.hwnd.is_null()).then(|| hwnd_u64(search.hwnd))
+    }
+
+    fn dispatch_probe(hwnd: u64, timeout_ms: u32) -> (bool, f64, u32) {
+        let mut result = 0_usize;
+        let start = Instant::now();
+        // SAFETY: `result` is a valid out-param and WM_NULL carries no
+        // payload. The timeout bounds the cross-thread wait. SetLastError
+        // makes the failure code meaningful to the evidence row.
+        #[expect(unsafe_code)]
+        unsafe {
+            SetLastError(0);
+            let ok = SendMessageTimeoutW(
+                hwnd as HWND,
+                WM_NULL,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                timeout_ms,
+                &raw mut result,
+            ) != 0;
+            (ok, start.elapsed().as_secs_f64() * 1000.0, GetLastError())
+        }
+    }
+
+    fn post_input_like_key(container: u64, down: bool) -> bool {
+        // SAFETY: this is explicitly a window-message post to one
+        // process-tree-scoped test window, not SendInput or physical input.
+        // The wedged receiver never dispatches it; the post only seeds the
+        // input-plane contrast being measured.
+        #[expect(unsafe_code)]
+        unsafe {
+            PostMessageW(
+                container as HWND,
+                if down { WM_KEYDOWN } else { WM_KEYUP },
+                0x41,
+                0,
+            ) != 0
+        }
+    }
+
+    fn detach_probe(id_attach: u32, id_attach_to: u32) -> (bool, u32) {
+        // SAFETY: both ids are observed window-owner thread ids. The
+        // caller need not be either thread. SetLastError makes a FALSE
+        // result auditable. The BOOL is raw evidence only, never a
+        // one-call isolation proof.
+        #[expect(unsafe_code)]
+        unsafe {
+            SetLastError(0);
+            let ok = AttachThreadInput(id_attach, id_attach_to, 0) != 0;
+            (ok, GetLastError())
+        }
+    }
+
+    fn gui_info_fields(label: &str, tid: u32) -> String {
+        let mut info = GUITHREADINFO {
+            cbSize: u32::try_from(size_of::<GUITHREADINFO>()).unwrap_or(u32::MAX),
+            ..GUITHREADINFO::default()
+        };
+        // SAFETY: `info` is a valid, correctly sized out-param; this is
+        // a read-only observation of the named thread.
+        #[expect(unsafe_code)]
+        let ok = unsafe { GetGUIThreadInfo(tid, &raw mut info) } != 0;
+        if ok {
+            format!(
+                "{label}_tid={tid} {label}_active={} {label}_focus={} {label}_capture={}",
+                info.hwndActive as usize, info.hwndFocus as usize, info.hwndCapture as usize
+            )
+        } else {
+            format!("{label}_tid={tid} {label}_gui_info_error=1")
+        }
+    }
+
+    #[expect(clippy::struct_excessive_bools)]
+    struct ArmOutcome {
+        unsupported: bool,
+        owner_matches_expectation: bool,
+        cross_process: bool,
+        cross_thread: bool,
+        wedge_observed: bool,
+        host_before_ok: bool,
+        host_after_ok: bool,
+        audio_ok: bool,
+        detach_ok: bool,
+        cleanup_ok: bool,
+    }
+
+    fn wire_ok(host: &mut MiniHost, instance: u32, command: WireCommand) -> Result<(), String> {
+        match host.command(instance, command) {
+            Ok(WireReply::Ok) => Ok(()),
+            other => Err(format!("wire command returned {other:?}")),
+        }
+    }
+
+    /// Runs one wedged-L1 arm. The ownerless control and the foreign-owner
+    /// arm share the same wire commands, owner-window lifetime, wedge,
+    /// input-like posts, observer probes, sibling-gain audio check, and
+    /// cleanup discipline.
+    #[expect(clippy::too_many_lines)]
+    fn run_owner_arm(foreign: bool, evidence: &mut Evidence) -> ArmOutcome {
+        let arm = if foreign { "foreign" } else { "control" };
+        evidence.row(
+            arm,
+            "arm.start",
+            "Info",
+            "input_origin=PostMessageW-window-message-only physical_input=not_injected send_input=not_used",
+        );
+        let mut outcome = ArmOutcome {
+            unsupported: false,
+            owner_matches_expectation: false,
+            cross_process: false,
+            cross_thread: false,
+            wedge_observed: false,
+            host_before_ok: false,
+            host_after_ok: false,
+            audio_ok: false,
+            detach_ok: false,
+            cleanup_ok: false,
+        };
+        let owner_window = match ProbeWindow::spawn(arm) {
+            Ok(window) => window,
+            Err(error) => {
+                evidence.row(
+                    arm,
+                    "owner-window",
+                    "Unsupported",
+                    &format!("error={error}"),
+                );
+                outcome.unsupported = true;
+                return outcome;
+            }
+        };
+        evidence.row(
+            arm,
+            "owner-window",
+            "Info",
+            &format!(
+                "host_hwnd={} host_tid={} host_pid={} hidden=1 process_tree_scoped=1",
+                owner_window.hwnd,
+                owner_window.tid,
+                std::process::id()
+            ),
+        );
+
+        let key = unique_key(if foreign {
+            "rf27foreign"
+        } else {
+            "rf27control"
+        });
+        let mut segment = create_segment(&key);
+        let owner_text = owner_window.hwnd.to_string();
+        let env: Vec<(&str, &str)> = if foreign {
+            vec![
+                ("RUVIFORM_GUI_WEDGE", "1"),
+                ("RUVIFORM_TEST_FOREIGN_OWNER_HWND", owner_text.as_str()),
+            ]
+        } else {
+            vec![("RUVIFORM_GUI_WEDGE", "1")]
+        };
+        let mut host = MiniHostReaper(MiniHost::spawn_with_env(&[], &env));
+        host.0.expect_hello();
+        let child_pid = host.0.child.id();
+
+        let gui_instance = 0;
+        let gain_instance = 1;
+        for (instance, plugin) in [(gui_instance, GUI_ID), (gain_instance, GAIN_ID)] {
+            match host.0.create_instance(instance, plugin, &key) {
+                Ok(WireReply::Ok) => {}
+                other => {
+                    evidence.row(
+                        arm,
+                        "wire.setup",
+                        "Fail",
+                        &format!("error=create_instance_{instance}_{other:?}"),
+                    );
+                    return outcome;
+                }
+            }
+        }
+        for instance in [gui_instance, gain_instance] {
+            if let Err(error) = wire_ok(&mut host.0, instance, WireCommand::Initialize) {
+                evidence.row(arm, "wire.setup", "Fail", &format!("error={error}"));
+                return outcome;
+            }
+            let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+            if let Err(error) = wire_ok(&mut host.0, instance, WireCommand::Activate { config }) {
+                evidence.row(arm, "wire.setup", "Fail", &format!("error={error}"));
+                return outcome;
+            }
+        }
+        if let Err(error) = wire_ok(&mut host.0, gain_instance, WireCommand::StartProcessing) {
+            evidence.row(arm, "wire.setup", "Fail", &format!("error={error}"));
+            return outcome;
+        }
+
+        let open_seq = host.0.send_command(
+            gui_instance,
+            WireCommand::OpenGui {
+                mode: wire::OpenGuiMode::Floating,
+                parent: ParentLease::new(0, 0),
+                size: GuiSize {
+                    width: 320.0,
+                    height: 240.0,
+                },
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut container = 0_u64;
+        let mut open_error = None;
+        while Instant::now() < deadline && container == 0 && open_error.is_none() {
+            container = find_container_once(child_pid).unwrap_or(0);
+            if container != 0 {
+                break;
+            }
+            match host.0.inbound.try_recv() {
+                Ok(Ok(Message::Reply {
+                    seq,
+                    instance,
+                    result,
+                })) => {
+                    if seq == open_seq && instance == gui_instance {
+                        open_error = Some(format!("open_reply={result:?}"));
+                    }
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(reason)) => open_error = Some(format!("child_stream={reason}")),
+                Err(mpsc::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(20)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    open_error = Some("child_stream=disconnected".to_owned());
+                }
+            }
+        }
+        if container == 0 {
+            let reason = open_error.unwrap_or_else(|| "container_not_found".to_owned());
+            let verdict = if reason.contains("Err(Ipc)") {
+                "Unsupported"
+            } else {
+                "Fail"
+            };
+            evidence.row(arm, "container-discovery", verdict, &reason);
+            outcome.unsupported = verdict == "Unsupported";
+            return outcome;
+        }
+
+        let host_facts = window_facts(owner_window.hwnd);
+        let container_facts = window_facts(container);
+        outcome.cross_process =
+            container_facts.pid != 0 && container_facts.pid != std::process::id();
+        outcome.cross_thread = container_facts.tid != 0 && container_facts.tid != owner_window.tid;
+        outcome.owner_matches_expectation = if foreign {
+            container_facts.owner == owner_window.hwnd
+        } else {
+            container_facts.owner == 0
+        };
+        evidence.row(
+            arm,
+            "topology",
+            if outcome.owner_matches_expectation && outcome.cross_process && outcome.cross_thread {
+                "Pass"
+            } else {
+                "Fail"
+            },
+            &format!(
+                "host_hwnd={} host_tid={} host_pid={} container_hwnd={} container_tid={} container_pid={} child_pid={} container_parent={} container_owner={} container_root={} expected_owner={} cross_process={} cross_thread={} foreign_hook={}",
+                owner_window.hwnd,
+                owner_window.tid,
+                std::process::id(),
+                container,
+                container_facts.tid,
+                container_facts.pid,
+                child_pid,
+                container_facts.parent,
+                container_facts.owner,
+                container_facts.root,
+                if foreign { owner_window.hwnd } else { 0 },
+                bit(outcome.cross_process),
+                bit(outcome.cross_thread),
+                bit(foreign),
+            ),
+        );
+        evidence.row(
+            arm,
+            "gui-thread-info.initial",
+            "Info",
+            &format!(
+                "{} {}",
+                gui_info_fields("host", owner_window.tid),
+                gui_info_fields("container", container_facts.tid)
+            ),
+        );
+        debug_assert!(host_facts.alive);
+
+        let (host_before_ok, host_before_ms, host_before_err) =
+            dispatch_probe(owner_window.hwnd, 500);
+        let (container_probe_ok, container_probe_ms, container_probe_err) =
+            dispatch_probe(container, 500);
+        outcome.host_before_ok = host_before_ok;
+        outcome.wedge_observed = !container_probe_ok;
+        evidence.row(
+            arm,
+            "observer.before-input",
+            "Info",
+            &format!(
+                "probe_origin=independent-orchestrator-thread SendMessageTimeoutW=WM_NULL host_ok={} host_ms={host_before_ms:.3} host_error={host_before_err} container_ok={} container_ms={container_probe_ms:.3} container_error={container_probe_err} wedged={}",
+                bit(host_before_ok),
+                bit(container_probe_ok),
+                bit(outcome.wedge_observed),
+            ),
+        );
+
+        let posts = [
+            post_input_like_key(container, true),
+            post_input_like_key(container, false),
+            post_input_like_key(container, true),
+            post_input_like_key(container, false),
+        ];
+        std::thread::sleep(Duration::from_millis(250));
+        let (host_after_ok, host_after_ms, host_after_err) = dispatch_probe(owner_window.hwnd, 500);
+        outcome.host_after_ok = host_after_ok;
+        evidence.row(
+            arm,
+            "observer.after-input-post",
+            "Info",
+            &format!(
+                "post_count=4 post_results={}{}{}{} target=container-only host_ok={} host_ms={host_after_ms:.3} host_error={host_after_err} interpretation=posted-input-contrast-not-physical-input-proof",
+                bit(posts[0]), bit(posts[1]), bit(posts[2]), bit(posts[3]), bit(host_after_ok),
+            ),
+        );
+
+        write_in_slot(
+            &mut segment,
+            0,
+            4,
+            1,
+            &[],
+            None,
+            &[vec![2.0_f32, -2.0, 0.5, -0.5]],
+        );
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+        host.0.block_in(0, gain_instance);
+        let process = expect_block_done(&mut host.0, 0, gain_instance);
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        let (frames, channels, _result, samples) = read_out_slot(&segment, 0);
+        outcome.audio_ok = process.status == ProcessStatus::Continue
+            && frames == 4
+            && channels == 1
+            && samples
+                .first()
+                .is_some_and(|channel| channel.as_slice() == [2.0_f32, -2.0, 0.5, -0.5]);
+        evidence.row(
+            arm,
+            "audio.sibling-gain",
+            if outcome.audio_ok { "Pass" } else { "Fail" },
+            &format!(
+                "instance={gain_instance} status={:?} frames={frames} channels={channels} exact_samples={} observation=independent-blockdone-and-shm-readback",
+                process.status,
+                bit(outcome.audio_ok),
+            ),
+        );
+
+        let (detach_exact, detach_exact_error) =
+            detach_probe(owner_window.tid, container_facts.tid);
+        let (detach_reverse, detach_reverse_error, reverse_attempted) = if detach_exact {
+            (false, 0, false)
+        } else {
+            let (ok, error) = detach_probe(container_facts.tid, owner_window.tid);
+            (ok, error, true)
+        };
+        outcome.detach_ok = detach_exact || detach_reverse;
+        evidence.row(
+            arm,
+            "input-queue.detach-probe",
+            if outcome.detach_ok == foreign { "Pass" } else { "Fail" },
+            &format!(
+                "exact_bool={} exact_error={detach_exact_error} reverse_attempted={} reverse_bool={} reverse_error={detach_reverse_error} interpretation=raw-repeated-detach-input-not-isolation-proof measured_after_behavioral_probes=1",
+                bit(detach_exact),
+                bit(reverse_attempted),
+                bit(detach_reverse),
+            ),
+        );
+        evidence.row(
+            arm,
+            "gui-thread-info.final",
+            "Info",
+            &format!(
+                "{} {}",
+                gui_info_fields("host", owner_window.tid),
+                gui_info_fields("container", container_facts.tid)
+            ),
+        );
+
+        if matches!(host.0.child.try_wait(), Ok(None)) {
+            let _ = host.0.child.kill();
+            let _ = host.0.child.wait();
+        }
+        let cleanup_deadline = Instant::now() + Duration::from_secs(2);
+        while window_facts(container).alive && Instant::now() < cleanup_deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let container_residue = window_facts(container).alive;
+        drop(owner_window);
+        let host_residue = window_facts(host_facts.root).alive && host_facts.root != 0;
+        outcome.cleanup_ok = !container_residue && !host_residue;
+        evidence.row(
+            arm,
+            "cleanup.residue",
+            if outcome.cleanup_ok { "Pass" } else { "Fail" },
+            &format!(
+                "container_residue={} host_residue={} tree_scoped_cleanup=1 time_limited=1",
+                bit(container_residue),
+                bit(host_residue),
+            ),
+        );
+        outcome
+    }
+
+    struct PopupSearch {
+        pid: u32,
+        hwnd: HWND,
+    }
+
+    #[expect(unsafe_code)]
+    unsafe extern "system" fn find_popup_window(hwnd: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: EnumWindows invokes this synchronously with the exact
+        // search pointer passed by `find_popup_once`; the pointer is valid
+        // for the enumeration call and is not retained.
+        #[expect(unsafe_code)]
+        unsafe {
+            let search = &mut *(lp as *mut PopupSearch);
+            let mut pid = 0_u32;
+            let _ = GetWindowThreadProcessId(hwnd, &raw mut pid);
+            if pid == search.pid {
+                let mut title = [0_u16; 256];
+                let len = GetWindowTextW(
+                    hwnd,
+                    title.as_mut_ptr(),
+                    i32::try_from(title.len()).unwrap_or(i32::MAX),
+                );
+                if len > 0 {
+                    let title =
+                        String::from_utf16_lossy(&title[..usize::try_from(len).unwrap_or(0)]);
+                    if title.starts_with("rvf-test-editor-popup-") {
+                        search.hwnd = hwnd;
+                        return 0;
+                    }
+                }
+            }
+            1
+        }
+    }
+
+    fn find_popup_once(pid: u32) -> Option<u64> {
+        let mut search = PopupSearch {
+            pid,
+            hwnd: ptr::null_mut(),
+        };
+        // SAFETY: `search` is a valid mutable out-param for the duration
+        // of the synchronous enumeration; the callback does not retain it.
+        #[expect(unsafe_code)]
+        unsafe {
+            let _ = EnumWindows(Some(find_popup_window), &raw mut search as LPARAM);
+        }
+        (!search.hwnd.is_null()).then(|| hwnd_u64(search.hwnd))
+    }
+
+    fn owner_chain(hwnd: u64) -> Vec<WindowFacts> {
+        let mut chain = Vec::new();
+        let mut seen = vec![hwnd];
+        let mut current = hwnd;
+        for _ in 0..8 {
+            let owner = window_facts(current).owner;
+            if owner == 0 || seen.contains(&owner) {
+                break;
+            }
+            seen.push(owner);
+            let facts = window_facts(owner);
+            chain.push(facts);
+            current = owner;
+        }
+        chain
+    }
+
+    fn owner_chain_fields(chain: &[WindowFacts]) -> String {
+        if chain.is_empty() {
+            return "owner_chain=empty".to_owned();
+        }
+        let entries = chain
+            .iter()
+            .enumerate()
+            .map(|(index, facts)| {
+                format!(
+                    "{index}:hwnd{}:pid{}:tid{}:alive{}",
+                    facts.hwnd,
+                    facts.pid,
+                    facts.tid,
+                    bit(facts.alive)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("owner_chain={entries}")
+    }
+
+    fn wait_for_window(pid: u32, popup: bool) -> Option<u64> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let found = if popup {
+                find_popup_once(pid)
+            } else {
+                find_container_once(pid)
+            };
+            if found.is_some() {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        None
+    }
+
+    /// Drives one real ABI editor through the production Floating path,
+    /// opens its `Dialog` popup through the wire, and independently records
+    /// the popup's owner chain. The pass oracle is narrow: the popup may
+    /// be plugin-owned inside the child, but no owner-chain node may belong
+    /// to another process or to a different thread. A same-process
+    /// cross-thread owner is still the dangerous topology rf#1727 rejects.
+    #[expect(clippy::too_many_lines)]
+    fn run_real_popup_lane(abi: &str, program: &std::path::Path, evidence: &mut Evidence) -> bool {
+        evidence.row(
+            abi,
+            "popup.start",
+            "Info",
+            "input_origin=no-input-injected query_origin=independent-window-enumeration physical_input=not_injected send_input=not_used modal=NotRun-no-modal-kind-in-wire-or-fixture",
+        );
+        let key = unique_key(match abi {
+            "vst3" => "rf27popvst3",
+            _ => "rf27popclap",
+        });
+        let _segment = create_segment(&key);
+        let mut host = MiniHostReaper(MiniHost::spawn_program_with_env(
+            program.as_os_str(),
+            &[],
+            &[],
+        ));
+        host.0.expect_hello();
+        let child_pid = host.0.child.id();
+        let descriptors = expect_scanned(host.0.scan());
+        let Some(editor) = descriptors
+            .iter()
+            .find(|descriptor| descriptor.name == "test_editor")
+        else {
+            evidence.row(
+                abi,
+                "popup.setup",
+                "Fail",
+                "error=test_editor-descriptor-missing",
+            );
+            return false;
+        };
+        let editor_id = editor.id.clone();
+        let instance = 0;
+        if host.0.create_instance(instance, &editor_id, &key) != Ok(WireReply::Ok) {
+            evidence.row(abi, "popup.setup", "Fail", "error=create-instance");
+            return false;
+        }
+        if wire_ok(&mut host.0, instance, WireCommand::Initialize).is_err() {
+            evidence.row(abi, "popup.setup", "Fail", "error=initialize");
+            return false;
+        }
+        let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+        if wire_ok(&mut host.0, instance, WireCommand::Activate { config }).is_err() {
+            evidence.row(abi, "popup.setup", "Fail", "error=activate");
+            return false;
+        }
+        match try_open_gui_floating(&mut host.0, instance) {
+            Ok(WireReply::Opened { .. }) => {}
+            Err(HostError::Ipc) => {
+                evidence.row(
+                    abi,
+                    "popup.open",
+                    "Unsupported",
+                    "reason=interactive-container-creation-returned-Ipc",
+                );
+                return true;
+            }
+            other => {
+                evidence.row(abi, "popup.open", "Fail", &format!("error=open-{other:?}"));
+                return false;
+            }
+        }
+        let Some(container) = wait_for_window(child_pid, false) else {
+            evidence.row(abi, "popup.container", "Fail", "error=container-not-found");
+            return false;
+        };
+        let open_popup = host.0.command(
+            instance,
+            WireCommand::SetGuiPopup {
+                kind: GuiPopupKind::Dialog,
+                open: 1,
+            },
+        );
+        if open_popup != Ok(WireReply::Ok) {
+            evidence.row(
+                abi,
+                "popup.open-dialog",
+                "Fail",
+                &format!("error=popup-open-{open_popup:?}"),
+            );
+            return false;
+        }
+        let Some(popup) = wait_for_window(child_pid, true) else {
+            evidence.row(abi, "popup.discovery", "Fail", "error=popup-not-found");
+            return false;
+        };
+
+        let container_facts = window_facts(container);
+        let popup_facts = window_facts(popup);
+        let chain = owner_chain(popup);
+        let foreign_chain = chain
+            .iter()
+            .any(|facts| facts.pid != 0 && facts.pid != child_pid);
+        let cross_thread_chain = chain
+            .iter()
+            .any(|facts| facts.tid != 0 && facts.tid != popup_facts.tid);
+        let direct_owner = popup_facts.owner;
+        let topology_pass = popup_facts.alive
+            && popup_facts.pid == child_pid
+            && container_facts.alive
+            && container_facts.pid == child_pid
+            && !foreign_chain
+            && !cross_thread_chain;
+        evidence.row(
+            abi,
+            "popup.topology",
+            if topology_pass { "Pass" } else { "Fail" },
+            &format!(
+                "child_pid={} host_pid={} container={} container_tid={} container_pid={} container_owner={} popup={} popup_tid={} popup_pid={} popup_parent={} popup_owner={} popup_root={} direct_owner_in_child={} foreign_owner_chain={} cross_thread_owner_chain={} {}",
+                child_pid,
+                std::process::id(),
+                container,
+                container_facts.tid,
+                container_facts.pid,
+                container_facts.owner,
+                popup,
+                popup_facts.tid,
+                popup_facts.pid,
+                popup_facts.parent,
+                popup_facts.owner,
+                popup_facts.root,
+                bit(direct_owner != 0 && window_facts(direct_owner).pid == child_pid),
+                bit(foreign_chain),
+                bit(cross_thread_chain),
+                owner_chain_fields(&chain),
+            ),
+        );
+
+        let close_popup = host.0.command(
+            instance,
+            WireCommand::SetGuiPopup {
+                kind: GuiPopupKind::Dialog,
+                open: 0,
+            },
+        );
+        let close_gui = host.0.command(instance, WireCommand::CloseGui);
+        let deactivate = host.0.command(instance, WireCommand::Deactivate);
+        let destroy = host.0.command(instance, WireCommand::DestroyInstance);
+        host.0.send(&Message::Shutdown);
+        let exit = host.0.wait_exit().code() == Some(0);
+        let popup_residue = window_facts(popup).alive;
+        let container_residue = window_facts(container).alive;
+        let cleanup_pass = close_popup == Ok(WireReply::Ok)
+            && close_gui == Ok(WireReply::Ok)
+            && deactivate == Ok(WireReply::Ok)
+            && destroy == Ok(WireReply::Ok)
+            && exit
+            && !popup_residue
+            && !container_residue;
+        evidence.row(
+            abi,
+            "popup.cleanup",
+            if cleanup_pass { "Pass" } else { "Fail" },
+            &format!(
+                "close_popup={close_popup:?} close_gui={close_gui:?} deactivate={deactivate:?} destroy={destroy:?} exit0={} popup_residue={} container_residue={}",
+                bit(exit),
+                bit(popup_residue),
+                bit(container_residue),
+            ),
+        );
+        topology_pass && cleanup_pass
+    }
+
+    /// Shipping-path popup topology for the real VST3 editor fixture. This
+    /// is separate from the mock wedge contrast: it does not reconstruct a
+    /// foreign owner; it verifies that the production ownerless Floating
+    /// topology does not silently create one through `GuiPopupKind::Dialog`.
+    #[test]
+    #[ignore = "requires the workspace-built VST3 fixture cdylib and l1-runner"]
+    fn e2e_vst3_popup_owner_topology_rf1727() {
+        let runner = real_abi_runner(
+            "ruviform-plugin-test-vst3-l1-runner",
+            "cargo build -p ruviform-plugin-test-vst3 --features c3-fixture",
+        );
+        let mut evidence =
+            Evidence::create_named("popup-topology-vst3").expect("create popup evidence");
+        eprintln!("rf1727 VST3 popup evidence: {}", evidence.path.display());
+        assert!(run_real_popup_lane("vst3", &runner, &mut evidence));
+    }
+
+    /// Shipping-path popup topology for the real CLAP editor fixture, with
+    /// the same narrow no-foreign-owner-chain oracle as the VST3 lane.
+    #[test]
+    #[ignore = "requires the workspace-built CLAP fixture cdylib and l1-runner"]
+    fn e2e_clap_popup_owner_topology_rf1727() {
+        let runner = real_abi_runner(
+            "ruviform-plugin-test-clap-l1-runner",
+            "cargo build -p ruviform-plugin-test-clap --features c5-fixture",
+        );
+        let mut evidence =
+            Evidence::create_named("popup-topology-clap").expect("create popup evidence");
+        eprintln!("rf1727 CLAP popup evidence: {}", evidence.path.display());
+        assert!(run_real_popup_lane("clap", &runner, &mut evidence));
+    }
+
+    /// Real-window contrast for rf#1727. The control is the shipping
+    /// zero-payload Floating topology; the foreign arm uses only the mock
+    /// fixture's explicit test hook to reconstruct the refused owner edge.
+    /// The test is ignored because it requires an interactive Windows
+    /// desktop and intentionally wedges one disposable child UI thread.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn e2e_floating_foreign_owner_input_queue_contrast() {
+        let mut evidence = Evidence::create().expect("create rf1727 evidence");
+        eprintln!(
+            "rf1727 owner contrast evidence: {}",
+            evidence.path.display()
+        );
+        evidence.row(
+            "run",
+            "start",
+            "Info",
+            "schema=rvf1727-owner-queue-v1 physical_input=NotRun send_input=NotRun injection_origin=PostMessageW-window-message-only popup_modal=NotRun-mock-fixture-has-no-popup-surface",
+        );
+        let control = run_owner_arm(false, &mut evidence);
+        if control.unsupported {
+            evidence.row(
+                "foreign",
+                "arm",
+                "NotRun",
+                "reason=control-container-creation-environment-blocked",
+            );
+            evidence.row(
+                "run",
+                "summary",
+                "Unsupported",
+                "reason=interactive-window-unavailable",
+            );
+            return;
+        }
+        let foreign = run_owner_arm(true, &mut evidence);
+        if foreign.unsupported {
+            evidence.row(
+                "run",
+                "summary",
+                "Unsupported",
+                "reason=interactive-window-unavailable",
+            );
+            return;
+        }
+
+        let pass = control.owner_matches_expectation
+            && foreign.owner_matches_expectation
+            && control.cross_process
+            && foreign.cross_process
+            && control.cross_thread
+            && foreign.cross_thread
+            && control.wedge_observed
+            && foreign.wedge_observed
+            && control.host_before_ok
+            && control.host_after_ok
+            && foreign.host_before_ok
+            && foreign.host_after_ok
+            && control.audio_ok
+            && foreign.audio_ok
+            && !control.detach_ok
+            && foreign.detach_ok
+            && control.cleanup_ok
+            && foreign.cleanup_ok;
+        evidence.row(
+            "run",
+            "summary",
+            if pass { "Pass" } else { "Fail" },
+            &format!(
+                "control_ownerless={} foreign_owner_coupled={} host_response_control={} host_response_foreign={} audio_control={} audio_foreign={} behavioral_host_stall=not_reproduced_under_postmessage-only residual_risk=physical-input+os-activation-focus+third-party-popup-modal-behavior real-fixture-popup-topology=measured-separately note=detach-bool-is-contrast-evidence-not-isolation-proof popup_modal_in_this_mock_contrast=NotRun physical_input=NotRun",
+                bit(control.owner_matches_expectation),
+                bit(foreign.owner_matches_expectation),
+                bit(control.host_after_ok),
+                bit(foreign.host_after_ok),
+                bit(control.audio_ok),
+                bit(foreign.audio_ok),
+            ),
+        );
+        assert!(
+            pass,
+            "rf1727 owner contrast failed; evidence rows above carry the arm details"
+        );
+    }
+}
+
 /// Wire-v6 floating round trip: `OpenGui{Floating}` → `Opened{gui,
 /// caps}` with `caps & 0x82 == 0x82` (`float|close`, the runner-
 /// mechanism bits — the fixture's window-independent `open_gui`

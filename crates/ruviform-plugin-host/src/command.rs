@@ -119,7 +119,8 @@ pub enum HostCommand {
     ///
     /// The legacy [`HostCommand::OpenGui`] keeps its L0 plain-docked and
     /// L1 floating mode selection; this additive variant carries the typed
-    /// mode a caller negotiated. A nonzero Floating parent is unsupported. `Floating` requires the child's
+    /// mode a caller negotiated. A nonzero Floating parent is unsupported.
+    /// `Floating` requires the child's
     /// `WIRE_CAPABILITY_GUI_FLOATING`, `Docked` requires
     /// `WIRE_CAPABILITY_GUI_DOCKED`; neither mode silently substitutes the
     /// other.
@@ -215,7 +216,7 @@ pub enum HostCommand {
     },
     /// Direct keyboard focus to a [`GuiFocusTarget`] — the plugin
     /// editor surface itself, a plugin-internal element, or the
-    /// host-side top-level window (Issue #630).
+    /// session's top-level container (Issue #630).
     ///
     /// L1-reachable since wire v8 (`SetGuiFocusTarget`, tag 29) —
     /// same negotiated gate as [`HostCommand::SetGuiSize`].

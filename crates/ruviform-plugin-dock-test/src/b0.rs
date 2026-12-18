@@ -5,7 +5,9 @@
 //! arms against the same `test_editor` logical instance contract:
 //!
 //! - `a0-l0-dock`: the existing in-process L0 dock arm;
-//! - `d-l1-floating`: the production independent L1 floating arm;
+//! - `d-l1-floating`: the production independent L1 floating arm,
+//!   including explicit focus delivery and ownerless host
+//!   minimize/restore/z-order evidence;
 //! - `b0-l1-direct`: the B0 test-only runner's direct standard embedded
 //!   attach beneath the real GPUI dock `NativeSlot` container;
 //! - `b1-l1-detach-input`: the same direct attach, followed by an
@@ -3239,6 +3241,157 @@ fn error_is_unsupported<T>(result: &Result<T, EditorSessionError>) -> bool {
     )
 }
 
+fn wait_iconic_state(hwnd: u64, iconic: bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        if win32::is_iconic(hwnd) == iconic {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
+/// `EnumWindows` order is the desktop top-level z-order inventory used
+/// elsewhere in this harness. The positions are evidence, not a stable
+/// exact oracle: unrelated windows can enter or leave the desktop while
+/// the lane runs.
+fn z_order_inventory(host_root: u64, floating_container: u64) -> Value {
+    let windows = win32::enum_windows();
+    let host_index = windows.iter().position(|hwnd| *hwnd == host_root);
+    let container_index = windows.iter().position(|hwnd| *hwnd == floating_container);
+    json!({
+        "top_level_count": windows.len(),
+        "host_index": host_index,
+        "floating_container_index": container_index,
+        "floating_container_above_host": match (container_index, host_index) {
+            (Some(container), Some(host)) => container < host,
+            _ => false,
+        },
+    })
+}
+
+/// Captures the insertion anchor for restoring `host_root` to its current
+/// position: the window immediately above it, or `HWND_TOP` when the host
+/// already leads the inventory. `SetWindowPos` places the target after
+/// (below) this anchor.
+fn z_order_restore_anchor(host_root: u64) -> u64 {
+    let windows = win32::enum_windows();
+    let Some(index) = windows.iter().position(|hwnd| *hwnd == host_root) else {
+        return win32::HWND_TOP;
+    };
+    if index == 0 {
+        win32::HWND_TOP
+    } else {
+        windows.get(index - 1).copied().unwrap_or(win32::HWND_TOP)
+    }
+}
+
+/// Measures the ownerless-floating UX boundary against the real harness
+/// host window. Minimize/restore use posted window-management messages;
+/// z-order uses an explicit bounded `SetWindowPos` mutation plus a
+/// best-effort restore. Neither path injects input. The strict oracle is
+/// the ownerless topology plus continued floating-window visibility/life;
+/// exact global z positions are recorded but not treated as stable because
+/// the desktop is shared.
+fn floating_host_ux_probe(host_root: u64, floating_container: u64, editor: u64) -> Value {
+    let before_container = hwnd_facts(floating_container);
+    let z_before = z_order_inventory(host_root, floating_container);
+    let restore_anchor = z_order_restore_anchor(host_root);
+    let minimize_posted =
+        win32::post_message(host_root, win32::WM_SYSCOMMAND, win32::SC_MINIMIZE, 0);
+    let host_minimized = minimize_posted && wait_iconic_state(host_root, true);
+    settle(100);
+    let during_container = hwnd_facts(floating_container);
+    let during_editor = hwnd_facts(editor);
+    let z_during_minimized = z_order_inventory(host_root, floating_container);
+    let restore_posted = win32::post_message(host_root, win32::WM_SYSCOMMAND, win32::SC_RESTORE, 0);
+    let host_restored = restore_posted && wait_iconic_state(host_root, false);
+    settle(100);
+    let after_restore_container = hwnd_facts(floating_container);
+    let z_after_restore = z_order_inventory(host_root, floating_container);
+
+    let z_bottom = win32::set_window_pos(
+        host_root,
+        0,
+        0,
+        0,
+        0,
+        win32::SWP_NOMOVE | win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
+        win32::HWND_BOTTOM,
+    );
+    settle(100);
+    let z_after_bottom = z_order_inventory(host_root, floating_container);
+    let z_restore = win32::set_window_pos(
+        host_root,
+        0,
+        0,
+        0,
+        0,
+        win32::SWP_NOMOVE | win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
+        restore_anchor,
+    );
+    settle(100);
+    let z_final = z_order_inventory(host_root, floating_container);
+    let final_container = hwnd_facts(floating_container);
+
+    let ownerless_throughout = owner_handle(floating_container) == 0
+        && before_container["owner"].as_u64() == Some(0)
+        && during_container["owner"].as_u64() == Some(0)
+        && after_restore_container["owner"].as_u64() == Some(0)
+        && final_container["owner"].as_u64() == Some(0);
+    let minimize_restore_pass = minimize_posted
+        && host_minimized
+        && restore_posted
+        && host_restored
+        && ownerless_throughout
+        && during_container["alive"].as_bool() == Some(true)
+        && during_container["visible"].as_bool() == Some(true)
+        && during_editor["alive"].as_bool() == Some(true)
+        && after_restore_container["visible"].as_bool() == Some(true);
+    let z_bottom_ok = z_bottom.is_ok();
+    let z_restore_ok = z_restore.is_ok();
+    let z_bottom_error = z_bottom.err();
+    let z_restore_error = z_restore.err();
+    let z_order_pass = z_bottom_ok
+        && z_restore_ok
+        && ownerless_throughout
+        && final_container["alive"].as_bool() == Some(true);
+    json!({
+        "pass": minimize_restore_pass && z_order_pass,
+        "provenance": "host minimize/restore are PostMessageW(WM_SYSCOMMAND) window-management messages; z-order mutation is SetWindowPos on the harness-owned host root; no input injection, SendInput, or physical input",
+        "minimize_restore": {
+            "pass": minimize_restore_pass,
+            "minimize_posted": minimize_posted,
+            "host_minimized": host_minimized,
+            "restore_posted": restore_posted,
+            "host_restored": host_restored,
+            "floating_container_visible_while_host_minimized": during_container["visible"],
+            "editor_alive_while_host_minimized": during_editor["alive"],
+            "oracle": "an ownerless floating container must not disappear merely because the unowned host root minimizes",
+        },
+        "z_order": {
+            "pass": z_order_pass,
+            "bottom_result": if z_bottom_ok { "ok" } else { "error" },
+            "bottom_error": z_bottom_error,
+            "restore_result": if z_restore_ok { "ok" } else { "error" },
+            "restore_error": z_restore_error,
+            "restore_anchor": restore_anchor,
+            "before": z_before,
+            "during_host_minimized": z_during_minimized,
+            "after_restore": z_after_restore,
+            "after_bottom_mutation": z_after_bottom,
+            "final": z_final,
+            "oracle": "mutation/restore must execute without creating an owner edge; exact global positions are evidence only because unrelated desktop windows share the z-order",
+        },
+        "ownerless_throughout": ownerless_throughout,
+        "container_before": before_container,
+        "container_during_host_minimized": during_container,
+        "container_after_host_restore": after_restore_container,
+        "container_final": final_container,
+    })
+}
+
 #[expect(clippy::too_many_arguments)]
 fn exercise_editor<O: EditorSessionOps>(
     sessions: &mut PluginEditorSessions,
@@ -3388,6 +3541,46 @@ fn exercise_editor<O: EditorSessionOps>(
                 out["physical_input"] = json!({"attempted": false, "verdict": "NotRun", "reason": "disabled by --no-physical-input", "provenance": "not injected"});
             }
         }
+        if arm == Arm::Floating {
+            if let Some(session) = sessions.session_mut(session_id) {
+                let focus_on = session.set_focus(ops, true);
+                let focus_target_editor = session.set_focus_target(ops, GuiFocusTarget::Editor);
+                let focus_target_host = session.set_focus_target(ops, GuiFocusTarget::HostWindow);
+                let focus_off = session.set_focus(ops, false);
+                out["focus_wire"] = json!({
+                    "provenance": "explicit host-wire SetGuiFocus/SetGuiFocusTarget delivery; HostWindow names the runner-local floating container in this topology, not a foreign host HWND; no physical input",
+                    "focus_on": status(focus_on.as_ref()),
+                    "focus_on_error": focus_on.err().map(|e| format!("{e:?}")),
+                    "focus_target_editor": status(focus_target_editor.as_ref()),
+                    "focus_target_editor_error": focus_target_editor.err().map(|e| format!("{e:?}")),
+                    "focus_target_host_window": status(focus_target_host.as_ref()),
+                    "focus_target_host_window_error": focus_target_host.err().map(|e| format!("{e:?}")),
+                    "focus_off": status(focus_off.as_ref()),
+                    "focus_off_error": focus_off.err().map(|e| format!("{e:?}")),
+                });
+            }
+            settle(GUI_SETTLE.as_millis() as u64);
+            if editor != 0 {
+                let title = win32::window_text(editor);
+                let verbs_ok = out["focus_wire"]["focus_on"].as_str() == Some("ok")
+                    && out["focus_wire"]["focus_target_editor"].as_str() == Some("ok")
+                    && out["focus_wire"]["focus_target_host_window"].as_str() == Some("ok")
+                    && out["focus_wire"]["focus_off"].as_str() == Some("ok");
+                let tokens = title.contains("f:1") && title.contains("f:0");
+                out["focus_wire"]["observed_title"] = json!(title);
+                out["focus_wire"]["fixture_tokens_observed"] = json!(tokens);
+                out["focus_wire"]["pass"] = json!(verbs_ok && tokens);
+            }
+            if parent != 0 && editor != 0 {
+                out["host_window_ux"] = floating_host_ux_probe(host_root, parent, editor);
+            } else {
+                out["host_window_ux"] = json!({
+                    "pass": false,
+                    "verdict": "NotRun",
+                    "reason": "floating container or editor window was not discovered",
+                });
+            }
+        }
         if let Some(session) = sessions.session_mut(session_id) {
             let close = session.close(ops);
             out["close"] = json!({
@@ -3443,6 +3636,12 @@ fn normal_pass(metrics: &Value, arm: Arm, abi: Abi) -> (bool, Option<&'static st
         || metrics["resize"]["observation"]["observed_editor_rect_grew"].as_bool() != Some(true)
         || metrics["wire_input"]["fixture_tokens_observed"].as_bool() != Some(true)
         || metrics["close"]["editor_destroyed"].as_bool() != Some(true)
+    {
+        return (false, None);
+    }
+    if arm == Arm::Floating
+        && (metrics["focus_wire"]["pass"].as_bool() != Some(true)
+            || metrics["host_window_ux"]["pass"].as_bool() != Some(true))
     {
         return (false, None);
     }

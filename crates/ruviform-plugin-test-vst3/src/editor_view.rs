@@ -1307,7 +1307,7 @@ mod win32 {
     /// Creates the plugin-owned popup window — a `WS_POPUP` HWND
     /// titled `rvf-test-editor-popup-{seq}`. `anchor` is the editor's
     /// child HWND when attached: the popup is owned by that window's
-    /// root ancestor so it stays above the host's top-level window
+    /// root ancestor so it stays above the editor's top-level window
     /// and dies with it; an unattached view creates an unowned popup
     /// (still a real HWND the observer can find). Returns `None` on
     /// any defined failure — the caller still logs the verb.

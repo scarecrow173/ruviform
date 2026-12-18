@@ -53,8 +53,10 @@ use crate::host::InProcessHost;
 /// How a plugin editor is attached to the host presentation.
 ///
 /// `Docked` is the real-Dock target (inside the GPUI main window's dock
-/// layout); `Floating` is an explicitly separate, host-owned floating
-/// window — a defined fallback that is *not* counted as a Dock PASS.
+/// layout); `Floating` is an explicitly separate floating presentation — a
+/// defined fallback that is *not* counted as a Dock PASS. Ownership is
+/// adapter-specific: the L1 Floating runner owns an independent top-level
+/// in the child process rather than attaching it to the host window.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API
 /// policy.
@@ -65,7 +67,8 @@ use crate::host::InProcessHost;
 pub enum AttachMode {
     /// Attached inside the host dock layout (the real-Dock target).
     Docked,
-    /// Attached in a host-owned floating window (explicit fallback).
+    /// Attached as an explicitly separate floating presentation (explicit
+    /// fallback). The adapter owns the actual window topology.
     Floating,
 }
 
@@ -614,8 +617,8 @@ pub trait EditorSessionOps {
     ) -> Result<(), EditorOpError>;
 
     /// Directs keyboard focus to `target` — the editor surface
-    /// itself, a plugin-internal element, or the host-side
-    /// top-level window (Issue #630). [`GuiFocusTarget::Editor`]
+    /// itself, a plugin-internal element, or the session's
+    /// top-level container (Issue #630). [`GuiFocusTarget::Editor`]
     /// is the `set_focus(true)` reach; `HostWindow` hands focus
     /// back to the session's container — the ops layer only
     /// carries the target verbatim; realising it is the
@@ -2242,7 +2245,7 @@ pub struct L1EditorOps<'a> {
     instance: PluginHandle,
     /// The session-lease redeemer — `None` (the [`Self::new`]
     /// construction) opens an owner-less floating toplevel by
-    /// passing `ParentLease::new(0, 0)`, no hint redeemed.
+    /// passing `ParentLease::new(0, 0)`; no foreign owner is transmitted.
     redeemer: Option<Box<LeaseRedeemer<'a>>>,
     /// The last `Opened.capabilities` a successful `open` reported —
     /// the reply is the capability-discovery path (L0 precedent:
@@ -2252,7 +2255,7 @@ pub struct L1EditorOps<'a> {
 
 impl<'a> L1EditorOps<'a> {
     /// Wraps `host` to drive editor ops for the out-of-process
-    /// `instance` with no owner hint — `open` passes
+    /// `instance` with no foreign owner — `open` passes
     /// `ParentLease::new(0, 0)`, a standalone floating toplevel. Docked
     /// opens require [`Self::with_redeemer`].
     ///

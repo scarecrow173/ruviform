@@ -47,7 +47,7 @@ Floating は runner の UI スレッドが作成する独立したトップレ�
 Windows ではスレッドをまたぐ owner/owned 関係も[入力キューを結合する](https://devblogs.microsoft.com/oldnewthing/20130412-00/?p=4683)ため、
 ホストの owner HWND は受け付けない。payload が非ゼロの Floating open は `Unsupported`。
 payload がゼロのときだけ runner 内部のコンテナ HWND をプラグインへ渡す。
-親の最小化・復元や前面順への自動追従は行わない。表示・サイズは既存の明示的な操作で管理する。
+親の最小化・復元、前面順、アクティベーション、close への自動追従は行わない。表示・サイズ・フォーカスは既存の明示的な操作で管理し、close は明示的な `CloseGui`・インスタンスとプロセスの寿命で管理する。runner 内コンテナの破棄がその下の plugin 子窓を畳むのは runner 内に閉じた parent/child 関係による。
 owner の読み戻しはトポロジーの確認であり、GUI ハング時のホスト応答や音声非干渉、popup/modality の実機証明ではない。
 
 ## Windows L1 control/UI owner

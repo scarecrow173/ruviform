@@ -100,6 +100,18 @@ fn patch_lib(path: &Path) {
 
 fn patch_gui(path: &Path) {
     let mut text = fs::read_to_string(path).expect("read copied gui.rs");
+    replace_once(
+        &mut text,
+        "#[cfg(test)]\nmod webview2_probe_tests;\n\n",
+        "",
+        "omit the production crate's dev-dependency-only WebView2 probe from the copied B0 runner",
+    );
+    replace_once(
+        &mut text,
+        "#[expect(clippy::needless_pass_by_value)]\nfn run_verb(",
+        "#[expect(clippy::needless_pass_by_value)]\n#[expect(clippy::too_many_lines)]\nfn run_verb(",
+        "permit the deliberately enlarged copied B0 verb dispatcher",
+    );
     patch_gui_dispatch(&mut text);
     patch_gui_resize_visibility(&mut text);
     patch_gui_destroy_paths(&mut text);

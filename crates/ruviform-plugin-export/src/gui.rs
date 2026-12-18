@@ -33,14 +33,25 @@
 //! Floating therefore refuses a nonzero parent payload; callers that
 //! require ownership receive `Unsupported`, not a misleading open.
 //! See <https://devblogs.microsoft.com/oldnewthing/20130412-00/?p=4683>.
+//! The rf#1727 Windows contrast observed that implicit edge:
+//! `AttachThreadInput(FALSE)` succeeded for the reconstructed foreign-owner
+//! arm and failed for the ownerless control. Posted window messages did
+//! not reproduce a host stall, so physical-input/OS-focus behavior and
+//! third-party popup/modal isolation remain residual risks rather than
+//! disproven outcomes.
 //!
 //! The plugin's own hook receives a runner-minted [`ParentLease`] carrying
 //! the **container** HWND. Any child window the plugin attaches under
 //! that container is local to the runner, never parented to the host.
 //!
-//! Automatic host Z-order/minimize/restore behavior is not supplied by OS
-//! ownership. Visibility and size still use the explicit editor verbs; this
-//! topology does not prove third-party popup or modal isolation.
+//! UX inventory for the ownerless topology: there is no OS-supplied host
+//! Z-order follow, minimize/restore follow, activation coupling, or close
+//! propagation from a host window. Visibility, size, and focus use the
+//! explicit editor verbs; close is the explicit `CloseGui`/instance and
+//! process lifecycle path. Destroying the runner-local container still
+//! destroys plugin child windows under it because that parent/child edge is
+//! local to the runner thread. This topology does not prove third-party
+//! popup or modal isolation.
 //!
 //! ## `unsafe` inventory
 //!
