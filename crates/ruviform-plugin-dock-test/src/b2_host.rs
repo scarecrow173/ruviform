@@ -31,10 +31,8 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
-use ruviform_plugin_core::PluginDescriptor;
 use ruviform_plugin_host::{
     AttachMode, EditorOpError, EditorSize, GuiFocusTarget, GuiKeyEvent, GuiPopupKind, HealthStatus,
     HostCommand, HostError, HostNotification, HostReply, L1EditorOps, MonitoredCommandError,
@@ -50,14 +48,18 @@ use crate::c2_poc::win32;
 
 /// Factory input for the worker-thread backend.
 pub(crate) struct B2BackendConfig {
-    /// Fixture descriptor the out-of-process registration serves.
-    pub descriptor: PluginDescriptor,
-    /// Runner executable the child instances spawn from.
-    pub program: OsString,
+    /// Out-of-process registration the worker-owned host serves. The
+    /// caller selects the explicit test runner or the production generic
+    /// artifact runner; this backend does not rewrite that identity.
+    pub spec: OutOfProcessSpec,
     /// Bounded wire-command timeout inside the host.
     pub command_timeout: Duration,
     /// ABI selector the B0 test runner requires in its child environment.
     pub abi: &'static str,
+    /// Whether the selected runner is the B0 test runner that consumes
+    /// `RVF_B0_PLUGIN_ABI`; production artifact runners must not receive
+    /// that test-runner-only selector.
+    pub b0_abi_selector: bool,
 }
 
 /// Instantiation evidence carried back to the orchestrator.
@@ -407,6 +409,7 @@ pub(crate) struct B2HostBackend {
     sessions_by_handle: BTreeMap<(u32, u16), PluginEditorSessionId>,
     supervisor: Option<Supervisor>,
     abi: &'static str,
+    b0_abi_selector: bool,
 }
 
 impl B2HostBackend {
@@ -415,7 +418,7 @@ impl B2HostBackend {
     pub(crate) fn new(config: B2BackendConfig) -> Self {
         let abi = config.abi;
         let mut host = PluginHost::new();
-        let mut spec = OutOfProcessSpec::new(config.descriptor, config.program);
+        let mut spec = config.spec;
         spec.isolation = OutOfProcessIsolation::Dedicated;
         spec.command_timeout = config.command_timeout;
         let registration_error = host
@@ -429,6 +432,7 @@ impl B2HostBackend {
             sessions_by_handle: BTreeMap::new(),
             supervisor: None,
             abi,
+            b0_abi_selector: config.b0_abi_selector,
         }
     }
 
@@ -706,19 +710,25 @@ impl B2HostBackend {
         loop {
             let terminal = if let Some(supervisor) = self.supervisor.as_mut() {
                 polls += 1;
-                // Restart replay spawns the same B0 runner synchronously inside
-                // `poll`. Scope the test runner's ABI selector to this worker
-                // thread exactly as instantiation does; fault-injection variables
+                // Restart replay spawns the child runner synchronously inside
+                // `poll`. Only the explicit B0 test runner consumes the ABI
+                // selector; production artifact runners stay free of that
+                // test-runner-only variable. Fault-injection variables
                 // intentionally stay absent so a reminted instance starts clean.
                 let key = "RVF_B0_PLUGIN_ABI";
-                let previous = env::var(key).ok();
-                unsafe { env::set_var(key, self.abi) };
+                let previous = self.b0_abi_selector.then(|| {
+                    let previous = env::var(key).ok();
+                    unsafe { env::set_var(key, self.abi) };
+                    previous
+                });
                 let batch = supervisor.poll(&mut self.host, Instant::now());
-                unsafe {
-                    if let Some(value) = previous {
-                        env::set_var(key, value);
-                    } else {
-                        env::remove_var(key);
+                if let Some(previous) = previous {
+                    unsafe {
+                        if let Some(value) = previous {
+                            env::set_var(key, value);
+                        } else {
+                            env::remove_var(key);
+                        }
                     }
                 }
                 let terminal = batch.iter().any(|event| {

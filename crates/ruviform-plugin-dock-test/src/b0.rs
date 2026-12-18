@@ -47,10 +47,10 @@ use ruviform_plugin_core::{
     ProcessConfig,
 };
 use ruviform_plugin_host::{
-    AttachMode, AudioCounterSnapshot, EditorOpError, EditorSessionError, EditorSessionOps,
-    EditorSize, EndpointBounds, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
-    GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiPopupKind, HostCommand, HostError,
-    HostNotification, HostReply, InProcessEditorOps, InProcessHost, L1ArtifactLauncher,
+    AttachMode, AudioCounterSnapshot, EditorCapabilities, EditorOpError, EditorSessionError,
+    EditorSessionOps, EditorSize, EndpointBounds, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent,
+    GuiModifiers, GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiPopupKind, HostCommand,
+    HostError, HostNotification, HostReply, InProcessEditorOps, InProcessHost, L1ArtifactLauncher,
     L1EditorOps, MonitoredCommandError, OutOfProcessIsolation, OutOfProcessSpec, ParentLease,
     ParentSlotLease, PluginEditorSessionId, PluginEditorSessions, PluginEndpoint, PluginHandle,
     PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
@@ -2717,22 +2717,90 @@ fn key_x(direction: GuiKeyDirection) -> GuiKeyEvent {
     }
 }
 
+fn os_mut_snapshot_json(snapshot: &crate::osmut::RootSnapshot) -> Value {
+    json!({
+        "supported": snapshot.supported,
+        "root": snapshot.root,
+        "exstyle": snapshot.exstyle.as_ref().map(|facts| facts.value),
+        "topmost": snapshot.topmost,
+        "above_count": snapshot.above_count,
+        "above_hwnd": snapshot.above_hwnd,
+        "below_hwnd": snapshot.below_hwnd,
+        "foreground": snapshot.foreground,
+        "truncated": snapshot.truncated,
+    })
+}
+
+fn os_mut_mutation_json(outcome: &crate::osmut::MutationOutcome) -> Value {
+    json!({
+        "api": outcome.api,
+        "applied": outcome.applied,
+        "win32_error": outcome.win32_error,
+        "after": os_mut_snapshot_json(&outcome.after),
+    })
+}
+
+fn os_mut_restore_json(outcome: &crate::osmut::RestoreOutcome) -> Value {
+    json!({
+        "ops": outcome.ops.iter().map(os_mut_mutation_json).collect::<Vec<_>>(),
+        "topmost_restored": outcome.topmost_restored,
+        "zorder_before": {
+            "above_count": outcome.zorder_before.0,
+            "above_hwnd": outcome.zorder_before.1,
+        },
+        "zorder_after": {
+            "above_count": outcome.zorder_after.0,
+            "above_hwnd": outcome.zorder_after.1,
+        },
+        "foreground_before": outcome.foreground_before,
+        "foreground_attempted": outcome.foreground_attempted,
+        "foreground_final": outcome.foreground_final,
+        "final_state": os_mut_snapshot_json(&outcome.final_state),
+    })
+}
+
 fn capture_editor_color_observed(hwnd: u64, abi: Abi) -> Value {
+    let baseline = crate::osmut::observe(hwnd);
+    let root = baseline.root;
+    let mut raise = None;
+    let mut topmost = None;
+    let mut topmost_retry = None;
+    if let Some(root) = root {
+        let raise_outcome = crate::osmut::raise_to_top(root);
+        let topmost_outcome = crate::osmut::set_topmost(root);
+        if !topmost_outcome.after.topmost {
+            settle(100);
+            topmost_retry = Some(crate::osmut::set_topmost(root));
+        }
+        raise = Some(raise_outcome);
+        topmost = Some(topmost_outcome);
+        settle(50);
+    }
     let deadline = Instant::now() + Duration::from_millis(1200);
     let mut attempts = 0_u32;
-    loop {
+    let mut capture = loop {
         attempts += 1;
-        let mut capture = capture_editor_color(hwnd, abi);
+        let capture = capture_editor_color(hwnd, abi);
         let pass = capture["pass"].as_bool() == Some(true);
-        capture["capture_attempts"] = json!(attempts);
-        capture["capture_retry_oracle"] = json!(
-            "the recorded row is the final screen-composited capture; earlier attempts are timing diagnostics only and never substitute own-raster output for the display oracle"
-        );
         if pass || Instant::now() >= deadline {
-            return capture;
+            break capture;
         }
         settle(100);
-    }
+    };
+    let restore = root.map(|_| crate::osmut::restore(&baseline));
+    capture["capture_attempts"] = json!(attempts);
+    capture["zorder_control"] = json!({
+        "baseline": os_mut_snapshot_json(&baseline),
+        "raise": raise.as_ref().map(os_mut_mutation_json),
+        "topmost": topmost.as_ref().map(os_mut_mutation_json),
+        "topmost_retry": topmost_retry.as_ref().map(os_mut_mutation_json),
+        "restore": restore.as_ref().map(os_mut_restore_json),
+        "provenance": "lane-owned host root is raised and temporarily promoted to the topmost band with SWP_NOACTIVATE for the bounded screen-composited capture, then restored; the shared restore helper may reassert the baseline foreground owner, no physical input is used, and the restore evidence is recorded rather than claimed",
+    });
+    capture["capture_retry_oracle"] = json!(
+        "the recorded row is the final screen-composited capture; earlier attempts are timing diagnostics only and never substitute own-raster output for the display oracle"
+    );
+    capture
 }
 
 fn physical_input_probe(editor: u64, abi: Abi, input_log: &Path) -> Value {
@@ -3968,6 +4036,7 @@ fn exercise_editor<O: EditorSessionOps>(
     let mut out = json!({});
     let mut open_unsupported = false;
     let mut open_ok = false;
+    let mut open_capabilities = None::<EditorCapabilities>;
     let editor: u64;
     out["host_slot_container_before_open"] = hwnd_facts(container_hwnd);
     if let Some(session) = sessions.session_mut(session_id) {
@@ -3975,14 +4044,19 @@ fn exercise_editor<O: EditorSessionOps>(
         open_unsupported = error_is_unsupported(&open);
         open_ok = open.is_ok();
         out["open"] = match &open {
-            Ok(capabilities) => json!({
-                "ok": true,
-                "capabilities": format!("{capabilities:?}"),
-                "dock_supported": capabilities.dock == ruviform_plugin_host::Support::Supported,
-                "float_supported": capabilities.float == ruviform_plugin_host::Support::Supported,
-                "reparent_supported": capabilities.reparent == ruviform_plugin_host::Support::Supported,
-                "close_supported": capabilities.close == ruviform_plugin_host::Support::Supported,
-            }),
+            Ok(capabilities) => {
+                open_capabilities = Some(*capabilities);
+                json!({
+                    "ok": true,
+                    "capabilities": format!("{capabilities:?}"),
+                    "dock_supported": capabilities.dock == ruviform_plugin_host::Support::Supported,
+                    "float_supported": capabilities.float == ruviform_plugin_host::Support::Supported,
+                    "reparent_supported": capabilities.reparent == ruviform_plugin_host::Support::Supported,
+                    "close_supported": capabilities.close == ruviform_plugin_host::Support::Supported,
+                    "popup_supported": capabilities.popup == ruviform_plugin_host::Support::Supported,
+                    "ime_supported": capabilities.ime == ruviform_plugin_host::Support::Supported,
+                })
+            }
             Err(error) => json!({"ok": false, "error": format!("{error:?}")}),
         };
     }
@@ -4161,6 +4235,38 @@ fn exercise_editor<O: EditorSessionOps>(
             }
         }
         if arm == Arm::Production {
+            let popup = if editor != 0 {
+                sessions.session_mut(session_id).map_or_else(
+                    || json!({"verdict": "NotRun", "reason": "editor session missing"}),
+                    |session| {
+                        production_popup_probe(
+                            session,
+                            ops,
+                            abi,
+                            editor,
+                            host_root,
+                            expected_child_pid,
+                            open_capabilities,
+                        )
+                    },
+                )
+            } else {
+                json!({"verdict": "NotRun", "reason": "editor window was not discovered"})
+            };
+            out["production_adoption"] = json!({
+                "schema": "rf1735-production-adoption/v1",
+                "popup": popup,
+                "ime": if editor == 0 {
+                    json!({"verdict": "NotRun", "reason": "editor window was not discovered"})
+                } else {
+                    production_ime_probe(editor, open_capabilities)
+                },
+                "accessibility": if editor == 0 {
+                    json!({"verdict": "NotRun", "reason": "editor window was not discovered"})
+                } else {
+                    production_accessibility_probe(editor)
+                },
+            });
             let reattach = ops.reattach(session_id, &lease);
             let packed = SlotLease::new(lease.raw());
             let stale_probe = if packed.seq() > 0 {
@@ -5044,6 +5150,43 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                             }),
                         );
                     }
+                    if let Some(adoption) = editor
+                        .get("production_adoption")
+                        .filter(|value| value.is_object())
+                    {
+                        for (key, requirement) in [
+                            (
+                                "popup",
+                                "plugin-owned popup windows must stay in the plugin process while any cross-process owner edges are explicit and bounded",
+                            ),
+                            (
+                                "ime",
+                                "IME composition must have a defined cross-process ownership/delivery path and an observable fixture oracle before adoption",
+                            ),
+                            (
+                                "accessibility",
+                                "accessibility must have a defined projection/ownership contract and an OS oracle before adoption",
+                            ),
+                        ] {
+                            let concern = &adoption[key];
+                            let verdict = match concern["verdict"].as_str() {
+                                Some("Pass") => "Pass",
+                                Some("NotRun") => "NotRun",
+                                Some("Unsupported") => "Unsupported",
+                                _ => "Fail",
+                            };
+                            recorder.row(
+                                &format!("production-{key}-{}-{}", abi.name(), arm.name()),
+                                verdict,
+                                json!({
+                                    "abi": abi.name(),
+                                    "arm": arm.name(),
+                                    "requirement": requirement,
+                                    "metrics": concern,
+                                }),
+                            );
+                        }
+                    }
                     if let Some(layout) = editor.get("gpui_dock_layout").filter(|v| v.is_object()) {
                         let layout_verdict = match layout["verdict"].as_str() {
                             Some("Pass") => "Pass",
@@ -5919,16 +6062,18 @@ fn run_fault_matrix(
     fixture: &Fixture,
     input_log: &Path,
 ) {
-    // B3 uses the bounded opt-in implemented by both test_editor fixtures.
-    // Do not silently expand legacy fault arms to another ABI.
-    if abi == Abi::Vst3 || arm == Arm::B3 {
-        if arm == Arm::B3 {
+    // B3 and the production fault measurement use the bounded opt-in
+    // implemented by both test_editor fixtures. Do not silently expand
+    // legacy fault arms to another ABI.
+    if abi == Abi::Vst3 || matches!(arm, Arm::B3 | Arm::Production) {
+        if matches!(arm, Arm::B3 | Arm::Production) {
             run_fault_case_b3(
                 recorder,
                 gui,
                 window,
                 view,
                 abi,
+                arm,
                 fixture,
                 input_log,
                 FaultKind::UiStop,
@@ -5965,13 +6110,15 @@ fn run_fault_matrix(
                 "abi": abi.name(),
                 "arm": arm.name(),
                 "requirement": "editor/UI-thread stop injection",
-                "runtime_outcome": "this legacy arm does not enable the CLAP editor pause; the bounded CLAP UI-only measurement belongs to B3",
+                "runtime_outcome": "this legacy arm does not enable the CLAP editor pause; the bounded CLAP UI-only measurement belongs to the supervised lanes",
             }),
         );
     }
     for kind in [FaultKind::ProcessHang, FaultKind::ProcessAbort] {
-        if arm == Arm::B3 {
-            run_fault_case_b3(recorder, gui, window, view, abi, fixture, input_log, kind);
+        if matches!(arm, Arm::B3 | Arm::Production) {
+            run_fault_case_b3(
+                recorder, gui, window, view, abi, arm, fixture, input_log, kind,
+            );
         } else if arm == Arm::B2 {
             run_fault_case_b2(recorder, gui, window, view, abi, fixture, input_log, kind);
         } else {
@@ -5999,7 +6146,11 @@ impl FaultKind {
     }
 }
 
-fn make_l1_host(arm: Arm, abi: Abi, fixture: &Fixture) -> Result<(PluginHost, String), String> {
+fn l1_out_of_process_spec(
+    arm: Arm,
+    abi: Abi,
+    fixture: &Fixture,
+) -> Result<(OutOfProcessSpec, String, Value), String> {
     let stem = if arm.uses_b0_runner() {
         B0_RUNNER_STEM
     } else if arm == Arm::Production {
@@ -6034,10 +6185,19 @@ fn make_l1_host(arm: Arm, abi: Abi, fixture: &Fixture) -> Result<(PluginHost, St
     };
     spec.isolation = OutOfProcessIsolation::Dedicated;
     spec.command_timeout = Duration::from_millis(500);
+    Ok((
+        spec,
+        format!("{stem}{}", env::consts::EXE_SUFFIX),
+        runner_evidence(stem),
+    ))
+}
+
+fn make_l1_host(arm: Arm, abi: Abi, fixture: &Fixture) -> Result<(PluginHost, String), String> {
+    let (spec, runner_file, _) = l1_out_of_process_spec(arm, abi, fixture)?;
     let mut host = PluginHost::new();
     host.register_out_of_process(spec)
         .map_err(|e| format!("register_out_of_process: {e}"))?;
-    Ok((host, format!("{stem}{}", env::consts::EXE_SUFFIX)))
+    Ok((host, runner_file))
 }
 
 fn instantiate_l1(
@@ -6234,6 +6394,168 @@ fn editor_op_probe_evidence(result: Result<(), EditorSessionError>, start: Insta
         "api": status(result.as_ref()),
         "error": result.err().map(|e| format!("{e:?}")),
         "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+fn aux_title_matches(aux: &Value, prefix: &str) -> Vec<Value> {
+    aux["matches"].as_array().map_or_default(|rows| {
+        rows.iter()
+            .filter(|row| {
+                row["title"]
+                    .as_str()
+                    .is_some_and(|title| title.starts_with(prefix))
+            })
+            .cloned()
+            .collect()
+    })
+}
+
+fn production_popup_probe<O: EditorSessionOps>(
+    session: &mut ruviform_plugin_host::PluginEditorSession,
+    ops: &mut O,
+    abi: Abi,
+    editor: u64,
+    host_root: u64,
+    expected_child_pid: Option<u32>,
+    capabilities: Option<EditorCapabilities>,
+) -> Value {
+    let editor_pid = win32::window_pid(editor);
+    let plugin_pid = expected_child_pid.unwrap_or(editor_pid);
+    let child_prefix = match abi {
+        Abi::Vst3 => "rvf-test-editor-child-",
+        Abi::Clap => "rvf-test-editor-popup-",
+    };
+    let mut probes = Vec::new();
+    let mut unsupported = false;
+    for (kind, label, prefix) in [
+        (GuiPopupKind::ChildWindow, "child-window", child_prefix),
+        (GuiPopupKind::Dialog, "dialog", "rvf-test-editor-popup-"),
+    ] {
+        let open_start = Instant::now();
+        let open = session.set_popup(ops, kind, true);
+        unsupported |= error_is_unsupported(&open);
+        settle(180);
+        let open_aux = fixture_aux_window_facts(editor);
+        let open_matches = aux_title_matches(&open_aux, prefix);
+        let close_start = Instant::now();
+        let close = session.set_popup(ops, kind, false);
+        unsupported |= error_is_unsupported(&close);
+        settle(120);
+        let close_aux = fixture_aux_window_facts(editor);
+        let close_matches = aux_title_matches(&close_aux, prefix);
+        let process_confined = !open_matches.is_empty()
+            && open_matches
+                .iter()
+                .all(|row| row["pid"].as_u64() == Some(u64::from(plugin_pid)));
+        let open_observed = open_matches
+            .iter()
+            .any(|row| row["alive"].as_bool() == Some(true));
+        let close_converged = close_matches.is_empty();
+        let owner_host_edges: Vec<Value> = open_matches
+            .iter()
+            .filter(|row| row["owner"].as_u64().unwrap_or(0) == host_root)
+            .map(|row| json!({"hwnd": row["hwnd"], "owner": row["owner"], "owner_pid": win32::window_pid(row["owner"].as_u64().unwrap_or(0))}))
+            .collect();
+        let child_parent_edges = open_matches
+            .iter()
+            .filter(|row| row["parent"].as_u64().unwrap_or(0) == editor)
+            .count();
+        let pass = open.is_ok()
+            && close.is_ok()
+            && open_observed
+            && process_confined
+            && close_converged
+            && editor_pid == plugin_pid;
+        let mut observed_popup_pids = open_matches
+            .iter()
+            .filter_map(|row| row["pid"].as_u64())
+            .collect::<Vec<_>>();
+        observed_popup_pids.sort_unstable();
+        observed_popup_pids.dedup();
+        probes.push(json!({
+            "kind": label,
+            "open": editor_op_probe_evidence(open, open_start),
+            "close": editor_op_probe_evidence(close, close_start),
+            "open_matches": open_matches,
+            "close_matches": close_matches,
+            "open_observed": open_observed,
+            "editor_window_pid": editor_pid,
+            "observed_popup_pids": observed_popup_pids,
+            "expected_plugin_pid": plugin_pid,
+            "plugin_process_confined": process_confined,
+            "child_parent_edge_count": child_parent_edges,
+            "host_root_owner_edges": owner_host_edges,
+            "close_converged": close_converged,
+            "pass": pass,
+        }));
+    }
+    let measured_pass = probes
+        .iter()
+        .all(|probe| probe["pass"].as_bool() == Some(true));
+    json!({
+        "verdict": if unsupported {
+            "Unsupported"
+        } else if measured_pass {
+            "Pass"
+        } else {
+            "Fail"
+        },
+        "capability_after_open": capabilities.map(|caps| format!("{:?}", caps.popup)),
+        "capability_note": "the production Opened bitfield conservatively leaves popup unclaimed; these rows measure the explicit SetGuiPopup verbs themselves rather than upgrading the bitfield",
+        "probes": probes,
+    })
+}
+
+fn production_ime_probe(editor: u64, capabilities: Option<EditorCapabilities>) -> Value {
+    let preflight = ruviform_ui_gpui::os_ime::preflight(editor);
+    let outcome = ruviform_ui_gpui::os_ime::drive_composition(editor, "かな");
+    let (outcome_kind, outcome_detail) = match outcome {
+        ruviform_ui_gpui::os_ime::OsImeOutcome::Injected { detail, .. } => ("injected", detail),
+        ruviform_ui_gpui::os_ime::OsImeOutcome::Unsupported { reason } => ("unsupported", reason),
+        ruviform_ui_gpui::os_ime::OsImeOutcome::EnvironmentBlocked { detail } => {
+            ("environment_blocked", detail)
+        }
+        ruviform_ui_gpui::os_ime::OsImeOutcome::NotRun { reason } => ("not_run", reason),
+        other => ("not_run", format!("unlisted outcome: {other:?}")),
+    };
+    let capability = capabilities.map(|caps| caps.ime);
+    let capability_supported = capability == Some(ruviform_plugin_host::Support::Supported);
+    let verdict = if capability_supported {
+        "NotRun"
+    } else {
+        "Unsupported"
+    };
+    json!({
+        "verdict": verdict,
+        "capability_after_open": capability.map(|support| format!("{support:?}")),
+        "capability_supported": capability_supported,
+        "preflight": {
+            "effective": preflight.effective,
+            "checks": preflight.checks.iter().map(|check| json!({
+                "family": check.family,
+                "effective": check.effective,
+                "detail": check.detail,
+            })).collect::<Vec<_>>(),
+        },
+        "drive": {
+            "outcome": outcome_kind,
+            "detail": outcome_detail,
+            "editor_owner_tid": window_thread(editor),
+            "caller_tid": win32::current_thread_id(),
+        },
+        "measurement_boundary": "the existing IMM32 lane refuses a foreign-thread target before mutating focus or composition state, and the fixture exposes no IME event oracle; production cross-process IME delivery therefore remains unmeasured rather than passed",
+        "fixture_gap": "test_editor has no IME event sink/token that would let an independent cross-process oracle confirm composition consumption",
+        "followup_issue_candidate": "define the cross-process IME ownership/forwarding contract and add a fixture-side IME oracle before advertising IME support",
+    })
+}
+
+fn production_accessibility_probe(editor: u64) -> Value {
+    json!({
+        "verdict": "Unsupported",
+        "editor_facts": hwnd_facts(editor),
+        "measurement_boundary": "the backend-neutral projection may represent a NativeSlot as a host-side group, but the production Native Dock path has no measured UIA/MSAA projection or observation contract for the cross-process plugin editor's opaque native child-window contents",
+        "fixture_gap": "test_editor exposes no accessibility object, automation property, or fixture-side oracle that a cross-process lane could measure",
+        "followup_issue_candidate": "define whether the host projects a surrogate a11y node or the plugin owns platform accessibility, then add an OS accessibility oracle",
     })
 }
 
@@ -7457,6 +7779,8 @@ struct B2RequestEvidence {
 struct B2Lane {
     dispatcher: Dispatcher<B2Op, B2Output>,
     orchestrator_tid: u32,
+    runner_file: String,
+    runner_evidence: Value,
     requests: Vec<B2RequestEvidence>,
     harvest_count: u64,
 }
@@ -7700,16 +8024,22 @@ fn b2_completion_evidence(completion: &Completion<B2Output>) -> Value {
 
 impl B2Lane {
     fn spawn(abi: Abi, fixture: &Fixture) -> Result<Self, String> {
-        let program = runner_path(B0_RUNNER_STEM)?;
+        Self::spawn_for_arm(Arm::B3, abi, fixture)
+    }
+
+    fn spawn_for_arm(arm: Arm, abi: Abi, fixture: &Fixture) -> Result<Self, String> {
+        let (spec, runner_file, runner_evidence) = l1_out_of_process_spec(arm, abi, fixture)?;
         let config = B2BackendConfig {
-            descriptor: fixture.descriptor,
-            program: program.into_os_string(),
+            spec,
             command_timeout: Duration::from_millis(500),
             abi: abi.name(),
+            b0_abi_selector: arm.uses_b0_runner(),
         };
         Ok(Self {
             dispatcher: Dispatcher::spawn(B2_QUEUE_CAPACITY, move || B2HostBackend::new(config)),
             orchestrator_tid: win32::current_thread_id(),
+            runner_file,
+            runner_evidence,
             requests: Vec::new(),
             harvest_count: 0,
         })
@@ -8009,7 +8339,7 @@ fn b2_instantiate(
         "instantiate",
         B2Op::Instantiate {
             plugin_id: fixture.descriptor.id.to_string(),
-            runner_file: format!("{B0_RUNNER_STEM}{}", env::consts::EXE_SUFFIX),
+            runner_file: lane.runner_file.clone(),
             spawn_env: env_owned,
         },
     )?;
@@ -9628,11 +9958,11 @@ fn run_fault_case_b3(
     window: WindowId,
     view: ViewInstanceId,
     abi: Abi,
+    arm: Arm,
     fixture: &Fixture,
     input_log: &Path,
     kind: FaultKind,
 ) {
-    let arm = Arm::B3;
     let case = format!("fault-{}-{}-{}", kind.name(), abi.name(), arm.name());
     let setup = if kind == FaultKind::UiStop {
         gui.update_view(window, b3_marker_spec())
@@ -9668,15 +9998,16 @@ fn run_fault_case_b3(
     let mut isolation_pass = false;
     let mut recovery_pass = false;
     let mut metrics = (|| -> Result<Value, String> {
-        let mut lane = B2Lane::spawn(abi, fixture)?;
-        let affected_env: Vec<(&str, String)> = match kind {
-            FaultKind::UiStop => vec![
-                ("RVF_B3_BOUNDED_FIXTURE_PAUSE", "1".to_owned()),
-                ("RVF_B0_PLUGIN_ABI", abi.name().to_string()),
-            ],
-            _ => vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())],
+        let mut lane = B2Lane::spawn_for_arm(arm, abi, fixture)?;
+        let mut affected_env: Vec<(&str, String)> = match kind {
+            FaultKind::UiStop => vec![("RVF_B3_BOUNDED_FIXTURE_PAUSE", "1".to_owned())],
+            _ => vec![],
         };
-        let sibling_env: Vec<(&str, String)> = vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())];
+        let mut sibling_env: Vec<(&str, String)> = vec![];
+        if arm.uses_b0_runner() {
+            affected_env.push(("RVF_B0_PLUGIN_ABI", abi.name().to_string()));
+            sibling_env.push(("RVF_B0_PLUGIN_ABI", abi.name().to_string()));
+        }
         let affected = b2_instantiate(&mut lane, fixture, &affected_env)?;
         let sibling = b2_instantiate(&mut lane, fixture, &sibling_env)?;
         b2_drive_to_processing(&mut lane, affected.handle)?;
@@ -10150,8 +10481,14 @@ fn run_fault_case_b3(
             && sibling_destroy["slot_freed"].as_bool() == Some(true);
         lane.harvest();
         let dispatch = lane.evidence_json();
+        let runner_file = lane.runner_file.clone();
+        let runner_evidence = lane.runner_evidence.clone();
         lane_opt = Some(lane);
         Ok(json!({
+            "runner": {
+                "file": runner_file,
+                "evidence": runner_evidence,
+            },
             "lease": {
                 "raw": parent_slot_lease.raw(),
                 "slot_index": (parent_slot_lease.raw() >> 32) as u32,
@@ -10577,7 +10914,15 @@ mod tests {
         let all = Options::parse(&["--arm".into(), "all".into()]).expect("parse all");
         assert_eq!(
             all.arms,
-            vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2, Arm::B3]
+            vec![
+                Arm::A0,
+                Arm::Floating,
+                Arm::B0,
+                Arm::B1,
+                Arm::B2,
+                Arm::B3,
+                Arm::Production
+            ]
         );
         let b2 = Options::parse(&["--arm".into(), "b2".into()]).expect("parse b2");
         assert_eq!(b2.arms, vec![Arm::B2]);
