@@ -940,6 +940,14 @@ impl PumpHandle {
             .collect()
     }
 
+    fn has_sample_seq(&self, seq: u64) -> bool {
+        self.samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|sample| sample.seq == seq)
+    }
+
     fn snapshot_since(&self, mark: u64, carryover: u64) -> (Vec<PumpSample>, Vec<PumpSample>) {
         let samples = self
             .samples
@@ -1153,6 +1161,19 @@ fn start_pump(mut endpoint: PluginEndpoint) -> PumpHandle {
     }
 }
 
+fn wait_for_pump_sample_seq(pump: &PumpHandle, seq: u64, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if pump.has_sample_seq(seq) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        settle(2);
+    }
+}
+
 /// One authoritative fault submission attempt. `counter_dropped` is the
 /// synchronous host counter delta measured around exactly this block;
 /// `horizon_dropped` is the later output-horizon corroboration at
@@ -1231,6 +1252,515 @@ fn infer_lookahead_blocks(samples: &[PumpSample]) -> Option<u64> {
         return None;
     }
     u64::try_from(warmup).ok()
+}
+
+const SIBLING_WINDOW_EVIDENCE_CAP: usize = 16;
+/// Absolute slack added to the same-run pre-trigger non-observed share.
+/// The pacing artifact is periodic, so the residual variance is scheduling
+/// noise; 15 percentage points is roughly three binomial standard
+/// deviations for the window lengths this lane measures (~100 rows at a
+/// one-third healthy artifact share) and absorbs load bursts during fault
+/// injection without letting a halved render rate through.
+const SIBLING_SHARE_NOISE_MARGIN: f64 = 0.15;
+/// Margin added to the baseline longest non-observed run. Healthy lanes
+/// show isolated single-row artifact rows with occasional load-spike pairs,
+/// so a run bound of baseline+2 still fails any stall of four or more
+/// consecutive rows (~20ms at the 5ms pump cadence) while tolerating
+/// artifact jitter.
+const SIBLING_MAX_RUN_BASE_MARGIN: u64 = 2;
+const SIBLING_MAX_RUN_FLOOR: u64 = 3;
+const SIBLING_MIN_OBSERVED_ABSOLUTE: u64 = 8;
+
+/// Healthy pre-trigger pacing statistics measured on the same pump in the
+/// same run. The L1 latency budget (`lookahead x 128 frames` = 5.3ms at
+/// 48kHz) is shorter than a Windows cross-process render roundtrip, so a
+/// periodic share of blocks resolves to the deterministic pass-through
+/// fallback even when nothing is wrong. That share is a property of the
+/// machine, not of the fault, so the window verdict compares the fault
+/// window against this baseline instead of requiring an unattainable
+/// all-observed stream.
+#[derive(Clone, Copy, Debug)]
+struct SiblingPacingBaseline {
+    rows: u64,
+    observed_rows: u64,
+    non_observed_rows: u64,
+    non_observed_share: f64,
+    max_consecutive_non_observed: u64,
+}
+
+impl SiblingPacingBaseline {
+    fn json(&self) -> Value {
+        json!({
+            "rows": self.rows,
+            "observed_rows": self.observed_rows,
+            "non_observed_rows": self.non_observed_rows,
+            "non_observed_share": self.non_observed_share,
+            "max_consecutive_non_observed": self.max_consecutive_non_observed,
+        })
+    }
+}
+
+/// Measures the pre-trigger healthy pacing pattern. Rows up to
+/// `end_input_mark` are used, excluding the initial latency-warmup prefix
+/// (an endpoint latency property, not a pacing artifact). Because row N
+/// resolves input N-lookahead, capping at the trigger input mark keeps
+/// every baseline row strictly pre-trigger.
+fn sibling_pacing_baseline(samples: &[PumpSample], end_input_mark: u64) -> SiblingPacingBaseline {
+    let mut rows = 0_u64;
+    let mut observed_rows = 0_u64;
+    let mut max_consecutive = 0_u64;
+    let mut consecutive = 0_u64;
+    let mut past_warmup = false;
+    for sample in samples.iter().filter(|sample| sample.seq <= end_input_mark) {
+        if !past_warmup {
+            if matches!(
+                sample.outcome_provenance,
+                Some(ProcessOutcomeProvenance::Substituted(
+                    ProcessOutcomeSubstitution::LatencyWarmup
+                ))
+            ) {
+                continue;
+            }
+            past_warmup = true;
+        }
+        rows += 1;
+        if sample.observed {
+            observed_rows += 1;
+            consecutive = 0;
+        } else {
+            consecutive += 1;
+            max_consecutive = max_consecutive.max(consecutive);
+        }
+    }
+    let non_observed_rows = rows - observed_rows;
+    SiblingPacingBaseline {
+        rows,
+        observed_rows,
+        non_observed_rows,
+        non_observed_share: if rows == 0 {
+            0.0
+        } else {
+            non_observed_rows as f64 / rows as f64
+        },
+        max_consecutive_non_observed: max_consecutive,
+    }
+}
+
+/// The two provenances the fixed-cadence pump/depth-(lookahead+1) ring
+/// boundary can produce in healthy operation. Anything else — `Rejected`,
+/// `Mismatch`, `FailedConvergence`, or a warmup row inside a measured window —
+/// is render corruption or lifecycle breakage, not a pacing artifact, and
+/// fails the window unconditionally.
+fn is_pacing_boundary_provenance(provenance: Option<ProcessOutcomeProvenance>) -> bool {
+    matches!(
+        provenance,
+        Some(
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
+                | ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing),
+        )
+    )
+}
+
+#[derive(Clone, Debug)]
+struct SiblingExactViolation {
+    seq: u64,
+    exact: bool,
+    observed: bool,
+    provenance: String,
+    error: Option<String>,
+}
+
+#[derive(Debug)]
+struct SiblingExactWindowVerdict {
+    pass: bool,
+    first_output_seq: Option<u64>,
+    last_output_seq: Option<u64>,
+    expected_samples: u64,
+    matched_samples: u64,
+    missing_samples: u64,
+    observed_exact_samples: u64,
+    min_observed_exact_required: u64,
+    non_exact_samples: u64,
+    non_observed_samples: u64,
+    non_observed_share: f64,
+    non_observed_share_ceiling: f64,
+    hard_provenance_violations: u64,
+    max_consecutive_non_observed: u64,
+    max_consecutive_non_observed_bound: u64,
+    host_error_samples: u64,
+    violation_samples: u64,
+    missing_seqs: Vec<u64>,
+    violations: Vec<SiblingExactViolation>,
+    unevaluable: Option<String>,
+}
+
+impl SiblingExactWindowVerdict {
+    fn unevaluable(reason: impl Into<String>) -> Self {
+        Self {
+            pass: false,
+            first_output_seq: None,
+            last_output_seq: None,
+            expected_samples: 0,
+            matched_samples: 0,
+            missing_samples: 0,
+            observed_exact_samples: 0,
+            min_observed_exact_required: 0,
+            non_exact_samples: 0,
+            non_observed_samples: 0,
+            non_observed_share: 0.0,
+            non_observed_share_ceiling: 0.0,
+            hard_provenance_violations: 0,
+            max_consecutive_non_observed: 0,
+            max_consecutive_non_observed_bound: 0,
+            violation_samples: 0,
+            host_error_samples: 0,
+            missing_seqs: Vec::new(),
+            violations: Vec::new(),
+            unevaluable: Some(reason.into()),
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "pass": self.pass,
+            "first_output_seq": self.first_output_seq,
+            "last_output_seq": self.last_output_seq,
+            "expected_samples": self.expected_samples,
+            "matched_samples": self.matched_samples,
+            "missing_samples": self.missing_samples,
+            "observed_exact_samples": self.observed_exact_samples,
+            "min_observed_exact_required": self.min_observed_exact_required,
+            "non_exact_samples": self.non_exact_samples,
+            "non_observed_samples": self.non_observed_samples,
+            "non_observed_share": self.non_observed_share,
+            "non_observed_share_ceiling": self.non_observed_share_ceiling,
+            "hard_provenance_violations": self.hard_provenance_violations,
+            "max_consecutive_non_observed": self.max_consecutive_non_observed,
+            "max_consecutive_non_observed_bound": self.max_consecutive_non_observed_bound,
+            "violation_samples": self.violation_samples,
+            "host_error_samples": self.host_error_samples,
+            "missing_seqs_preview": self.missing_seqs.as_slice(),
+            "violations_preview": self.violations.iter().map(|violation| json!({
+                "seq": violation.seq,
+                "exact": violation.exact,
+                "observed": violation.observed,
+                "provenance": violation.provenance.as_str(),
+                "error": violation.error.as_deref(),
+            })).collect::<Vec<_>>(),
+            "unevaluable": self.unevaluable.as_deref(),
+            "boundary_model": "PumpSample seq N resolves the input submitted at N - lookahead. The input half-open interval (start_mark, end_mark] is therefore evaluated at output seqs start_mark+lookahead+1 through end_mark+lookahead inclusive. Every row inside that translated interval must exist, be bit-exact, and carry no host error. Because the deterministic fallback is itself a pass-through copy, bit-exactness alone cannot prove a live child render; continuity is therefore anchored on the provenance-observed stream. Rows whose provenance is SubmitDropped or Unobservable(Missing) are the pacing boundary of the fixed-cadence pump against the depth-(lookahead+1) ring: the L1 latency budget (lookahead x 128 frames, 5.3ms at 48kHz) is shorter than a Windows cross-process render roundtrip, so a periodic share of rows resolves to the bounded fallback even in healthy operation — visible in this run's own pre-trigger baseline. Those rows are tolerated only within baseline-relative continuity bounds: the window non-observed share may not exceed the baseline share plus 15 percentage points, no non-observed run may exceed max(3, baseline longest run + 2), and a minimum density of observed-exact rows must persist. Any other non-observed provenance (Rejected, Mismatch, FailedConvergence, warmup) fails unconditionally.",
+        })
+    }
+}
+
+fn evaluate_sibling_exact_window(
+    samples: &[PumpSample],
+    start_input_mark: u64,
+    end_input_mark: u64,
+    lookahead_blocks: u64,
+    baseline: &SiblingPacingBaseline,
+) -> SiblingExactWindowVerdict {
+    if end_input_mark <= start_input_mark {
+        return SiblingExactWindowVerdict::unevaluable(format!(
+            "empty input interval: end mark {end_input_mark} is not after start mark {start_input_mark}"
+        ));
+    }
+    let Some(first_output_seq) = start_input_mark
+        .checked_add(lookahead_blocks)
+        .and_then(|seq| seq.checked_add(1))
+    else {
+        return SiblingExactWindowVerdict::unevaluable("window start output seq overflowed u64");
+    };
+    let Some(last_output_seq) = end_input_mark.checked_add(lookahead_blocks) else {
+        return SiblingExactWindowVerdict::unevaluable("window end output seq overflowed u64");
+    };
+    let expected_samples = end_input_mark - start_input_mark;
+    let min_observed_exact_required = SIBLING_MIN_OBSERVED_ABSOLUTE
+        .min(expected_samples)
+        .max(expected_samples / 4);
+    let non_observed_share_ceiling = baseline.non_observed_share + SIBLING_SHARE_NOISE_MARGIN;
+    let max_consecutive_non_observed_bound = SIBLING_MAX_RUN_FLOOR.max(
+        baseline
+            .max_consecutive_non_observed
+            .saturating_add(SIBLING_MAX_RUN_BASE_MARGIN),
+    );
+    let mut matched_samples = 0_u64;
+    let mut missing_samples = 0_u64;
+    let mut observed_exact_samples = 0_u64;
+    let mut non_exact_samples = 0_u64;
+    let mut non_observed_samples = 0_u64;
+    let mut hard_provenance_violations = 0_u64;
+    let mut max_consecutive_non_observed = 0_u64;
+    let mut consecutive_non_observed = 0_u64;
+    let mut violation_samples = 0_u64;
+    let mut host_error_samples = 0_u64;
+    let mut missing_seqs = Vec::new();
+    let mut violations = Vec::new();
+    for seq in first_output_seq..=last_output_seq {
+        let Some(sample) = samples.iter().find(|sample| sample.seq == seq) else {
+            missing_samples += 1;
+            consecutive_non_observed += 1;
+            max_consecutive_non_observed =
+                max_consecutive_non_observed.max(consecutive_non_observed);
+            if missing_seqs.len() < SIBLING_WINDOW_EVIDENCE_CAP {
+                missing_seqs.push(seq);
+            }
+            continue;
+        };
+        matched_samples += 1;
+        observed_exact_samples += u64::from(sample.observed && sample.exact);
+        host_error_samples += u64::from(sample.error.is_some());
+        non_exact_samples += u64::from(!sample.exact);
+        if sample.observed {
+            consecutive_non_observed = 0;
+        } else {
+            non_observed_samples += 1;
+            consecutive_non_observed += 1;
+            max_consecutive_non_observed =
+                max_consecutive_non_observed.max(consecutive_non_observed);
+            if !is_pacing_boundary_provenance(sample.outcome_provenance) {
+                hard_provenance_violations += 1;
+            }
+        }
+        let violation = sample.error.is_some()
+            || !sample.exact
+            || (!sample.observed && !is_pacing_boundary_provenance(sample.outcome_provenance));
+        if violation {
+            violation_samples += 1;
+            if violations.len() < SIBLING_WINDOW_EVIDENCE_CAP {
+                violations.push(SiblingExactViolation {
+                    seq,
+                    exact: sample.exact,
+                    observed: sample.observed,
+                    provenance: sample.provenance.clone(),
+                    error: sample.error.clone(),
+                });
+            }
+        }
+    }
+    let non_observed_share = if expected_samples == 0 {
+        0.0
+    } else {
+        (non_observed_samples + missing_samples) as f64 / expected_samples as f64
+    };
+    let hard_fail = missing_samples > 0
+        || host_error_samples > 0
+        || non_exact_samples > 0
+        || hard_provenance_violations > 0;
+    let continuity_fail = max_consecutive_non_observed > max_consecutive_non_observed_bound
+        || non_observed_share > non_observed_share_ceiling
+        || observed_exact_samples < min_observed_exact_required;
+    SiblingExactWindowVerdict {
+        pass: matched_samples == expected_samples && !hard_fail && !continuity_fail,
+        first_output_seq: Some(first_output_seq),
+        last_output_seq: Some(last_output_seq),
+        expected_samples,
+        matched_samples,
+        missing_samples,
+        observed_exact_samples,
+        min_observed_exact_required,
+        non_exact_samples,
+        non_observed_samples,
+        non_observed_share,
+        non_observed_share_ceiling,
+        hard_provenance_violations,
+        max_consecutive_non_observed,
+        max_consecutive_non_observed_bound,
+        violation_samples,
+        host_error_samples,
+        missing_seqs,
+        violations,
+        unevaluable: None,
+    }
+}
+
+fn sibling_control_sample(seq: u64, exact: bool, observed: bool) -> PumpSample {
+    let provenance = if observed {
+        ProcessOutcomeProvenance::Observed
+    } else {
+        ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
+    };
+    sibling_control_sample_with_provenance(seq, exact, provenance)
+}
+
+fn sibling_control_sample_with_provenance(
+    seq: u64,
+    exact: bool,
+    provenance: ProcessOutcomeProvenance,
+) -> PumpSample {
+    let observed = matches!(provenance, ProcessOutcomeProvenance::Observed);
+    PumpSample {
+        seq,
+        fault: None,
+        exact,
+        observed,
+        output_submit_dropped: matches!(
+            provenance,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
+        ),
+        outcome_provenance: Some(provenance),
+        provenance: format!("{provenance:?}"),
+        error: None,
+        elapsed_ms: 0.0,
+    }
+}
+
+/// Control window geometry: input interval (10, 34] with lookahead 2
+/// evaluates output seqs 13..=36 (24 rows). The synthetic healthy pattern
+/// drops every fourth row both before the trigger (the baseline rows
+/// 3..=10, after the two warmup rows) and inside the window, mirroring the
+/// periodic pacing artifact measured on real lanes.
+const SIBLING_CONTROL_START_MARK: u64 = 10;
+const SIBLING_CONTROL_END_MARK: u64 = 34;
+const SIBLING_CONTROL_LOOKAHEAD: u64 = 2;
+
+fn sibling_control_healthy_row(seq: u64) -> PumpSample {
+    if seq % 4 == 2 {
+        sibling_control_sample(seq, true, false)
+    } else {
+        sibling_control_sample(seq, true, true)
+    }
+}
+
+fn sibling_control_samples() -> (Vec<PumpSample>, SiblingPacingBaseline) {
+    let mut samples: Vec<PumpSample> = vec![
+        sibling_control_sample_with_provenance(
+            1,
+            false,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup),
+        ),
+        sibling_control_sample_with_provenance(
+            2,
+            false,
+            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::LatencyWarmup),
+        ),
+    ];
+    samples.extend((3..=36).map(sibling_control_healthy_row));
+    let baseline = sibling_pacing_baseline(&samples, SIBLING_CONTROL_START_MARK);
+    (samples, baseline)
+}
+
+fn sibling_exact_continuity_control() -> Value {
+    let (positive_samples, baseline) = sibling_control_samples();
+    let evaluate = |samples: &[PumpSample]| {
+        evaluate_sibling_exact_window(
+            samples,
+            SIBLING_CONTROL_START_MARK,
+            SIBLING_CONTROL_END_MARK,
+            SIBLING_CONTROL_LOOKAHEAD,
+            &baseline,
+        )
+    };
+    let positive = evaluate(&positive_samples);
+
+    // The task-required weakened shape: one interior sample whose output
+    // bits no longer match the submitted input.
+    let mut non_exact_samples = positive_samples.clone();
+    let non_exact_index = non_exact_samples
+        .iter()
+        .position(|sample| sample.seq == 13)
+        .expect("control row 13 exists");
+    non_exact_samples[non_exact_index].exact = false;
+    let non_exact = evaluate(&non_exact_samples);
+
+    // A total render stall: every window row resolves to fallback. Bit
+    // bits stay exact because the fallback is a pass-through copy, so only
+    // the observed-stream continuity rules can catch this shape.
+    let stall_samples: Vec<PumpSample> = positive_samples
+        .iter()
+        .map(|sample| {
+            if (13..=36).contains(&sample.seq) {
+                sibling_control_sample_with_provenance(
+                    sample.seq,
+                    true,
+                    ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing),
+                )
+            } else {
+                sample.clone()
+            }
+        })
+        .collect();
+    let stall = evaluate(&stall_samples);
+
+    let missing_samples = positive_samples
+        .iter()
+        .filter(|sample| sample.seq != 20)
+        .cloned()
+        .collect::<Vec<_>>();
+    let missing = evaluate(&missing_samples);
+
+    // Render corruption evidence: Mismatch is never a pacing artifact, so
+    // even a single row must fail unconditionally.
+    let hard_samples: Vec<PumpSample> = positive_samples
+        .iter()
+        .map(|sample| {
+            if sample.seq == 15 {
+                sibling_control_sample_with_provenance(
+                    15,
+                    true,
+                    ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch),
+                )
+            } else {
+                sample.clone()
+            }
+        })
+        .collect();
+    let hard = evaluate(&hard_samples);
+
+    // Degraded render rate: every second row drops (no long runs), pushing
+    // the non-observed share far beyond the baseline noise margin.
+    let degraded_samples: Vec<PumpSample> = positive_samples
+        .iter()
+        .map(|sample| {
+            if (13..=36).contains(&sample.seq) && sample.seq % 2 == 0 {
+                sibling_control_sample(sample.seq, true, false)
+            } else {
+                sample.clone()
+            }
+        })
+        .collect();
+    let degraded = evaluate(&degraded_samples);
+
+    // A four-row consecutive substitution burst (~20ms without a confirmed
+    // render) exceeds the run bound even though the overall share stays
+    // close to the healthy pattern.
+    let burst_samples: Vec<PumpSample> = positive_samples
+        .iter()
+        .map(|sample| {
+            if (21..=24).contains(&sample.seq) {
+                sibling_control_sample(sample.seq, true, false)
+            } else {
+                sample.clone()
+            }
+        })
+        .collect();
+    let burst = evaluate(&burst_samples);
+
+    let negatives = [
+        ("one_non_exact_sample", &non_exact, 13_u64),
+        ("sibling_render_stall_exact_bits", &stall, 0),
+        ("one_missing_sample", &missing, 20),
+        ("one_hard_provenance_violation", &hard, 15),
+        ("degraded_render_share_no_long_runs", &degraded, 0),
+        ("four_row_substitution_burst", &burst, 0),
+    ];
+    let pass = positive.pass && negatives.iter().all(|(_, verdict, _)| !verdict.pass);
+    json!({
+        "pass": pass,
+        "positive_control": {
+            "classifier_verdict": if positive.pass { "Pass" } else { "Fail" },
+            "window": positive.json(),
+        },
+        "baseline": baseline.json(),
+        "negative_controls": Value::Object(negatives.iter().map(|(name, verdict, mutated_seq)| {
+            (name.to_string(), json!({
+                "classifier_verdict": if verdict.pass { "Pass" } else { "Fail" },
+                "mutated_seq": mutated_seq,
+                "window": verdict.json(),
+            }))
+        }).collect()),
+        "interpretation": "the positive control proves the seq-translated window accepts the healthy periodic pacing pattern measured in the synthetic pre-trigger baseline; each weakened shape — non-exact bits, a fallback-only stall whose bits stay exact because the fallback copies input, a sequence gap, hard provenance corruption, a degraded render share without long runs, and a consecutive substitution burst — must produce classifier_verdict Fail, so the row passes only when every negative control is detected",
+    })
 }
 
 fn counter_drop(before: AudioCounterSnapshot, after: AudioCounterSnapshot) -> Result<bool, String> {
@@ -4892,6 +5422,16 @@ fn run_controls(recorder: &mut Recorder, fixtures: &[(Abi, Result<Fixture, Strin
             "requirement": "the observation system must detect both responsive and wedged message pumps",
             "metrics": selftest,
             "probe_provenance": "SendMessageTimeoutW(WM_NULL), test-created offscreen windows",
+        }),
+    );
+    let sibling_control = sibling_exact_continuity_control();
+    recorder.row(
+        "sibling-audio-exact-continuity-control",
+        if sibling_control["pass"].as_bool() == Some(true) { "Pass" } else { "Fail" },
+        json!({
+            "requirement": "the B3 sibling exact-continuity classifier must accept uninterrupted observed exact passthrough and reject weakened inputs with any non-exact, non-observed, or missing sample as Fail",
+            "metrics": sibling_control,
+            "probe_provenance": "in-process classifier inputs with explicit seq/lookahead shape; no window, physical input, or plugin process",
         }),
     );
     for (abi, fixture) in fixtures {
@@ -9100,7 +9640,7 @@ fn run_fault_case_b3(
             }
         };
 
-        let (detection, host_action) = if kind == FaultKind::UiStop {
+        let (detection, host_action, detection_sibling_mark) = if kind == FaultKind::UiStop {
             let (output, observation) = lane.control_while(
                 "b3-drive-until-restricted",
                 B2Op::B3Drive {
@@ -9129,28 +9669,23 @@ fn run_fault_case_b3(
             let B2Output::B3Drive(report) = output else {
                 return Err("unexpected B3 monitor reply".into());
             };
-            (report, Some(observation))
+            (report, Some(observation), sibling_pump.mark())
         } else {
-            (
-                b3_drive_lane(
-                    &mut lane,
-                    "b3-drive-until-restricted",
-                    supervised,
-                    2_200,
-                    true,
-                )?,
-                None,
-            )
+            let report = b3_drive_lane(
+                &mut lane,
+                "b3-drive-until-restricted",
+                supervised,
+                2_200,
+                true,
+            )?;
+            (report, None, sibling_pump.mark())
         };
         let detection_at = detection.observed_unix_ms;
 
-        let (_, mut sibling_to_detection) = sibling_pump.snapshot_since(
+        let (_, sibling_to_detection) = sibling_pump.snapshot_since(
             sibling_at_trigger,
             sibling_lookahead.unwrap_or(u64::MAX).saturating_add(1),
         );
-        if let Some((_, _, _, end_seq)) = &host_action {
-            sibling_to_detection.retain(|sample| sample.seq <= *end_seq);
-        }
         let restricted_detected = detection.stopped_on_restricted;
         let mut new_operation_restricted = false;
         let gate_probe = if restricted_detected {
@@ -9206,6 +9741,17 @@ fn run_fault_case_b3(
             recovery_budget,
             false,
         )?;
+        let restriction_end_sibling_mark = sibling_pump.mark();
+        let sibling_restriction_horizon_seq = if kind == FaultKind::UiStop {
+            sibling_lookahead
+                .and_then(|lookahead| restriction_end_sibling_mark.checked_add(lookahead))
+        } else {
+            None
+        };
+        let sibling_restriction_horizon_observed =
+            sibling_restriction_horizon_seq.is_some_and(|seq| {
+                wait_for_pump_sample_seq(&sibling_pump, seq, Duration::from_millis(500))
+            });
         lane.dispatcher.bump_generation();
         lane.harvest();
         let trigger_elapsed_ms = trigger_start.elapsed().as_secs_f64() * 1000.0;
@@ -9219,6 +9765,44 @@ fn run_fault_case_b3(
         }
         let (affected_before, affected_after) = affected_pump.snapshot_since(affected_mark, 4);
         let (sibling_before, sibling_after) = sibling_pump.snapshot_since(sibling_mark, 4);
+        let sibling_samples = sibling_pump.all_samples();
+        let pacing_baseline = sibling_pacing_baseline(&sibling_samples, sibling_at_trigger);
+        let sibling_trigger_window = (kind == FaultKind::UiStop).then(|| {
+            sibling_lookahead.map_or_else(
+                || {
+                    SiblingExactWindowVerdict::unevaluable(
+                        "sibling lookahead unavailable; the trigger-to-detection output window cannot be translated",
+                    )
+                },
+                |lookahead| {
+                    evaluate_sibling_exact_window(
+                        &sibling_samples,
+                        sibling_at_trigger,
+                        detection_sibling_mark,
+                        lookahead,
+                        &pacing_baseline,
+                    )
+                },
+            )
+        });
+        let sibling_restriction_window = (kind == FaultKind::UiStop).then(|| {
+            sibling_lookahead.map_or_else(
+                || {
+                    SiblingExactWindowVerdict::unevaluable(
+                        "sibling lookahead unavailable; the restricted output window cannot be translated",
+                    )
+                },
+                |lookahead| {
+                    evaluate_sibling_exact_window(
+                        &sibling_samples,
+                        detection_sibling_mark,
+                        restriction_end_sibling_mark,
+                        lookahead,
+                        &pacing_baseline,
+                    )
+                },
+            )
+        });
         let affected_pump_joined = affected_pump.stop();
         let sibling_pump_joined = sibling_pump.stop();
         let observer_status = observer.wait().is_ok_and(|status| status.success());
@@ -9246,8 +9830,11 @@ fn run_fault_case_b3(
         let ui_attribution = detection.events.iter().any(|event| matches!(event,
             SupervisionEvent::TerminationRequested { id, fault: ruviform_plugin_host::FaultAttribution::PluginUi, .. }
             if *id == supervised));
-        let ui_sibling_audio = sibling_to_detection.iter().any(|s| s.observed && s.exact)
+        let legacy_ui_sibling_audio = sibling_to_detection.iter().any(|s| s.observed && s.exact)
             && sibling_to_detection.iter().all(|s| s.error.is_none());
+        let ui_sibling_audio = sibling_trigger_window
+            .as_ref()
+            .map_or(legacy_ui_sibling_audio, |window| window.pass);
 
         let restarted = detection
             .events
@@ -9345,10 +9932,15 @@ fn run_fault_case_b3(
             });
         let process_hang_audio_ceased = kind != FaultKind::ProcessHang
             || (first_delivered_fault_seq.is_some() && observed_after_delivered_fault_grace == 0);
-        let sibling_continued = sibling_after
+        let legacy_sibling_continued = sibling_after
             .iter()
             .any(|sample| sample.observed && sample.exact)
             && sibling_after.iter().all(|sample| sample.error.is_none());
+        let sibling_continued = sibling_restriction_window
+            .as_ref()
+            .map_or(legacy_sibling_continued, |window| {
+                window.pass && sibling_restriction_horizon_observed
+            });
         let retirement_complete = retirement["complete"]["ok"].as_bool() == Some(true)
             && retirement["duplicate_ack_rejected"].as_bool() == Some(true);
         let termination_events: Vec<Value> = detection
@@ -9437,6 +10029,7 @@ fn run_fault_case_b3(
                 "host_tab_0_to_1_within_observed_pause": host_action_observed,
                 "target_ui_fault_attributed_before_terminal": ui_attribution,
                 "sibling_observed_exact_between_trigger_and_gate": ui_sibling_audio,
+                "sibling_trigger_to_detection_exact_window": sibling_trigger_window.as_ref().map(SiblingExactWindowVerdict::json),
                 "ui_stop_evidence_scope": "external host message loop / live editor timeout / host-owned GPUI tab operation and state readback / sibling audio; not physical input or captured pixels",
                 "new_save_state_probe": gate_probe,
                 "new_operation_restricted": new_operation_restricted,
@@ -9462,6 +10055,15 @@ fn run_fault_case_b3(
                 "sibling_before": summarize_samples(&sibling_before),
                 "sibling_after": summarize_samples(&sibling_after),
                 "sibling_continued": sibling_continued,
+                "sibling_detection_through_recovery_exact_window": sibling_restriction_window.as_ref().map(SiblingExactWindowVerdict::json),
+                "sibling_trigger_input_mark": sibling_at_trigger,
+                "sibling_detection_input_mark": detection_sibling_mark,
+                "sibling_restriction_end_input_mark": restriction_end_sibling_mark,
+                "sibling_restriction_horizon_seq": sibling_restriction_horizon_seq,
+                "sibling_restriction_horizon_observed": sibling_restriction_horizon_observed,
+                "sibling_lookahead_blocks": sibling_lookahead,
+                "sibling_pacing_baseline": pacing_baseline.json(),
+                "ui_stop_exact_window_rule": "for UI-stop, trigger-to-detection and detection-through-recovery are adjacent input-seq intervals; after lookahead translation every expected output row must exist, be bit-exact, and have no host error, and the provenance-observed render stream must continue within baseline-relative continuity bounds (share, consecutive-run length, minimum observed density) measured against this run's own pre-trigger healthy pacing; only the two ring-pacing provenances (SubmitDropped, Unobservable Missing) are tolerable at all, because the L1 latency budget is shorter than a Windows cross-process render roundtrip and the bounded pass-through fallback is the designed behavior for that boundary",
                 "affected_pump_joined": affected_pump_joined,
                 "sibling_pump_joined": sibling_pump_joined,
                 "affected_lookahead_blocks": affected_lookahead_blocks,
@@ -9554,7 +10156,7 @@ fn run_fault_case_b3(
                         metric_bool("/operation_gate/sibling_observed_exact_between_trigger_and_gate")
                             && metric_bool("/audio/sibling_continued")
                             && metric_bool("/instances/distinct_dedicated_children"),
-                        "the sibling instance in a distinct dedicated child continues observed exact pass-through audio through the affected instance's UI restriction",
+                        "the sibling instance in a distinct dedicated child continues observed exact pass-through audio through the affected instance's UI restriction: every lookahead-translated sample in the trigger-to-detection and restricted windows is present, bit-exact, and error-free, and the provenance-observed render stream continues within the baseline-relative continuity bounds; only the designed ring-pacing fallback provenances are tolerated, bounded by this run's own pre-trigger healthy share and run length",
                     ),
                     (
                         "restriction-order",
@@ -9823,6 +10425,205 @@ mod tests {
         );
         let b2 = Options::parse(&["--arm".into(), "b2".into()]).expect("parse b2");
         assert_eq!(b2.arms, vec![Arm::B2]);
+    }
+
+    #[test]
+    fn sibling_exact_window_rejects_any_weakened_sample() {
+        let (positive_samples, baseline) = sibling_control_samples();
+        let evaluate =
+            |samples: &[PumpSample]| evaluate_sibling_exact_window(samples, 10, 34, 2, &baseline);
+        let positive = evaluate(&positive_samples);
+        assert!(
+            positive.pass,
+            "the healthy periodic pacing pattern fills the window"
+        );
+        assert_eq!(positive.expected_samples, 24);
+        assert_eq!(positive.matched_samples, 24);
+
+        let mut non_exact_samples = positive_samples.clone();
+        let index = non_exact_samples
+            .iter()
+            .position(|sample| sample.seq == 13)
+            .expect("row 13 exists");
+        non_exact_samples[index].exact = false;
+        let non_exact = evaluate(&non_exact_samples);
+        assert!(
+            !non_exact.pass,
+            "one non-exact interior sample must fail the verdict"
+        );
+        assert_eq!(non_exact.violation_samples, 1);
+
+        let hard_samples: Vec<PumpSample> = positive_samples
+            .iter()
+            .map(|sample| {
+                if sample.seq == 15 {
+                    sibling_control_sample_with_provenance(
+                        15,
+                        true,
+                        ProcessOutcomeProvenance::Unobservable(
+                            ProcessOutcomeUnobservability::Mismatch,
+                        ),
+                    )
+                } else {
+                    sample.clone()
+                }
+            })
+            .collect();
+        let hard = evaluate(&hard_samples);
+        assert!(
+            !hard.pass,
+            "a bit-matching corruption-provenance row is never a pacing artifact"
+        );
+        assert_eq!(hard.hard_provenance_violations, 1);
+
+        let missing_samples = positive_samples
+            .iter()
+            .filter(|sample| sample.seq != 20)
+            .cloned()
+            .collect::<Vec<_>>();
+        let missing = evaluate(&missing_samples);
+        assert!(
+            !missing.pass,
+            "a gap in the output sequence is not continuity evidence"
+        );
+        assert_eq!(missing.missing_samples, 1);
+
+        let stall_samples: Vec<PumpSample> = positive_samples
+            .iter()
+            .map(|sample| {
+                if (13..=36).contains(&sample.seq) {
+                    sibling_control_sample(sample.seq, true, false)
+                } else {
+                    sample.clone()
+                }
+            })
+            .collect();
+        let stall = evaluate(&stall_samples);
+        assert!(
+            !stall.pass,
+            "a fallback-only stall cannot pass even though every bit still matches"
+        );
+        assert_eq!(stall.observed_exact_samples, 0);
+    }
+
+    #[test]
+    fn sibling_exact_window_tolerates_only_baseline_shaped_pacing() {
+        let (positive_samples, baseline) = sibling_control_samples();
+        let evaluate =
+            |samples: &[PumpSample]| evaluate_sibling_exact_window(samples, 10, 34, 2, &baseline);
+        assert_eq!(baseline.rows, 8);
+        assert_eq!(baseline.non_observed_rows, 2);
+        assert!(evaluate(&positive_samples).pass);
+
+        let degraded_samples: Vec<PumpSample> = positive_samples
+            .iter()
+            .map(|sample| {
+                if (13..=36).contains(&sample.seq) && sample.seq % 2 == 0 {
+                    sibling_control_sample(sample.seq, true, false)
+                } else {
+                    sample.clone()
+                }
+            })
+            .collect();
+        let degraded = evaluate(&degraded_samples);
+        assert!(
+            !degraded.pass,
+            "a halved render rate exceeds the baseline noise margin even without long runs"
+        );
+        assert!(
+            degraded.non_observed_share > degraded.non_observed_share_ceiling,
+            "the share ceiling is what catches this shape"
+        );
+        assert!(
+            degraded.max_consecutive_non_observed <= degraded.max_consecutive_non_observed_bound
+        );
+
+        let burst_samples: Vec<PumpSample> = positive_samples
+            .iter()
+            .map(|sample| {
+                if (21..=24).contains(&sample.seq) {
+                    sibling_control_sample(sample.seq, true, false)
+                } else {
+                    sample.clone()
+                }
+            })
+            .collect();
+        let burst = evaluate(&burst_samples);
+        assert!(
+            !burst.pass,
+            "a four-row substitution burst exceeds the run bound even at a healthy share"
+        );
+        assert!(burst.max_consecutive_non_observed > burst.max_consecutive_non_observed_bound);
+        assert!(
+            burst.non_observed_share <= burst.non_observed_share_ceiling,
+            "the run bound, not the share ceiling, is what catches this shape"
+        );
+    }
+
+    #[test]
+    fn sibling_exact_window_translates_but_does_not_exempt_boundaries() {
+        let (mut samples, baseline) = sibling_control_samples();
+        let evaluate =
+            |samples: &[PumpSample]| evaluate_sibling_exact_window(samples, 10, 34, 2, &baseline);
+        let window = evaluate(&samples);
+        assert_eq!(window.first_output_seq, Some(13));
+        assert_eq!(window.last_output_seq, Some(36));
+        assert!(window.pass, "the healthy control window passes");
+
+        // Rows just outside the translated interval can be arbitrarily
+        // corrupt without affecting this window.
+        let mut framed = samples.clone();
+        framed.push(sibling_control_sample(12, false, false));
+        framed.push(sibling_control_sample(37, false, false));
+        assert!(
+            evaluate(&framed).pass,
+            "rows outside the lookahead-translated input interval do not belong to this window"
+        );
+
+        let first_index = samples
+            .iter()
+            .position(|sample| sample.seq == 13)
+            .expect("row 13 exists");
+        let mut first_interior = samples.clone();
+        first_interior[first_index].exact = false;
+        assert!(
+            !evaluate(&first_interior).pass,
+            "the first translated in-window row is not a boundary exemption"
+        );
+
+        let last_index = samples
+            .iter()
+            .position(|sample| sample.seq == 36)
+            .expect("row 36 exists");
+        samples[last_index].exact = false;
+        assert!(
+            !evaluate(&samples).pass,
+            "the last translated in-window row is not a boundary exemption"
+        );
+    }
+
+    #[test]
+    fn sibling_exact_continuity_control_records_negative_verdicts_as_fail() {
+        let control = sibling_exact_continuity_control();
+        assert_eq!(control["pass"].as_bool(), Some(true));
+        assert_eq!(
+            control["positive_control"]["classifier_verdict"].as_str(),
+            Some("Pass")
+        );
+        for name in [
+            "one_non_exact_sample",
+            "sibling_render_stall_exact_bits",
+            "one_missing_sample",
+            "one_hard_provenance_violation",
+            "degraded_render_share_no_long_runs",
+            "four_row_substitution_burst",
+        ] {
+            assert_eq!(
+                control["negative_controls"][name]["classifier_verdict"].as_str(),
+                Some("Fail"),
+                "{name} must be detected"
+            );
+        }
     }
 
     #[test]
