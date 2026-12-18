@@ -33,6 +33,16 @@ test('rf1733 preflight isolates ABI, artifacts, machine identity and output befo
     assert.equal(separation.order,'reverse');
     assert.throws(() => plan([...vst3Args,'--suite','separation','--order','random'],env,'win32','x64'), /order/);
     assert.throws(() => plan([...vst3Args,'--suite','canonical','--order','reverse'],env,'win32','x64'), /only --suite separation/);
+    const production = plan([...vst3Args,'--suite','production','--order','reverse'],env,'win32','x64');
+    assert.equal(production.suite,'production');
+    assert.equal(production.order,'reverse');
+    assert.equal(production.builds.length,4);
+    const prodBuild = production.builds[3];
+    assert.ok(prodBuild.includes('ruviform-plugin-vst3') && prodBuild.includes('host') &&
+      prodBuild.includes('ruviform-plugin-vst3-artifact-runner'));
+    const prodClap = plan(['--abi','clap',fresh,'--suite','production','--order','forward'],env,'win32','x64');
+    assert.ok(prodClap.builds[3].includes('ruviform-plugin-clap') &&
+      prodClap.builds[3].includes('ruviform-plugin-clap-artifact-runner'));
   } finally { rmdirSync(dir); }
 });
 

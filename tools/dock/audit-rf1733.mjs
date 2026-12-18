@@ -11,12 +11,16 @@ import { compareCallbackArm } from './native-arm-budget.mjs';
 
 export const RF1733_SCHEMA = 'rf1733-direct-callback-v1';
 export const RF1733_SEPARATION_SCHEMA = 'rf1733-separation-callback-v1';
+export const RF1735_PRODUCTION_SCHEMA = 'rf1735-production-callback-v1';
 export const RF1733_WORKLOAD_SHA256 = '9295982f8dafbbff92c092ba526cd6fd196d5928bc43389b1205a8f3d190e455';
 const CANONICAL_ARMS = ['closed', 'floating', 'b0-keys'];
 const SEPARATION_FORWARD = ['closed', 'floating', 'floating-320x240', 'b0-keys', 'b0-320x240'];
 const SEPARATION_REVERSE = [...SEPARATION_FORWARD].reverse();
+const PRODUCTION_FORWARD = ['closed', 'floating', 'prod-l1-direct'];
+const PRODUCTION_REVERSE = [...PRODUCTION_FORWARD].reverse();
 const CANONICAL_EDITOR_ARMS = ['floating', 'b0-keys'];
 const SEPARATION_EDITOR_ARMS = ['floating', 'floating-320x240', 'b0-keys', 'b0-320x240'];
+const PRODUCTION_EDITOR_ARMS = ['floating', 'prod-l1-direct'];
 const SMALL_ARMS = ['floating-320x240', 'b0-320x240'];
 const TICK_NS = 16_666_667n;
 const WARMUP_TICKS = 60n;
@@ -81,26 +85,42 @@ function provenance(dir, names) {
 
 function schemaInfo(header) {
   if (header.schema === RF1733_SCHEMA)
-    return {schema:header.schema, arms:CANONICAL_ARMS, editorArms:CANONICAL_EDITOR_ARMS, separation:false};
+    return {schema:header.schema, arms:CANONICAL_ARMS, editorArms:CANONICAL_EDITOR_ARMS,
+      separation:false, production:false, method:'B0', candidate:'b0-keys', ordered:false,
+      order:header.arm_order ?? 'forward'};
   if (header.schema === RF1733_SEPARATION_SCHEMA) {
     const expected = header.arm_order === 'forward' ? SEPARATION_FORWARD :
       header.arm_order === 'reverse' ? SEPARATION_REVERSE : null;
     check(header.suite === 'separation' && Array.isArray(expected) &&
       JSON.stringify(header.arm_sequence) === JSON.stringify(expected),
       'not a predeclared RF#1733 separation order');
-    return {schema:header.schema, arms:expected, editorArms:SEPARATION_EDITOR_ARMS, separation:true};
+    return {schema:header.schema, arms:expected, editorArms:SEPARATION_EDITOR_ARMS,
+      separation:true, production:false, method:'B0', candidate:'b0-keys', ordered:true,
+      order:header.arm_order};
   }
-  check(false, 'not a predeclared RF#1733 schema');
+  if (header.schema === RF1735_PRODUCTION_SCHEMA) {
+    const expected = header.arm_order === 'forward' ? PRODUCTION_FORWARD :
+      header.arm_order === 'reverse' ? PRODUCTION_REVERSE : null;
+    check(header.suite === 'production' && Array.isArray(expected) &&
+      JSON.stringify(header.arm_sequence) === JSON.stringify(expected),
+      'not a predeclared RF#1735 production order');
+    return {schema:header.schema, arms:expected, editorArms:PRODUCTION_EDITOR_ARMS,
+      separation:false, production:true, method:'PROD', candidate:'prod-l1-direct', ordered:true,
+      order:header.arm_order};
+  }
+  check(false, 'not a predeclared RF#1733/RF#1735 schema');
 }
 
 function validateHeader(header) {
   actual(header, header.abi);
-  check(header.kind === 'run' && [RF1733_SCHEMA,RF1733_SEPARATION_SCHEMA].includes(header.schema) &&
-    header.method === 'B0' && header.workload === 'keys' &&
+  check(header.kind === 'run' &&
+    [RF1733_SCHEMA,RF1733_SEPARATION_SCHEMA,RF1735_PRODUCTION_SCHEMA].includes(header.schema) &&
+    header.workload === 'keys' &&
     header.workload_sha256 === RF1733_WORKLOAD_SHA256,
-    'not a predeclared RF#1733 B0 keys run');
+    'not a predeclared RF#1733/RF#1735 keys run');
   const info = schemaInfo(header);
-  if (!info.separation) check(header.arm_order == null || header.arm_order === 'forward',
+  check(header.method === info.method, 'run method does not match the predeclared suite');
+  if (!info.ordered) check(header.arm_order == null || header.arm_order === 'forward',
     'canonical RF#1733 run uses the fixed forward order');
   check(header.machine !== 'unrecorded', 'hardware/machine identity unrecorded');
   check(header.os === 'windows' && header.release === true && header.seconds === 60,
@@ -117,14 +137,14 @@ function validateArmRows(all, info) {
   check(arms.length === info.arms.length && info.arms.every((name,i) => arms[i].arm === name),
     'arm rows do not match the predeclared execution order');
   for (const [i,row] of arms.entries()) {
-    check(row.schema === info.schema && row.method === 'B0' &&
+    check(row.schema === info.schema && row.method === info.method &&
       row.workload_sha256 === RF1733_WORKLOAD_SHA256 && positive(row.pid) &&
       positive(row.start_qpc) && row.end_qpc >= row.start_qpc + 60 * row.qpc_hz,
       'malformed RF#1733 arm row');
-    if (info.separation)
+    if (info.ordered)
       check(row.sequence_index === i && row.sequence_len === info.arms.length &&
-        row.arm_order === (info.arms === SEPARATION_FORWARD ? 'forward' : 'reverse'),
-        'separation sequence metadata mismatch');
+        row.arm_order === info.order,
+        'sequence metadata mismatch');
     check(row.ownership?.sessions_registered_end === true, `${row.arm}: editor session ownership was not retired`);
     if (row.arm !== 'closed') check(row.editor_destroyed === true, `${row.arm}: editor HWND survived close`);
   }
@@ -137,8 +157,8 @@ async function auditAudio(dir, header, armRows, info) {
     actual(row, header.abi);
     row.measured = await measureAudio(dir, header, row);
   }
-  const compared = compareCallbackArm('B0','keys',header,
-    armRows.closed,armRows.floating,armRows['b0-keys']);
+  const compared = compareCallbackArm(info.method,'keys',header,
+    armRows.closed,armRows.floating,armRows[info.candidate]);
   const observed = arm => armRows[arm].measured.legs.every(leg => positive(leg.Observed));
   const positiveControl = {
     kind:'real-endpoint positive control',
@@ -146,7 +166,7 @@ async function auditAudio(dir, header, armRows, info) {
     detail:'closed and Floating references each produced independently reconstructed WASAPI callback rows',
   };
 
-  const candidate = structuredClone(armRows['b0-keys']);
+  const candidate = structuredClone(armRows[info.candidate]);
   const base = armRows.closed.measured, floating = armRows.floating.measured;
   candidate.measured.callback_ticks.p99 = base.callback_ticks.p99 * 2 + 1;
   candidate.measured.late = Math.min(base.late,floating.late) + 1;
@@ -154,7 +174,7 @@ async function auditAudio(dir, header, armRows, info) {
     leg.Missing = Math.min(base.legs[i].Missing,floating.legs[i].Missing) + 1;
     leg.SubmitDropped = Math.min(base.legs[i].SubmitDropped,floating.legs[i].SubmitDropped) + 1;
   }
-  const negativeCompared = compareCallbackArm('B0','keys',header,
+  const negativeCompared = compareCallbackArm(info.method,'keys',header,
     armRows.closed,armRows.floating,candidate);
   const negativeControl = {
     kind:'in-memory negative control over independently reconstructed rows',
@@ -387,25 +407,28 @@ function resourceStats(rowsForArm) {
 function compareResources(byArm, gaps, info) {
   const f = findings();
   const stats = {}, retirement = {}, gpu = {observed:true};
+  const candidate = info.candidate;
+  const label = info.production ? 'prod-l1-direct' : 'B0';
+  const hostScopeGpu = info.separation || info.production;
   for (const arm of info.arms) {
     stats[arm] = resourceStats(byArm[arm]);
     if (stats[arm].error) f.gap(`${arm}: ${stats[arm].error}`);
   }
   if (gaps.length) f.gap('resource observation gap: ' + gaps.map(gap => gap.reason).join('; '));
   if (!Object.values(stats).some(stat => stat.error)) {
-    const cpuMeanDelta = stats['b0-keys'].cpu_mean - stats.floating.cpu_mean;
-    const cpuP95Delta = stats['b0-keys'].cpu_quantiles.p95 - stats.floating.cpu_quantiles.p95;
-    const memoryDelta = stats['b0-keys'].memory_mean - stats.floating.memory_mean;
-    if (cpuMeanDelta > 10) f.fail(`B0 CPU mean delta ${cpuMeanDelta.toFixed(3)}% exceeds +10% of one core`);
-    if (cpuP95Delta > 15) f.fail(`B0 CPU p95 delta ${cpuP95Delta.toFixed(3)}% exceeds +15% of one core`);
-    if (memoryDelta > 256 * 1024 * 1024) f.fail('B0 private memory delta exceeds +256 MiB');
+    const cpuMeanDelta = stats[candidate].cpu_mean - stats.floating.cpu_mean;
+    const cpuP95Delta = stats[candidate].cpu_quantiles.p95 - stats.floating.cpu_quantiles.p95;
+    const memoryDelta = stats[candidate].memory_mean - stats.floating.memory_mean;
+    if (cpuMeanDelta > 10) f.fail(`${label} CPU mean delta ${cpuMeanDelta.toFixed(3)}% exceeds +10% of one core`);
+    if (cpuP95Delta > 15) f.fail(`${label} CPU p95 delta ${cpuP95Delta.toFixed(3)}% exceeds +15% of one core`);
+    if (memoryDelta > 256 * 1024 * 1024) f.fail(`${label} private memory delta exceeds +256 MiB`);
     for (const arm of info.arms) {
       const growth = stats[arm].growth;
       if ((growth.private_bytes ?? 0) >= 0.05 || (growth.handles ?? 0) >= 0.05)
         f.fail(`${arm}: steady resource growth exceeds 5%`);
     }
 
-    const gpuPairs = ['floating','b0-keys'].map(arm => {
+    const gpuPairs = ['floating',candidate].map(arm => {
       const steady = byArm[arm].filter(row => row.phase === 'steady');
       return steady.length > 0 && steady.every(row => row.gpu_percent != null && row.gpu_bytes != null);
     });
@@ -413,20 +436,20 @@ function compareResources(byArm, gaps, info) {
       const percent = arm => byArm[arm].filter(row => row.phase === 'steady' && row.gpu_percent != null)
         .map(row => row.gpu_percent);
       const floatingQ = quantiles([...percent('floating')]);
-      const b0Q = quantiles([...percent('b0-keys')]);
-      if (!floatingQ || !b0Q) f.gap('GPU utilization samples missing in steady phase');
+      const candidateQ = quantiles([...percent(candidate)]);
+      if (!floatingQ || !candidateQ) f.gap('GPU utilization samples missing in steady phase');
       else {
-        if (b0Q.p95 - floatingQ.p95 > 10) f.fail('B0 GPU utilization p95 delta exceeds +10 points');
-        gpu.utilization = {floating:floatingQ,b0_keys:b0Q};
+        if (candidateQ.p95 - floatingQ.p95 > 10) f.fail(`${label} GPU utilization p95 delta exceeds +10 points`);
+        gpu.utilization = {floating:floatingQ,[candidate]:candidateQ};
       }
       const bytes = arm => byArm[arm].filter(row => row.phase === 'steady' && row.gpu_bytes != null)
         .map(row => row.gpu_bytes);
-      const memoryDeltaGpu = mean(bytes('b0-keys')) - mean(bytes('floating'));
-      if (memoryDeltaGpu > 256 * 1024 * 1024) f.fail('B0 GPU memory delta exceeds +256 MiB');
+      const memoryDeltaGpu = mean(bytes(candidate)) - mean(bytes('floating'));
+      if (memoryDeltaGpu > 256 * 1024 * 1024) f.fail(`${label} GPU memory delta exceeds +256 MiB`);
       gpu.bytes_delta = memoryDeltaGpu;
     } else {
       gpu.observed = false;
-      gpu.coverage = Object.fromEntries(['floating','b0-keys'].map(arm => {
+      gpu.coverage = Object.fromEntries(['floating',candidate].map(arm => {
         const steady = byArm[arm].filter(row => row.phase === 'steady');
         const pids = new Set();
         let sharedBytes = 0, engineRows = 0, memoryRows = 0;
@@ -446,8 +469,8 @@ function compareResources(byArm, gaps, info) {
       f.gap('GPU utilization/bytes attribution unavailable: PDH omits idle process instances without an independent zero/non-enumeration discriminator, and shared GPU memory is not exclusively attributable to the measured processes');
     }
 
-    if (info.separation) {
-      const hostPairs = ['floating','b0-keys'].map(arm => {
+    if (hostScopeGpu) {
+      const hostPairs = ['floating',candidate].map(arm => {
         const steady = byArm[arm].filter(row => row.phase === 'steady');
         return steady.length > 0 && steady.every(row =>
           row.gpu_host_percent != null && row.gpu_host_dedicated_bytes != null);
@@ -458,14 +481,14 @@ function compareResources(byArm, gaps, info) {
         const bytes = arm => byArm[arm].filter(row => row.phase === 'steady')
           .map(row => row.gpu_host_dedicated_bytes);
         const floatingQ = quantiles([...percent('floating')]);
-        const b0Q = quantiles([...percent('b0-keys')]);
-        const bytesDelta = mean(bytes('b0-keys')) - mean(bytes('floating'));
-        if (b0Q.p95 - floatingQ.p95 > 10)
-          f.fail('B0 host-scope GPU utilization p95 delta exceeds +10 points');
+        const candidateQ = quantiles([...percent(candidate)]);
+        const bytesDelta = mean(bytes(candidate)) - mean(bytes('floating'));
+        if (candidateQ.p95 - floatingQ.p95 > 10)
+          f.fail(`${label} host-scope GPU utilization p95 delta exceeds +10 points`);
         if (bytesDelta > 256 * 1024 * 1024)
-          f.fail('B0 host-scope dedicated GPU memory delta exceeds +256 MiB');
+          f.fail(`${label} host-scope dedicated GPU memory delta exceeds +256 MiB`);
         gpu.host_scope = {
-          utilization:{floating:floatingQ,b0_keys:b0Q},
+          utilization:{floating:floatingQ,[candidate]:candidateQ},
           dedicated_bytes_delta:bytesDelta,
           scope:'measured host process only; child and DWM/compositor GPU work remain unobserved',
         };
@@ -481,14 +504,14 @@ function compareResources(byArm, gaps, info) {
         f.gap(`${arm}: missing before-open or post-close+1s resource sample`);
         continue;
       }
-      const gpuValue = row => info.separation ? row.gpu_host_dedicated_bytes : row.gpu_bytes;
+      const gpuValue = row => hostScopeGpu ? row.gpu_host_dedicated_bytes : row.gpu_bytes;
       const item = {
         private_bytes_delta:after.private_bytes - before.private_bytes,
         handles_delta:after.handles - before.handles,
         hwnd_delta:(after.hwnds ?? 0) - (before.hwnds ?? 0),
         gpu_bytes_delta:gpuValue(after) != null && gpuValue(before) != null ?
           gpuValue(after) - gpuValue(before) : null,
-        gpu_bytes_scope:info.separation ?
+        gpu_bytes_scope:hostScopeGpu ?
           'measured host process dedicated bytes only; child and compositor memory remain unobserved' :
           'legacy process-attributed bytes',
       };
@@ -499,7 +522,7 @@ function compareResources(byArm, gaps, info) {
         f.fail(`${arm}: handle count did not retire within ±5%`);
       if (item.hwnd_delta > 0) f.fail(`${arm}: HWND count increased after close`);
       if (item.gpu_bytes_delta == null)
-        f.gap(`${arm}: ${info.separation ? 'host-scope GPU byte' : 'GPU byte'} retirement unobserved`);
+        f.gap(`${arm}: ${hostScopeGpu ? 'host-scope GPU byte' : 'GPU byte'} retirement unobserved`);
       else if (Math.abs(item.gpu_bytes_delta) > 32 * 1024 * 1024)
         f.fail(`${arm}: GPU bytes did not retire within ±32 MiB`);
     }
@@ -646,6 +669,20 @@ function separationDeltas(audio) {
   return out;
 }
 
+function productionDeltas(audio) {
+  const metric = (arm, field) => field === 'mean' ? audio.measured[arm].callback_mean :
+    audio.measured[arm].callback_ticks[field];
+  const delta = (a,b,field) => metric(a,field) - metric(b,field);
+  const out = {};
+  for (const field of ['mean','p50','p99']) {
+    out[field] = {
+      prod_minus_floating:delta('prod-l1-direct','floating',field),
+      prod_minus_closed:delta('prod-l1-direct','closed',field),
+    };
+  }
+  return out;
+}
+
 export async function auditRf1733(dir) {
   const all = await rows(path.join(dir,'run.jsonl'));
   const header = all.find(row => row.kind === 'run');
@@ -654,19 +691,36 @@ export async function auditRf1733(dir) {
   const audio = await auditAudio(dir,header,armRows,info);
   const visual = await auditVisual(dir,armRows,info);
   const resources = await auditResources(dir,armRows,info);
-  const combined = findings();
-  for (const [lane,result] of Object.entries({audio,visual,resources})) {
-    if (result.verdict === 'Fail') combined.fail(`${lane}: ${(result.failures ?? []).join('; ') || 'lane failed'}`);
-    if (result.verdict === 'NotRun') combined.gap(`${lane}: ${(result.not_run ?? []).join('; ') || 'lane not run'}`);
+  let deviceXrun = null;
+  const xrunPath = path.join(dir,'device-xrun-oracle.json');
+  if (existsSync(xrunPath)) {
+    const parsed = JSON.parse(readFileSync(xrunPath,'utf8'));
+    check(parsed.oracle === 'rf1735-device-xrun-oracle-v1' &&
+      ['Pass','Fail','NotRun','Unsupported'].includes(parsed.verdict) && Array.isArray(parsed.reasons),
+      'malformed device-xrun oracle artifact');
+    deviceXrun = {
+      ...parsed,
+      failures:parsed.verdict === 'Fail' ? parsed.reasons : [],
+      not_run:parsed.verdict === 'NotRun' || parsed.verdict === 'Unsupported' ? parsed.reasons : [],
+    };
   }
-  combined.gap('device_xrun remains unobserved; zero is not inferred');
+  const combined = findings();
+  const lanes = {audio,visual,resources};
+  if (deviceXrun) lanes.device_xrun = deviceXrun;
+  for (const [lane,result] of Object.entries(lanes)) {
+    if (result.verdict === 'Fail') combined.fail(`${lane}: ${(result.failures ?? []).join('; ') || 'lane failed'}`);
+    if (result.verdict === 'NotRun' || result.verdict === 'Unsupported')
+      combined.gap(`${lane}: ${(result.not_run ?? []).join('; ') || 'lane not run'}`);
+  }
+  if (!deviceXrun) combined.gap('device_xrun remains unobserved; zero is not inferred');
   combined.gap('GPU detail and texture/lease retirement are only partially observable');
   combined.gap('physical output is not observed');
   const result = combined.result();
   return {
     oracle:'rf1733-independent-audit-v1',
     schema:info.schema,
-    suite:info.separation ? 'separation' : 'canonical',
+    abi:header.abi,
+    suite:info.separation ? 'separation' : info.production ? 'production' : 'canonical',
     arm_order:header.arm_order ?? 'forward',
     verdict:result.verdict,
     failures:result.failures,
@@ -685,13 +739,20 @@ export async function auditRf1733(dir) {
       deltas:separationDeltas(audio),
       interpretation:'run-level raw deltas only; forward/reverse series classification is performed by the independent series auditor',
     } : null,
+    production:info.production ? {
+      unit:'QPC ticks; positive means prod-l1-direct is slower',
+      deltas:productionDeltas(audio),
+      interpretation:'run-level raw deltas only; forward/reverse series reduction is performed by the independent production series auditor',
+    } : null,
     audio,
     visual,
     resources,
+    device_xrun:deviceXrun,
     artifacts:provenance(dir,[
       'run.jsonl','live.json','observer.jsonl','display.jsonl','resources.jsonl',
       ...info.arms.flatMap(arm => [`${arm}.audio.jsonl`,`${arm}.activity.jsonl`]),
       'd3d11-resource-etw.json','d3d11-resource-events.jsonl','audio-glitch-etw.json','audio-glitch-events.jsonl','audio-glitch-control.json','audio-glitch-oracle.json',
+      'audio-correlation-etw.json','audio-correlation-events.jsonl','audio-correlation-oracle.json','device-xrun-oracle.json',
     ]),
   };
 }

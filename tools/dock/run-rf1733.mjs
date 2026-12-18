@@ -16,11 +16,11 @@ const dock = 'ruviform-plugin-dock-test';
 export function plan(args, env, platform, arch) {
   if (platform !== 'win32' || arch !== 'x64') throw Error('NotRun: interactive Windows x64 required');
   if (args[0] !== '--abi' || !['vst3','clap'].includes(args[1]) || ![3,7].includes(args.length) || !args[2]?.trim())
-    throw Error('usage: node tools/dock/run-rf1733.mjs --abi vst3|clap NEW_OUTPUT_ROOT [--suite separation --order forward|reverse]');
+    throw Error('usage: node tools/dock/run-rf1733.mjs --abi vst3|clap NEW_OUTPUT_ROOT [--suite separation|production --order forward|reverse]');
   let suite = 'canonical', order = 'forward';
   if (args.length === 7) {
-    if (args[3] !== '--suite' || args[4] !== 'separation' || args[5] !== '--order' || !['forward','reverse'].includes(args[6]))
-      throw Error('only --suite separation --order forward|reverse is supported');
+    if (args[3] !== '--suite' || !['separation','production'].includes(args[4]) || args[5] !== '--order' || !['forward','reverse'].includes(args[6]))
+      throw Error('only --suite separation|production --order forward|reverse is supported');
     suite = args[4];
     order = args[6];
   }
@@ -43,7 +43,19 @@ export function plan(args, env, platform, arch) {
       '--bin','plugin-dock-b0-perf-rf1733','--bin','plugin-dock-b0-l1-runner'],
     [...build,'--manifest-path','tools/dock/observer/Cargo.toml'],
   ];
+  if (suite === 'production') {
+    builds.push([...build,'-p',productionRunnerPackage(abi),'--features','host',
+      '--bin',productionRunnerStem(abi)]);
+  }
   return {out, builds, abi, suite, order, bin:join(root,'target','dock-lab',target,'release')};
+}
+
+export function productionRunnerStem(abi) {
+  return `ruviform-plugin-${abi}-artifact-runner`;
+}
+
+function productionRunnerPackage(abi) {
+  return `ruviform-plugin-${abi}`;
 }
 
 function execute(command, args, allowed = [0]) {
@@ -206,11 +218,13 @@ async function run() {
   if (sha !== revision()) throw Error('checkout changed during build');
   const fixtureName = abi === 'vst3' ? 'ruviform_plugin_test_vst3.dll' : 'ruviform_plugin_test_clap.dll';
   const names = ['plugin-dock-b0-perf-rf1733.exe','plugin-dock-b0-l1-runner.exe',fixtureName,'plugin-dock-observer.exe'];
+  if (suite === 'production') names.push(productionRunnerStem(abi) + '.exe');
   const sha256 = Object.fromEntries(names.map(name =>
     [name, createHash('sha256').update(readFileSync(join(bin,name))).digest('hex')]));
   mkdirSync(out);
   const thresholdSource = suite === 'separation' ?
-    'rf1733-separation-pre-measurement.md' : 'rf1733-thresholds-pre-measurement.md';
+    'rf1733-separation-pre-measurement.md' : suite === 'production' ?
+    'rf1735-production-pre-measurement.md' : 'rf1733-thresholds-pre-measurement.md';
   copyFileSync(join(root,'tools','dock',thresholdSource),join(out,'thresholds-pre-measurement.md'));
   copyFileSync(join(root,'tools','dock','rf1733-workload-keys.json'),join(out,'workload-keys.json'));
   const data = join(out,abi);
@@ -226,18 +240,20 @@ async function run() {
   let graphicsTrace = null;
   let audioTrace = null;
   let audioCorrelationTraces = [];
-  if (suite === 'separation') {
+  if (suite !== 'canonical') {
     const unique = `${process.pid}-${Date.now().toString(36)}`;
-    try {
-      graphicsTrace = startTrace({
-        name:`rf1733-d3d-${unique}`,
-        provider:D3D11_PROVIDER,
-        keyword:D3D11_RESOURCES_KEYWORD,
-        etl:join(out,'d3d11-resources.etl'),
-      });
-      summary.d3d11_etw_session = graphicsTrace.name;
-    } catch (e) {
-      summary.d3d11_etw_start_error = e.message;
+    if (suite === 'separation') {
+      try {
+        graphicsTrace = startTrace({
+          name:`rf1733-d3d-${unique}`,
+          provider:D3D11_PROVIDER,
+          keyword:D3D11_RESOURCES_KEYWORD,
+          etl:join(out,'d3d11-resources.etl'),
+        });
+        summary.d3d11_etw_session = graphicsTrace.name;
+      } catch (e) {
+        summary.d3d11_etw_start_error = e.message;
+      }
     }
     try {
       audioTrace = startTrace({
@@ -274,7 +290,7 @@ async function run() {
   try {
     const acquire = () => {
       const args = ['--out',data,'--abi',abi,'--workload',join(out,'workload-keys.json')];
-      if (suite === 'separation') args.push('--suite','separation','--order',order);
+      if (suite !== 'canonical') args.push('--suite',suite,'--order',order);
       summary.runner_exit = execute(join(bin,names[0]),args,[0,1]);
       if (summary.runner_exit) failed = true;
     };
@@ -303,7 +319,7 @@ async function run() {
       try {
         if (existsSync(data) && audioControl)
           writeAudioCorrelationArtifacts(data,audioCorrelationTraces,audioControl,join(bin,names[0]),
-            'separation acquisition plus bounded private-stream control; exact session attribution chain evidence, with physical output xrun coverage still out of scope');
+            suite + ' acquisition plus bounded private-stream control; exact session attribution chain evidence, with physical output xrun coverage still out of scope');
       } catch (e) {
         summary.audio_correlation_etw_error = e.message;
       }
@@ -325,9 +341,16 @@ async function run() {
       }
     }
     summary.capture_ended = new Date().toISOString();
-    summary.residual_processes = residualProcesses([names[0],names[1],names[3]]);
+    summary.residual_processes = residualProcesses(names.filter(name => name.endsWith('.exe')));
     if (summary.residual_processes.processes?.length) failed = true;
     save();
+  }
+  if (suite === 'production' && existsSync(join(data,'audio-correlation-etw.json'))) {
+    const xrunAudit = spawnSync(process.execPath,[join(root,'tools','dock','audit-rf1735-device-xruns.mjs'),data],
+      {cwd:root,encoding:'utf8',maxBuffer:4*1024*1024});
+    summary.device_xrun_oracle_exit = xrunAudit.status;
+    writeFileSync(join(data,'device-xrun-oracle.stdout.txt'),xrunAudit.stdout ?? '',{flag:'wx'});
+    writeFileSync(join(data,'device-xrun-oracle.stderr.txt'),xrunAudit.stderr ?? '',{flag:'wx'});
   }
   if (existsSync(join(data,'audio-glitch-etw.json'))) {
     const audioAudit = spawnSync(process.execPath,[join(root,'tools','dock','audit-rf1733-audio-etw.mjs'),data],

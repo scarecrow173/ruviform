@@ -10577,7 +10577,15 @@ mod tests {
         let all = Options::parse(&["--arm".into(), "all".into()]).expect("parse all");
         assert_eq!(
             all.arms,
-            vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2, Arm::B3]
+            vec![
+                Arm::A0,
+                Arm::Floating,
+                Arm::B0,
+                Arm::B1,
+                Arm::B2,
+                Arm::B3,
+                Arm::Production
+            ]
         );
         let b2 = Options::parse(&["--arm".into(), "b2".into()]).expect("parse b2");
         assert_eq!(b2.arms, vec![Arm::B2]);

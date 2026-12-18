@@ -13,12 +13,12 @@ use std::thread;
 use std::time::Duration;
 
 use ruviform_audio_core::SampleRate;
-use ruviform_plugin_core::ProcessConfig;
+use ruviform_plugin_core::{AdapterIdentity, ProcessConfig};
 use ruviform_plugin_host::{
     AttachMode, EditorOpError, EndpointBounds, EndpointDetachStatus, EndpointDetachToken,
-    GuiKeyDirection, GuiKeyEvent, GuiModifiers, HostCommand, HostReply, L1EditorOps,
-    OutOfProcessIsolation, OutOfProcessSpec, ParentLease, ParentSlotLease, PluginEditorSessionId,
-    PluginEditorSessions, PluginHandle, PluginHost,
+    GuiKeyDirection, GuiKeyEvent, GuiModifiers, HostCommand, HostReply, L1ArtifactLauncher,
+    L1EditorOps, OutOfProcessIsolation, OutOfProcessSpec, ParentLease, ParentSlotLease,
+    PluginEditorSessionId, PluginEditorSessions, PluginHandle, PluginHost,
 };
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::native_slot::SlotLease;
@@ -34,8 +34,10 @@ use crate::c2_poc::{DeviceArm, render_inventory};
 use crate::dock_device_plan::Run;
 
 use super::{
-    Abi, B0_RUNNER_STEM, Fixture, editor_size, lease_native_slot, load_fixture, real_window_mounts,
-    release_native_slot, runner_path, settle, wait_editor_child, wait_window_gone, with_spawn_env,
+    Abi, B0_RUNNER_STEM, Fixture, PRODUCTION_CLAP_ARTIFACT_RUNNER_STEM,
+    PRODUCTION_VST3_ARTIFACT_RUNNER_STEM, editor_size, lease_native_slot, load_fixture,
+    real_window_mounts, release_native_slot, runner_path, settle, wait_editor_child,
+    wait_window_gone, with_spawn_env,
 };
 
 /// Raw canonical acquisition schema. The auditor compares the whole string.
@@ -43,6 +45,11 @@ pub const SCHEMA: &str = "rf1733-direct-callback-v1";
 /// Raw separation-series acquisition schema. The extra controlled arms are
 /// deliberately not representable as the canonical three-arm schema.
 pub const SEPARATION_SCHEMA: &str = "rf1733-separation-callback-v1";
+/// Raw production-comparison acquisition schema. Every arm — including the
+/// closed/floating references — runs the production generic artifact runner,
+/// so the candidate `prod-l1-direct` is never compared against a test-only
+/// runner baseline.
+pub const PRODUCTION_SCHEMA: &str = "rf1735-production-callback-v1";
 /// Canonical workload digest fixed before measurement.
 pub const WORKLOAD_SHA256: &str =
     "9295982f8dafbbff92c092ba526cd6fd196d5928bc43389b1205a8f3d190e455";
@@ -63,6 +70,8 @@ pub enum Suite {
     Canonical,
     /// Five-arm surface-size/topology separation series.
     Separation,
+    /// Three-arm production generic artifact runner comparison.
+    Production,
 }
 
 impl Suite {
@@ -70,6 +79,7 @@ impl Suite {
         match self {
             Self::Canonical => SCHEMA,
             Self::Separation => SEPARATION_SCHEMA,
+            Self::Production => PRODUCTION_SCHEMA,
         }
     }
 
@@ -77,6 +87,38 @@ impl Suite {
         match self {
             Self::Canonical => "canonical",
             Self::Separation => "separation",
+            Self::Production => "production",
+        }
+    }
+
+    /// Integration-method token recorded in every raw row. `PROD` keeps the
+    /// production runner comparison unambiguously separate from the B0
+    /// test-only runner lanes in the independent auditor.
+    fn method(self) -> &'static str {
+        match self {
+            Self::Canonical | Self::Separation => "B0",
+            Self::Production => "PROD",
+        }
+    }
+
+    /// Runner executable stem shared by every arm of the suite. The
+    /// production suite deliberately uses the production generic artifact
+    /// runner for the references as well as the candidate.
+    fn runner_stem(self, abi: Abi) -> &'static str {
+        match self {
+            Self::Canonical | Self::Separation => B0_RUNNER_STEM,
+            Self::Production => match abi {
+                Abi::Vst3 => PRODUCTION_VST3_ARTIFACT_RUNNER_STEM,
+                Abi::Clap => PRODUCTION_CLAP_ARTIFACT_RUNNER_STEM,
+            },
+        }
+    }
+
+    fn thresholds_doc(self) -> &'static str {
+        match self {
+            Self::Canonical => "tools/dock/rf1733-thresholds-pre-measurement.md",
+            Self::Separation => "tools/dock/rf1733-separation-pre-measurement.md",
+            Self::Production => "tools/dock/rf1735-production-pre-measurement.md",
         }
     }
 }
@@ -149,7 +191,12 @@ impl Options {
                     suite = match value(i).as_deref() {
                         Some("canonical") => Suite::Canonical,
                         Some("separation") => Suite::Separation,
-                        _ => return Err("--suite requires canonical or separation".into()),
+                        Some("production") => Suite::Production,
+                        _ => {
+                            return Err(
+                                "--suite requires canonical, separation or production".into()
+                            );
+                        }
                     };
                     i += 1;
                 }
@@ -185,6 +232,7 @@ enum PerfArm {
     FloatingSmall,
     B0Keys,
     B0Small,
+    ProdDirect,
 }
 
 impl PerfArm {
@@ -207,6 +255,12 @@ impl PerfArm {
                 Self::Floating,
                 Self::Closed,
             ],
+            (Suite::Production, ArmOrder::Forward) => {
+                vec![Self::Closed, Self::Floating, Self::ProdDirect]
+            }
+            (Suite::Production, ArmOrder::Reverse) => {
+                vec![Self::ProdDirect, Self::Floating, Self::Closed]
+            }
             (Suite::Canonical, ArmOrder::Reverse) => {
                 unreachable!("canonical reverse is rejected while parsing")
             }
@@ -220,6 +274,7 @@ impl PerfArm {
             Self::FloatingSmall => "floating-320x240",
             Self::B0Keys => "b0-keys",
             Self::B0Small => "b0-320x240",
+            Self::ProdDirect => "prod-l1-direct",
         }
     }
 
@@ -228,7 +283,7 @@ impl PerfArm {
     }
 
     fn docked(self) -> bool {
-        matches!(self, Self::B0Keys | Self::B0Small)
+        matches!(self, Self::B0Keys | Self::B0Small | Self::ProdDirect)
     }
 
     fn normalized_size(self) -> bool {
@@ -239,7 +294,7 @@ impl PerfArm {
         match self {
             Self::Closed => None,
             Self::Floating | Self::FloatingSmall => Some(AttachMode::Floating),
-            Self::B0Keys | Self::B0Small => Some(AttachMode::Docked),
+            Self::B0Keys | Self::B0Small | Self::ProdDirect => Some(AttachMode::Docked),
         }
     }
 }
@@ -309,18 +364,18 @@ fn drive_processing(host: &mut PluginHost, handle: PluginHandle) -> Result<(), S
     Ok(())
 }
 
-fn instantiate_b0(
+fn instantiate_perf(
     fixture: &Fixture,
     spawn_env: &[(&str, String)],
+    stem: &str,
+    mut spec: OutOfProcessSpec,
 ) -> Result<(PluginHost, PluginHandle, u32), String> {
-    let program = runner_path(B0_RUNNER_STEM)?;
-    let mut spec = OutOfProcessSpec::new(fixture.descriptor, program.into_os_string());
     spec.isolation = OutOfProcessIsolation::Dedicated;
     spec.command_timeout = Duration::from_millis(500);
     let mut host = PluginHost::new();
     host.register_out_of_process(spec)
         .map_err(|e| format!("register_out_of_process: {e}"))?;
-    let runner_file = format!("{B0_RUNNER_STEM}{}", std::env::consts::EXE_SUFFIX);
+    let runner_file = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
     with_spawn_env(spawn_env, || {
         let before = win32::fixture_runners_named(&runner_file)?;
         let reply = host
@@ -337,13 +392,49 @@ fn instantiate_b0(
             .filter(|pid| !before.contains(pid))
             .collect();
         if new.len() != 1 {
-            return Err(format!("expected one new B0 runner, saw {}", new.len()));
+            return Err(format!("expected one new {stem} runner, saw {}", new.len()));
         }
         let Some(child_pid) = new.pop() else {
-            return Err("missing B0 runner pid".into());
+            return Err("missing runner pid".into());
         };
         Ok((host, handle, child_pid))
     })
+}
+
+fn instantiate_b0(
+    fixture: &Fixture,
+    spawn_env: &[(&str, String)],
+) -> Result<(PluginHost, PluginHandle, u32), String> {
+    let program = runner_path(B0_RUNNER_STEM)?;
+    let spec = OutOfProcessSpec::new(fixture.descriptor, program.into_os_string());
+    instantiate_perf(fixture, spawn_env, B0_RUNNER_STEM, spec)
+}
+
+/// Builds the production explicit-artifact launch for the generic artifact
+/// runner. There is no runner-directory lookup, environment override or
+/// fallback artifact: the measured artifact path, digest and adapter identity
+/// are the canonical argv payload, exactly as production hosts launch it.
+fn production_spec(
+    fixture: &Fixture,
+    abi: Abi,
+    fixture_path: &Path,
+    stem: &str,
+) -> Result<OutOfProcessSpec, String> {
+    let program = runner_path(stem)?;
+    let adapter = match abi {
+        Abi::Vst3 => ruviform_plugin_vst3::host::ADAPTER_ABI,
+        Abi::Clap => ruviform_plugin_clap::host::ADAPTER_ABI,
+    };
+    let identity = AdapterIdentity::new(adapter)
+        .map_err(|error| format!("adapter identity {adapter}: {error}"))?;
+    let launcher = L1ArtifactLauncher::measure(
+        fixture.descriptor,
+        program.into_os_string(),
+        fixture_path,
+        identity,
+    )
+    .map_err(|error| format!("measure artifact {}: {error}", fixture_path.display()))?;
+    Ok(launcher.out_of_process_spec())
 }
 
 fn key_b(direction: GuiKeyDirection) -> GuiKeyEvent {
@@ -541,13 +632,14 @@ fn arm_info(
     editor_hwnd: u64,
     floating_container_hwnd: u64,
     host_container_hwnd: u64,
+    child_exe: &str,
 ) -> Value {
     json!({
         "arm": arm.name(),
         "pid": child_pid,
         "host_pid": std::process::id(),
         "host_exe": "plugin-dock-b0-perf-rf1733.exe",
-        "child_exe": "plugin-dock-b0-l1-runner.exe",
+        "child_exe": child_exe,
         "handle": format!("{handle:?}"),
         "editor_hwnd": editor_hwnd,
         "dock_hwnd": if matches!(arm, PerfArm::Floating | PerfArm::FloatingSmall) { floating_container_hwnd } else { host_container_hwnd },
@@ -566,6 +658,8 @@ fn measure_arm(
     arm: PerfArm,
     abi: Abi,
     schema: &'static str,
+    method: &'static str,
+    child_exe: &str,
     order: ArmOrder,
     sequence_index: usize,
     sequence_len: usize,
@@ -578,7 +672,7 @@ fn measure_arm(
     let mut row = json!({
         "kind":"arm",
         "schema":schema,
-        "method":"B0",
+        "method":method,
         "workload_sha256":WORKLOAD_SHA256,
         "arm":arm.name(),
         "arm_order":order.name(),
@@ -594,7 +688,7 @@ fn measure_arm(
     let before_open_qpc = now()?;
     row["before_open_qpc"] = json!(before_open_qpc);
     run.publish_with_schema(
-        arm_info(arm, handle, child_pid, 0, 0, host_container_hwnd),
+        arm_info(arm, handle, child_pid, 0, 0, host_container_hwnd, child_exe),
         "before",
         before_open_qpc,
         schema,
@@ -665,6 +759,7 @@ fn measure_arm(
         editor_hwnd,
         floating_container,
         host_container_hwnd,
+        child_exe,
     );
     run.publish_with_schema(live.clone(), "ready", now()?, schema)?;
     settle(2000);
@@ -772,6 +867,7 @@ fn measure_arm(
             0,
             floating_container,
             host_container_hwnd,
+            child_exe,
         ),
         "post-close",
         post_close_qpc,
@@ -827,7 +923,7 @@ fn surface_window_spec(width: u32, height: u32, title: &str) -> WindowSpec {
 
 /// Runs the bounded GPUI-composited surface lifetime control and prints raw
 /// QPC metadata as JSON. The control is independent of the native plugin
-/// editor: it exists to test whether the Direct3D11 object oracle can observe
+/// editor: it exists to test whether the `Direct3D11` object oracle can observe
 /// a real GPUI surface when the surface itself is GPU-rendered.
 ///
 /// # Errors
@@ -1139,7 +1235,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             .into_iter()
             .find(|path| path.exists())
             .ok_or("fixture artifact missing")?;
-    let runner = runner_path(B0_RUNNER_STEM)?;
+    let runner = runner_path(options.suite.runner_stem(options.abi))?;
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let fixture_sha = artifact::sha256_hex(&fixture_path).map_err(|e| e.to_string())?;
     let runner_sha = artifact::sha256_hex(&runner).map_err(|e| e.to_string())?;
@@ -1158,7 +1254,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     run.row(json!({
         "kind":"run",
         "schema":schema,
-        "method":"B0",
+        "method":options.suite.method(),
         "workload":"keys",
         "workload_sha256":workload_digest,
         "workload_json":workload,
@@ -1174,11 +1270,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         "fixture_sha256":fixture_sha,
         "runner_sha256":runner_sha,
         "executable_sha256":executable_sha,
-        "thresholds":if options.suite == Suite::Separation {
-            "tools/dock/rf1733-separation-pre-measurement.md"
-        } else {
-            "tools/dock/rf1733-thresholds-pre-measurement.md"
-        },
+        "thresholds":options.suite.thresholds_doc(),
         "oracle":"independent raw-row auditor; artifact verdict fields are ignored",
     }))?;
 
@@ -1188,7 +1280,14 @@ pub fn run(options: &Options) -> Result<(), String> {
         mounts,
         ruviform_ui_gpui::RealWindowOptions::default(),
         |gui| {
-            body_result = Some(acquire_body(gui, &mut run, options, &fixture, hz));
+            body_result = Some(acquire_body(
+                gui,
+                &mut run,
+                options,
+                &fixture,
+                &fixture_path,
+                hz,
+            ));
         },
     );
     if let Err(error) = outcome {
@@ -1206,6 +1305,7 @@ fn acquire_body(
     run: &mut Run,
     options: &Options,
     fixture: &Fixture,
+    fixture_path: &Path,
     hz: i64,
 ) -> Result<(), String> {
     let abi = options.abi;
@@ -1221,23 +1321,32 @@ fn acquire_body(
     let host_container = native_lease.container;
 
     let input_log = run.dir.join(format!("{}-fixture-input.jsonl", abi.name()));
-    let spawn_env: Vec<(&str, String)> = match abi {
+    let mut spawn_env: Vec<(&str, String)> = match abi {
         Abi::Vst3 => vec![
-            ("RVF_B0_PLUGIN_ABI", abi.name().to_string()),
             ("RVF_C4_MARKER", "1".to_string()),
             ("RVF_TEST_EDITOR_INPUT_LOG", input_log.display().to_string()),
         ],
-        Abi::Clap => vec![
-            ("RVF_B0_PLUGIN_ABI", abi.name().to_string()),
-            (
-                "RVF_CLAP_FUNCTIONAL_INPUT_LOG",
-                input_log.display().to_string(),
-            ),
-        ],
+        Abi::Clap => vec![(
+            "RVF_CLAP_FUNCTIONAL_INPUT_LOG",
+            input_log.display().to_string(),
+        )],
     };
-    let (mut host, handle, child_pid) = instantiate_b0(fixture, &spawn_env)?;
+    let stem = options.suite.runner_stem(abi);
+    let spec = if options.suite == Suite::Production {
+        // The production launch must not depend on the test-only runner's
+        // ABI environment switch: artifact, digest and adapter identity are
+        // bound into the explicit launch argv instead.
+        production_spec(fixture, abi, fixture_path, stem)?
+    } else {
+        spawn_env.insert(0, ("RVF_B0_PLUGIN_ABI", abi.name().to_string()));
+        let program = runner_path(stem)?;
+        OutOfProcessSpec::new(fixture.descriptor, program.into_os_string())
+    };
+    let (mut host, handle, child_pid) = instantiate_perf(fixture, &spawn_env, stem, spec)?;
     drive_processing(&mut host, handle)?;
     let mut sessions = PluginEditorSessions::new();
+    let child_exe = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
+    let method = options.suite.method();
 
     let sequence = PerfArm::sequence(options.suite, options.order);
     for (sequence_index, arm) in sequence.iter().copied().enumerate() {
@@ -1249,6 +1358,8 @@ fn acquire_body(
             arm,
             abi,
             schema,
+            method,
+            &child_exe,
             options.order,
             sequence_index,
             sequence.len(),

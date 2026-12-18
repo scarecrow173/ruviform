@@ -126,6 +126,8 @@ impl Desktop {
                     live["arm"].as_str(),
                     Some("floating" | "floating-320x240" | "b0-keys" | "b0-320x240")
                 )
+            } else if live["schema"] == "rf1735-production-callback-v1" {
+                matches!(live["arm"].as_str(), Some("floating" | "prod-l1-direct"))
             } else {
                 matches!(
                     live["arm"].as_str(),

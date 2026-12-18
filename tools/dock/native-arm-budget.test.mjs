@@ -91,3 +91,16 @@ test('out-of-profile buffer or short legacy sample remains unverified', () => {
   for (const r of c.rows) r.audio.period_frames = r.audio.requested_frames = r.measured.max_frames = 768;
   assert.equal(c.run().callback_budget,'NotRun');
 });
+
+test('production candidate uses the fixed pre-measurement arm name and schema', () => {
+  const plan = callbackPlan('PROD','keys');
+  assert.equal(plan.candidate,'prod-l1-direct');
+  assert.equal(plan.closed,'closed');
+  assert.equal(plan.floating,'floating');
+  const c = control('PROD','keys');
+  c.header.schema = 'rf1735-production-callback-v1';
+  assert.equal(c.run().callback_budget,'WithinBudget');
+  const rows = c.rows.map(row => row.measured);
+  rows[2].callback_ticks.p99 = 111;
+  assert.equal(c.run().callback_budget,'Fail');
+});

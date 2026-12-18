@@ -10,13 +10,17 @@ const cases = Object.freeze({
 // Fixed before acquisition: one or two instances must use like-for-like
 // no-editor and L1 Floating references. C4 §8 keeps p99 at closed × 1.10;
 // missed deadlines or per-route loss may not exceed EITHER reference.
+// `PROD` is the rf#1735 production generic artifact runner comparison: its
+// candidate arm name `prod-l1-direct` is fixed pre-measurement and does not
+// follow the test-only `<method>-<workload>` naming pattern.
 export function callbackPlan(method, workload) {
-  check(['B0','B','C2'].includes(method) && Object.hasOwn(cases, workload),
+  check(['B0','B','C2','PROD'].includes(method) && Object.hasOwn(cases, workload),
     'unknown Dock callback comparison');
   const pair = workload === 'pair';
   return Object.freeze({method, workload, routes:pair ? 2 : 1,
     closed:pair ? 'closed2' : 'closed', floating:pair ? 'floating2' : 'floating',
-    candidate:method === 'C2' ? cases[workload] : method.toLowerCase() + '-' + workload});
+    candidate:method === 'C2' ? cases[workload] :
+      method === 'PROD' ? 'prod-l1-direct' : method.toLowerCase() + '-' + workload});
 }
 
 const guid = s => typeof s === 'string' &&
@@ -35,7 +39,7 @@ export function compareCallbackArm(method, workload, header, closed, floating, c
     hashes.every(digest) && new Set(hashes).size === 3, 'missing run/fixture provenance');
   const direct = method !== 'C2';
   if (direct) {
-    check(['rf1733-direct-callback-v1','rf1733-separation-callback-v1'].includes(header.schema) &&
+    check(['rf1733-direct-callback-v1','rf1733-separation-callback-v1','rf1735-production-callback-v1'].includes(header.schema) &&
       header.method === method && header.workload === workload && digest(header.workload_sha256),
       'predeclared direct-Dock workload required');
   } else {
