@@ -1,9 +1,10 @@
-//! Strict single-leaf publication to a separately selected parent.
+//! Strict single-leaf publication, optionally paired with read authority.
 
 use crate::rooted::RelativePath;
 use crate::{FileError, FileErrorKind, StagedFile};
 use std::ffi::OsStr;
 use std::fmt;
+use std::io::{Read, Seek};
 use std::num::NonZeroU64;
 use std::path::Path;
 
@@ -56,6 +57,33 @@ impl PublishParent {
         }
     }
 
+    /// Acquires one explicitly selected directory for both strict
+    /// publication and separate single-leaf reads.
+    ///
+    /// Both ports retain the same directory object. A diagnostic path is
+    /// not reused for reading, and the read port grants neither publication
+    /// nor access to descendants. Existing [`Self::open_selected`] remains
+    /// publication-only.
+    ///
+    /// # Errors
+    ///
+    /// The same acquisition failures as [`Self::open_selected`], including
+    /// [`FileErrorKind::Unsupported`] on other platforms or unsupported
+    /// filesystem families. No file is created during acquisition.
+    pub fn open_selected_with_leaf_read(path: &Path) -> Result<(Self, ReadLeafParent), FileError> {
+        #[cfg(target_os = "linux")]
+        {
+            let publish = Self::open_selected(path)?;
+            let read = publish.inner.read_port();
+            Ok((publish, read))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            Err(FileError::from_kind(FileErrorKind::Unsupported))
+        }
+    }
+
     /// Starts an anonymous stage of at most `max_bytes` for a single
     /// portable leaf. The limit is a logical extent and must fit in a
     /// signed 64-bit offset. Publish with `CreateNew`, atomic visibility and
@@ -85,6 +113,62 @@ impl PublishParent {
         {
             let _ = (leaf, max_bytes);
             Err(FileError::from_kind(FileErrorKind::Unsupported))
+        }
+    }
+}
+
+/// Read-only access to single regular leaves in an explicitly selected
+/// directory. Obtained only by the joint acquisition, not by converting
+/// another capability. No path traversal, listing or write operations.
+///
+/// Non-RT only.
+pub struct ReadLeafParent {
+    #[cfg(target_os = "linux")]
+    dir: std::sync::Arc<std::fs::File>,
+    #[cfg(not(target_os = "linux"))]
+    _unavailable: (),
+}
+
+impl fmt::Debug for ReadLeafParent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadLeafParent").finish_non_exhaustive()
+    }
+}
+
+impl ReadLeafParent {
+    /// Opens a single portable regular leaf without following links.
+    /// Returns an owned read-only stream and the byte length observed
+    /// on that same open file. The stream can outlive both parent ports.
+    ///
+    /// The name chooses a leaf, not its identity. The result does not
+    /// assert that this object was previously published by this caller
+    /// or is immutable; independently verify content as needed.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid leaf names, missing or non-regular leaves, and
+    /// unavailable handle-relative reads. No path-based fallback.
+    pub fn open_regular_leaf(
+        &self,
+        name: &OsStr,
+    ) -> Result<(impl Read + Seek + Send + use<>, u64), FileError> {
+        let leaf = portable_leaf(name)?;
+        #[cfg(target_os = "linux")]
+        {
+            let (file, probe) = crate::vfs::open_selected_parent_leaf(&self.dir, OsStr::new(leaf))
+                .map_err(crate::rooted::ops_error)?;
+            if probe.kind != crate::vfs::VfsKind::File {
+                return Err(FileError::from_kind(FileErrorKind::NotRegularFile));
+            }
+            let byte_len = probe
+                .byte_len
+                .ok_or_else(|| FileError::from_kind(FileErrorKind::Io))?;
+            Ok((file, byte_len))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = leaf;
+            Err::<(std::fs::File, u64), _>(FileError::from_kind(FileErrorKind::Unsupported))
         }
     }
 }
@@ -129,6 +213,12 @@ mod linux {
                 dir: Arc::new(dir),
                 diagnostic,
             })
+        }
+
+        pub(super) fn read_port(&self) -> super::ReadLeafParent {
+            super::ReadLeafParent {
+                dir: Arc::clone(&self.dir),
+            }
         }
 
         pub(super) fn stage(&self, leaf: &str, max_bytes: NonZeroU64) -> io::Result<StagedFile> {
@@ -418,6 +508,9 @@ mod tests {
     #[test]
     fn other_platform_refuses_before_path_access() {
         let err = PublishParent::open_selected(Path::new("")).expect_err("no backend");
+        assert_eq!(err.kind(), FileErrorKind::Unsupported);
+        let err =
+            PublishParent::open_selected_with_leaf_read(Path::new("")).expect_err("no backend");
         assert_eq!(err.kind(), FileErrorKind::Unsupported);
     }
 }

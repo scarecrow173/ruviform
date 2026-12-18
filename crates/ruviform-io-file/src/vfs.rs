@@ -341,6 +341,16 @@ pub(crate) fn open_selected_publish_parent(path: &Path) -> io::Result<File> {
     unix::open_dir_at(path)
 }
 
+/// Opens one validated direct child using the already-held Linux parent.
+#[cfg(target_os = "linux")]
+pub(crate) fn open_selected_parent_leaf(
+    parent: &File,
+    name: &OsStr,
+) -> io::Result<(File, VfsProbe)> {
+    use std::os::fd::AsRawFd;
+    unix::open_leaf(parent.as_raw_fd(), name)
+}
+
 /// The platform backend for this target, shared via `Arc` so handles
 /// derived from it stay on the same backend.
 ///

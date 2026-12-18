@@ -617,6 +617,56 @@ mod held_parent {
 
     #[test]
     #[ignore = "requires Linux descriptor-link support and an admitted filesystem in TMPDIR"]
+    fn paired_parent_keeps_read_authority_over_the_published_bytes() {
+        const PAYLOAD: &[u8] = b"Ruviform same-parent leaf\0\xff\n";
+        let dir = workdir("held-read-publish");
+        let _guard = DirGuard::new(dir.clone());
+        let (publish, read) = PublishParent::open_selected_with_leaf_read(&dir).unwrap();
+        let name = OsStr::new("object.bin");
+        let Err(missing) = read.open_regular_leaf(name) else {
+            panic!("fixture leaf is not published yet");
+        };
+        assert_eq!(missing.kind(), FileErrorKind::NotFound);
+        fs::create_dir(dir.join("folder")).unwrap();
+        let Err(folder) = read.open_regular_leaf(OsStr::new("folder")) else {
+            panic!("fixture leaf is a directory");
+        };
+        assert_eq!(folder.kind(), FileErrorKind::NotRegularFile);
+        let mut sealed = make_stage(&publish, "object.bin", PAYLOAD);
+        let mut pre_publish = Vec::new();
+        sealed
+            .open_readback()
+            .unwrap()
+            .read_to_end(&mut pre_publish)
+            .unwrap();
+        assert_eq!(pre_publish, PAYLOAD);
+        let receipt = sealed.publish(STRICT).unwrap();
+        assert_eq!(
+            receipt.durability(),
+            DurabilityEvidence::FileAndDirectorySynced
+        );
+        assert_eq!(receipt.temp_state(), TempState::Absent);
+        drop(publish);
+
+        let (mut input, byte_len) = read.open_regular_leaf(name).unwrap();
+        drop(read);
+        assert_eq!(byte_len, 28);
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, PAYLOAD);
+        // Independent fixture fingerprint, not a content-addressing claim.
+        let fingerprint = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        assert_eq!(fingerprint, 0xa405_1198_af27_124f);
+        assert_eq!(input.seek(SeekFrom::Start(9)).unwrap(), 9);
+        let mut suffix = Vec::new();
+        input.read_to_end(&mut suffix).unwrap();
+        assert_eq!(suffix, &PAYLOAD[9..]);
+    }
+
+    #[test]
+    #[ignore = "requires Linux descriptor-link support and an admitted filesystem in TMPDIR"]
     fn held_parent_follows_the_selected_directory_object() {
         let work = workdir("held-move");
         let _guard = DirGuard::new(work.clone());
