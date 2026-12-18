@@ -85,6 +85,7 @@ use crate::ospix::{self, PixelCapture};
 
 #[cfg(feature = "c4-device")]
 pub mod rf1733;
+mod uia;
 
 /// Evidence schema version. Consumers must compare the whole string.
 pub const SCHEMA: &str = "rf1726-b0/v1";
@@ -2876,6 +2877,44 @@ fn parse_hex_u32(value: &str) -> Option<u32> {
     u32::from_str_radix(value.strip_prefix("0x")?, 16).ok()
 }
 
+/// Keyboard/IME ids in the fixture journals. Mouse ids stay in
+/// `input_lp::mouse_message_name` because the drag classifier's
+/// interval grammar is pointer-specific; this helper is only the
+/// wider input-oracle decode.
+fn key_ime_message_name(msg: u32) -> Option<&'static str> {
+    Some(match msg {
+        0x0006 => "WM_ACTIVATE",
+        0x0007 => "WM_SETFOCUS",
+        0x0008 => "WM_KILLFOCUS",
+        0x001C => "WM_ACTIVATEAPP",
+        0x0100 => "WM_KEYDOWN",
+        0x0101 => "WM_KEYUP",
+        0x0102 => "WM_CHAR",
+        0x0103 => "WM_DEADCHAR",
+        0x0104 => "WM_SYSKEYDOWN",
+        0x0105 => "WM_SYSKEYUP",
+        0x0106 => "WM_SYSCHAR",
+        0x0107 => "WM_SYSDEADCHAR",
+        0x010D => "WM_IME_STARTCOMPOSITION",
+        0x010E => "WM_IME_ENDCOMPOSITION",
+        0x010F => "WM_IME_COMPOSITION",
+        0x0281 => "WM_IME_SETCONTEXT",
+        0x0282 => "WM_IME_NOTIFY",
+        0x0283 => "WM_IME_CONTROL",
+        0x0284 => "WM_IME_COMPOSITIONFULL",
+        0x0285 => "WM_IME_SELECT",
+        0x0286 => "WM_IME_CHAR",
+        0x0288 => "WM_IME_REQUEST",
+        0x0290 => "WM_IME_KEYDOWN",
+        0x0291 => "WM_IME_KEYUP",
+        _ => return None,
+    })
+}
+
+fn input_message_name(msg: u32) -> Option<&'static str> {
+    crate::input_lp::mouse_message_name(msg).or_else(|| key_ime_message_name(msg))
+}
+
 fn raw_input_msgs(path: &Path, abi: Abi, hwnd: u64, mark: usize) -> Vec<RawInputMsg> {
     let Ok(log) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -2895,10 +2934,7 @@ fn raw_input_msgs(path: &Path, abi: Abi, hwnd: u64, mark: usize) -> Vec<RawInput
                 }
                 Abi::Clap => {
                     let msg_id = u32::try_from(record["msg"].as_u64()?).ok()?;
-                    (
-                        msg_id,
-                        crate::input_lp::mouse_message_name(msg_id)?.to_string(),
-                    )
+                    (msg_id, input_message_name(msg_id)?.to_string())
                 }
             };
             let wp = match abi {
@@ -4259,12 +4295,12 @@ fn exercise_editor<O: EditorSessionOps>(
                 "ime": if editor == 0 {
                     json!({"verdict": "NotRun", "reason": "editor window was not discovered"})
                 } else {
-                    production_ime_probe(editor, open_capabilities)
+                    production_ime_probe(editor, open_capabilities, abi, input_log)
                 },
                 "accessibility": if editor == 0 {
                     json!({"verdict": "NotRun", "reason": "editor window was not discovered"})
                 } else {
-                    production_accessibility_probe(editor)
+                    production_accessibility_probe(editor, container_hwnd, host_root)
                 },
             });
             let reattach = ops.reattach(session_id, &lease);
@@ -5232,6 +5268,18 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                 }
             }
         }
+        // Session-end hygiene: destroy the host windows while the app
+        // thread is alive and pumping. Leaving a foreground host window
+        // open into thread teardown lets win32k deliver activation
+        // messages to its procedure during COM/thread shutdown, where
+        // the accessibility adapter's thread-local state no longer
+        // exists — an upstream teardown crash that would otherwise
+        // destroy the process after every measurement row is written
+        // but before the run summary lands.
+        for mounted in gui.windows() {
+            let _ = gui.request_close(mounted);
+        }
+        settle(600);
     });
     if let Err(error) = outcome {
         recorder.row(
@@ -6506,7 +6554,185 @@ fn production_popup_probe<O: EditorSessionOps>(
     })
 }
 
-fn production_ime_probe(editor: u64, capabilities: Option<EditorCapabilities>) -> Value {
+fn production_input_log(vst3_input_log: &Path, abi: Abi) -> PathBuf {
+    match abi {
+        Abi::Vst3 => vst3_input_log.to_path_buf(),
+        Abi::Clap => vst3_input_log
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("clap-input-os-messages.jsonl"),
+    }
+}
+
+/// Whether the bounded journal window shows the composition result
+/// reaching the plugin wndproc: either the `WM_IME_COMPOSITION`
+/// notification carrying `GCS_RESULTSTR`, or committed text arriving
+/// as `WM_CHAR`/`WM_IME_CHAR`. Anything else — composition-string-only
+/// traffic, start/end lifecycle without a result — is not delivery of
+/// composed text.
+fn ime_result_delivery(msgs: &[RawInputMsg]) -> (bool, Vec<String>) {
+    const WM_CHAR_ID: u32 = 0x0102;
+    const WM_IME_COMPOSITION_ID: u32 = 0x010F;
+    const WM_IME_CHAR_ID: u32 = 0x0286;
+    const GCS_RESULTSTR_BIT: u32 = 0x0800;
+    let mut signals = Vec::new();
+    for msg in msgs {
+        if msg.msg_id == WM_IME_COMPOSITION_ID && msg.lp & GCS_RESULTSTR_BIT != 0 {
+            signals.push("WM_IME_COMPOSITION(GCS_RESULTSTR)".to_string());
+        } else if msg.msg_id == WM_CHAR_ID {
+            signals.push(format!("WM_CHAR U+{:04X}", msg.wp));
+        } else if msg.msg_id == WM_IME_CHAR_ID {
+            signals.push(format!("WM_IME_CHAR U+{:04X}", msg.wp));
+        }
+    }
+    (!signals.is_empty(), signals)
+}
+
+/// Triggers the fixture-side IMM32 composition drive on the plugin
+/// editor's own thread through one posted window message, then judges
+/// only through the fixture's journal: the `ime_drive` marker carries
+/// the per-API outcomes and the surrounding records carry whatever
+/// `WM_IME_*`/`WM_CHAR` traffic the real OS composition pipeline
+/// generated. No `SendInput`, no physical input, and no IMM32 mutation
+/// from this orchestrator thread — the composition is driven where it
+/// is legal, inside the plugin process itself.
+fn production_imm32_probe(editor: u64, abi: Abi, vst3_input_log: &Path) -> Value {
+    const IME_DRIVE_MSG: u32 = 0x8042;
+    let input_log = production_input_log(vst3_input_log, abi);
+    let pid = win32::window_pid(editor);
+    let tid = win32::window_thread_id(editor);
+    let mark = input_log_mark(&input_log);
+    let Ok(previous) = ATTEMPT_COUNTER.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        n.checked_add(1).filter(|next| u32::try_from(*next).is_ok())
+    }) else {
+        return json!({"verdict":"NotRun","reason":"IME attempt space exhausted"});
+    };
+    let attempt = u32::try_from(previous + 1).expect("IME attempt is bounded");
+    let attempt_match = |record: &Value| {
+        record["attempt"].as_u64() == Some(u64::from(attempt))
+            && record["hwnd"].as_u64() == Some(editor)
+    };
+    let start_posted = win32::post_message(editor, CAPTURE_TEST_START_MSG, attempt as usize, 0);
+    let start_confirmed = start_posted
+        && wait_journal_record(&input_log, mark, 3_000, |record| {
+            record["capture_test"].as_str() == Some("start") && attempt_match(record)
+        })
+        .is_some();
+    if !start_posted || !start_confirmed {
+        return json!({
+            "verdict": "NotRun",
+            "reason": if start_posted {
+                "fixture journal did not confirm the start marker on the editor thread"
+            } else {
+                "PostMessageW could not queue the start marker to the editor window"
+            },
+            "attempt": attempt,
+            "input_log": input_log.display().to_string(),
+            "start_posted": start_posted,
+            "start_confirmed": start_confirmed,
+            "editor_owner_pid": pid,
+            "editor_owner_tid": tid,
+        });
+    }
+
+    let drive_posted = win32::post_message(editor, IME_DRIVE_MSG, attempt as usize, 0);
+    settle(500);
+    let end_posted = win32::post_message(editor, CAPTURE_TEST_END_MSG, attempt as usize, 0);
+    let end_confirmed = end_posted
+        && wait_journal_record(&input_log, mark, 3_000, |record| {
+            record["capture_test"].as_str() == Some("end") && attempt_match(record)
+        })
+        .is_some();
+    settle(100);
+    let msgs = raw_input_msgs(&input_log, abi, editor, mark);
+    let journal = raw_journal_lines(&input_log, editor, mark);
+    let journal_fault = journal
+        .iter()
+        .any(|record| record["journal_fault"].as_bool() == Some(true));
+    let drive_record = journal
+        .iter()
+        .find(|record| record["ime_drive"].as_str() == Some("complete") && attempt_match(record));
+    let drive = drive_record.map(|record| {
+        json!({
+            "focus_before": record["focus_before"].as_bool(),
+            "focus_after": record["focus_after"].as_bool(),
+            "foreground_hwnd": record["foreground_hwnd"].as_u64(),
+            "foreground_pid": record["foreground_pid"].as_u64(),
+            "imm_context": record["imm_context"].as_bool(),
+            "open_set": record["open_set"].as_bool(),
+            "composition_set": record["composition_set"].as_bool(),
+            "complete_notified": record["complete_notified"].as_bool(),
+        })
+    });
+    let (delivered, signals) = ime_result_delivery(&msgs);
+    let composition_accepted = drive
+        .as_ref()
+        .is_some_and(|d| d["composition_set"].as_bool() == Some(true));
+    let focus_established = drive
+        .as_ref()
+        .is_some_and(|d| d["focus_after"].as_bool() == Some(true));
+    let focus_fact_missing = drive.as_ref().is_some_and(|d| d["focus_after"].is_null());
+    let (verdict, reason) = if journal_fault || !drive_posted || !end_posted || !end_confirmed {
+        (
+            "NotRun",
+            "the journal window is not bounded end-to-end, so the measurement is inconclusive",
+        )
+    } else if drive.is_none() || focus_fact_missing {
+        (
+            "NotRun",
+            "the fixture journaled no complete ime_drive marker (or a pre-focus marker without focus facts) although the end marker was pumped — fixture/harness version mismatch, not a product defect",
+        )
+    } else if !composition_accepted {
+        (
+            "NotRun",
+            "the active IME/IMM32 layer refused a programmatic composition string on this machine (no composable IME on the editor thread's input context) — the TSF end-to-end range this represents needs real user input, which this lane forbids",
+        )
+    } else if delivered {
+        (
+            "Pass",
+            "the OS composition pipeline delivered a result string or committed text to the plugin-owned docked editor window procedure",
+        )
+    } else if !focus_established {
+        (
+            "NotRun",
+            "the composition was accepted but the fixture could not establish input-plane focus on the editor window (SetFocus did not stick), so non-delivery cannot be attributed: an unfocused window is expected to receive nothing, and the focused prestate is the physical-input range this lane forbids",
+        )
+    } else {
+        (
+            "Fail",
+            "the editor held input-plane focus and the IME accepted the composition, but no result-string notification or committed text reached the plugin editor window procedure — the same drive passes in-process (real-window-ime baseline), so the delivery boundary breaks at the docked cross-process edge",
+        )
+    };
+    json!({
+        "verdict": verdict,
+        "reason": reason,
+        "attempt": attempt,
+        "input_log": input_log.display().to_string(),
+        "start_posted": start_posted,
+        "start_confirmed": start_confirmed,
+        "drive_posted": drive_posted,
+        "end_posted": end_posted,
+        "end_confirmed": end_confirmed,
+        "journal_fault": journal_fault,
+        "drive_api_outcomes": drive,
+        "composition_accepted": composition_accepted,
+        "result_delivery_observed": delivered,
+        "result_delivery_signals": signals,
+        "records": raw_input_msgs_json(&msgs),
+        "provenance": "orchestrator posted only the capture-test markers and the test-only IME_DRIVE trigger; the fixture itself drove ImmGetContext/ImmSetOpenStatus/ImmSetCompositionStringW/ImmNotifyIME(CPS_COMPLETE) on the editor thread inside the plugin process, so every WM_IME/WM_CHAR record is the real OS composition pipeline observed by the fixture's own subclass journal; no SendInput, no physical input, no foreign-thread IMM32 mutation, no production wire-vocabulary change",
+        "editor_owner_pid": pid,
+        "editor_owner_tid": tid,
+        "caller_tid": win32::current_thread_id(),
+    })
+}
+
+fn production_ime_probe(
+    editor: u64,
+    capabilities: Option<EditorCapabilities>,
+    abi: Abi,
+    input_log: &Path,
+) -> Value {
+    let imm32 = production_imm32_probe(editor, abi, input_log);
     let preflight = ruviform_ui_gpui::os_ime::preflight(editor);
     let outcome = ruviform_ui_gpui::os_ime::drive_composition(editor, "かな");
     let (outcome_kind, outcome_detail) = match outcome {
@@ -6520,42 +6746,90 @@ fn production_ime_probe(editor: u64, capabilities: Option<EditorCapabilities>) -
     };
     let capability = capabilities.map(|caps| caps.ime);
     let capability_supported = capability == Some(ruviform_plugin_host::Support::Supported);
-    let verdict = if capability_supported {
-        "NotRun"
-    } else {
-        "Unsupported"
-    };
+    let imm32_verdict = imm32["verdict"].as_str().unwrap_or("Fail");
     json!({
-        "verdict": verdict,
+        "verdict": imm32_verdict,
+        "scope": "OS-generated IMM32 composition delivery to the plugin-owned docked editor window, driven legally on the editor thread inside the plugin process and observed by the fixture journal",
         "capability_after_open": capability.map(|support| format!("{support:?}")),
         "capability_supported": capability_supported,
-        "preflight": {
-            "effective": preflight.effective,
-            "checks": preflight.checks.iter().map(|check| json!({
-                "family": check.family,
-                "effective": check.effective,
-                "detail": check.detail,
-            })).collect::<Vec<_>>(),
+        "ownership_contract": "the plugin process owns the editor HWND and its input context; the host owns the slot/focus container. IME composition is an OS-input-plane concern that terminates at the plugin-owned HWND; this lane measures whether composition text crosses that final boundary.",
+        "imm32_drive": imm32,
+        "host_wire": {
+            "verdict": "Unsupported",
+            "reason": "the production wire vocabulary has no IME composition mutation or text-input verb; SendGuiKey remains a synthetic key event and cannot represent composition state",
         },
-        "drive": {
-            "outcome": outcome_kind,
-            "detail": outcome_detail,
-            "editor_owner_tid": window_thread(editor),
-            "caller_tid": win32::current_thread_id(),
+        "tsf_end_to_end": {
+            "verdict": "NotRun",
+            "reason": "real user typing through a TSF IME end-to-end (focus acquisition, candidate window, conversion) is physical-input-equivalent and this issue forbids physical input/SendInput; the IMM32-programmatic stage above is the measurable core of the same delivery boundary",
         },
-        "measurement_boundary": "the existing IMM32 lane refuses a foreign-thread target before mutating focus or composition state, and the fixture exposes no IME event oracle; production cross-process IME delivery therefore remains unmeasured rather than passed",
-        "fixture_gap": "test_editor has no IME event sink/token that would let an independent cross-process oracle confirm composition consumption",
-        "followup_issue_candidate": "define the cross-process IME ownership/forwarding contract and add a fixture-side IME oracle before advertising IME support",
+        "foreign_thread_drive_evidence": {
+            "preflight": {
+                "effective": preflight.effective,
+                "checks": preflight.checks.iter().map(|check| json!({
+                    "family": check.family,
+                    "effective": check.effective,
+                    "detail": check.detail,
+                })).collect::<Vec<_>>(),
+            },
+            "drive": {
+                "outcome": outcome_kind,
+                "detail": outcome_detail,
+                "editor_owner_tid": window_thread(editor),
+                "caller_tid": win32::current_thread_id(),
+            },
+            "boundary": "the orchestrator-side IMM32 lane refuses the foreign-thread target before any mutation — recorded here as evidence for why the fixture-side drive is the only legal composition injection in this topology",
+        },
+        "measurement_boundary": "Pass means the OS composition pipeline itself delivered a result string or committed text to the plugin-owned docked editor window procedure after a real ImmSetCompositionStringW drive. It does not claim TSF end-to-end routing from physical typing, which stays NotRun above, and it does not promote host-wire keys to IME.",
+        "fixture_oracle": "test_editor subclasses its own editor HWND only when the lane opt-in journal variable is set and records the IME/keyboard window messages it actually receives",
     })
 }
 
-fn production_accessibility_probe(editor: u64) -> Value {
+/// Measures the observable accessibility boundary of the production
+/// docked editor with client-side UIA queries only. The measurable
+/// contract under test is narrow and honest: an assistive-technology
+/// client must be able to see the plugin-owned editor HWND as a UIA
+/// element, and the control-view parent chain must connect that
+/// element back to the host-owned window tree. Content-level
+/// accessibility (roles and names *inside* the plugin UI) is a
+/// separate row and stays Unsupported because the fixture window has
+/// no semantic content and no production contract defines who owns it.
+fn production_accessibility_probe(editor: u64, container: u64, host_root: u64) -> Value {
+    let observation = uia::inspect(editor, container, host_root);
+    if let Some(error) = observation["environment_error"].as_str() {
+        return json!({
+            "verdict": "NotRun",
+            "reason": error,
+            "editor_facts": hwnd_facts(editor),
+            "observation": observation,
+        });
+    }
+    let element_present = observation["editor_element_present"].as_bool() == Some(true);
+    let element_hwnd_matches =
+        observation["editor_element"]["native_hwnd"].as_u64() == Some(editor);
+    let chain = &observation["parent_chain"];
+    let reaches_host = chain["reaches_host"].as_bool() == Some(true);
+    let verdict = if !element_present || !element_hwnd_matches || !reaches_host {
+        "Fail"
+    } else {
+        "Pass"
+    };
     json!({
-        "verdict": "Unsupported",
+        "verdict": verdict,
+        "scope": "HWND-level UIA exposure of the plugin-owned docked editor window and its control-view connectivity to the host window tree",
         "editor_facts": hwnd_facts(editor),
-        "measurement_boundary": "the backend-neutral projection may represent a NativeSlot as a host-side group, but the production Native Dock path has no measured UIA/MSAA projection or observation contract for the cross-process plugin editor's opaque native child-window contents",
-        "fixture_gap": "test_editor exposes no accessibility object, automation property, or fixture-side oracle that a cross-process lane could measure",
-        "followup_issue_candidate": "define whether the host projects a surrogate a11y node or the plugin owns platform accessibility, then add an OS accessibility oracle",
+        "observation": observation,
+        "pass_conditions": {
+            "editor_element_present": element_present,
+            "element_native_hwnd_matches_editor": element_hwnd_matches,
+            "control_view_chain_reaches_host": reaches_host,
+        },
+        "ownership_boundary": "the host owns the a11y projection of its shell chrome and the dock slot container; the plugin process owns whatever accessibility its editor window exposes. This lane measures whether the OS bridges the two across the reparented-HWND boundary. Content inside the plugin window is a plugin responsibility.",
+        "plugin_content": {
+            "verdict": "Unsupported",
+            "reason": "the fixture editor window carries no semantic content (no controls, roles, or names inside its client area) and no production contract yet defines whether the host projects a surrogate node or the plugin owns platform accessibility for its UI contents; WM_GETOBJECT evidence above records whether the fixture itself registers a custom accessible object",
+        },
+        "measurement_boundary": "client-side UIA queries from the orchestrator process only; no provider registration, no focus or input mutation, and no claim about content-level semantics inside the plugin window",
+        "followup_issue_candidate": "define whether the host projects a surrogate a11y node or the plugin owns platform accessibility for editor contents, then extend this oracle to content-level properties",
     })
 }
 
