@@ -41,8 +41,12 @@
 //!   a surface is logically open — the same `view.is_some()`
 //!   vocabulary the VST3 adapter carries — and
 //!   `RUVIFORM_GUI_WEDGE` parks `open_gui` forever, the wedged-hook
-//!   convergence fixture (the marshal reply never arrives, so the
-//!   child's command loop stalls the way a wedged plugin GUI does).
+//!   convergence fixture (the marshal reply never arrives, while the
+//!   command loop keeps serving other work until the parent kills the
+//!   child). `RUVIFORM_TEST_FOREIGN_OWNER_HWND` is a test-only decimal
+//!   HWND opt-in that reconstructs the rejected foreign-owner topology
+//!   on the container before that wedge; production dispatch never
+//!   accepts such an owner through `OpenGui`.
 //!
 //! Wire v2 takes no spawn arguments — the binary is spawned bare and
 //! the host picks a plugin id per `CreateInstance`.
@@ -550,6 +554,45 @@ const GUI_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
 /// `open_gui` forever — the wedged-hook fixture.
 const GUI_WEDGE_ENV: &str = "RUVIFORM_GUI_WEDGE";
 
+/// Test-only foreign-owner reconstruction input: a decimal host HWND
+/// supplied by the rf#1727 contrast lane. This is deliberately not a
+/// wire parent hint — the production `OpenGui` path refuses nonzero
+/// floating owners before this hook ever runs.
+#[cfg(windows)]
+const TEST_FOREIGN_OWNER_ENV: &str = "RUVIFORM_TEST_FOREIGN_OWNER_HWND";
+
+/// Applies the rf#1727 fixture's explicit foreign-owner reconstruction
+/// to the runner-local container. `parent.payload()` is that container:
+/// the plugin never receives the host HWND through the wire. The lane
+/// verifies the topology by independent readback; a malformed or zero
+/// value is simply absent evidence, never a fallback owner.
+#[cfg(windows)]
+fn apply_test_foreign_owner(parent: ParentLease) {
+    if std::env::var_os(GUI_WEDGE_ENV).is_none() {
+        return;
+    }
+    let Some(owner) = std::env::var(TEST_FOREIGN_OWNER_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|owner| *owner != 0)
+        .and_then(|owner| isize::try_from(owner).ok())
+    else {
+        return;
+    };
+    // SAFETY: this fixture hook runs on the UI thread while `parent`'s
+    // payload is the live runner-local container. The numeric owner is
+    // opaque test input; Windows validates it. `GWLP_HWNDPARENT` on an
+    // overlapped window is exactly the dangerous owner slot under test.
+    #[expect(unsafe_code)]
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+            parent.payload() as windows_sys::Win32::Foundation::HWND,
+            windows_sys::Win32::UI::WindowsAndMessaging::GWLP_HWNDPARENT,
+            owner,
+        );
+    }
+}
+
 /// Window-independent GUI fixture (wire v6): the hooks mirror the
 /// VST3 adapter's vocabulary — `open_gui` mints a `GuiHandle` token
 /// and remembers it as the logical surface (`view`), the other GUI
@@ -600,12 +643,17 @@ impl Plugin for GuiPlugin {
         &[]
     }
 
-    fn open_gui(&mut self, _parent: ParentLease) -> Result<GuiHandle, HostError> {
+    fn open_gui(&mut self, parent: ParentLease) -> Result<GuiHandle, HostError> {
+        #[cfg(windows)]
+        apply_test_foreign_owner(parent);
+        #[cfg(not(windows))]
+        let _ = parent;
         if std::env::var_os(GUI_WEDGE_ENV).is_some() {
             // Wedged hook — parks forever inside `open_gui`; the
-            // marshal reply never arrives, so the child's command
-            // loop stalls and the parent's `command_timeout` → kill
-            // is what converges it (the E2E kills the child itself).
+            // marshal reply never arrives. rf#1316 keeps the command
+            // loop serving other commands and `BlockIn`; the parent's
+            // `command_timeout` → kill is still what converges the
+            // wedged hook itself (the E2E kills the child itself).
             loop {
                 std::thread::park();
             }

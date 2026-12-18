@@ -263,8 +263,10 @@ pub struct GuiKeyEvent {
 /// interprets it, the same "adapter/plugin space" contract
 /// [`ParentLease::payload`] and [`GuiKeyEvent::key_code`] carry; the
 /// delivery is a focus *intent* the plugin records, not an OS-focus
-/// claim. `HostWindow` names the host-side container the session
-/// opened under — focus returns to the host rather than the plugin.
+/// claim. `HostWindow` is the wire-compatible name for the session's
+/// top-level container rather than the plugin: in a docked session that
+/// container is host-owned; in L1 Floating it is the runner-owned
+/// independent top-level, so the target does not name a foreign host HWND.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API
 /// policy — new variants may be added without breaking downstream
@@ -283,8 +285,10 @@ pub enum GuiFocusTarget {
         /// The plugin-interpreted element id.
         element: u32,
     },
-    /// The host-side top-level window (the session's container) —
-    /// focus returns to the host rather than the plugin.
+    /// The session's top-level container rather than the plugin. In
+    /// L1 Floating that container is runner-owned and independent;
+    /// the variant name is wire compatibility, not a foreign-host-HWND
+    /// claim.
     HostWindow,
 }
 
@@ -296,7 +300,10 @@ pub enum GuiFocusTarget {
 /// verbs. `ChildWindow` lives under the editor's child surface
 /// (`WS_CHILD` descendants, observable through `EnumChildWindows`);
 /// `Dialog` is a plugin-owned top-level surface (the `WS_POPUP`
-/// family an owner-relationship top-level inventory observes).
+/// family an owner-relationship top-level inventory observes). When a
+/// dialog is owned by the editor root, it inherits that root's owner chain;
+/// its own direct owner staying inside the plugin process is not isolation
+/// evidence when that root is itself owned by a foreign thread or process.
 ///
 /// The enum is `#[non_exhaustive]` per the unified public-enum API
 /// policy — new variants may be added without breaking downstream

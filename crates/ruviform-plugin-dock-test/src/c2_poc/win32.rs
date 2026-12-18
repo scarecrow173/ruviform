@@ -51,6 +51,15 @@ pub(crate) const SWP_NOACTIVATE: u32 = 0x0010;
 /// window out of the topmost band (the `u64` spelling of
 /// `(HWND)0xFFFFFFFE`; `u64::MAX` is `HWND_TOPMOST`).
 pub(crate) const HWND_NOTOPMOST: u64 = u64::MAX - 1;
+/// `HWND_BOTTOM`/`HWND_TOP` as the module's `u64` z-order vocabulary.
+pub(crate) const HWND_BOTTOM: u64 = 1;
+pub(crate) const HWND_TOP: u64 = 0;
+/// `WM_SYSCOMMAND` plus the minimize/restore commands used by the
+/// ownerless-floating UX probe. These are window-management messages,
+/// never input injection.
+pub(crate) const WM_SYSCOMMAND: u32 = 0x0112;
+pub(crate) const SC_MINIMIZE: usize = 0xF020;
+pub(crate) const SC_RESTORE: usize = 0xF120;
 
 /// `ShowWindow` command aliases kept local so call sites read as the
 /// case vocabulary (`show`/`hide`/`minimize`/`restore`).
