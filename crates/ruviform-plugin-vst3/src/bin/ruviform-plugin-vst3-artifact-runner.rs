@@ -5,7 +5,9 @@
 //! the explicit artifact named by the canonical `L1ArtifactLaunch` argv. The
 //! child validates the adapter identity and the loaded artifact SHA-256 before
 //! emitting `Hello`; there is no runner-directory lookup, environment override
-//! or fallback artifact. Docked editor attach is outside this slice.
+//! or fallback artifact. On Windows the production runner's child-side GUI
+//! mechanism advertises both floating and direct-docked attach; the loaded
+//! plugin's own editor hook remains the per-instance docked verdict.
 
 use std::path::Path;
 use std::process::ExitCode;

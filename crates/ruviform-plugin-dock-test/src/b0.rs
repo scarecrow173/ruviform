@@ -42,18 +42,20 @@ use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
 use ruviform_plugin_clap::host::ClapLibrary;
 use ruviform_plugin_core::wire;
 use ruviform_plugin_core::{
-    Event as PluginEvent, EventKind, EventList, HostInput, HostOutput, LifecycleState, ParamEvent,
-    ParamId, ParamValue, PluginDescriptor, PluginFactory, ProcessConfig,
+    AdapterIdentity, Event as PluginEvent, EventKind, EventList, HostInput, HostOutput,
+    LifecycleState, ParamEvent, ParamId, ParamValue, PluginDescriptor, PluginFactory,
+    ProcessConfig,
 };
 use ruviform_plugin_host::{
     AttachMode, AudioCounterSnapshot, EditorOpError, EditorSessionError, EditorSessionOps,
     EditorSize, EndpointBounds, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers,
     GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiPopupKind, HostCommand, HostError,
-    HostNotification, HostReply, InProcessEditorOps, InProcessHost, L1EditorOps,
-    MonitoredCommandError, OutOfProcessIsolation, OutOfProcessSpec, ParentLease, ParentSlotLease,
-    PluginEditorSessionId, PluginEditorSessions, PluginEndpoint, PluginHandle, PluginHost,
-    ProcessOutcomeProvenance, ProcessOutcomeSubstitution, ProcessOutcomeUnobservability,
-    ResponsivenessPolicy, RestartPolicy, RestartRecipe, SupervisedId, SupervisionEvent,
+    HostNotification, HostReply, InProcessEditorOps, InProcessHost, L1ArtifactLauncher,
+    L1EditorOps, MonitoredCommandError, OutOfProcessIsolation, OutOfProcessSpec, ParentLease,
+    ParentSlotLease, PluginEditorSessionId, PluginEditorSessions, PluginEndpoint, PluginHandle,
+    PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
+    ProcessOutcomeUnobservability, ResponsivenessPolicy, RestartPolicy, RestartRecipe,
+    SupervisedId, SupervisionEvent,
 };
 use ruviform_plugin_vst3::host::Vst3Library;
 use ruviform_ui::dock::{Axis, ViewInstanceId};
@@ -94,6 +96,10 @@ const CLAP_EDITOR_CLASS: &str = "RuviformClapTestEditor";
 const PRODUCTION_VST3_RUNNER_STEM: &str = "ruviform-plugin-test-vst3-l1-runner";
 /// Production CLAP fixture runner executable stem.
 const PRODUCTION_CLAP_RUNNER_STEM: &str = "ruviform-plugin-test-clap-l1-runner";
+/// Production generic VST3 artifact runner executable stem.
+const PRODUCTION_VST3_ARTIFACT_RUNNER_STEM: &str = "ruviform-plugin-vst3-artifact-runner";
+/// Production generic CLAP artifact runner executable stem.
+const PRODUCTION_CLAP_ARTIFACT_RUNNER_STEM: &str = "ruviform-plugin-clap-artifact-runner";
 /// The explicit B0 test-only runner executable stem.
 const B0_RUNNER_STEM: &str = "plugin-dock-b0-l1-runner";
 /// Shared fixture fault parameter id.
@@ -156,14 +162,6 @@ impl Abi {
         }
     }
 
-    fn production_runner_file(self) -> String {
-        let stem = match self {
-            Self::Vst3 => PRODUCTION_VST3_RUNNER_STEM,
-            Self::Clap => PRODUCTION_CLAP_RUNNER_STEM,
-        };
-        format!("{stem}{}", env::consts::EXE_SUFFIX)
-    }
-
     fn color_name(self) -> &'static str {
         match self {
             Self::Vst3 => "green",
@@ -199,6 +197,9 @@ pub enum Arm {
     /// monitoring, operation gating, generation-checked retirement, and
     /// bounded checkpointed recovery.
     B3,
+    /// Production direct cross-process embedded attach through the
+    /// generic artifact runner — the rf#1735 integration arm.
+    Production,
 }
 
 impl Arm {
@@ -210,12 +211,15 @@ impl Arm {
             Self::B1 => "b1-l1-detach-input",
             Self::B2 => "b2-l1-async-dispatch",
             Self::B3 => "b3-l1-supervised-recovery",
+            Self::Production => "prod-l1-direct",
         }
     }
 
     fn mode(self) -> AttachMode {
         match self {
-            Self::A0 | Self::B0 | Self::B1 | Self::B2 | Self::B3 => AttachMode::Docked,
+            Self::A0 | Self::B0 | Self::B1 | Self::B2 | Self::B3 | Self::Production => {
+                AttachMode::Docked
+            }
             Self::Floating => AttachMode::Floating,
         }
     }
@@ -225,7 +229,10 @@ impl Arm {
     }
 
     fn is_direct_cross_process(self) -> bool {
-        matches!(self, Self::B0 | Self::B1 | Self::B2 | Self::B3)
+        matches!(
+            self,
+            Self::B0 | Self::B1 | Self::B2 | Self::B3 | Self::Production
+        )
     }
 }
 
@@ -314,9 +321,9 @@ impl Options {
                 }
                 "--arm" => {
                     i += 1;
-                    let value = args
-                        .get(i)
-                        .ok_or_else(|| "--arm requires a0|floating|b0|b1|b2|b3|all".to_string())?;
+                    let value = args.get(i).ok_or_else(|| {
+                        "--arm requires a0|floating|b0|b1|b2|b3|production|all".to_string()
+                    })?;
                     options.arms = match value.as_str() {
                         "a0" => vec![Arm::A0],
                         "floating" | "d" => vec![Arm::Floating],
@@ -324,7 +331,16 @@ impl Options {
                         "b1" => vec![Arm::B1],
                         "b2" => vec![Arm::B2],
                         "b3" => vec![Arm::B3],
-                        "all" => vec![Arm::A0, Arm::Floating, Arm::B0, Arm::B1, Arm::B2, Arm::B3],
+                        "production" | "prod" => vec![Arm::Production],
+                        "all" => vec![
+                            Arm::A0,
+                            Arm::Floating,
+                            Arm::B0,
+                            Arm::B1,
+                            Arm::B2,
+                            Arm::B3,
+                            Arm::Production,
+                        ],
                         other => return Err(format!("unknown --arm {other}")),
                     };
                 }
@@ -2176,6 +2192,11 @@ fn real_slot_spec(window: WindowId, view: ViewInstanceId) -> SlotSpec {
             focus: Support::Supported,
             clip: Support::Supported,
             z_order: Support::Supported,
+            out_of_process_parent: if cfg!(target_os = "windows") {
+                Support::Supported
+            } else {
+                Support::Unsupported
+            },
             ..SlotCapabilities::default()
         },
     }
@@ -3943,6 +3964,7 @@ fn exercise_editor<O: EditorSessionOps>(
     let Some(session_id) = sessions.begin_session(handle).ok() else {
         return json!({"open": {"ok": false, "error": "begin_session failed"}});
     };
+    let mut current_session_id = session_id;
     let mut out = json!({});
     let mut open_unsupported = false;
     let mut open_ok = false;
@@ -3953,7 +3975,14 @@ fn exercise_editor<O: EditorSessionOps>(
         open_unsupported = error_is_unsupported(&open);
         open_ok = open.is_ok();
         out["open"] = match &open {
-            Ok(capabilities) => json!({"ok": true, "capabilities": format!("{capabilities:?}")}),
+            Ok(capabilities) => json!({
+                "ok": true,
+                "capabilities": format!("{capabilities:?}"),
+                "dock_supported": capabilities.dock == ruviform_plugin_host::Support::Supported,
+                "float_supported": capabilities.float == ruviform_plugin_host::Support::Supported,
+                "reparent_supported": capabilities.reparent == ruviform_plugin_host::Support::Supported,
+                "close_supported": capabilities.close == ruviform_plugin_host::Support::Supported,
+            }),
             Err(error) => json!({"ok": false, "error": format!("{error:?}")}),
         };
     }
@@ -3970,7 +3999,7 @@ fn exercise_editor<O: EditorSessionOps>(
         let class = abi.editor_class();
         let (parent, require_same_pid) = match arm {
             Arm::A0 => (container_hwnd, true),
-            Arm::B0 | Arm::B1 | Arm::B2 | Arm::B3 => (container_hwnd, false),
+            Arm::B0 | Arm::B1 | Arm::B2 | Arm::B3 | Arm::Production => (container_hwnd, false),
             Arm::Floating => {
                 let container = expected_child_pid.and_then(win32::container).unwrap_or(0);
                 (container, true)
@@ -4074,20 +4103,30 @@ fn exercise_editor<O: EditorSessionOps>(
                 out["physical_input"] = json!({"attempted": false, "verdict": "NotRun", "reason": "disabled by --no-physical-input", "provenance": "not injected"});
             }
         }
-        if arm == Arm::Floating {
+        if arm == Arm::Floating || arm == Arm::Production {
             if let Some(session) = sessions.session_mut(session_id) {
                 let focus_on = session.set_focus(ops, true);
-                let focus_target_editor = session.set_focus_target(ops, GuiFocusTarget::Editor);
-                let focus_target_host = session.set_focus_target(ops, GuiFocusTarget::HostWindow);
+                let (focus_target_editor, focus_target_host) = if arm == Arm::Floating {
+                    (
+                        Some(session.set_focus_target(ops, GuiFocusTarget::Editor)),
+                        Some(session.set_focus_target(ops, GuiFocusTarget::HostWindow)),
+                    )
+                } else {
+                    (None, None)
+                };
                 let focus_off = session.set_focus(ops, false);
                 out["focus_wire"] = json!({
-                    "provenance": "explicit host-wire SetGuiFocus/SetGuiFocusTarget delivery; HostWindow names the runner-local floating container in this topology, not a foreign host HWND; no physical input",
+                    "provenance": if arm == Arm::Floating {
+                        "explicit host-wire SetGuiFocus/SetGuiFocusTarget delivery; HostWindow names the runner-local floating container in this topology, not a foreign host HWND; no physical input"
+                    } else {
+                        "explicit host-wire SetGuiFocus delivery to the cross-process editor; HostWindow OS activation is outside this production proof and no physical input is used"
+                    },
                     "focus_on": status(focus_on.as_ref()),
                     "focus_on_error": focus_on.err().map(|e| format!("{e:?}")),
-                    "focus_target_editor": status(focus_target_editor.as_ref()),
-                    "focus_target_editor_error": focus_target_editor.err().map(|e| format!("{e:?}")),
-                    "focus_target_host_window": status(focus_target_host.as_ref()),
-                    "focus_target_host_window_error": focus_target_host.err().map(|e| format!("{e:?}")),
+                    "focus_target_editor": focus_target_editor.as_ref().map(|result| status(result.as_ref())),
+                    "focus_target_editor_error": focus_target_editor.and_then(Result::err).map(|e| format!("{e:?}")),
+                    "focus_target_host_window": focus_target_host.as_ref().map(|result| status(result.as_ref())),
+                    "focus_target_host_window_error": focus_target_host.and_then(Result::err).map(|e| format!("{e:?}")),
                     "focus_off": status(focus_off.as_ref()),
                     "focus_off_error": focus_off.err().map(|e| format!("{e:?}")),
                 });
@@ -4095,24 +4134,67 @@ fn exercise_editor<O: EditorSessionOps>(
             settle(GUI_SETTLE.as_millis() as u64);
             if editor != 0 {
                 let title = win32::window_text(editor);
-                let verbs_ok = out["focus_wire"]["focus_on"].as_str() == Some("ok")
-                    && out["focus_wire"]["focus_target_editor"].as_str() == Some("ok")
-                    && out["focus_wire"]["focus_target_host_window"].as_str() == Some("ok")
-                    && out["focus_wire"]["focus_off"].as_str() == Some("ok");
+                let verbs_ok = if arm == Arm::Floating {
+                    out["focus_wire"]["focus_on"].as_str() == Some("ok")
+                        && out["focus_wire"]["focus_target_editor"].as_str() == Some("ok")
+                        && out["focus_wire"]["focus_target_host_window"].as_str() == Some("ok")
+                        && out["focus_wire"]["focus_off"].as_str() == Some("ok")
+                } else {
+                    out["focus_wire"]["focus_on"].as_str() == Some("ok")
+                        && out["focus_wire"]["focus_off"].as_str() == Some("ok")
+                };
                 let tokens = title.contains("f:1") && title.contains("f:0");
                 out["focus_wire"]["observed_title"] = json!(title);
                 out["focus_wire"]["fixture_tokens_observed"] = json!(tokens);
                 out["focus_wire"]["pass"] = json!(verbs_ok && tokens);
             }
-            if parent != 0 && editor != 0 {
-                out["host_window_ux"] = floating_host_ux_probe(host_root, parent, editor);
-            } else {
-                out["host_window_ux"] = json!({
-                    "pass": false,
-                    "verdict": "NotRun",
-                    "reason": "floating container or editor window was not discovered",
-                });
+            if arm == Arm::Floating {
+                if parent != 0 && editor != 0 {
+                    out["host_window_ux"] = floating_host_ux_probe(host_root, parent, editor);
+                } else {
+                    out["host_window_ux"] = json!({
+                        "pass": false,
+                        "verdict": "NotRun",
+                        "reason": "floating container or editor window was not discovered",
+                    });
+                }
             }
+        }
+        if arm == Arm::Production {
+            let reattach = ops.reattach(session_id, &lease);
+            let packed = SlotLease::new(lease.raw());
+            let stale_probe = if packed.seq() > 0 {
+                Some(SlotLease::encode_parts(packed.index(), packed.seq() - 1))
+            } else {
+                None
+            };
+            let forged_probe =
+                SlotLease::encode_parts(packed.index(), packed.seq().saturating_add(1000));
+            let stale_reply = stale_probe.map(|probe| {
+                ops.open(
+                    session_id,
+                    &ParentSlotLease::new(probe.raw()),
+                    editor_size(320.0, 240.0),
+                    AttachMode::Docked,
+                )
+            });
+            let forged_reply = ops.open(
+                session_id,
+                &ParentSlotLease::new(forged_probe.raw()),
+                editor_size(320.0, 240.0),
+                AttachMode::Docked,
+            );
+            out["production_negative_gates"] = json!({
+                "reattach": format!("{reattach:?}"),
+                "reattach_defined_unsupported": matches!(reattach, Err(EditorOpError::Unsupported)),
+                "stale_lease": stale_probe.map(SlotLease::raw),
+                "stale_lease_reply": stale_reply.as_ref().map(|reply| format!("{reply:?}")),
+                "stale_lease_rejected": stale_reply.is_some_and(|reply| matches!(reply, Err(EditorOpError::LeaseRejected))),
+                "forged_lease": forged_probe.raw(),
+                "forged_lease_reply": format!("{forged_reply:?}"),
+                "forged_lease_rejected": matches!(forged_reply, Err(EditorOpError::LeaseRejected)),
+                "requirement": "wire reattach is not implicitly widened, and stale or never-minted lease payloads must be rejected by the issuer-side redeemer before reaching the plugin",
+            });
         }
         if let Some(session) = sessions.session_mut(session_id) {
             let close = session.close(ops);
@@ -4125,8 +4207,72 @@ fn exercise_editor<O: EditorSessionOps>(
             out["close"]["editor_destroyed"] = json!(wait_window_gone(editor));
             out["close"]["post_close_facts"] = hwnd_facts(editor);
         }
+        if arm == Arm::Production && out["close"]["api"].as_str() == Some("ok") {
+            let mut reopen = json!({"attempted": true});
+            let reopen_session = sessions.begin_session(handle);
+            reopen["begin_new_session"] = json!(match &reopen_session {
+                Ok(id) => json!({"ok": true, "session": format!("{id:?}")}),
+                Err(error) => json!({"ok": false, "error": format!("{error:?}")}),
+            });
+            if let Ok(reopen_session_id) = reopen_session {
+                current_session_id = reopen_session_id;
+                if let Some(session) = sessions.session_mut(reopen_session_id) {
+                    let open_again =
+                        session.open(ops, &lease, editor_size(320.0, 240.0), AttachMode::Docked);
+                    reopen["open"] = json!({
+                        "api": status(open_again.as_ref()),
+                        "error": open_again.err().map(|e| format!("{e:?}")),
+                    });
+                    if open_again.is_ok() {
+                        let show_again = session.set_visibility(ops, true);
+                        reopen["visibility"] = json!({
+                            "api": status(show_again.as_ref()),
+                            "error": show_again.err().map(|e| format!("{e:?}")),
+                        });
+                        settle(GUI_SETTLE.as_millis() as u64);
+                        let reopened_editor = if parent != 0 {
+                            wait_editor_child(parent, abi.editor_class(), expected_child_pid, false)
+                                .unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        reopen["editor_hwnd"] = json!(reopened_editor);
+                        reopen["editor_facts"] = hwnd_facts(reopened_editor);
+                        reopen["topology"] = json!({
+                            "direct_parent_matches_attach_parent": reopened_editor != 0 && direct_parent(reopened_editor) == parent,
+                            "editor_pid_matches_child_runner": reopened_editor != 0 && expected_child_pid.is_none_or(|pid| win32::window_pid(reopened_editor) == pid),
+                            "distinct_editor_hwnd_after_close": reopened_editor != 0 && reopened_editor != editor,
+                        });
+                        if reopened_editor != 0 {
+                            reopen["display"] = capture_editor_color_observed(reopened_editor, abi);
+                            let close_again = session.close(ops);
+                            reopen["close"] = json!({
+                                "api": status(close_again.as_ref()),
+                                "error": close_again.err().map(|e| format!("{e:?}")),
+                                "editor_destroyed": wait_window_gone(reopened_editor),
+                            });
+                        }
+                    }
+                }
+            }
+            reopen["pass"] = json!(
+                reopen["begin_new_session"]["ok"].as_bool() == Some(true)
+                    && reopen["open"]["api"].as_str() == Some("ok")
+                    && reopen["visibility"]["api"].as_str() == Some("ok")
+                    && reopen["topology"]["direct_parent_matches_attach_parent"].as_bool()
+                        == Some(true)
+                    && reopen["topology"]["editor_pid_matches_child_runner"].as_bool()
+                        == Some(true)
+                    && reopen["topology"]["distinct_editor_hwnd_after_close"].as_bool()
+                        == Some(true)
+                    && reopen["display"]["pass"].as_bool() == Some(true)
+                    && reopen["close"]["api"].as_str() == Some("ok")
+                    && reopen["close"]["editor_destroyed"].as_bool() == Some(true)
+            );
+            out["reopen_same_instance"] = reopen;
+        }
     }
-    let end = sessions.end_session(session_id);
+    let end = sessions.end_session(current_session_id);
     out["session_end"] = json!({"ok": end.is_ok(), "error": end.err().map(|e| format!("{e:?}"))});
     out["open_unsupported"] = json!(open_unsupported);
     out
@@ -4178,6 +4324,21 @@ fn normal_pass(metrics: &Value, arm: Arm, abi: Abi) -> (bool, Option<&'static st
     {
         return (false, None);
     }
+    if arm == Arm::Production
+        && (metrics["open"]["dock_supported"].as_bool() != Some(true)
+            || metrics["open"]["reparent_supported"].as_bool() != Some(false)
+            || metrics["open"]["close_supported"].as_bool() != Some(true)
+            || metrics["focus_wire"]["pass"].as_bool() != Some(true)
+            || metrics["production_negative_gates"]["reattach_defined_unsupported"].as_bool()
+                != Some(true)
+            || metrics["production_negative_gates"]["stale_lease_rejected"].as_bool() != Some(true)
+            || metrics["production_negative_gates"]["forged_lease_rejected"].as_bool()
+                != Some(true)
+            || metrics["reopen_same_instance"]["pass"].as_bool() != Some(true)
+            || metrics["session_end"]["ok"].as_bool() != Some(true))
+    {
+        return (false, None);
+    }
     if abi == Abi::Vst3
         && metrics["physical_input"]["attempted"].as_bool() == Some(true)
         && metrics["physical_input"]["verdict"].as_str() == Some("Fail")
@@ -4211,6 +4372,7 @@ fn run_editor_arm(
     let parent_slot_lease = native_lease.session;
     let container_hwnd = native_lease.container;
     let host_root = win32::root_ancestor(container_hwnd);
+    let mut l1_runner_name = None;
     let mut backend = match arm {
         Arm::A0 => {
             let mut host = InProcessHost::new();
@@ -4218,17 +4380,12 @@ fn run_editor_arm(
             Backend::L0(host)
         }
         Arm::B2 | Arm::B3 => unreachable!("B2/B3 run through the async dispatcher lane"),
-        Arm::Floating | Arm::B0 | Arm::B1 => {
-            let stem = if arm.uses_b0_runner() {
-                B0_RUNNER_STEM
-            } else {
-                match abi {
-                    Abi::Vst3 => PRODUCTION_VST3_RUNNER_STEM,
-                    Abi::Clap => PRODUCTION_CLAP_RUNNER_STEM,
+        Arm::Floating | Arm::B0 | Arm::B1 | Arm::Production => {
+            match make_l1_host(arm, abi, fixture) {
+                Ok((host, runner_file)) => {
+                    l1_runner_name = Some(runner_file);
+                    Backend::L1(Box::new(host))
                 }
-            };
-            let program = match runner_path(stem) {
-                Ok(path) => path,
                 Err(error) => {
                     let release = release_native_slot(gui, window, &native_lease);
                     return (
@@ -4236,27 +4393,12 @@ fn run_editor_arm(
                         InstanceCleanup::default(),
                     );
                 }
-            };
-            let mut spec = OutOfProcessSpec::new(fixture.descriptor, program.into_os_string());
-            spec.isolation = OutOfProcessIsolation::Dedicated;
-            spec.command_timeout = Duration::from_millis(500);
-            let mut host = PluginHost::new();
-            if let Err(error) = host.register_out_of_process(spec) {
-                let release = release_native_slot(gui, window, &native_lease);
-                return (
-                    json!({"runner": {"ok": false, "error": format!("register_out_of_process: {error}")}, "lease_release": release}),
-                    InstanceCleanup::default(),
-                );
             }
-            Backend::L1(Box::new(host))
         }
     };
     let runner_name = match arm {
         Arm::A0 => None,
-        Arm::Floating => Some(abi.production_runner_file()),
-        Arm::B0 | Arm::B1 | Arm::B2 | Arm::B3 => {
-            Some(format!("{B0_RUNNER_STEM}{}", env::consts::EXE_SUFFIX))
-        }
+        Arm::Floating | Arm::B0 | Arm::B1 | Arm::B2 | Arm::B3 | Arm::Production => l1_runner_name,
     };
     let mut env_vars = spawn_env.to_vec();
     if arm.uses_b0_runner() {
@@ -4624,6 +4766,8 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
             "os": env::consts::OS,
             "arch": env::consts::ARCH,
             "physical_input_enabled": options.physical_input,
+            "production_arm_issue": "rf1735",
+            "production_arm_contract": "production generic artifact runner + production GPUI NativeSurfaceSlot lease redemption; Pass requires same-instance DSP/state, direct cross-process topology, real screen-composited pixels, wire input/focus, resize, close, same-instance reopen, typed negative gates, and no physical input",
             "input_injection_provenance": "wire SendGuiKey rows are host-wire synthetic; physical rows are win32 SendInput injected by this orchestrator; observer probes are SendMessageTimeoutW(WM_NULL) query probes",
             "b1_input_queue_policy": "B0 receives the same healthy focus/popup mutation control but leaves the implicit input-queue coupling untouched; B1 detaches once after direct-attach discovery and again after each mutation probe, so TRUE repeated-detach results are reattachment evidence while the wedge measurement runs under maintained detachment",
             "b2_design_inputs": {
@@ -4635,8 +4779,10 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
             },
             "orchestrator_executable": orchestrator,
             "runner_executables": {
-                "production_vst3": runner_evidence(PRODUCTION_VST3_RUNNER_STEM),
-                "production_clap": runner_evidence(PRODUCTION_CLAP_RUNNER_STEM),
+                "production_fixture_vst3": runner_evidence(PRODUCTION_VST3_RUNNER_STEM),
+                "production_fixture_clap": runner_evidence(PRODUCTION_CLAP_RUNNER_STEM),
+                "production_generic_vst3": runner_evidence(PRODUCTION_VST3_ARTIFACT_RUNNER_STEM),
+                "production_generic_clap": runner_evidence(PRODUCTION_CLAP_ARTIFACT_RUNNER_STEM),
                 "b0_test_only": runner_evidence(B0_RUNNER_STEM),
             },
         }),
@@ -4755,6 +4901,31 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
             }),
         );
         let view = ViewInstanceId::new(1726).expect("non-zero view id");
+        if options.normal && options.arms.contains(&Arm::Production) {
+            // Mint and revoke one otherwise-unused lease before the production
+            // matrix. The production negative gate can then name a genuinely
+            // stale issuer sequence rather than treating a never-minted value
+            // as a stale-lease substitute.
+            let seed = lease_native_slot(gui, window, view).map(|lease| {
+                let lease_raw = lease.lease.raw();
+                let release = release_native_slot(gui, window, &lease);
+                json!({"lease": lease_raw, "release": release})
+            });
+            let seed_pass = seed
+                .as_ref()
+                .is_ok_and(|value| native_slot_release_ok(&value["release"]));
+            recorder.row(
+                "production-stale-lease-seed",
+                if seed_pass { "Pass" } else { "Fail" },
+                json!({
+                    "requirement": "the production stale-lease negative gate must use a genuinely minted-then-revoked lease sequence",
+                    "seed": match &seed {
+                        Ok(value) => value.clone(),
+                        Err(error) => json!({"error": error}),
+                    },
+                }),
+            );
+        }
         if options.normal {
             for (abi, fixture) in &fixtures {
                 let Ok(fixture) = fixture else {
@@ -5439,13 +5610,13 @@ fn run_controls(recorder: &mut Recorder, fixtures: &[(Abi, Result<Fixture, Strin
     );
     for (abi, fixture) in fixtures {
         let Ok(fixture) = fixture else { continue };
-        let control = production_docked_refusal(*abi, fixture);
+        let control = production_docked_dispatch_probe(*abi, fixture);
         recorder.row(
-            &format!("production-runner-docked-refusal-{}", abi.name()),
-            if control["unsupported"].as_bool() == Some(true) { "Pass" } else { "Fail" },
+            &format!("production-runner-docked-dispatch-{}", abi.name()),
+            if control["dispatch_proven"].as_bool() == Some(true) { "Pass" } else { "Fail" },
             json!({
                 "abi": abi.name(),
-                "requirement": "production L1 runner must keep GUI_DOCKED unadvertised/refused; only the explicit test runner implements B0",
+                "requirement": "the production generic artifact runner must advertise GUI_DOCKED and receive the docked open verb; a zero parent is the pre-plugin InvalidValue probe so host-gate Unsupported and production dispatch are distinguishable",
                 "metrics": control,
             }),
         );
@@ -5486,56 +5657,8 @@ fn run_controls(recorder: &mut Recorder, fixtures: &[(Abi, Result<Fixture, Strin
     }
 }
 
-fn production_docked_refusal(abi: Abi, fixture: &Fixture) -> Value {
-    let runner = match runner_path(match abi {
-        Abi::Vst3 => PRODUCTION_VST3_RUNNER_STEM,
-        Abi::Clap => PRODUCTION_CLAP_RUNNER_STEM,
-    }) {
-        Ok(path) => path,
-        Err(error) => return json!({"unsupported": false, "error": error}),
-    };
-    let mut spec = OutOfProcessSpec::new(fixture.descriptor, runner.into_os_string());
-    spec.isolation = OutOfProcessIsolation::Dedicated;
-    spec.command_timeout = Duration::from_millis(500);
-    let mut host = PluginHost::new();
-    if let Err(error) = host.register_out_of_process(spec) {
-        return json!({"unsupported": false, "error": format!("register_out_of_process: {error}")});
-    }
-    let before = match win32::fixture_runners_named(&abi.production_runner_file()) {
-        Ok(pids) => pids,
-        Err(error) => return json!({"unsupported": false, "error": error}),
-    };
-    let handle = match host.execute(HostCommand::Instantiate {
-        plugin_id: fixture.descriptor.id.to_string(),
-    }) {
-        Ok(HostReply::Instantiated { handle }) => handle,
-        other => return json!({"unsupported": false, "error": format!("instantiate: {other:?}")}),
-    };
-    let after = win32::fixture_runners_named(&abi.production_runner_file()).unwrap_or_default();
-    let child_pid: Vec<u32> = after
-        .into_iter()
-        .filter(|pid| !before.contains(pid))
-        .collect();
-    let capabilities = host.negotiated_gui_capabilities(handle).unwrap_or(0);
-    let docked_reply = host.execute(HostCommand::OpenGuiWithMode {
-        handle,
-        mode: wire::OpenGuiMode::Docked,
-        parent: ParentLease::new(0, 1),
-        size: ruviform_plugin_core::GuiSize {
-            width: 320.0,
-            height: 240.0,
-        },
-    });
-    let unsupported = capabilities & wire::WIRE_CAPABILITY_GUI_DOCKED == 0
-        && matches!(docked_reply, Err(HostError::Unsupported));
-    let cleanup = teardown_backend(&mut Backend::L1(Box::new(host)), handle);
-    json!({
-        "unsupported": unsupported,
-        "negotiated_capabilities": format!("0x{capabilities:08x}"),
-        "docked_reply": format!("{docked_reply:?}"),
-        "child_pid": child_pid,
-        "cleanup": cleanup,
-    })
+fn production_docked_dispatch_probe(abi: Abi, fixture: &Fixture) -> Value {
+    runner_docked_dispatch_probe(Arm::Production, abi, fixture)
 }
 
 fn production_fixture_audio_state_probe(abi: Abi, fixture: &Fixture) -> Value {
@@ -5650,11 +5773,19 @@ fn controlled_fault_submission_probe(abi: Abi, fixture: &Fixture) -> Value {
 }
 
 fn b0_docked_dispatch_probe(abi: Abi, fixture: &Fixture) -> Value {
-    let (mut host, runner_file) = match make_l1_host(Arm::B0, abi, fixture) {
+    runner_docked_dispatch_probe(Arm::B0, abi, fixture)
+}
+
+fn runner_docked_dispatch_probe(arm: Arm, abi: Abi, fixture: &Fixture) -> Value {
+    let (mut host, runner_file) = match make_l1_host(arm, abi, fixture) {
         Ok(host) => host,
         Err(error) => return json!({"dispatch_proven": false, "error": error}),
     };
-    let env = vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())];
+    let env = if arm.uses_b0_runner() {
+        vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())]
+    } else {
+        Vec::new()
+    };
     let instance = match instantiate_l1(&mut host, fixture, &runner_file, &env) {
         Ok(instance) => instance,
         Err(error) => return json!({"dispatch_proven": false, "error": error}),
@@ -5662,10 +5793,10 @@ fn b0_docked_dispatch_probe(abi: Abi, fixture: &Fixture) -> Value {
     let capabilities = host
         .negotiated_gui_capabilities(instance.handle)
         .unwrap_or(0);
-    // A zero HWND is rejected by the copied B0 runner before any plugin GUI
-    // API negotiation. `InvalidValue` therefore proves the host capability
-    // gate passed and the docked open verb reached the B0 copy; `Unsupported`
-    // here cannot be a plugin attachment result.
+    // A zero parent is rejected before any plugin GUI API negotiation.
+    // `InvalidValue` therefore proves the host capability gate passed and
+    // the docked open verb reached the child runner; `Unsupported` here
+    // cannot be a plugin attachment result.
     let docked_reply = host.execute(HostCommand::OpenGuiWithMode {
         handle: instance.handle,
         mode: wire::OpenGuiMode::Docked,
@@ -5871,6 +6002,11 @@ impl FaultKind {
 fn make_l1_host(arm: Arm, abi: Abi, fixture: &Fixture) -> Result<(PluginHost, String), String> {
     let stem = if arm.uses_b0_runner() {
         B0_RUNNER_STEM
+    } else if arm == Arm::Production {
+        match abi {
+            Abi::Vst3 => PRODUCTION_VST3_ARTIFACT_RUNNER_STEM,
+            Abi::Clap => PRODUCTION_CLAP_ARTIFACT_RUNNER_STEM,
+        }
     } else {
         match abi {
             Abi::Vst3 => PRODUCTION_VST3_RUNNER_STEM,
@@ -5878,7 +6014,24 @@ fn make_l1_host(arm: Arm, abi: Abi, fixture: &Fixture) -> Result<(PluginHost, St
         }
     };
     let program = runner_path(stem)?;
-    let mut spec = OutOfProcessSpec::new(fixture.descriptor, program.into_os_string());
+    let mut spec = if arm == Arm::Production {
+        let adapter = match abi {
+            Abi::Vst3 => ruviform_plugin_vst3::host::ADAPTER_ABI,
+            Abi::Clap => ruviform_plugin_clap::host::ADAPTER_ABI,
+        };
+        let identity = AdapterIdentity::new(adapter)
+            .map_err(|error| format!("adapter identity {adapter}: {error}"))?;
+        let launcher = L1ArtifactLauncher::measure(
+            fixture.descriptor,
+            program.into_os_string(),
+            Path::new(&fixture.evidence.path),
+            identity,
+        )
+        .map_err(|error| format!("measure artifact {}: {error}", fixture.evidence.path))?;
+        launcher.out_of_process_spec()
+    } else {
+        OutOfProcessSpec::new(fixture.descriptor, program.into_os_string())
+    };
     spec.isolation = OutOfProcessIsolation::Dedicated;
     spec.command_timeout = Duration::from_millis(500);
     let mut host = PluginHost::new();
@@ -5967,7 +6120,7 @@ fn open_l1_session(
     settle(GUI_SETTLE.as_millis() as u64);
     let class = abi.editor_class();
     let (parent, require_same_pid) = match arm {
-        Arm::B0 | Arm::B1 | Arm::B2 | Arm::B3 => (container_hwnd, false),
+        Arm::B0 | Arm::B1 | Arm::B2 | Arm::B3 | Arm::Production => (container_hwnd, false),
         Arm::Floating => (child_pid.and_then(win32::container).unwrap_or(0), true),
         Arm::A0 => (container_hwnd, true),
     };

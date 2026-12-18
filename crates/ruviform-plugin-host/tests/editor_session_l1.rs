@@ -43,6 +43,18 @@ const GUI_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
     features: &["test-fixture"],
 };
 
+/// The deterministic host-crate worker used where the test needs a
+/// floating-only child even on Windows. Unlike the production runner,
+/// `--gui-capable` without `--dock-lease-probe` advertises
+/// `GUI_FLOATING` and deliberately not `GUI_DOCKED`.
+const WORKER_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
+    id: "org.ruviform.test.l1-test-worker",
+    name: "L1 Test Worker",
+    vendor: "Ruviform",
+    version: "0.1.0",
+    features: &[],
+};
+
 /// The `ruviform-plugin-l1-runner` executable — a
 /// `ruviform-plugin-export` package bin, so `CARGO_BIN_EXE_*` cannot
 /// name it here. `RUVIFORM_L1_RUNNER` wins verbatim; otherwise the
@@ -155,6 +167,26 @@ fn gui_host() -> (PluginHost, PluginHandle) {
     host.register_out_of_process(OutOfProcessSpec::new(GUI_DESCRIPTOR, runner_program()))
         .unwrap();
     let handle = instantiate(&mut host);
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    (host, handle)
+}
+
+fn floating_only_worker_host() -> (PluginHost, PluginHandle) {
+    let mut spec = OutOfProcessSpec::new(
+        WORKER_DESCRIPTOR,
+        env!("CARGO_BIN_EXE_l1-test-worker").into(),
+    );
+    spec.args.push("--gui-capable".into());
+    let mut host = PluginHost::new();
+    host.register_out_of_process(spec).unwrap();
+    let HostReply::Instantiated { handle } = host
+        .execute(HostCommand::Instantiate {
+            plugin_id: WORKER_DESCRIPTOR.id.into(),
+        })
+        .unwrap()
+    else {
+        panic!("expected worker instance");
+    };
     host.execute(HostCommand::Initialize { handle }).unwrap();
     (host, handle)
 }
@@ -341,7 +373,7 @@ mod windows {
         }
     }
 
-    /// rf#1242: the production runner advertises `GUI_FLOATING` but
+    /// rf#1242: a floating-only child advertises `GUI_FLOATING` but
     /// never `GUI_DOCKED`, so a docked attach is the typed
     /// capability-unsupported verdict at every layer — the composite
     /// gate refuses `OpenGuiWithMode{Docked}` before the wire, the
@@ -352,7 +384,7 @@ mod windows {
     /// following floating open succeeds on the same instance.
     #[test]
     fn l1_docked_attach_is_a_typed_fail_closed_verdict() {
-        let (mut host, instance) = gui_host();
+        let (mut host, instance) = floating_only_worker_host();
 
         // The composite gate: `OpenGuiWithMode{Docked}` needs the
         // unadvertised `GUI_DOCKED` bit — refused before the wire.
@@ -426,14 +458,15 @@ mod windows {
     }
 
     /// rf#1242: `open_or_degrade` is the only honest fallback path —
-    /// a refused `Docked` open retries `Floating` *explicitly* and
+    /// a floating-only child's refused `Docked` open retries
+    /// `Floating` *explicitly* and
     /// the session reports `Degraded{Floating}` +
     /// `OpenOutcome::Degraded`, never `Attached{Docked}`. The landed
     /// capabilities still report `dock: Unsupported` — a degrade is
     /// not a requested-mode (Native Dock) pass.
     #[test]
     fn l1_docked_open_degrades_to_floating_only_explicitly() {
-        let (mut host, instance) = gui_host();
+        let (mut host, instance) = floating_only_worker_host();
         let mut sessions = PluginEditorSessions::new();
         let session = sessions.begin_session(instance).unwrap();
         let mut ops = L1EditorOps::new(&mut host, instance);
