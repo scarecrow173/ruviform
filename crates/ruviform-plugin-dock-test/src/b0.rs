@@ -2767,8 +2767,9 @@ const WIRE_MK_CONTROL: u32 = 0x0008;
 /// Measures the B-arm wire-v17 pointer path against the fixture's own
 /// raw Win32-message journal. This is deliberately not OS focus/input
 /// evidence: every event is a host-wire `SendGuiPointer` delivered by
-/// the child runner through `PostMessageW` after its container-local hit
-/// test. Coordinate units are the runner's documented logical-unit≈device
+/// the child runner through `PostMessageW` after its test-only
+/// capture-aware container-local hit test. Coordinate units are the
+/// runner's documented logical-unit≈device
 /// pixel surface units at the measured DPI, so the result is a 96-DPI
 /// baseline unless the window facts say otherwise.
 #[expect(clippy::too_many_lines)]
@@ -3067,7 +3068,7 @@ fn b2_wire_pointer_probe(
     json!({
         "pass": pass,
         "verdict": verdict,
-        "provenance": "host-wire SendGuiPointer through the B2/B3 dispatcher; child-runner container hit-test plus PostMessageW synthesis; independent fixture raw-window-message journal; no SendInput or physical input",
+        "provenance": "host-wire SendGuiPointer through the B2/B3 dispatcher; test-only child-runner capture-aware hit-test plus PostMessageW synthesis; independent fixture raw-window-message journal; no SendInput or physical input",
         "journal": input_log.display().to_string(),
         "coordinate_space": {
             "wire_xy": "container-client logical units, currently mapped 1:1 to device pixels by the runner",
@@ -3075,6 +3076,21 @@ fn b2_wire_pointer_probe(
             "editor_origin_in_container": origin,
             "wire_point": point,
             "window_dpi": hwnd_facts(editor)["window_dpi"],
+        },
+        "routes": {
+            "wire": {
+                "pass": pass,
+                "verdict": verdict,
+                "scope": "the only pointer route measured by this row: host-wire SendGuiPointer through the B2/B3 dispatcher into the test-only child runner",
+            },
+            "os_native": {
+                "verdict": "NotRun",
+                "reason": "no ordinary Win32 OS-native pointer route was driven; this row's wire delivery is not OS-native delivery evidence",
+            },
+            "physical_input": {
+                "verdict": "NotRun",
+                "reason": "no physical input was used; physical delivery is outside this wire-route measurement",
+            },
         },
         "observations": observations,
         "wire_errors": wire_errors,
@@ -4117,7 +4133,7 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                                 "production_impact": "with capture-blind delivery a capture-owning editor cannot receive drag continuation outside its client bounds: knob drags, rubber-band selection, and any press-drag-release gesture crossing the editor edge break for real plugins under the B wire path",
                                 "adoption_blocker": capture_blind,
                                 "adoption_blocker_reason": if capture_blind {
-                                    "owner-contract-missing: neither the wire contract nor the child-runner delivery path owns capture-aware routing; the runner hit-tests every event independently and never consults GetCapture"
+                                    "capture-aware wire delivery still failed the editor-owned ordered drag chain; inspect this row's protocol, identity, and bounded journal evidence for the failing boundary"
                                 } else {
                                     ""
                                 },
