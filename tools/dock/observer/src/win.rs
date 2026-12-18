@@ -91,6 +91,10 @@ fn wait(dir: &Path) -> Result<Value> {
     Err("device runner did not publish live.json within 120 seconds".into())
 }
 
+fn post_close_resource_window(post_close_qpc: i64, due: i64, hz: i64) -> bool {
+    (hz..=11 * hz).contains(&(due - post_close_qpc))
+}
+
 pub fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() != 1 {
@@ -239,7 +243,11 @@ pub fn run() -> Result<()> {
                     let due = next_recovery;
                     next_recovery += hz;
                     recovery = true;
-                    Some(("after_close", due))
+                    if post_close_resource_window(number(&live, "qpc")?, due, hz) {
+                        Some(("after_close", due))
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
@@ -288,4 +296,19 @@ pub fn run() -> Result<()> {
         "Raw observations only. Inspect observer.jsonl for gaps; missing controls remain NotRun."
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::post_close_resource_window;
+
+    #[test]
+    fn post_close_resource_window_is_one_through_eleven_seconds() {
+        let close = 1_000_000;
+        let hz = 10_000_000;
+        assert!(!post_close_resource_window(close, close, hz));
+        assert!(post_close_resource_window(close, close + hz, hz));
+        assert!(post_close_resource_window(close, close + 11 * hz, hz));
+        assert!(!post_close_resource_window(close, close + 12 * hz, hz));
+    }
 }
