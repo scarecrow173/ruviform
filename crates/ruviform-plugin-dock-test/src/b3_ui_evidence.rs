@@ -183,6 +183,67 @@ pub(crate) fn editor_phase(
     )
 }
 
+pub(crate) fn restriction_order(detection: &Value) -> &'static str {
+    let restricted = detection["stopped_on_restricted"].as_bool() == Some(true)
+        && detection["gate"].as_str() == Some("Restricted")
+        && detection["stopped_on_terminal"].as_bool() != Some(true);
+    let attributed = detection["events"].as_array().is_some_and(|events| {
+        events.iter().any(|event| {
+            event["kind"].as_str() == Some("TerminationRequested")
+                && event["fault"].as_str() == Some("PluginUi")
+        })
+    });
+    if restricted && attributed {
+        "restricted_before_terminal"
+    } else if detection["stopped_on_terminal"].as_bool() == Some(true) {
+        "terminal_before_restriction"
+    } else if restricted {
+        "restricted_without_plugin_ui_attribution"
+    } else {
+        "no_restriction_observed"
+    }
+}
+
+fn first_event_index(events: &[Value], kind: &str) -> Option<usize> {
+    events
+        .iter()
+        .position(|event| event["kind"].as_str() == Some(kind))
+}
+
+pub(crate) fn terminal_recovery(events: &[Value]) -> Value {
+    let restart = first_event_index(events, "Restarted");
+    let before_restart = |kind: &str| {
+        first_event_index(events, kind)
+            .filter(|index| restart.is_none_or(|restart| *index < restart))
+    };
+    let requested = before_restart("TerminationRequested");
+    let forced = before_restart("ForcedTerminationRequested");
+    let confirmed = before_restart("TerminationConfirmed");
+    let recovery_failed = first_event_index(events, "RecoveryFailed").is_some()
+        || first_event_index(events, "GaveUp").is_some();
+    let path = match (restart, confirmed, requested, forced, recovery_failed) {
+        (Some(_), Some(_), _, _, _) => "monitor_termination_confirmed",
+        (Some(_), None, Some(_), _, _) | (Some(_), None, None, Some(_), _) => {
+            "death_notification_after_monitor_restriction"
+        }
+        (Some(_), None, None, None, _) => "death_notification_without_monitor_restriction",
+        (None, _, _, _, true) => "recovery_failed",
+        (None, _, _, _, false) => "no_recovery",
+    };
+    json!({
+        "path": path,
+        "restart_observed": restart.is_some(),
+        "termination_requested_before_restart": requested.is_some(),
+        "forced_termination_requested_before_restart": forced.is_some(),
+        "termination_confirmed_before_restart": confirmed.is_some(),
+        "termination_method": confirmed.map(|index| events[index]["method"].clone()),
+        "process_death_confirmed": confirmed.map(|index| events[index]["process_death_confirmed"].clone()),
+        "death_notification_inferred": restart.is_some() && confirmed.is_none(),
+        "death_notification_inference": "the supervision ledger has no explicit host notification event; a restart without a prior TerminationConfirmed can only have recovered through that notification path in this lane",
+        "event_order": events.iter().filter_map(|event| event["kind"].as_str()).collect::<Vec<_>>(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +368,63 @@ mod tests {
             *rows[2].pointer_mut(pointer).unwrap() = replacement;
             assert!(editor_phase(&lines(&rows), 5, 6, 7, 10, 21).is_err());
         }
+    }
+
+    #[test]
+    fn restriction_order_requires_restriction_attribution_and_no_terminal_stop() {
+        let mut detection = json!({
+            "gate": "Restricted",
+            "stopped_on_restricted": true,
+            "stopped_on_terminal": false,
+            "events": [{"kind":"TerminationRequested","fault":"PluginUi"}],
+        });
+        assert_eq!(restriction_order(&detection), "restricted_before_terminal");
+        detection["events"] = json!([{"kind":"TerminationRequested","fault":"PluginProcess"}]);
+        assert_eq!(
+            restriction_order(&detection),
+            "restricted_without_plugin_ui_attribution"
+        );
+        detection["events"] = json!([{"kind":"TerminationRequested","fault":"PluginUi"}]);
+        detection["stopped_on_terminal"] = json!(true);
+        assert_eq!(restriction_order(&detection), "terminal_before_restriction");
+        detection["stopped_on_restricted"] = json!(false);
+        detection["stopped_on_terminal"] = json!(false);
+        assert_eq!(restriction_order(&detection), "no_restriction_observed");
+    }
+
+    #[test]
+    fn terminal_recovery_separates_monitor_termination_from_death_notification() {
+        let requested = json!({"kind":"TerminationRequested"});
+        let confirmed = json!({"kind":"TerminationConfirmed","method":"GracefulDestroy","process_death_confirmed":true});
+        let forced = json!({"kind":"ForcedTerminationRequested"});
+        let restarted = json!({"kind":"Restarted"});
+
+        let monitor = terminal_recovery(&[requested.clone(), confirmed.clone(), restarted.clone()]);
+        assert_eq!(monitor["path"], "monitor_termination_confirmed");
+        assert_eq!(monitor["termination_method"], "GracefulDestroy");
+        assert_eq!(monitor["death_notification_inferred"], false);
+
+        let after_restriction = terminal_recovery(&[requested.clone(), restarted.clone()]);
+        assert_eq!(
+            after_restriction["path"],
+            "death_notification_after_monitor_restriction"
+        );
+        assert_eq!(after_restriction["death_notification_inferred"], true);
+
+        let after_forced = terminal_recovery(&[forced, restarted.clone()]);
+        assert_eq!(
+            after_forced["path"],
+            "death_notification_after_monitor_restriction"
+        );
+
+        let without_restriction = terminal_recovery(&[restarted]);
+        assert_eq!(
+            without_restriction["path"],
+            "death_notification_without_monitor_restriction"
+        );
+
+        let failed = terminal_recovery(&[requested, json!({"kind":"RecoveryFailed"})]);
+        assert_eq!(failed["path"], "recovery_failed");
+        assert_eq!(terminal_recovery(&[])["path"], "no_recovery");
     }
 }
