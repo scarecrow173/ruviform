@@ -212,8 +212,24 @@ impl Desktop {
                     x: origin.x + x as i32,
                     y: origin.y + y as i32,
                 });
-                if hit != dock && hit != editor && !IsChild(editor, hit).as_bool() {
-                    return Err("dock occluded".into());
+                let same_surface = hit == dock
+                    || hit == editor
+                    || IsChild(editor, hit).as_bool()
+                    || GetAncestor(hit, GA_ROOT) == dock;
+                if !same_surface {
+                    let hit_pid = owner(hit);
+                    let mut class = [0u16; 128];
+                    let len = GetClassNameW(hit, &mut class);
+                    let class = String::from_utf16_lossy(&class[..len as usize]);
+                    return Err(format!(
+                        "dock occluded at {},{} by hwnd {} pid {} class {}",
+                        origin.x + x as i32,
+                        origin.y + y as i32,
+                        hit.0 as usize,
+                        hit_pid,
+                        class,
+                    )
+                    .into());
                 }
             }
         }
