@@ -64,6 +64,7 @@ use clack_extensions::preset_discovery::prelude::{
     HostPresetLoad, Location, PluginPresetLoad, PluginPresetLoadImpl,
 };
 use clack_extensions::state::{HostState, PluginState, PluginStateImpl};
+use clack_extensions::tail::{PluginTail, PluginTailImpl, TailLength};
 use clack_plugin::extensions::PluginExtensions;
 use clack_plugin::extensions::prelude::{
     Extension, ExtensionImplementation, PluginExtensionSide, PluginWrapper, RawExtension,
@@ -440,15 +441,25 @@ pub(crate) struct TestStatefulAudioProcessor<'a> {
 // Plugin type + factory
 // ---------------------------------------------------------------------------
 
-/// The `test_stateful` plugin type — a unit struct tying the
-/// associated types together, instantiated through the suite's
-/// custom [`clack_plugin::entry::Entry`] factory.
-///
-/// **RT contract:** RT-suitable — `Copy` marker type.
+/// The fixtures share the same state codec and pointwise gain processor.
+/// Only the explicitly opted-in sibling registers `clap.tail`.
 #[derive(Copy, Clone, Debug)]
-pub(crate) struct TestStatefulClapPlugin;
+pub(crate) struct StatefulClapPlugin<const EXPLICIT_TAIL: bool>;
 
-impl Plugin for TestStatefulClapPlugin {
+pub(crate) type TestStatefulClapPlugin = StatefulClapPlugin<false>;
+#[cfg(feature = "stateful-tail-fixture")]
+pub(crate) type TestStatefulTailClapPlugin = StatefulClapPlugin<true>;
+
+impl PluginTailImpl for TestStatefulAudioProcessor<'_> {
+    fn get(&self) -> TailLength {
+        // The gain state is a scalar parameter, not audio history. Every
+        // output sample is the current input times gain; silent input
+        // cannot emit delayed audio. L1 lookahead is not plugin tail.
+        TailLength::Finite(0)
+    }
+}
+
+impl<const EXPLICIT_TAIL: bool> Plugin for StatefulClapPlugin<EXPLICIT_TAIL> {
     type AudioProcessor<'a> = TestStatefulAudioProcessor<'a>;
     type Shared<'a> = TestStatefulShared;
     type MainThread<'a> = TestStatefulMainThread<'a>;
@@ -463,17 +474,33 @@ impl Plugin for TestStatefulClapPlugin {
             .register::<PluginState>()
             .register::<PluginPresetLoad>()
             .register::<RuviformStateCapture>();
+        if EXPLICIT_TAIL {
+            builder.register::<PluginTail>();
+        }
     }
 }
 
-impl clack_plugin::entry::DefaultPluginFactory for TestStatefulClapPlugin {
+impl<const EXPLICIT_TAIL: bool> clack_plugin::entry::DefaultPluginFactory
+    for StatefulClapPlugin<EXPLICIT_TAIL>
+{
     fn get_descriptor() -> PluginDescriptor {
-        PluginDescriptor::new("org.ruviform-test.clap-test-stateful", "test_stateful")
-            .with_vendor("Ruviform Test")
-            .with_version("0.0.0")
-            .with_description(
+        let (id, name, description) = if EXPLICIT_TAIL {
+            (
+                "org.ruviform-test.clap-test-stateful-tail",
+                "test_stateful_tail",
+                "Ruviform test-suite CLAP fixture — persistent gain state with explicit zero tail",
+            )
+        } else {
+            (
+                "org.ruviform-test.clap-test-stateful",
+                "test_stateful",
                 "Ruviform test-suite CLAP fixture — persistent gain state for host save/restore verification",
             )
+        };
+        PluginDescriptor::new(id, name)
+            .with_vendor("Ruviform Test")
+            .with_version("0.0.0")
+            .with_description(description)
             .with_features([features::AUDIO_EFFECT, features::STEREO])
     }
 

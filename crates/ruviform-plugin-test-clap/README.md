@@ -9,7 +9,7 @@ ships to consumers (Issue #630, CLAP slice).
 ## What it provides
 
 A single CLAP plugin binary exporting `clap_entry` — a custom
-`Entry` + `PluginFactoryImpl` exposing seven plugin descriptors
+`Entry` + `PluginFactoryImpl` exposing seven default plugin descriptors
 through one factory (`plugin_count() == 7`), plus a second
 entry-level factory (`clap.factory.preset-discovery`) that
 advertises the `test_stateful` preset catalog:
@@ -102,6 +102,29 @@ descriptor, so both modules coexist in one host scan.
   proves live by the `bad_time` reports around it. The push itself
   stays best-effort and its failure is ignored (an honest record,
   not a hidden oracle).
+
+## Opt-in stateful tail fixture
+
+`stateful-tail-fixture` appends `test_stateful_tail`
+(`org.ruviform-test.clap-test-stateful-tail`) after the seven existing
+classes. The default inventory, old `test_stateful` descriptor (no
+`clap.tail`), preset-discovery IDs and RFST state format are unchanged.
+The new class uses the same gain and negotiated state-capture code, and
+adds `clap.tail` with an explicit zero: the DSP multiplies each input
+sample by the current gain and stores no prior audio. L1 lookahead is
+transport latency, not tail.
+
+For the real-ABI positive and legacy negative in one lane, use a separate
+`CARGO_TARGET_DIR` from that of the default fixture and build the generic
+runner and opted-in first-party fixture at the same checkout:
+
+```sh
+cargo build --locked -p ruviform-plugin-clap --features host --bin ruviform-plugin-clap-artifact-runner
+cargo build --locked -p ruviform-plugin-test-clap --features l1-runner,stateful-tail-fixture
+cargo test --locked -p ruviform-plugin-test-clap --features l1-runner,stateful-tail-fixture \
+  --test l1_stateful_test_plugin_e2e stateful_tail::negotiated_state_and_zero_tail_on_one_clap_instance \
+  -- --exact --ignored --test-threads=1
+```
 
 ## `test_stateful` semantics
 
