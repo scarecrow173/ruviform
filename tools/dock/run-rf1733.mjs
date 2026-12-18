@@ -7,6 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AUDIO_GLITCH_KEYWORD, AUDIO_PROVIDER, D3D11_PROVIDER, D3D11_RESOURCES_KEYWORD, exportXml, parseXmlEvents, sha256File, startTrace, stopTrace, writeJson, writeJsonl } from './etw.mjs';
+import { AUDIO_CORRELATION_PROVIDER_SPECS, writeAudioCorrelationArtifacts } from './audio-correlation.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const target = 'x86_64-pc-windows-msvc';
@@ -224,6 +225,7 @@ async function run() {
   let failed = false;
   let graphicsTrace = null;
   let audioTrace = null;
+  let audioCorrelationTraces = [];
   if (suite === 'separation') {
     const unique = `${process.pid}-${Date.now().toString(36)}`;
     try {
@@ -248,6 +250,25 @@ async function run() {
     } catch (e) {
       summary.audio_etw_start_error = e.message;
     }
+    const correlationStartErrors = {};
+    for (const spec of AUDIO_CORRELATION_PROVIDER_SPECS) {
+      try {
+        audioCorrelationTraces.push({
+          ...spec,
+          ...startTrace({
+            name:`rf1733-ac-${spec.label}-${unique}`,
+            provider:spec.provider,
+            keyword:spec.keyword,
+            etl:join(out,`audio-correlation-${spec.label}.etl`),
+          }),
+        });
+      } catch (e) {
+        correlationStartErrors[spec.label] = e.message;
+      }
+    }
+    summary.audio_correlation_sessions = audioCorrelationTraces.map(trace => trace.name);
+    if (Object.keys(correlationStartErrors).length)
+      summary.audio_correlation_start_errors = correlationStartErrors;
     save();
   }
   try {
@@ -269,6 +290,23 @@ async function run() {
       audioControl = spawnSync(join(bin,names[0]),['--audio-glitch-control'],{encoding:'utf8',timeout:10_000});
       try { writeAudioControl(data,audioControl); }
       catch (e) { summary.audio_control_write_error = e.message; }
+    }
+    if (audioCorrelationTraces.length) {
+      audioCorrelationTraces = audioCorrelationTraces.map(trace => {
+        try {
+          return stopTrace(trace);
+        } catch (e) {
+          summary.audio_correlation_stop_error = e.message;
+          return trace;
+        }
+      });
+      try {
+        if (existsSync(data) && audioControl)
+          writeAudioCorrelationArtifacts(data,audioCorrelationTraces,audioControl,join(bin,names[0]),
+            'separation acquisition plus bounded private-stream control; exact session attribution chain evidence, with physical output xrun coverage still out of scope');
+      } catch (e) {
+        summary.audio_correlation_etw_error = e.message;
+      }
     }
     if (audioTrace) {
       try {
@@ -297,6 +335,13 @@ async function run() {
     summary.audio_oracle_exit = audioAudit.status;
     writeFileSync(join(data,'audio-glitch-oracle.stdout.txt'),audioAudit.stdout ?? '',{flag:'wx'});
     writeFileSync(join(data,'audio-glitch-oracle.stderr.txt'),audioAudit.stderr ?? '',{flag:'wx'});
+  }
+  if (existsSync(join(data,'audio-correlation-etw.json'))) {
+    const correlationAudit = spawnSync(process.execPath,[join(root,'tools','dock','audit-rf1733-audio-correlation.mjs'),data],
+      {cwd:root,encoding:'utf8',maxBuffer:4*1024*1024});
+    summary.audio_correlation_oracle_exit = correlationAudit.status;
+    writeFileSync(join(data,'audio-correlation-oracle.stdout.txt'),correlationAudit.stdout ?? '',{flag:'wx'});
+    writeFileSync(join(data,'audio-correlation-oracle.stderr.txt'),correlationAudit.stderr ?? '',{flag:'wx'});
   }
   const result = spawnSync(process.execPath,[join(root,'tools','dock','audit-rf1733.mjs'),data],
     {cwd:root,encoding:'utf8',maxBuffer:16*1024*1024});
