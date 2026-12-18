@@ -9174,6 +9174,11 @@ fn run_fault_case_b3(
             .chain(recovery_drive.events.iter())
             .map(b3_supervision_event_json)
             .collect();
+        let detection_summary = b3_drive_summary(&detection);
+        let recovery_drive_summary = b3_drive_summary(&recovery_drive);
+        let restriction_order = (kind == FaultKind::UiStop)
+            .then(|| crate::b3_ui_evidence::restriction_order(&detection_summary));
+        let terminal_recovery = crate::b3_ui_evidence::terminal_recovery(&event_log);
         isolation_pass = phase.as_ref().is_none_or(|proof| {
             proof.is_ok() && ui_sibling_audio && ui_attribution && host_action_observed
         }) && observer_summary["ok"].as_bool() == Some(true)
@@ -9218,8 +9223,10 @@ fn run_fault_case_b3(
             "attach": attach_metrics,
             "checkpoint": checkpoint_evidence,
             "supervision": {
-                "detection": b3_drive_summary(&detection),
-                "recovery_drive": b3_drive_summary(&recovery_drive),
+                "detection": detection_summary,
+                "recovery_drive": recovery_drive_summary,
+                "restriction_order": restriction_order,
+                "terminal_recovery": terminal_recovery,
                 "events": event_log,
                 "termination_events": termination_events,
                 "execution_boundary": "the Supervisor object and every poll execute inside the B2/B3 dispatcher worker, independent of the host UI and plugin RT/UI threads; poll is the sole host-notification drain in this lane",
@@ -9309,7 +9316,10 @@ fn run_fault_case_b3(
 
     match metrics {
         Ok(metrics) => {
-            for (verdict_kind, pass, requirement) in [
+            let metric_bool =
+                |path: &str| metrics.pointer(path).and_then(Value::as_bool) == Some(true);
+            let metric_u64 = |path: &str| metrics.pointer(path).and_then(Value::as_u64);
+            let mut verdicts = vec![
                 (
                     "isolation",
                     isolation_pass,
@@ -9320,7 +9330,71 @@ fn run_fault_case_b3(
                     recovery_pass,
                     "bounded termination/death confirmation, restart, checkpoint state restoration, and recovered DSP audio for the affected logical instance",
                 ),
-            ] {
+            ];
+            if kind == FaultKind::UiStop {
+                verdicts.extend([
+                    (
+                        "host-ui",
+                        metric_bool("/operation_gate/host_tab_0_to_1_within_observed_pause")
+                            && metric_bool("/host_ui/observer/ok")
+                            && metric_bool("/host_ui/observer/host_ui_responsive_throughout")
+                            && metric_bool("/host_ui/observer_process_success"),
+                        "an external host-owned UI operation and state readback complete inside the same independently observed live editor pause while the host root remains responsive",
+                    ),
+                    (
+                        "ui-only-stop",
+                        metrics
+                            .pointer("/operation_gate/ui_stop_target_observation/Ok")
+                            .is_some()
+                            && metric_bool("/host_ui/observer/ok")
+                            && metric_bool("/host_ui/observer_process_success"),
+                        "a healthy pre-trigger control followed by consecutive live editor dispatcher timeouts inside the trigger-to-detection interval, with the same editor owner process alive throughout",
+                    ),
+                    (
+                        "sibling-audio",
+                        metric_bool("/operation_gate/sibling_observed_exact_between_trigger_and_gate")
+                            && metric_bool("/audio/sibling_continued")
+                            && metric_bool("/instances/distinct_dedicated_children"),
+                        "the sibling instance in a distinct dedicated child continues observed exact pass-through audio through the affected instance's UI restriction",
+                    ),
+                    (
+                        "restriction-order",
+                        metrics
+                            .pointer("/supervision/restriction_order")
+                            .and_then(Value::as_str)
+                            == Some("restricted_before_terminal")
+                            && metric_bool("/operation_gate/restricted_detected")
+                            && metric_bool("/operation_gate/new_operation_restricted")
+                            && metric_bool(
+                                "/operation_gate/target_ui_fault_attributed_before_terminal",
+                            ),
+                        "the monitor records PluginUi restriction and rejects a new operation before any terminal stop; post-mortem notification alone cannot satisfy this judgment",
+                    ),
+                    (
+                        "termination",
+                        metric_bool("/supervision/terminal_recovery/restart_observed")
+                            && ((metric_bool(
+                                "/supervision/terminal_recovery/termination_confirmed_before_restart",
+                            ) && metric_bool(
+                                "/supervision/terminal_recovery/process_death_confirmed",
+                            )) || (metric_bool(
+                                "/supervision/terminal_recovery/death_notification_inferred",
+                            ) && metric_u64("/host_ui/observer/child_dead_samples")
+                                .is_some_and(|count| count > 0))),
+                        "the affected generation terminates or is observed dead and is replaced; supervision evidence separately classifies monitor-confirmed termination versus recovery through the host death-notification path",
+                    ),
+                    (
+                        "retirement",
+                        metric_bool("/retirement/complete/ok")
+                            && metric_bool("/retirement/retirement_consumed_lease")
+                            && metric_bool("/retirement/duplicate_ack_rejected")
+                            && metric_bool("/retirement/editor_destroyed_within_150ms")
+                            && metric_bool("/verdicts/lease_cleanup_ok"),
+                        "native retirement consumes the lease, rejects duplicate completion, destroys the editor handle within the bounded retirement outcome, and releases the native slot; the separate CloseGui transport result remains recorded rather than silently treated as success",
+                    ),
+                ]);
+            }
+            for (verdict_kind, pass, requirement) in verdicts {
                 recorder.row(
                     &format!("{case}-{verdict_kind}"),
                     if pass { "Pass" } else { "Fail" },
