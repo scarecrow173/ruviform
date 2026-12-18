@@ -48,21 +48,21 @@ fn observe(mut out: File, phase: &str) {
 }
 
 pub(crate) fn record(phase: &'static str) -> bool {
+    // Actual distinct native thread negative control. Join only when the
+    // fixture explicitly opted in, on a non-RT callback.
+    static NEGATIVE: Once = Once::new();
+
     let Some(path) = std::env::var_os("RUVIFORM_TEST_OWNER_STA_LOG") else {
         return false;
     };
     let Ok(out) = OpenOptions::new().append(true).open(path) else {
         return false;
     };
-    // Actual distinct native thread negative control. Join only when the
-    // fixture explicitly opted in, on a non-RT callback.
-    static NEGATIVE: Once = Once::new();
     NEGATIVE.call_once(|| {
-        if let Ok(copy) = out.try_clone() {
-            if let Ok(worker) = thread::Builder::new().spawn(move || observe(copy, "wrong-thread"))
-            {
-                let _ = worker.join();
-            }
+        if let Ok(copy) = out.try_clone()
+            && let Ok(worker) = thread::Builder::new().spawn(move || observe(copy, "wrong-thread"))
+        {
+            let _ = worker.join();
         }
     });
     observe(out, phase);

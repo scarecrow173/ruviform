@@ -76,6 +76,10 @@ use clack_plugin::plugin::{
 use clack_plugin::process::{
     Audio, Events, PluginAudioConfiguration, Process, ProcessStatus as ClapProcessStatus,
 };
+#[cfg(windows)]
+use windows_sys::Win32::System::Com::CoGetApartmentType;
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 use ruviform_plugin_core::{
     EventKind, LifecycleEvent, PluginProcessor, ProcessConfig, ProcessContext,
@@ -352,8 +356,60 @@ pub(crate) struct TestStatefulMainThread<'a> {
     host: Option<HostMainThreadHandle<'a>>,
 }
 
+/// The rf#1736 callback probe's instance tag. The plugin ABI has no
+/// wire-instance concept, so the dedicated single-instance runner lane
+/// supplies the tag it expects through this test-only environment value.
+/// Ordinary plugin operation never reads it.
+#[cfg(windows)]
+const RF1379_PROBE_INSTANCE_ENV: &str = "RUVIFORM_RF1379_PROBE_INSTANCE";
+
+/// Records the OS thread and COM apartment inside the real
+/// `on_main_thread` callback. This is evidence-only rf#1736 fixture
+/// instrumentation: it initializes no COM apartment, changes no plugin
+/// decision, and runs only when `probe_owner` opted the fixture into
+/// the isolated probe. Logging precedes the existing thread comparison
+/// so a wrong-thread callback is recorded instead of disappearing.
+#[cfg(windows)]
+#[expect(unsafe_code)]
+fn record_owner_callback_affinity() {
+    let Some(path) = std::env::var_os("RUVIFORM_OWNER_AFFINITY_LOG").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let instance = std::env::var(RF1379_PROBE_INSTANCE_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .map_or_else(|| "-".to_owned(), |value| value.to_string());
+    let mut apartment = -1;
+    let mut qualifier = -1;
+    // SAFETY: both out-pointers are valid stack slots. The query is
+    // thread-local, initializes no apartment, and may fail without
+    // writing the outputs; the initialized -1 sentinels keep that
+    // failure visible rather than masquerading as STA.
+    let hresult = unsafe { CoGetApartmentType(&raw mut apartment, &raw mut qualifier) };
+    // SAFETY: reads only the calling thread's Win32 id and has no
+    // preconditions or object lifetime constraints.
+    let tid = unsafe { GetCurrentThreadId() };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(
+            file,
+            "rvf-owner-affinity-v1 event=control.callback instance={instance} pid={} tid={tid} apartment={apartment} qualifier={qualifier} apt_hresult=0x{:08x}",
+            std::process::id(),
+            hresult.cast_unsigned()
+        );
+    }
+}
+
 impl<'a> PluginMainThread<'a, TestStatefulShared> for TestStatefulMainThread<'a> {
     fn on_main_thread(&self) {
+        #[cfg(windows)]
+        if self.shared.probe_owner.is_some() {
+            record_owner_callback_affinity();
+        }
         if self.shared.probe_owner != Some(std::thread::current().id()) {
             return;
         }

@@ -210,7 +210,7 @@ mod windows {
             &mut inflight,
             &mut r.next_gui_reply_id,
             5,
-            |id| ui.control(ptr, crate::OwnerRequest::Service, id, tx),
+            |id| ui.control(5, ptr, crate::OwnerRequest::Service, id, tx),
         );
         assert_eq!((inflight, r.next_gui_reply_id), (0, 1));
         assert!(r.pending_control.is_empty() && r.ready_replies.is_empty());

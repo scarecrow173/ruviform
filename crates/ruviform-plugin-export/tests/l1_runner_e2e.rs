@@ -28,6 +28,8 @@ use ruviform_media_core::{
     MediaTime, MidiChannel, MidiEvent, MidiGroup, MidiKind, NoteKey, TimeBase, TransportStatus,
 };
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Message, Reply as WireReply, shm};
+#[cfg(windows)]
+use ruviform_plugin_core::{DirtyNotice, LifecycleError, LifecycleEvent};
 use ruviform_plugin_core::{
     Event, EventKind, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind,
     GuiSize, HostError, LifecycleState, ParamEvent, ParamId, ParamValue,
@@ -35,8 +37,6 @@ use ruviform_plugin_core::{
     StateCaptureContext, StateCaptureMode, StateCaptureOutcome, StateCaptureProvenance,
     StateCaptureScope, StateCaptureToken, TransportInfo,
 };
-#[cfg(windows)]
-use ruviform_plugin_core::{LifecycleError, LifecycleEvent};
 use shared_memory::{Shmem, ShmemConf};
 
 const RUNNER: &str = env!("CARGO_BIN_EXE_ruviform-plugin-l1-runner");
@@ -88,7 +88,19 @@ impl MiniHost {
     /// panic fixtures are gated on `RUVIFORM_PANIC_DESCRIPTOR` /
     /// `RUVIFORM_PANIC_CREATE`.
     fn spawn_with_env(args: &[&str], env: &[(&str, &str)]) -> Self {
-        let mut command = Command::new(RUNNER);
+        Self::spawn_program_with_env(std::ffi::OsStr::new(RUNNER), args, env)
+    }
+
+    /// Spawns an explicitly named runner binary — the rf#1736 real-ABI
+    /// fixture lanes reuse this same minimal host against the already
+    /// built VST3/CLAP test-runner artifacts without adding a package
+    /// dependency edge back into this crate.
+    fn spawn_program_with_env(
+        program: &std::ffi::OsStr,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Self {
+        let mut command = Command::new(program);
         command
             .args(args)
             .stdin(Stdio::piped())
@@ -1412,6 +1424,19 @@ fn e2e_plugin_panic_is_plugin_failed_and_child_survives() {
     let sibling_key = unique_key("panic-sibling");
     let _segment = create_segment(&key);
     let _sibling_segment = create_segment(&sibling_key);
+    #[cfg(windows)]
+    let owner_log_path = owner_affinity_log_path("failedinit");
+    #[cfg(windows)]
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[(
+            "RUVIFORM_OWNER_AFFINITY_LOG",
+            owner_log_path
+                .to_str()
+                .expect("owner affinity path is unicode"),
+        )],
+    );
+    #[cfg(not(windows))]
     let mut host = MiniHost::spawn_runner();
     host.expect_hello();
 
@@ -1454,6 +1479,37 @@ fn e2e_plugin_panic_is_plugin_failed_and_child_survives() {
     assert_alive(&mut host);
     host.send(&Message::Shutdown);
     assert_eq!(host.wait_exit().code(), Some(0));
+
+    // Windows owner evidence compares the failed initialize against the
+    // sibling's positive initialize/state path on the same owner thread.
+    // Shutdown-normalized retirement covers both instances without
+    // moving either face off that thread.
+    #[cfg(windows)]
+    {
+        let rows = owner_affinity_log(&owner_log_path);
+        assert_owner_affinity_thread(&rows);
+        for observed in [instance, sibling] {
+            assert_eq!(
+                rows.iter()
+                    .filter(
+                        |row| row.event == "control.initialize" && row.instance == Some(observed)
+                    )
+                    .count(),
+                1,
+                "failed/positive initialize comparison lost instance {observed}: {rows:?}"
+            );
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.event == "retire.drop" && row.instance == Some(observed))
+                    .count(),
+                1,
+                "shutdown retirement lost instance {observed}: {rows:?}"
+            );
+        }
+        assert_eq!(owner_event_count(&rows, "control.save_state"), 1);
+        assert_eq!(owner_event_count(&rows, "control.restore_state"), 1);
+        std::fs::remove_file(owner_log_path).unwrap();
+    }
 }
 
 /// `PanicFactory::descriptor()` panics under the
@@ -1911,6 +1967,1152 @@ fn gui_key_event() -> GuiKeyEvent {
         key_code: 0x41,
         modifiers: GuiModifiers::NONE,
     }
+}
+
+/// One parsed `rvf-owner-affinity-v1` evidence row. The parser is
+/// deliberately strict: a malformed line is a failed observation, not
+/// silently missing evidence.
+#[cfg(windows)]
+#[derive(Clone, Debug)]
+struct OwnerAffinityRow {
+    /// Event label (`control.initialize`, `gui.open`, …).
+    event: String,
+    /// Wire instance when the event carries one.
+    instance: Option<u32>,
+    /// Child process id — callback rows must join the same child-side
+    /// observation stream as the owner milestones.
+    pid: u32,
+    /// Win32 thread id observed inside the child.
+    tid: u32,
+    /// Raw `APTTYPE` (`0` STA, `3` MAINSTA are the accepted owner types).
+    apartment: i32,
+    /// Raw `CoGetApartmentType` `HRESULT` as bits.
+    apt_hresult: u32,
+}
+
+/// Parses the child-side owner-affinity log after the child exits.
+#[cfg(windows)]
+fn owner_affinity_log(path: &std::path::Path) -> Vec<OwnerAffinityRow> {
+    std::fs::read_to_string(path)
+        .expect("read owner affinity log")
+        .lines()
+        .map(|line| {
+            assert!(
+                line.starts_with("rvf-owner-affinity-v1 "),
+                "malformed owner affinity row: {line}"
+            );
+            let mut event = None;
+            let mut instance = None;
+            let mut pid = None;
+            let mut tid = None;
+            let mut apartment = None;
+            let mut apt_hresult = None;
+            for field in line.split_whitespace().skip(1) {
+                let (key, value) = field
+                    .split_once('=')
+                    .expect("owner affinity field must be key=value");
+                match key {
+                    "event" => event = Some(value.to_owned()),
+                    "instance" => {
+                        instance = Some((value != "-").then(|| {
+                            value
+                                .parse::<u32>()
+                                .expect("owner affinity instance parses")
+                        }));
+                    }
+                    "pid" => pid = Some(value.parse::<u32>().expect("owner affinity pid parses")),
+                    "tid" => tid = Some(value.parse::<u32>().expect("owner affinity tid parses")),
+                    "apartment" => {
+                        apartment = Some(
+                            value
+                                .parse::<i32>()
+                                .expect("owner affinity apartment parses"),
+                        );
+                    }
+                    "apt_hresult" => {
+                        apt_hresult = Some(
+                            u32::from_str_radix(
+                                value.strip_prefix("0x").expect("HRESULT is hex"),
+                                16,
+                            )
+                            .expect("owner affinity HRESULT parses"),
+                        );
+                    }
+                    "qualifier" => {}
+                    other => panic!("unknown owner affinity field {other} in {line}"),
+                }
+            }
+            OwnerAffinityRow {
+                event: event.expect("owner affinity event"),
+                instance: instance.flatten(),
+                pid: pid.expect("owner affinity pid"),
+                tid: tid.expect("owner affinity tid"),
+                apartment: apartment.expect("owner affinity apartment"),
+                apt_hresult: apt_hresult.expect("owner affinity HRESULT"),
+            }
+        })
+        .collect()
+}
+
+/// The thread/apartment oracle shared by the mock and real-ABI lanes.
+/// Every owner-plane row must be on the one STA-compatible thread; the
+/// log schema contains no audio `process` rows by construction.
+#[cfg(windows)]
+fn assert_owner_affinity_thread(rows: &[OwnerAffinityRow]) -> u32 {
+    assert!(!rows.is_empty(), "owner affinity log must not be empty");
+    assert_eq!(
+        rows.first().map(|row| row.event.as_str()),
+        Some("owner.ready"),
+        "scan/create must not start the owner thread; readiness must be first: {rows:?}"
+    );
+    assert_eq!(
+        rows.last().map(|row| row.event.as_str()),
+        Some("owner.exit"),
+        "the owner thread must report exit while COM is still owned: {rows:?}"
+    );
+    let ready = rows
+        .iter()
+        .find(|row| row.event == "owner.ready")
+        .expect("owner readiness row");
+    let owner = ready.tid;
+    let pid = ready.pid;
+    assert_ne!(owner, 0, "the owner thread id must be real");
+    assert_ne!(pid, 0, "the owner process id must be real");
+    for row in rows {
+        assert_eq!(
+            row.pid, pid,
+            "owner-plane event {} crossed processes: {rows:?}",
+            row.event
+        );
+        assert_eq!(
+            row.tid, owner,
+            "owner-plane event {} moved threads: {rows:?}",
+            row.event
+        );
+        assert_eq!(
+            row.apt_hresult, 0,
+            "CoGetApartmentType must succeed on the owner thread: {rows:?}"
+        );
+        assert!(
+            row.apartment == 0 || row.apartment == 3,
+            "owner thread must observe STA(0) or MAINSTA(3), got {} in {rows:?}",
+            row.apartment
+        );
+        assert!(
+            !row.event.contains("process"),
+            "audio RT/process work must never enter owner evidence: {rows:?}"
+        );
+    }
+    owner
+}
+
+/// Counts rows for one event — the positive open/reopen and teardown
+/// cardinality oracle.
+#[cfg(windows)]
+fn owner_event_count(rows: &[OwnerAffinityRow], event: &str) -> usize {
+    rows.iter().filter(|row| row.event == event).count()
+}
+
+/// The rf#1736 real-callback oracle. `assert_owner_affinity_thread`
+/// supplies the same-process/same-thread/STA rejection for every row;
+/// this helper adds the callback-specific cardinality and instance tag
+/// checks so a missing row cannot masquerade as callback evidence.
+#[cfg(windows)]
+fn assert_owner_callback_evidence(rows: &[OwnerAffinityRow], instance: u32, minimum: usize) -> u32 {
+    let owner = assert_owner_affinity_thread(rows);
+    let callbacks: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event == "control.callback")
+        .collect();
+    assert!(
+        callbacks.len() >= minimum,
+        "missing real callback thread/apartment evidence: expected at least {minimum}, got {} in {rows:?}",
+        callbacks.len()
+    );
+    for row in callbacks {
+        assert_eq!(
+            row.instance,
+            Some(instance),
+            "callback evidence must stay on the lane's wire instance: {rows:?}"
+        );
+        assert_eq!(
+            row.tid, owner,
+            "real callback ran on a thread other than the owner: {rows:?}"
+        );
+        assert_eq!(
+            row.apt_hresult, 0,
+            "real callback apartment query failed: {rows:?}"
+        );
+        assert!(
+            row.apartment == 0 || row.apartment == 3,
+            "real callback must observe STA(0) or MAINSTA(3): {rows:?}"
+        );
+    }
+    owner
+}
+
+/// Asserts the complete positive GUI lifecycle cardinality used by both
+/// the mock fixture and the real ABI editors.
+#[cfg(windows)]
+fn assert_owner_gui_reopen_lifecycle(rows: &[OwnerAffinityRow], instances: usize) {
+    assert_owner_affinity_thread(rows);
+    for (event, count) in [
+        ("owner.ready", 1),
+        ("control.initialize", 1),
+        ("control.activate", 1),
+        ("gui.open", 2),
+        ("gui.close", 2),
+        ("control.deactivate", 1),
+        ("retire.control", 1),
+        ("retire.drop", 1),
+        ("owner.exit", 1),
+    ] {
+        let expected = if event == "owner.ready" || event == "owner.exit" {
+            count
+        } else {
+            count * instances
+        };
+        assert_eq!(
+            owner_event_count(rows, event),
+            expected,
+            "owner affinity cardinality mismatch for {event}: {rows:?}"
+        );
+    }
+    let position = |event: &str| {
+        rows.iter()
+            .position(|row| row.event == event)
+            .unwrap_or_else(|| panic!("missing {event}: {rows:?}"))
+    };
+    assert!(position("control.initialize") < position("gui.open"));
+    assert!(position("gui.open") < position("retire.control"));
+    assert!(position("retire.control") < position("retire.drop"));
+    assert!(position("retire.drop") < position("owner.exit"));
+}
+
+/// A unique owner-affinity log path — same temp-file discipline as the
+/// lifecycle log fixtures.
+#[cfg(windows)]
+fn owner_affinity_log_path(tag: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "rvpe-owner-affinity-{}-{tag}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+/// Oracle negative control: a one-tid violation, an MTA violation, and
+/// a failed apartment query must all be detected rather than masked by
+/// cardinality.
+#[test]
+#[cfg(windows)]
+fn owner_affinity_oracle_negative_control_detects_violations() {
+    fn row(event: &str, tid: u32, apartment: i32) -> OwnerAffinityRow {
+        OwnerAffinityRow {
+            event: event.to_owned(),
+            instance: Some(0),
+            pid: 99,
+            tid,
+            apartment,
+            apt_hresult: 0,
+        }
+    }
+    let mut rows = vec![
+        row("owner.ready", 10, 0),
+        row("control.initialize", 10, 0),
+        row("gui.open", 10, 0),
+        row("owner.exit", 10, 0),
+    ];
+    assert_eq!(assert_owner_affinity_thread(&rows), 10);
+
+    rows[2].tid = 11;
+    assert!(
+        std::panic::catch_unwind(|| assert_owner_affinity_thread(&rows)).is_err(),
+        "a foreign-thread GUI attach must fail the oracle"
+    );
+
+    let mut rows = vec![
+        row("owner.ready", 10, 0),
+        row("control.initialize", 10, 0),
+        row("gui.open", 10, 1),
+        row("owner.exit", 10, 0),
+    ];
+    assert!(
+        std::panic::catch_unwind(|| assert_owner_affinity_thread(&rows)).is_err(),
+        "an MTA GUI attach must fail the oracle"
+    );
+    rows[2].apartment = 0;
+    rows[2].apt_hresult = 0x8000_4005;
+    assert!(
+        std::panic::catch_unwind(|| assert_owner_affinity_thread(&rows)).is_err(),
+        "a failed apartment query must fail the oracle"
+    );
+}
+
+/// Callback-oracle negative control: row absence, a foreign callback
+/// thread, a non-STA callback apartment, a failed apartment query, and
+/// a wrong instance tag must all be detected. These rows are synthetic
+/// because a correct production runner never produces the bad rows.
+#[test]
+#[cfg(windows)]
+fn owner_callback_oracle_negative_control_detects_missing_and_bad_rows() {
+    fn row(event: &str, instance: u32, tid: u32, apartment: i32) -> OwnerAffinityRow {
+        OwnerAffinityRow {
+            event: event.to_owned(),
+            instance: Some(instance),
+            pid: 99,
+            tid,
+            apartment,
+            apt_hresult: 0,
+        }
+    }
+    fn valid_rows() -> Vec<OwnerAffinityRow> {
+        vec![
+            row("owner.ready", 0, 10, 0),
+            row("control.initialize", 0, 10, 0),
+            row("control.callback", 0, 10, 0),
+            row("control.callback", 0, 10, 0),
+            row("owner.exit", 0, 10, 0),
+        ]
+    }
+
+    assert_owner_callback_evidence(&valid_rows(), 0, 2);
+
+    let missing: Vec<_> = valid_rows()
+        .into_iter()
+        .filter(|row| row.event != "control.callback")
+        .collect();
+    assert!(
+        std::panic::catch_unwind(|| assert_owner_callback_evidence(&missing, 0, 2)).is_err(),
+        "missing callback rows must fail the oracle"
+    );
+
+    let mut foreign = valid_rows();
+    foreign[2].tid = 11;
+    assert!(
+        std::panic::catch_unwind(|| assert_owner_callback_evidence(&foreign, 0, 2)).is_err(),
+        "a foreign-thread callback must fail the oracle"
+    );
+
+    let mut mta = valid_rows();
+    mta[2].apartment = 1;
+    assert!(
+        std::panic::catch_unwind(|| assert_owner_callback_evidence(&mta, 0, 2)).is_err(),
+        "an MTA callback must fail the oracle"
+    );
+
+    let mut query_failed = valid_rows();
+    query_failed[2].apt_hresult = 0x8000_4005;
+    assert!(
+        std::panic::catch_unwind(|| assert_owner_callback_evidence(&query_failed, 0, 2)).is_err(),
+        "a failed callback apartment query must fail the oracle"
+    );
+
+    let mut wrong_instance = valid_rows();
+    wrong_instance[2].instance = Some(1);
+    assert!(
+        std::panic::catch_unwind(|| assert_owner_callback_evidence(&wrong_instance, 0, 2)).is_err(),
+        "a callback row for another instance must fail the oracle"
+    );
+}
+
+/// Mock-fixture positive control for owner affinity: the normal wire
+/// lifecycle drives init/control, floating attach, close/reopen,
+/// deactivate, retire/drop and owner-thread exit without audio blocks.
+#[test]
+#[cfg(windows)]
+fn e2e_owner_affinity_mock_gui_reopen_retire() {
+    let log_path = owner_affinity_log_path("mock-gui");
+    let key = unique_key("owner-mock");
+    let _segment = create_segment(&key);
+    let log_env = log_path.to_str().expect("owner affinity path is unicode");
+    let mut host = MiniHost::spawn_with_env(&[], &[("RUVIFORM_OWNER_AFFINITY_LOG", log_env)]);
+    host.expect_hello();
+
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, GUI_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    assert_eq!(
+        host.command(instance, WireCommand::Activate { config }),
+        Ok(WireReply::Ok)
+    );
+
+    match try_open_gui_floating(&mut host, instance) {
+        Ok(WireReply::Opened { .. }) => {}
+        Err(HostError::Ipc) => {
+            eprintln!(
+                "owner affinity mock e2e: env-blocked — container creation reported Err(Ipc)"
+            );
+            assert_alive(&mut host);
+            host.send(&Message::Shutdown);
+            assert_eq!(host.wait_exit().code(), Some(0));
+            return;
+        }
+        other => panic!("expected Opened or env-blocked Err(Ipc), got {other:?}"),
+    }
+    assert_eq!(
+        host.command(instance, WireCommand::CloseGui),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        try_open_gui_floating(&mut host, instance),
+        Ok(WireReply::Opened {
+            gui: ruviform_plugin_core::GuiHandle::new(2),
+            capabilities: 0x82,
+        }),
+        "the mock fixture's second open must mint the reopen generation"
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::CloseGui),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Deactivate),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::DestroyInstance),
+        Ok(WireReply::Ok)
+    );
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0));
+
+    let rows = owner_affinity_log(&log_path);
+    assert_owner_gui_reopen_lifecycle(&rows, 1);
+    assert!(
+        rows.iter()
+            .all(|row| row.instance == Some(instance) || row.instance.is_none()),
+        "single-instance evidence must not name another instance: {rows:?}"
+    );
+    std::fs::remove_file(log_path).unwrap();
+}
+
+/// The already-built sibling runner artifact for a real ABI fixture.
+/// These tests are `#[ignore]`d: a normal `plugin-export` test run does
+/// not imply those artifacts, while the direct downstream ABI lane
+/// builds them first. A missing artifact under an explicit ignored run
+/// is a failure, never a silent pass.
+#[cfg(windows)]
+fn real_abi_runner(stem: &str, build_hint: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(RUNNER)
+        .parent()
+        .expect("reference runner has a target directory")
+        .join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.is_file(),
+        "real ABI runner missing at {} — run {build_hint} first",
+        path.display()
+    );
+    path
+}
+
+/// One real ABI editor instance's floating attach → close → reopen →
+/// close sequence. `false` is only the established session-0 container
+/// creation environment block; plugin/ABI failures remain assertions.
+#[cfg(windows)]
+fn real_abi_editor_gui_reopen(host: &mut MiniHost, instance: u32, tag: &str) -> bool {
+    match try_open_gui_floating(host, instance) {
+        Ok(WireReply::Opened { .. }) => {}
+        Err(HostError::Ipc) => {
+            eprintln!("owner affinity {tag}: env-blocked — container creation reported Err(Ipc)");
+            assert_alive(host);
+            host.send(&Message::Shutdown);
+            assert_eq!(host.wait_exit().code(), Some(0));
+            return false;
+        }
+        other => panic!("expected real ABI Opened or env-blocked Err(Ipc), got {other:?}"),
+    }
+    assert_eq!(
+        host.command(instance, WireCommand::CloseGui),
+        Ok(WireReply::Ok),
+        "first editor remove/close must succeed for {tag}/{instance}"
+    );
+    match try_open_gui_floating(host, instance) {
+        Ok(WireReply::Opened { .. }) => {}
+        other => panic!("real ABI reopen must succeed for {tag}/{instance}, got {other:?}"),
+    }
+    assert_eq!(
+        host.command(instance, WireCommand::CloseGui),
+        Ok(WireReply::Ok),
+        "reopened editor remove/close must succeed for {tag}/{instance}"
+    );
+    true
+}
+
+/// Per-instance cardinality oracle for the real ABI editor lane.
+#[cfg(windows)]
+fn assert_real_editor_instance_rows(rows: &[OwnerAffinityRow], tag: &str, instance: u32) {
+    for (event, expected) in [
+        ("control.initialize", 1),
+        ("control.activate", 1),
+        ("gui.open", 2),
+        ("gui.close", 2),
+        ("control.deactivate", 1),
+        ("retire.control", 1),
+        ("retire.drop", 1),
+    ] {
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.event == event && row.instance == Some(instance))
+                .count(),
+            expected,
+            "{tag}/{instance} missing independent {event} evidence: {rows:?}"
+        );
+    }
+}
+
+/// Drives two instances of one real ABI editor fixture through
+/// initialize/activate, floating attach, close/reopen, deactivate,
+/// destroy/retire and clean owner-thread exit, then applies the same
+/// independent affinity oracle to the child-emitted observations.
+/// Returns `false` only for the established session-0
+/// container-creation environment block.
+#[cfg(windows)]
+fn real_abi_owner_affinity_lane(program: &std::path::Path, tag: &str) -> bool {
+    let log_path = owner_affinity_log_path(tag);
+    let key = unique_key(tag);
+    let _segment = create_segment(&key);
+    let log_env = log_path.to_str().expect("owner affinity path is unicode");
+    let mut host = MiniHost::spawn_program_with_env(
+        program.as_os_str(),
+        &[],
+        &[("RUVIFORM_OWNER_AFFINITY_LOG", log_env)],
+    );
+    host.expect_hello();
+
+    let descriptors = expect_scanned(host.scan());
+    let editor = descriptors
+        .iter()
+        .find(|descriptor| descriptor.name == "test_editor")
+        .unwrap_or_else(|| panic!("test_editor descriptor missing: {descriptors:?}"));
+    let editor_id = editor.id.clone();
+    let instances = [0_u32, 1_u32];
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    for instance in instances {
+        assert_eq!(
+            host.create_instance(instance, &editor_id, &key),
+            Ok(WireReply::Ok),
+            "real ABI create must succeed for {tag}/{instance}"
+        );
+        assert_eq!(
+            host.command(instance, WireCommand::Initialize),
+            Ok(WireReply::Ok),
+            "real ABI init/control must succeed for {tag}/{instance}"
+        );
+        assert_eq!(
+            host.command(instance, WireCommand::Activate { config }),
+            Ok(WireReply::Ok),
+            "real ABI control activation must succeed for {tag}/{instance}"
+        );
+    }
+
+    for instance in instances {
+        if !real_abi_editor_gui_reopen(&mut host, instance, tag) {
+            return false;
+        }
+    }
+    for instance in instances {
+        assert_eq!(
+            host.command(instance, WireCommand::Deactivate),
+            Ok(WireReply::Ok),
+            "real ABI deactivation must succeed for {tag}/{instance}"
+        );
+        assert_eq!(
+            host.command(instance, WireCommand::DestroyInstance),
+            Ok(WireReply::Ok),
+            "real ABI retire/destroy must succeed for {tag}/{instance}"
+        );
+    }
+    host.send(&Message::Shutdown);
+    assert_eq!(
+        host.wait_exit().code(),
+        Some(0),
+        "{tag} child must exit cleanly"
+    );
+
+    let rows = owner_affinity_log(&log_path);
+    assert_owner_gui_reopen_lifecycle(&rows, instances.len());
+    for instance in instances {
+        assert_real_editor_instance_rows(&rows, tag, instance);
+    }
+    let ready = rows
+        .iter()
+        .find(|row| row.event == "owner.ready")
+        .expect("owner readiness row");
+    eprintln!(
+        "owner affinity {tag}: observed {} rows for {} instances on one STA owner pid {}, tid {}, apartment {}",
+        rows.len(),
+        instances.len(),
+        ready.pid,
+        ready.tid,
+        ready.apartment
+    );
+    std::fs::remove_file(log_path).unwrap();
+    true
+}
+
+/// Real VST3 ABI editor lane — consumes the already built
+/// `ruviform-plugin-test-vst3-l1-runner` and its cdylib without editing
+/// or depending on that fixture package from production code.
+#[test]
+#[ignore = "requires the workspace-built VST3 fixture cdylib and l1-runner"]
+#[cfg(windows)]
+fn e2e_owner_affinity_vst3_editor_real_abi() {
+    let runner = real_abi_runner(
+        "ruviform-plugin-test-vst3-l1-runner",
+        "cargo build -p ruviform-plugin-test-vst3 --features l1-runner",
+    );
+    assert!(real_abi_owner_affinity_lane(&runner, "owner-vst3"));
+}
+
+/// Real CLAP ABI editor lane — same runner-seam oracle over the already
+/// built `ruviform-plugin-test-clap-l1-runner` and its cdylib.
+#[test]
+#[ignore = "requires the workspace-built CLAP fixture cdylib and l1-runner"]
+#[cfg(windows)]
+fn e2e_owner_affinity_clap_editor_real_abi() {
+    let runner = real_abi_runner(
+        "ruviform-plugin-test-clap-l1-runner",
+        "cargo build -p ruviform-plugin-test-clap --features l1-runner",
+    );
+    assert!(real_abi_owner_affinity_lane(&runner, "owner-clap"));
+}
+
+/// Unique temp artifacts for the `WebView2` real-Floating lanes.
+#[cfg(windows)]
+fn webview2_lane_path(tag: &str, extension: &str) -> std::path::PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("rvpe-wv2-{}-{tag}.{extension}", std::process::id()));
+    if extension == "log" {
+        let _ = std::fs::remove_file(&path);
+    }
+    path
+}
+
+/// Asserts the WebView2-specific owner rows for the two open
+/// generations. `assert_owner_affinity_thread` has already rejected any
+/// cross-process, cross-thread, non-STA, or failed-apartment row; this
+/// helper adds cardinality, instance tagging, ordering, and the absence
+/// of failure rows.
+#[cfg(windows)]
+fn assert_webview2_owner_evidence(rows: &[OwnerAffinityRow], instance: u32) {
+    for (event, expected) in [
+        ("webview2.environment", 2),
+        ("webview2.controller", 2),
+        ("webview2.navigation", 2),
+        ("webview2.script", 2),
+        ("webview2.capture", 2),
+        ("webview2.close", 2),
+        ("webview2.failure", 0),
+    ] {
+        assert_eq!(
+            owner_event_count(rows, event),
+            expected,
+            "WebView2 owner evidence cardinality mismatch for {event}: {rows:?}"
+        );
+    }
+    for row in rows.iter().filter(|row| row.event.starts_with("webview2.")) {
+        assert_eq!(
+            row.instance,
+            Some(instance),
+            "WebView2 evidence must stay on the lane's wire instance: {rows:?}"
+        );
+    }
+    let positions = |event: &str| -> Vec<usize> {
+        rows.iter()
+            .enumerate()
+            .filter_map(|(index, row)| (row.event == event).then_some(index))
+            .collect()
+    };
+    let environment = positions("webview2.environment");
+    let controller = positions("webview2.controller");
+    let navigation = positions("webview2.navigation");
+    let script = positions("webview2.script");
+    let capture = positions("webview2.capture");
+    let close = positions("webview2.close");
+    for generation in 0..2 {
+        assert!(
+            environment[generation] < controller[generation]
+                && controller[generation] < navigation[generation]
+                && navigation[generation] < script[generation]
+                && script[generation] < capture[generation]
+                && capture[generation] < close[generation],
+            "WebView2 generation {generation} lifecycle is out of order: {rows:?}"
+        );
+    }
+}
+
+/// Reads the fixture's non-oracle detail rows and checks that both
+/// generations completed fixed-content navigation, script response and
+/// PNG capture before their controller was stored.
+#[cfg(windows)]
+fn assert_webview2_detail_log(path: &std::path::Path) {
+    let detail = std::fs::read_to_string(path).expect("read WebView2 detail log");
+    for generation in 1..=2 {
+        for event in ["navigation", "script", "capture", "ready"] {
+            assert!(
+                detail.contains(&format!("event={event} generation={generation} ")),
+                "missing WebView2 {event} detail for generation {generation}: {detail}"
+            );
+        }
+    }
+    assert!(
+        detail.contains("png-"),
+        "capture detail must carry a nonzero PNG byte count: {detail}"
+    );
+    for line in detail
+        .lines()
+        .filter(|line| line.contains("event=capture "))
+    {
+        eprintln!("WebView2 render evidence: {line}");
+    }
+}
+
+/// Positive rf#1736 real-Floating `WebView2` lane. One existing real ABI
+/// editor (`test_editor`) is opened inside the runner-owned floating
+/// container; the Windows-only opt-in fixture creates a real `WebView2`
+/// controller on that real child HWND, validates fixed local content
+/// through navigation, exact script response and PNG capture, then the
+/// lane closes, reopens, closes, retires and checks that every callback
+/// and teardown row stayed on the one owner STA thread.
+#[test]
+#[expect(clippy::too_many_lines)]
+#[ignore = "requires the workspace-built CLAP fixture cdylib, l1-runner, and WebView2 runtime"]
+#[cfg(windows)]
+fn e2e_webview2_clap_editor_real_floating_real_abi() {
+    let runner = real_abi_runner(
+        "ruviform-plugin-test-clap-l1-runner",
+        "cargo build -p ruviform-plugin-test-clap --features l1-runner",
+    );
+    let log_path = owner_affinity_log_path("owner-clap-wv2");
+    let detail_path = webview2_lane_path("owner-clap-wv2-detail", "log");
+    let user_data_root = webview2_lane_path("owner-clap-wv2-profile", "dir");
+    let key = unique_key("ownerwv2");
+    let _segment = create_segment(&key);
+    let log_env = log_path.to_str().expect("owner affinity path is unicode");
+    let detail_env = detail_path.to_str().expect("detail path is unicode");
+    let user_data_env = user_data_root
+        .to_str()
+        .expect("WebView2 user-data path is unicode");
+    let instance = 0_u32;
+    let instance_tag = instance.to_string();
+    let mut host = MiniHost::spawn_program_with_env(
+        runner.as_os_str(),
+        &[],
+        &[
+            ("RUVIFORM_OWNER_AFFINITY_LOG", log_env),
+            ("RUVIFORM_WV2_FLOATING_PROBE", "1"),
+            ("RUVIFORM_WV2_PROBE_INSTANCE", instance_tag.as_str()),
+            ("RUVIFORM_WV2_DETAIL_LOG", detail_env),
+            ("RUVIFORM_WV2_USER_DATA_ROOT", user_data_env),
+        ],
+    );
+    host.expect_hello();
+
+    let descriptors = expect_scanned(host.scan());
+    let editor = descriptors
+        .iter()
+        .find(|descriptor| descriptor.name == "test_editor")
+        .unwrap_or_else(|| panic!("test_editor descriptor missing: {descriptors:?}"));
+    let editor_id = editor.id.clone();
+    assert_eq!(
+        host.create_instance(instance, &editor_id, &key),
+        Ok(WireReply::Ok),
+        "real ABI create must succeed for the WebView2 lane"
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok),
+        "real ABI init/control must succeed for the WebView2 lane"
+    );
+    assert_eq!(
+        host.command(
+            instance,
+            WireCommand::Activate {
+                config: ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap(),
+            },
+        ),
+        Ok(WireReply::Ok),
+        "real ABI activation must succeed for the WebView2 lane"
+    );
+
+    match try_open_gui_floating(&mut host, instance) {
+        Ok(WireReply::Opened { .. }) => {}
+        Err(HostError::Ipc) => {
+            eprintln!(
+                "owner affinity WebView2: env-blocked — container creation reported Err(Ipc)"
+            );
+            assert_alive(&mut host);
+            host.send(&Message::Shutdown);
+            assert_eq!(host.wait_exit().code(), Some(0));
+            return;
+        }
+        other => {
+            panic!("expected WebView2 real-Floating Opened or env-blocked Err(Ipc), got {other:?}")
+        }
+    }
+    assert_eq!(
+        host.command(instance, WireCommand::CloseGui),
+        Ok(WireReply::Ok),
+        "first WebView2 close must succeed"
+    );
+    match try_open_gui_floating(&mut host, instance) {
+        Ok(WireReply::Opened { .. }) => {}
+        other => panic!("WebView2 real-Floating reopen must succeed, got {other:?}"),
+    }
+    assert_eq!(
+        host.command(instance, WireCommand::CloseGui),
+        Ok(WireReply::Ok),
+        "reopened WebView2 close must succeed"
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Deactivate),
+        Ok(WireReply::Ok),
+        "WebView2 lane deactivation must succeed"
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::DestroyInstance),
+        Ok(WireReply::Ok),
+        "WebView2 lane retire/destroy must succeed"
+    );
+    host.send(&Message::Shutdown);
+    assert_eq!(
+        host.wait_exit().code(),
+        Some(0),
+        "WebView2 lane child must exit cleanly"
+    );
+
+    let rows = owner_affinity_log(&log_path);
+    assert_owner_gui_reopen_lifecycle(&rows, 1);
+    assert_webview2_owner_evidence(&rows, instance);
+    assert_webview2_detail_log(&detail_path);
+    let ready = rows
+        .iter()
+        .find(|row| row.event == "owner.ready")
+        .expect("owner readiness row");
+    eprintln!(
+        "owner affinity WebView2: observed two real controller generations on one STA owner pid {}, tid {}, apartment {} across {} rows",
+        ready.pid,
+        ready.tid,
+        ready.apartment,
+        rows.len()
+    );
+    std::fs::remove_file(log_path).unwrap();
+    std::fs::remove_file(detail_path).unwrap();
+    let _ = std::fs::remove_dir_all(user_data_root);
+}
+
+/// Negative failure lane: the real `WebView2` loader is given a
+/// nonexistent browser-executable folder. The fixture must surface the
+/// asynchronous creation failure as an `OpenGui` plugin failure, record
+/// failure evidence on the owner thread, and leave the child alive for
+/// clean shutdown instead of hanging or reporting success.
+#[test]
+#[expect(clippy::too_many_lines)]
+#[ignore = "requires the workspace-built CLAP fixture cdylib, l1-runner, and WebView2 runtime"]
+#[cfg(windows)]
+fn e2e_webview2_clap_editor_real_floating_failure_detected() {
+    let runner = real_abi_runner(
+        "ruviform-plugin-test-clap-l1-runner",
+        "cargo build -p ruviform-plugin-test-clap --features l1-runner",
+    );
+    let log_path = owner_affinity_log_path("owner-clap-wv2-fail");
+    let detail_path = webview2_lane_path("owner-clap-wv2-fail-detail", "log");
+    let user_data_root = webview2_lane_path("owner-clap-wv2-fail-profile", "dir");
+    let missing_browser =
+        std::env::temp_dir().join(format!("rvpe-wv2-missing-browser-{}", std::process::id()));
+    let key = unique_key("ownerwv2f");
+    let _segment = create_segment(&key);
+    let log_env = log_path.to_str().expect("owner affinity path is unicode");
+    let detail_env = detail_path.to_str().expect("detail path is unicode");
+    let user_data_env = user_data_root
+        .to_str()
+        .expect("WebView2 user-data path is unicode");
+    let missing_browser_env = missing_browser
+        .to_str()
+        .expect("missing browser path is unicode");
+    let instance = 0_u32;
+    let instance_tag = instance.to_string();
+    let mut host = MiniHost::spawn_program_with_env(
+        runner.as_os_str(),
+        &[],
+        &[
+            ("RUVIFORM_OWNER_AFFINITY_LOG", log_env),
+            ("RUVIFORM_WV2_FLOATING_PROBE", "1"),
+            ("RUVIFORM_WV2_PROBE_INSTANCE", instance_tag.as_str()),
+            ("RUVIFORM_WV2_DETAIL_LOG", detail_env),
+            ("RUVIFORM_WV2_USER_DATA_ROOT", user_data_env),
+            ("RUVIFORM_WV2_BROWSER_FOLDER", missing_browser_env),
+        ],
+    );
+    host.expect_hello();
+    let descriptors = expect_scanned(host.scan());
+    let editor = descriptors
+        .iter()
+        .find(|descriptor| descriptor.name == "test_editor")
+        .unwrap_or_else(|| panic!("test_editor descriptor missing: {descriptors:?}"));
+    let editor_id = editor.id.clone();
+    assert_eq!(
+        host.create_instance(instance, &editor_id, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(
+            instance,
+            WireCommand::Activate {
+                config: ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap(),
+            },
+        ),
+        Ok(WireReply::Ok)
+    );
+
+    assert_eq!(
+        try_open_gui_floating(&mut host, instance),
+        Err(HostError::PluginFailed),
+        "a real WebView2 environment failure must fail OpenGui rather than pass or hang"
+    );
+    let after_failure = expect_scanned(host.scan());
+    assert!(
+        after_failure
+            .iter()
+            .any(|descriptor| descriptor.name == "test_editor"),
+        "failed WebView2 open must leave the real ABI child serving Scan: {after_failure:?}"
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Deactivate),
+        Ok(WireReply::Ok),
+        "failed WebView2 open must not damage ordinary control teardown"
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::DestroyInstance),
+        Ok(WireReply::Ok),
+        "failed WebView2 open must not leak into instance teardown"
+    );
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0));
+
+    let rows = owner_affinity_log(&log_path);
+    assert_owner_affinity_thread(&rows);
+    assert!(
+        owner_event_count(&rows, "webview2.failure") >= 1,
+        "missing owner-thread WebView2 failure evidence: {rows:?}"
+    );
+    assert_eq!(
+        owner_event_count(&rows, "webview2.controller"),
+        0,
+        "a failed environment must not produce controller evidence: {rows:?}"
+    );
+    let detail = std::fs::read_to_string(&detail_path).expect("read WebView2 failure detail");
+    assert!(
+        detail.contains("event=failure") && detail.contains("environment"),
+        "failure detail must identify the environment stage: {detail}"
+    );
+    let ready = rows
+        .iter()
+        .find(|row| row.event == "owner.ready")
+        .expect("owner readiness row");
+    eprintln!(
+        "owner affinity WebView2 failure lane: invalid runtime was detected and bounded on owner pid {}, tid {}, apartment {}",
+        ready.pid, ready.tid, ready.apartment
+    );
+    std::fs::remove_file(log_path).unwrap();
+    std::fs::remove_file(detail_path).unwrap();
+    let _ = std::fs::remove_dir_all(user_data_root);
+}
+
+/// Waits for `count` owner-affinity event rows while the child is still
+/// alive. The child closes every append-only line immediately, so a
+/// plain file read is the complete observation; the timeout is a
+/// failure, not a skip.
+#[cfg(windows)]
+fn wait_for_owner_event_count(path: &std::path::Path, event: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let needle = format!("event={event} ");
+    loop {
+        if std::fs::read_to_string(path)
+            .is_ok_and(|text| text.lines().filter(|line| line.contains(&needle)).count() >= count)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {count} owner affinity event rows for {event}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Drains the rf#1379 same-thread behavioral receipt. Only a callback
+/// running on the plugin's init thread reaches the second invocation's
+/// `mark_dirty`; polling the wire drain avoids treating the callback's
+/// evidence row itself as completion of that subsequent fixture write.
+#[cfg(windows)]
+fn drain_state_dirty_receipt(host: &mut MiniHost, instance: u32) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match host.command(instance, WireCommand::DrainDirtyNotices) {
+            Ok(WireReply::DirtyNotices { notices }) => {
+                if notices.contains(&DirtyNotice::StateDirty) {
+                    assert_eq!(
+                        notices,
+                        [DirtyNotice::StateDirty],
+                        "the isolated callback lane must emit exactly one StateDirty receipt"
+                    );
+                    return;
+                }
+            }
+            other => panic!("test_stateful drain_dirty_notices must be positive, got {other:?}"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the same-thread callback StateDirty receipt"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Real CLAP callback/state lane. `test_stateful`'s rf#1379 probe asks
+/// the host for a main-thread callback; the fixture records the Win32
+/// thread and COM apartment inside that real `on_main_thread` callback,
+/// and the runner must service it on the same STA owner as
+/// initialize/save/retire while audio processing is absent. This
+/// exercises the callback path independently of the editor fixtures and
+/// leaves scan/create outside the owner by construction (the first row
+/// must be readiness).
+#[test]
+#[ignore = "requires the workspace-built CLAP fixture cdylib and l1-runner"]
+#[cfg(windows)]
+fn e2e_owner_affinity_clap_stateful_callback_real_abi() {
+    let runner = real_abi_runner(
+        "ruviform-plugin-test-clap-l1-runner",
+        "cargo build -p ruviform-plugin-test-clap --features l1-runner",
+    );
+    let log_path = owner_affinity_log_path("owner-clap-callback");
+    let key = unique_key("ownercb");
+    let _segment = create_segment(&key);
+    let log_env = log_path.to_str().expect("owner affinity path is unicode");
+    let instance = 0;
+    let instance_tag = instance.to_string();
+    let mut host = MiniHost::spawn_program_with_env(
+        runner.as_os_str(),
+        &[],
+        &[
+            ("RUVIFORM_OWNER_AFFINITY_LOG", log_env),
+            ("RUVIFORM_RF1379_PROBE", "1"),
+            ("RUVIFORM_RF1379_PROBE_INSTANCE", instance_tag.as_str()),
+        ],
+    );
+    host.expect_hello();
+
+    let descriptors = expect_scanned(host.scan());
+    let stateful = descriptors
+        .iter()
+        .find(|descriptor| descriptor.name == "test_stateful")
+        .unwrap_or_else(|| panic!("test_stateful descriptor missing: {descriptors:?}"));
+    let stateful_id = stateful.id.clone();
+    assert_eq!(
+        host.create_instance(instance, &stateful_id, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+
+    // The fixture's first callback queues a second one. Both real
+    // `on_main_thread` invocations must record their OS thread and COM
+    // apartment before any wire command below is treated as evidence.
+    wait_for_owner_event_count(&log_path, "control.callback", 2);
+
+    drain_state_dirty_receipt(&mut host, instance);
+
+    let state = match host.command(instance, WireCommand::SaveState) {
+        Ok(WireReply::State { bytes }) => bytes,
+        other => panic!("test_stateful save_state must be positive, got {other:?}"),
+    };
+    assert!(
+        !state.is_empty(),
+        "test_stateful must produce a nonempty state capture"
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::DestroyInstance),
+        Ok(WireReply::Ok)
+    );
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0));
+
+    let rows = owner_affinity_log(&log_path);
+    let owner = assert_owner_callback_evidence(&rows, instance, 2);
+    let callback_apartments: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event == "control.callback")
+        .map(|row| row.apartment)
+        .collect();
+    eprintln!(
+        "owner affinity clap callback: observed {} real callback rows for instance {instance} on owner tid {owner}, apartments {callback_apartments:?}",
+        callback_apartments.len()
+    );
+    assert!(
+        owner_event_count(&rows, "control.service") >= 2,
+        "both rf#1379 callbacks must be serviced on the observed owner: {rows:?}"
+    );
+    assert!(
+        owner_event_count(&rows, "control.drain_dirty_notices") >= 1,
+        "the StateDirty receipt must be drained through the owner plane: {rows:?}"
+    );
+    assert_eq!(owner_event_count(&rows, "control.save_state"), 1);
+    assert_eq!(owner_event_count(&rows, "retire.control"), 1);
+    assert_eq!(owner_event_count(&rows, "retire.drop"), 1);
+    assert_eq!(
+        owner_event_count(&rows, "gui.open"),
+        0,
+        "the stateful callback lane must not become GUI evidence: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .filter(|row| row.event == "control.service")
+            .all(|row| row.instance == Some(instance)),
+        "callback evidence must be instance-tagged: {rows:?}"
+    );
+    std::fs::remove_file(log_path).unwrap();
+}
+
+/// Scan-only boundary: enumeration must never spawn the control/UI
+/// owner merely because affinity evidence is enabled. The absence of a
+/// log file is positive evidence here — scan has no owner milestone to
+/// emit, and shutdown must not manufacture one.
+#[test]
+#[cfg(windows)]
+fn e2e_owner_affinity_scan_only_never_starts_owner() {
+    let log_path = owner_affinity_log_path("scanonly");
+    let log_env = log_path.to_str().expect("owner affinity path is unicode");
+    let mut host = MiniHost::spawn_with_env(&[], &[("RUVIFORM_OWNER_AFFINITY_LOG", log_env)]);
+    host.expect_hello();
+    let descriptors = expect_scanned(host.scan());
+    assert!(
+        descriptors
+            .iter()
+            .any(|descriptor| descriptor.id == GAIN_ID),
+        "reference scan must still enumerate the gain fixture: {descriptors:?}"
+    );
+    host.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0));
+    assert!(
+        !log_path.exists() || std::fs::read_to_string(&log_path).unwrap().is_empty(),
+        "scan-only must not start or initialize the COM/UI owner"
+    );
+    let _ = std::fs::remove_file(log_path);
 }
 
 /// Wire-v6 floating round trip: `OpenGui{Floating}` → `Opened{gui,

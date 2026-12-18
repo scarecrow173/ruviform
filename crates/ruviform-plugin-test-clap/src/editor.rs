@@ -151,6 +151,10 @@ use crate::fault::{
     invalid_output_event,
 };
 
+#[cfg(target_os = "windows")]
+#[expect(unsafe_code)]
+mod editor_webview2;
+
 // ---------------------------------------------------------------------------
 // GUI constants + state
 // ---------------------------------------------------------------------------
@@ -240,6 +244,11 @@ struct GuiState {
     /// The current editor size — `get_size` reports it, `set_size`
     /// replaces it (and resizes the child HWND when attached).
     size: GuiSize,
+    /// The opt-in `WebView2` controller generation created beneath the
+    /// embedded child HWND. `None` unless the Windows-only evidence
+    /// probe was explicitly enabled before `set_parent`.
+    #[cfg(target_os = "windows")]
+    webview2: Option<editor_webview2::WebView2Probe>,
     // An inert, instance-local UI bookmark. Never map state to the Fault
     // parameter, a native handle, attachment identity or runtime resources.
     #[cfg(feature = "c5-fixture")]
@@ -287,6 +296,8 @@ impl Default for GuiState {
             transient: None,
             title: None,
             size: DEFAULT_GUI_SIZE,
+            #[cfg(target_os = "windows")]
+            webview2: None,
             #[cfg(feature = "c5-fixture")]
             bookmark: 0,
             attach_seq: 0,
@@ -783,6 +794,10 @@ impl PluginGuiImpl for TestEditorMainThread<'_> {
         let Ok(mut state) = self.gui.try_borrow_mut() else {
             return;
         };
+        #[cfg(target_os = "windows")]
+        if let Some(probe) = state.webview2.take() {
+            drop(probe);
+        }
         if let Some(hwnd) = state.hwnd.take() {
             win32::destroy(hwnd);
         }
@@ -838,11 +853,13 @@ impl PluginGuiImpl for TestEditorMainThread<'_> {
         }
         state.size = size;
         if let Some(hwnd) = state.hwnd {
-            win32::resize(
-                hwnd,
-                i32::try_from(size.width).unwrap_or(i32::MAX),
-                i32::try_from(size.height).unwrap_or(i32::MAX),
-            );
+            let width = i32::try_from(size.width).unwrap_or(i32::MAX);
+            let height = i32::try_from(size.height).unwrap_or(i32::MAX);
+            win32::resize(hwnd, width, height);
+            #[cfg(target_os = "windows")]
+            if let Some(probe) = state.webview2.as_ref() {
+                probe.resize(width, height);
+            }
         }
         Ok(())
     }
@@ -886,6 +903,16 @@ impl PluginGuiImpl for TestEditorMainThread<'_> {
         let child = win32::attach(parent, &title).ok_or(PluginError::Message(
             "set_parent: child window creation failed",
         ))?;
+        #[cfg(target_os = "windows")]
+        if editor_webview2::enabled() {
+            match editor_webview2::create(child, state.attach_seq) {
+                Ok(probe) => state.webview2 = Some(probe),
+                Err(error) => {
+                    win32::destroy(child);
+                    return Err(PluginError::Error(Box::new(error)));
+                }
+            }
+        }
         state.hwnd = Some(child);
         Ok(())
     }

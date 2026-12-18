@@ -1529,7 +1529,7 @@ impl Runner {
             &mut entry.inflight_control,
             &mut self.next_gui_reply_id,
             instance,
-            |id| ui.control(ptr, OwnerRequest::Service, id, tx),
+            |id| ui.control(instance, ptr, OwnerRequest::Service, id, tx),
         );
     }
 
@@ -1725,7 +1725,13 @@ impl Runner {
         let reply_id = *next_gui_reply_id;
         *next_gui_reply_id = next_gui_reply_id.wrapping_add(1);
         entry.inflight_control += 1;
-        match ui.control(control_ptr, OwnerRequest::Wire(request), reply_id, reply_tx) {
+        match ui.control(
+            instance,
+            control_ptr,
+            OwnerRequest::Wire(request),
+            reply_id,
+            reply_tx,
+        ) {
             Ok(()) => {
                 pending_control.insert(
                     reply_id,
