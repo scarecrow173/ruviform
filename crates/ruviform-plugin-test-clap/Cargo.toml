@@ -104,6 +104,22 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# rf#1736's opt-in real-Floating WebView2 fixture. The dependency is
+# Windows-only and inert unless `RUVIFORM_WV2_FLOATING_PROBE` is set;
+# production Wire/RT behavior and ordinary fixture GUI behavior do not
+# use it. `webview2-com` is MIT and `windows` is MIT OR Apache-2.0; the
+# crate's bundled MSVC loader keeps the cdylib free of a separately
+# redistributed WebView2Loader.dll.
+webview2-com = "0.39.1"
+# Decodes the probe's own CapturePreview PNG so display evidence checks
+# rendered pixels (fixed background plus text), not merely a nonempty
+# image stream. Already used by `ruviform-ui-test`; MIT OR Apache-2.0.
+png = "0.18"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+] }
 
 [dev-dependencies]
 # RT non-allocation proof for the process path (Issue #22 lane

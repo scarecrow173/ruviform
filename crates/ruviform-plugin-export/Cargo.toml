@@ -43,5 +43,13 @@ windows-sys = { version = "0.61", features = [
 # The E2E minimal host needs ProcessConfig/TransportInfo value types.
 ruviform-audio-core = { path = "../ruviform-audio-core" }
 
+# rf#1736's process-isolated environment-creation probe uses the COM
+# API surface directly. The probe is unit-test-only evidence and skips
+# honestly when the WebView2 runtime is absent; production code does not
+# depend on WebView2.
+[target.'cfg(windows)'.dev-dependencies]
+webview2-com = "0.39.1"
+windows = { version = "0.62", features = ["Win32_System_Com"] }
+
 [lints]
 workspace = true

@@ -103,6 +103,54 @@ const OPENED_CAPABILITIES: u32 = 0x82;
 /// message).
 const WM_GUI_WAKE: u32 = WM_APP + 1;
 
+/// Opt-in child-side thread/apartment evidence (`rf#1736`). Unset means
+/// the observation path is inert; when set to a file, every owner-thread
+/// milestone appends one bounded key/value line. The path is deliberately
+/// evidence-only: it changes no wire, lifecycle, or GUI decision.
+const OWNER_AFFINITY_LOG_ENV: &str = "RUVIFORM_OWNER_AFFINITY_LOG";
+static OWNER_AFFINITY_LOG_PATH: std::sync::OnceLock<Option<std::path::PathBuf>> =
+    std::sync::OnceLock::new();
+static OWNER_AFFINITY_LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Records one owner-thread observation when `RUVIFORM_OWNER_AFFINITY_LOG`
+/// names a file. Every call is non-RT control/UI-plane work by construction;
+/// scan, loader, and audio `process` paths never call this. The COM values
+/// are direct `CoGetApartmentType` observations, not cached assumptions.
+fn observe_owner(event: &'static str, instance: Option<u32>) {
+    let Some(path) = OWNER_AFFINITY_LOG_PATH
+        .get_or_init(|| std::env::var_os(OWNER_AFFINITY_LOG_ENV).map(std::path::PathBuf::from))
+        .as_ref()
+    else {
+        return;
+    };
+    let mut apartment = -1;
+    let mut qualifier = -1;
+    // SAFETY: both out-pointers are valid stack slots; the call is
+    // thread-local and may be made whether or not COM is initialized.
+    let hresult = unsafe {
+        windows_sys::Win32::System::Com::CoGetApartmentType(&raw mut apartment, &raw mut qualifier)
+    };
+    // SAFETY: called only to read the current thread's Win32 id.
+    let tid = unsafe { GetCurrentThreadId() };
+    let pid = std::process::id();
+    let instance = instance.map_or_else(|| "-".to_owned(), |id| id.to_string());
+    let _guard = OWNER_AFFINITY_LOG_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        use std::io::Write as _;
+        let _ = writeln!(
+            file,
+            "rvf-owner-affinity-v1 event={event} instance={instance} pid={pid} tid={tid} apartment={apartment} qualifier={qualifier} apt_hresult=0x{:08x}",
+            hresult.cast_unsigned()
+        );
+    }
+}
+
 /// The command thread's handle on the lazily spawned UI thread.
 ///
 /// `Some` on the runner means a live UI thread with a message pump;
@@ -206,6 +254,7 @@ impl Ui {
     /// the audio face never crosses.
     pub(crate) fn control(
         &self,
+        instance: u32,
         plugin: *mut dyn ErasedControlPlugin,
         request: crate::OwnerRequest,
         reply_id: u64,
@@ -213,6 +262,7 @@ impl Ui {
     ) -> Result<(), HostError> {
         self.tx
             .send(GuiRequest::Control {
+                instance,
                 plugin: SendControlPtr(plugin),
                 request,
                 reply_id,
@@ -343,6 +393,9 @@ enum GuiRequest {
     /// `instance` key: control ops never touch the surfaces map, so
     /// the face pointer alone names the target.
     Control {
+        /// The wire envelope `instance` — evidence only; control ops
+        /// never touch the surfaces map.
+        instance: u32,
         /// The instance's control face, hand-borrowed for this
         /// request — dereferenced only here on the UI thread.
         plugin: SendControlPtr,
@@ -436,18 +489,31 @@ unsafe impl Send for SendControlPtr {}
 /// silently and leaving every later `retire_control` send-failure to
 /// leak a face. The panic is then resumed so the thread still dies by
 /// it and the default hook reports the payload.
-#[expect(clippy::needless_pass_by_value)]
 fn ui_thread_main(
     rx: mpsc::Receiver<GuiRequest>,
     ready: mpsc::Sender<Result<u32, apartment::Refusal>>,
     loop_tx: mpsc::Sender<crate::LoopMsg>,
 ) {
+    ui_thread_main_with_com(rx, ready, loop_tx, apartment::OwnerApartment::enter);
+}
+
+/// Test-injectable startup half of [`ui_thread_main`]. Production uses
+/// exactly [`apartment::OwnerApartment::enter`]; tests can refuse startup
+/// without trying to pre-initialize another thread's apartment.
+#[expect(clippy::needless_pass_by_value)]
+fn ui_thread_main_with_com(
+    rx: mpsc::Receiver<GuiRequest>,
+    ready: mpsc::Sender<Result<u32, apartment::Refusal>>,
+    loop_tx: mpsc::Sender<crate::LoopMsg>,
+    enter_apartment: impl FnOnce() -> Result<apartment::OwnerApartment, apartment::Refusal>,
+) {
     // First acquired / last released, including caught-and-resumed unwinds.
     // UI hooks, surface destruction and retired control faces all run during
     // its lifetime. Scan-only, descriptor and audio callbacks never enter it.
-    let _owner_apartment = match apartment::OwnerApartment::enter() {
+    let _owner_apartment = match enter_apartment() {
         Ok(owner) => owner,
         Err(reason) => {
+            observe_owner("owner.com_refused", None);
             let _ = ready.send(Err(reason));
             return;
         }
@@ -470,6 +536,7 @@ fn ui_thread_main(
     if ready.send(Ok(tid)).is_err() {
         return;
     }
+    observe_owner("owner.ready", None);
 
     let mut surfaces: HashMap<u32, GuiSurface> = HashMap::new();
     // The pump loop returns `true` only on a clean `Shutdown` request —
@@ -513,12 +580,13 @@ fn ui_thread_main(
                         });
                     }
                     GuiRequest::Control {
+                        instance,
                         plugin,
                         request,
                         reply_id,
                         reply,
-                        ..
                     } => {
+                        observe_owner(control_event_name(&request), Some(instance));
                         // SAFETY: same `SendControlPtr` contract as
                         // `run_verb` — the control face is dereferenced
                         // only here; the request is consumed by this call.
@@ -579,12 +647,42 @@ fn ui_thread_main(
         let _ = catch_unwind(AssertUnwindSafe(|| destroy_all(&mut surfaces)));
         let _ = loop_tx.send(crate::LoopMsg::UiDied);
     }
+    // Drop the receiver and every queued face before the final owner
+    // observation and before apartment teardown. Body-local drop order
+    // already has the same shape; making the boundary explicit keeps the
+    // evidence ordered after last-resort teardown without catching or
+    // relabeling a teardown panic.
+    drop(requests);
+    observe_owner("owner.exit", None);
     // A caught panic still kills the thread — resume it so the default
     // hook reports the payload and the join observes the death. The
     // `UiDied` above was already sent, so the serve loop converges
     // regardless of how the unwind propagates.
     if let Err(payload) = pump {
         resume_unwind(payload);
+    }
+}
+
+/// Evidence label for one owner-thread control request. Unsupported or
+/// runner-level variants that should never marshal collapse into
+/// `control.unsupported`; the labels name the externally visible verb,
+/// never adapter internals.
+fn control_event_name(request: &crate::OwnerRequest) -> &'static str {
+    match request {
+        crate::OwnerRequest::Service => "control.service",
+        crate::OwnerRequest::Wire(request) => match &request.command {
+            WireCommand::Initialize => "control.initialize",
+            WireCommand::Activate { .. } => "control.activate",
+            WireCommand::Deactivate => "control.deactivate",
+            WireCommand::SaveState => "control.save_state",
+            WireCommand::RestoreState { .. } => "control.restore_state",
+            WireCommand::BeginStateCapture => "control.begin_state_capture",
+            WireCommand::CaptureState { .. } => "control.capture_state",
+            WireCommand::ReenumerateParameters => "control.reenumerate_parameters",
+            WireCommand::DrainDirtyNotices => "control.drain_dirty_notices",
+            WireCommand::DrainParamNotices => "control.drain_param_notices",
+            _ => "control.unsupported",
+        },
     }
 }
 
@@ -600,6 +698,19 @@ fn run_verb(
     plugin: SendControlPtr,
     command: WireCommand,
 ) -> Result<WireReply, HostError> {
+    let event = match &command {
+        WireCommand::OpenGui { .. } => "gui.open",
+        WireCommand::CloseGui => "gui.close",
+        WireCommand::SetGuiSize { .. } => "gui.size",
+        WireCommand::SetGuiVisibility { .. } => "gui.visibility",
+        WireCommand::SetGuiFocus { .. } => "gui.focus",
+        WireCommand::SendGuiKey { .. } => "gui.key",
+        WireCommand::SendGuiPointer { .. } => "gui.pointer",
+        WireCommand::SetGuiFocusTarget { .. } => "gui.focus_target",
+        WireCommand::SetGuiPopup { .. } => "gui.popup",
+        _ => "gui.unsupported",
+    };
+    observe_owner(event, Some(instance));
     // SAFETY: the `SendControlPtr` contract licenses this borrow — the
     // control face is dereferenced only on this UI thread, so the
     // `&mut` is exclusive for the call's duration and never stored.
@@ -792,6 +903,7 @@ fn retire_control(
     mut plugin: Box<dyn ErasedControlPlugin>,
     deactivate_control: bool,
 ) {
+    observe_owner("retire.control", Some(instance));
     if deactivate_control {
         let _ = crate::guarded(&mut *plugin, ErasedControlPlugin::deactivate_control);
     }
@@ -802,6 +914,7 @@ fn retire_control(
         }
     }
     drop(plugin);
+    observe_owner("retire.drop", Some(instance));
 }
 
 /// Destroys every live container — `Shutdown`/abnormal pump exit.
@@ -1243,8 +1356,45 @@ fn destroy_container(hwnd: HWND) {
 }
 
 #[cfg(test)]
+mod webview2_probe_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Startup readiness is fail-closed for every typed COM refusal:
+    /// the refused thread exits before queue creation/readiness and
+    /// reports no loop death (it never became the marshal owner).
+    #[test]
+    fn com_startup_refusal_never_reports_ready() {
+        for refusal in [
+            apartment::Refusal::ChangedMode,
+            apartment::Refusal::Initialize(windows_sys::Win32::Foundation::E_FAIL),
+            apartment::Refusal::Observe(windows_sys::Win32::Foundation::E_FAIL),
+            apartment::Refusal::UnexpectedApartment(windows_sys::Win32::System::Com::APTTYPE_MTA),
+        ] {
+            let (_request_tx, request_rx) = mpsc::channel();
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let (loop_tx, loop_rx) = mpsc::channel();
+            let thread = thread::spawn(move || {
+                ui_thread_main_with_com(request_rx, ready_tx, loop_tx, || Err(refusal));
+            });
+            let observed = ready_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("COM refusal must be reported before the thread exits");
+            assert_eq!(observed, Err(refusal));
+            thread
+                .join()
+                .expect("a startup-refused UI thread must exit cleanly");
+            assert!(
+                matches!(
+                    loop_rx.try_recv(),
+                    Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected)
+                ),
+                "a thread that never became ready must not report UiDied"
+            );
+        }
+    }
 
     // Ownership readback is a topology check, not evidence of input-queue,
     // focus, or hang isolation. Requires an interactive Windows desktop.

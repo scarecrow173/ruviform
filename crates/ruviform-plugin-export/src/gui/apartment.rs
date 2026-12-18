@@ -1,5 +1,5 @@
 //! Apartment ownership is *thread local*, never a property of the child
-//! process. No OLE drag/drop, clipboard or other OleInitialize contract is
+//! process. No OLE drag/drop, clipboard or other `OleInitialize` contract is
 //! claimed here. The guard must outlive release of the owner's COM clients.
 use std::marker::PhantomData;
 use std::ptr;
