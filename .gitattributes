@@ -7,6 +7,10 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 
+# Byte-pinned measurement inputs: the RF1733 canonical workload digest covers
+# the exact file bytes, so checkout must reproduce them regardless of platform.
+tools/dock/rf1733-workload-keys.json text eol=crlf
+
 # Common binary formats.
 *.png binary
 *.jpg binary

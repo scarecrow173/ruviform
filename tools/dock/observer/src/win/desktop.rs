@@ -126,6 +126,8 @@ impl Desktop {
                     live["arm"].as_str(),
                     Some("floating" | "floating-320x240" | "b0-keys" | "b0-320x240")
                 )
+            } else if live["schema"] == "rf1735-production-callback-v1" {
+                matches!(live["arm"].as_str(), Some("floating" | "prod-l1-direct"))
             } else {
                 matches!(
                     live["arm"].as_str(),
@@ -204,7 +206,20 @@ impl Desktop {
                 || origin.x > self.bounds.right - WIDTH as i32
                 || origin.y > self.bounds.bottom - HEIGHT as i32
             {
-                return Err("offscreen, DPI or clipped marker".into());
+                return Err(format!(
+                    "offscreen, DPI or clipped marker: visible={} iconic={} dpi_dock={} dpi_editor={} client={}x{} origin={},{} bounds={},{}",
+                    IsWindowVisible(dock).as_bool(),
+                    IsIconic(dock).as_bool(),
+                    GetDpiForWindow(dock),
+                    GetDpiForWindow(editor),
+                    rect.right,
+                    rect.bottom,
+                    origin.x,
+                    origin.y,
+                    self.bounds.right,
+                    self.bounds.bottom,
+                )
+                .into());
             }
             for (x, y) in [
                 (0, 0),

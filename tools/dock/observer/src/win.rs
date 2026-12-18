@@ -135,7 +135,10 @@ pub fn run() -> Result<()> {
         if !matches!(
             live["schema"].as_str(),
             Some(
-                "rf1242-native-v1" | "rf1733-direct-callback-v1" | "rf1733-separation-callback-v1",
+                "rf1242-native-v1"
+                    | "rf1733-direct-callback-v1"
+                    | "rf1733-separation-callback-v1"
+                    | "rf1735-production-callback-v1",
             )
         ) || live["kind"] != "live"
             || live["run_id"] != id

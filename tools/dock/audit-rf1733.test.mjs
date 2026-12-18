@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { auditRf1733, RF1733_SCHEMA, RF1733_SEPARATION_SCHEMA, RF1733_WORKLOAD_SHA256 } from './audit-rf1733.mjs';
+import { auditRf1733, RF1733_SCHEMA, RF1733_SEPARATION_SCHEMA, RF1735_PRODUCTION_SCHEMA, RF1733_WORKLOAD_SHA256 } from './audit-rf1733.mjs';
 import { auditSeparationSeries, usable } from './audit-rf1733-separation-series.mjs';
+import { auditProductionSeries, usableProduction } from './audit-rf1735-production-series.mjs';
+import { auditDeviceXruns } from './audit-rf1735-device-xruns.mjs';
 import { playbackDeadline } from './native-audio.mjs';
 import { quantiles } from './native-common.mjs';
 
@@ -57,7 +59,7 @@ function audioArm(dir, arm, first, attachSequence, sequence = null, durationBias
   const firstRow = rows[0], lastRow = rows[rows.length - 1];
   return {
     row:{
-      kind:'arm', schema:sequence?.schema ?? RF1733_SCHEMA, method:'B0', workload_sha256:RF1733_WORKLOAD_SHA256,
+      kind:'arm', schema:sequence?.schema ?? RF1733_SCHEMA, method:sequence?.method ?? 'B0', workload_sha256:RF1733_WORKLOAD_SHA256,
       arm, abi:'vst3', run_id:RUN_ID, qpc_hz:HZ, pid:CHILD_PID, host_pid:HOST_PID,
       handle:'PluginHandle(1)', sibling_pid:null, sibling_handle:null, start_qpc:firstRow.start_qpc,
       end_qpc:lastRow.end_qpc + 1_000, endpoint_returned:true,
@@ -126,13 +128,14 @@ function display(dir, arm, inputs, start) {
 
 function resources(arm, start) {
   const rows = [];
-  const baseCpu = arm === 'b0-keys' ? 1_500 : 1_000;
-  const memory = arm === 'b0-keys' ? 120 * 1024 * 1024 : 100 * 1024 * 1024;
+  const candidate = arm === 'b0-keys' || arm === 'prod-l1-direct';
+  const baseCpu = candidate ? 1_500 : 1_000;
+  const memory = candidate ? 120 * 1024 * 1024 : 100 * 1024 * 1024;
   const make = (phase,qpc,cpu) => ({run_id:RUN_ID, arm, pid:CHILD_PID, phase, qpc_hz:HZ,
     qpc, read_end_qpc:qpc + 100, processes:[], observer_pid:50, adapter:'luid-test',
     cpu_100ns:cpu, private_bytes:memory, working_set_bytes:memory, handles:100, hwnds:3,
-    gpu_percent:arm === 'b0-keys' ? 3 : 2, gpu_bytes:1024 * 1024,
-    gpu_host_percent:arm === 'b0-keys' ? 2 : 1, gpu_host_dedicated_bytes:1024 * 1024,
+    gpu_percent:candidate ? 3 : 2, gpu_bytes:1024 * 1024,
+    gpu_host_percent:candidate ? 2 : 1, gpu_host_dedicated_bytes:1024 * 1024,
     gpu_engines:null, gpu_dedicated:null, gpu_shared:null, textures:null, leases:null});
   rows.push(make('before',start - HZ,0));
   for (let second = 1; second <= 59; ++second) {
@@ -170,18 +173,23 @@ function writeTextureFixture(dir, arms) {
   },null,2) + '\n');
 }
 
-function fixture({separation = false, reverse = false} = {}) {
+function fixture({separation = false, production = false, reverse = false} = {}) {
   const dir = mkdtempSync(join(tmpdir(),'rf1733-audit-'));
   const forward = ['closed','floating','floating-320x240','b0-keys','b0-320x240'];
-  const armNames = separation ? reverse ? [...forward].reverse() : forward : ['closed','floating','b0-keys'];
-  const schema = separation ? RF1733_SEPARATION_SCHEMA : RF1733_SCHEMA;
+  const productionForward = ['closed','floating','prod-l1-direct'];
+  const armNames = production ? reverse ? [...productionForward].reverse() : productionForward :
+    separation ? reverse ? [...forward].reverse() : forward : ['closed','floating','b0-keys'];
+  const schema = production ? RF1735_PRODUCTION_SCHEMA : separation ? RF1733_SEPARATION_SCHEMA : RF1733_SCHEMA;
+  const method = production ? 'PROD' : 'B0';
+  const ordered = separation || production;
   const order = reverse ? 'reverse' : 'forward';
   const starts = Object.fromEntries(armNames.map((arm,i) => [arm,500_000_000 + i * 1_000_000_000]));
   const arms = {};
   const displayRows = [], resourceRows = [];
   for (const [i,arm] of armNames.entries()) {
-    const sequence = separation ? {schema, order, index:i, len:armNames.length} : null;
-    const durationBias = separation ? {closed:0, floating:0, 'floating-320x240':0, 'b0-keys':100, 'b0-320x240':50}[arm] : 0;
+    const sequence = ordered ? {schema, order, index:i, len:armNames.length, method} : null;
+    const durationBias = separation ? {closed:0, floating:0, 'floating-320x240':0, 'b0-keys':100, 'b0-320x240':50}[arm] :
+      production ? {closed:0, floating:0, 'prod-l1-direct':100}[arm] : 0;
     const made = audioArm(dir,arm,starts[arm],i + 1,sequence,durationBias);
     made.row.audio = made.audio;
     arms[arm] = made.row;
@@ -189,10 +197,11 @@ function fixture({separation = false, reverse = false} = {}) {
     displayRows.push(...(display(dir,arm,inputs,starts[arm]) ?? []));
     resourceRows.push(...resources(arm,starts[arm]));
   }
-  const header = {kind:'run', schema, method:'B0', workload:'keys',
+  const header = {kind:'run', schema, method, workload:'keys',
     workload_sha256:RF1733_WORKLOAD_SHA256, abi:'vst3', machine:'contract-test-machine',
-    suite:separation ? 'separation' : undefined, arm_order:separation ? order : undefined,
-    arm_sequence:separation ? armNames : undefined,
+    suite:production ? 'production' : separation ? 'separation' : undefined,
+    arm_order:ordered ? order : undefined,
+    arm_sequence:ordered ? armNames : undefined,
     os:'windows', release:true, seconds:SECONDS, host_pid:HOST_PID,
     fixture_sha256:hex('a'), runner_sha256:hex('b'), executable_sha256:hex('c'),
     run_id:RUN_ID, qpc_hz:HZ};
@@ -258,4 +267,130 @@ test('rf1733 separation series requires validated directional data and classifie
   assert.equal(series.metrics.mean.topology_at_fixed_size_b0_minus_floating.forward,50);
   assert.equal(series.metrics.mean.topology_at_fixed_size_b0_minus_floating.reverse,50);
   assert.equal(series.metrics.mean.canonical_paired_b0_minus_floating.sign_consistent,true);
+});
+
+function writeCorrelationArtifacts(dir, {controlGlitches = 2, prodGlitches = 0} = {}) {
+  const CONTROL_PID = 99;
+  const CONTROL_GUID = '20000000-0000-0000-0000-000000000099';
+  const CONTROL_ACTIVITY = '30000000-0000-0000-0000-000000000099';
+  const controlStart = 5_000_000_000, controlEnd = controlStart + 3_000_000;
+  const rows = [];
+  let qpc = 1000;
+  const row = (capture,task_name,activity_id,pid,data) =>
+    rows.push({schema:'rf1733-audio-correlation-event-v1', capture, provider:'{TEST}', event_id:1,
+      version:0, opcode:1, task:1, task_name, keywords:'0x0', activity_id, qpc:qpc += 1000, pid, tid:1, data});
+  // Bounded private-stream positive-control chain.
+  row('service','SessionCreated',CONTROL_ACTIVITY,42,{ProcessId:CONTROL_PID,
+    SessionInstanceId:`{DEV}%B{${CONTROL_GUID}}|1%B${CONTROL_PID}%X`});
+  row('service','CreatingAudioStream',CONTROL_ACTIVITY,42,{ClientProcessId:CONTROL_PID,StreamId:7});
+  row('client','AudioClientInitialize',CONTROL_ACTIVITY,CONTROL_PID,{AudioClientGuidId:CONTROL_ACTIVITY,StreamId:7});
+  for (let i = 0; i < controlGlitches; ++i) {
+    rows.push({schema:'rf1733-audio-correlation-event-v1', capture:'crossprocess', provider:'{TEST}',
+      event_id:1, version:0, opcode:1, task:1, task_name:'Glitch', keywords:'0x0',
+      activity_id:null, qpc:controlStart + 100 + i, pid:42, tid:1,
+      data:{ContextId:CONTROL_ACTIVITY, glitchTypeString:'CpGlitchEvent::SERVER_INPUT_STARVATION'}});
+  }
+  // Measured arm chains, derived from the fixture run rows.
+  const runRows = readFileSync(join(dir,'run.jsonl'),'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+  for (const [index,armRow] of runRows.filter(row => row.kind === 'arm').entries()) {
+    const guid = armRow.audio.session_guid.toUpperCase();
+    const activity = `40000000-0000-0000-0000-${String(index + 1).padStart(12,'0')}`;
+    row('service','SessionCreated',activity,42,{ProcessId:HOST_PID,
+      SessionInstanceId:`{DEV}%B{${guid}}|1%B${HOST_PID}%X`});
+    row('service','CreatingAudioStream',activity,42,{ClientProcessId:HOST_PID,StreamId:20 + index});
+    const glitches = armRow.arm === 'prod-l1-direct' ? prodGlitches : 0;
+    for (let i = 0; i < glitches; ++i) {
+      rows.push({schema:'rf1733-audio-correlation-event-v1', capture:'crossprocess', provider:'{TEST}',
+        event_id:1, version:0, opcode:1, task:1, task_name:'Glitch', keywords:'0x0',
+        activity_id:null, qpc:armRow.start_qpc + 1000 + i, pid:42, tid:1,
+        data:{ContextId:activity, glitchTypeString:'CpGlitchEvent::SERVER_INPUT_STARVATION'}});
+    }
+  }
+  rows.sort((a,b) => a.qpc - b.qpc || a.capture.localeCompare(b.capture));
+  const text = jsonl(rows);
+  writeFileSync(join(dir,'audio-correlation-events.jsonl'),text);
+  const captures = ['glitch','client','service','crossprocess'].map(label => ({
+    label, provider:'{TEST}', keyword:'0x0', session:'contract', qpc_clock:'perf',
+    etl_file:`${label}.etl`, etl_sha256:hex('1'), xml_sha256:hex('2'), tracerpt_xml_deleted:true,
+    event_rows:rows.filter(row => row.capture === label).length, events_lost:0, buffers_lost:0, stop_status:0,
+  }));
+  writeFileSync(join(dir,'audio-correlation-etw.json'),JSON.stringify({
+    schema:'rf1733-audio-correlation-etw-v1', events_file:'audio-correlation-events.jsonl',
+    events_sha256:sha256(text), event_rows:rows.length, captures,
+    control:{executable_sha256:hex('3'), pid:CONTROL_PID, status:0, signal:null, timed_out:false,
+      stdout_sha256:hex('4'), stderr_sha256:hex('5')},
+    scope:'contract test',
+  },null,2) + '\n');
+  writeFileSync(join(dir,'audio-correlation-control.json'),JSON.stringify({
+    session_guid:CONTROL_GUID, host_pid:CONTROL_PID,
+    start_qpc:controlStart - 1000, load_start_qpc:controlStart, load_end_qpc:controlStart + 2_000_000,
+    end_qpc:controlEnd,
+  },null,2) + '\n');
+}
+
+test('rf1735 production auditor validates the production suite, order and deltas', async () => {
+  for (const reverse of [false,true]) {
+    const report = await auditRf1733(fixture({production:true,reverse}));
+    assert.equal(report.schema,RF1735_PRODUCTION_SCHEMA);
+    assert.equal(report.suite,'production');
+    assert.equal(report.arm_order,reverse ? 'reverse' : 'forward');
+    assert.equal(report.audio.verdict,'Pass');
+    assert.equal(report.audio.positive_control.pass,true);
+    assert.equal(report.audio.negative_control.detected,true);
+    assert.equal(report.visual.verdict,'Pass');
+    assert.equal(report.visual.arms['prod-l1-direct'].matches,59);
+    assert.deepEqual(report.resources.failures,[]);
+    for (const field of ['mean','p50','p99'])
+      assert.deepEqual(Object.keys(report.production.deltas[field]),['prod_minus_floating','prod_minus_closed']);
+    assert.equal(report.production.deltas.mean.prod_minus_floating,100);
+  }
+});
+
+test('rf1735 production series reduces forward/reverse sign consistency', async () => {
+  const forward = fixture({production:true});
+  const reverse = fixture({production:true,reverse:true});
+  const forwardReport = await auditRf1733(forward);
+  assert.equal(usableProduction(forwardReport),true);
+  const series = await auditProductionSeries(forward,reverse);
+  assert.equal(series.verdict,'Pass');
+  assert.equal(series.identity.same_endpoint_hash,true);
+  assert.equal(series.metrics.mean.prod_minus_floating.forward,100);
+  assert.equal(series.metrics.mean.prod_minus_floating.reverse,100);
+  assert.equal(series.metrics.mean.prod_minus_floating.sign_consistent,true);
+  assert.equal(series.metrics.p99.prod_minus_closed.sign_consistent,true);
+});
+
+test('rf1735 device-xrun oracle attributes session starvation and applies the predeclared comparison', async () => {
+  const passDir = fixture({production:true});
+  writeCorrelationArtifacts(passDir);
+  const pass = auditDeviceXruns(passDir);
+  assert.equal(pass.verdict,'Pass');
+  assert.equal(pass.positive_control.pass,true);
+  assert.equal(pass.negative_control.pass,true);
+  assert.equal(pass.arms['prod-l1-direct'].attributed_starvation_in_window,0);
+  assert.equal(pass.arms.closed.attributed_starvation_in_window,0);
+
+  const failDir = fixture({production:true});
+  writeCorrelationArtifacts(failDir,{prodGlitches:2});
+  const fail = auditDeviceXruns(failDir);
+  assert.equal(fail.verdict,'Fail');
+  assert.equal(fail.arms['prod-l1-direct'].attributed_starvation_in_window,2);
+  assert.ok(fail.reasons[0].includes('exceeds'));
+
+  const noControlDir = fixture({production:true});
+  writeCorrelationArtifacts(noControlDir,{controlGlitches:0});
+  const notRun = auditDeviceXruns(noControlDir);
+  assert.equal(notRun.verdict,'NotRun');
+  assert.ok(notRun.reasons[0].includes('not inferred'));
+});
+
+test('rf1735 main audit incorporates the device-xrun lane when its artifact exists', async () => {
+  const dir = fixture({production:true});
+  writeCorrelationArtifacts(dir);
+  const report = auditDeviceXruns(dir);
+  writeFileSync(join(dir,'device-xrun-oracle.json'),JSON.stringify(report,null,2) + '\n');
+  const audit = await auditRf1733(dir);
+  assert.equal(audit.device_xrun.verdict,'Pass');
+  assert.equal(audit.not_run.some(reason => reason.includes('device_xrun remains unobserved')),false);
+  assert.ok(audit.artifacts['device-xrun-oracle.json']);
 });
