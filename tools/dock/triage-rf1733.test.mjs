@@ -17,7 +17,7 @@ test('rf1733 triage series arguments require a fresh bounded plan', () => {
 });
 
 function fakeRun(abi,ratio,detected = true) {
-  const make = p99 => ({callback_ticks:{p99},late:0,legs:[{Missing:0,SubmitDropped:0}]});
+  const make = p99 => ({callback_ticks:{p99,p50:p99 / 2},late:0,legs:[{Missing:0,SubmitDropped:0}]});
   return {
     abi,
     audit:{negative_control_detected:detected},
@@ -30,6 +30,8 @@ test('rf1733 triage distribution keeps intermittent noise distinct from stable e
   const stable = summarizeRuns([fakeRun('vst3',1.2),fakeRun('vst3',1.3)]);
   assert.equal(stable.vst3.threshold_failures,2);
   assert.match(stable.vst3.classification,/stable/);
+  assert.deepEqual(stable.vst3.paired_deltas.b0_minus_floating.p99_ticks,{n:2,min:20,median:20,max:30,mean:25});
+  assert.deepEqual(stable.vst3.paired_deltas.b0_minus_floating.p50_ticks,{n:2,min:10,median:10,max:15,mean:12.5});
   const intermittent = summarizeRuns([fakeRun('vst3',1.2),fakeRun('vst3',1.0)]);
   assert.equal(intermittent.vst3.threshold_failures,1);
   assert.match(intermittent.vst3.classification,/intermittent/);

@@ -97,7 +97,7 @@ function keyCorrelation(samples, inputs, hz) {
     const overlap = sample.end_qpc >= input.down_start_qpc && sample.start_qpc <= input.up_end_qpc;
     const lagMs = (sample.start_qpc - input.up_end_qpc) * 1000 / hz;
     if (lagMs < 1000 || overlap)
-      lagged.push({duration:sample.end_qpc - sample.start_qpc,lagMs:Math.max(0,lagMs),overlap});
+      lagged.push({seq:sample.seq,duration:sample.end_qpc - sample.start_qpc,lagMs:Math.max(0,lagMs),overlap});
   }
   const offsetBuckets = new Map();
   const anchored = [];
@@ -117,9 +117,35 @@ function keyCorrelation(samples, inputs, hz) {
       offsetBuckets.get(offset).push(sample.end_qpc - sample.start_qpc);
     }
   }
+  const durations = samples.map(sample => sample.end_qpc - sample.start_qpc);
+  const callbackP99 = quantiles(durations)?.p99 ?? null;
+  const topSeqs = new Set(samples.filter(sample =>
+    callbackP99 != null && sample.end_qpc - sample.start_qpc >= callbackP99).map(sample => sample.seq));
+  const emptyLagCounts = () => ({overlap:0,'0-20ms':0,'20-100ms':0,'100-1000ms':0});
+  const lagClass = item => item.overlap ? 'overlap' : item.lagMs < 20 ? '0-20ms' : item.lagMs < 100 ? '20-100ms' : '100-1000ms';
+  const coverageRows = emptyLagCounts();
+  const topRowsByLag = emptyLagCounts();
+  const classifiedSeqs = new Set();
+  for (const item of lagged) {
+    const klass = lagClass(item);
+    classifiedSeqs.add(item.seq);
+    coverageRows[klass] += 1;
+    if (topSeqs.has(item.seq)) topRowsByLag[klass] += 1;
+  }
+  const unclassified = samples.filter(sample => !classifiedSeqs.has(sample.seq));
+  const topCallbackComposition = {
+    callback_p99_ticks:callbackP99,
+    top_row_count:topSeqs.size,
+    classified_row_count:classifiedSeqs.size,
+    unclassified_row_count:unclassified.length,
+    unclassified_top_row_count:unclassified.filter(sample => topSeqs.has(sample.seq)).length,
+    coverage_rows:coverageRows,
+    top_rows_by_lag:topRowsByLag,
+  };
   return {
     input_timing:inputTiming(sortedInputs,hz),
     lag_after_key_up:bucketStats(() => lagged,LAG_BUCKETS,hz),
+    top_callback_composition:topCallbackComposition,
     nearest_callback_anchor:{
       anchors:anchored,
       callback_start_minus_down_ticks:compactQuantiles(anchored.map(row => row.callback_start_minus_down_ticks),hz),
@@ -259,6 +285,21 @@ export function summarizeRuns(runs) {
     const ratios = selected.map(run => run.ratios.b0_closed_p99);
     const failures = selected.filter(run => run.ratios.b0_closed_p99 * 10 > 11).length;
     const negativeMissing = selected.filter(run => !run.audit.negative_control_detected).length;
+    const measuredDelta = (left,right,field) => selected.map(run => {
+      const a = run.measured[left]?.callback_ticks?.[field];
+      const b = run.measured[right]?.callback_ticks?.[field];
+      return typeof a === 'number' && typeof b === 'number' ? a - b : null;
+    });
+    const recomputedMeanDelta = (left,right) => selected.map(run => {
+      const a = run.arms?.[left]?.callback_ticks_recomputed?.mean_ticks;
+      const b = run.arms?.[right]?.callback_ticks_recomputed?.mean_ticks;
+      return typeof a === 'number' && typeof b === 'number' ? a - b : null;
+    });
+    const pairedDelta = (left,right) => ({
+      p50_ticks:distribution(measuredDelta(left,right,'p50')),
+      mean_ticks:distribution(recomputedMeanDelta(left,right)),
+      p99_ticks:distribution(measuredDelta(left,right,'p99')),
+    });
     out[abi] = {
       runs:selected.length,
       threshold_failures:failures,
@@ -268,6 +309,10 @@ export function summarizeRuns(runs) {
         distribution(selected.map(run => run.measured[arm]?.callback_ticks?.p99))])),
       callback_p50_ticks:Object.fromEntries(ARMS.map(arm => [arm,
         distribution(selected.map(run => run.measured[arm]?.callback_ticks?.p50))])),
+      paired_deltas:{
+        b0_minus_floating:pairedDelta('b0-keys','floating'),
+        b0_minus_closed:pairedDelta('b0-keys','closed'),
+      },
       late_max:Math.max(...selected.map(run => run.measured['b0-keys']?.late ?? 0)),
       missing_max:Math.max(...selected.map(run => run.measured['b0-keys']?.legs?.[0]?.Missing ?? 0)),
       submit_dropped_max:Math.max(...selected.map(run => run.measured['b0-keys']?.legs?.[0]?.SubmitDropped ?? 0)),
@@ -290,11 +335,12 @@ function reportMarkdown(runs,summary) {
   lines.push('');
   lines.push('## Run 分布');
   lines.push('');
-  lines.push('| ABI | run | imported | audit | closed p99 | floating p99 | B0 p99 | B0/closed | late | Missing | SubmitDropped | negative control |');
-  lines.push('| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+  lines.push('| ABI | run | imported | audit | closed p99 | floating p99 | B0 p99 | B0/closed | late | Missing | SubmitDropped | negative control | visual control |');
+  lines.push('| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |');
   for (const run of runs) {
     const b0 = run.measured['b0-keys'];
-    lines.push(`| ${run.abi} | ${path.basename(run.path)} | ${run.imported ? 'yes' : 'no'} | ${run.audit.verdict} | ${run.measured.closed.callback_ticks.p99} | ${run.measured.floating.callback_ticks.p99} | ${b0.callback_ticks.p99} | ${fmt(run.ratios.b0_closed_p99)} | ${b0.late} | ${b0.legs?.[0]?.Missing ?? '—'} | ${b0.legs?.[0]?.SubmitDropped ?? '—'} | ${run.audit.negative_control_detected ? 'detected' : 'missing'} |`);
+    const visual = run.audit.visual_positive_control ? 'pass' : (run.visual.floating.verdict ?? 'missing');
+    lines.push(`| ${run.abi} | ${path.basename(run.path)} | ${run.imported ? 'yes' : 'no'} | ${run.audit.verdict} | ${run.measured.closed.callback_ticks.p99} | ${run.measured.floating.callback_ticks.p99} | ${b0.callback_ticks.p99} | ${fmt(run.ratios.b0_closed_p99)} | ${b0.late} | ${b0.legs?.[0]?.Missing ?? '—'} | ${b0.legs?.[0]?.SubmitDropped ?? '—'} | ${run.audit.negative_control_detected ? 'detected' : 'missing'} | ${visual} |`);
   }
   lines.push('');
   lines.push('## ABI ごとの分布');
@@ -304,6 +350,20 @@ function reportMarkdown(runs,summary) {
   for (const [abi,item] of Object.entries(summary)) {
     const r = item.b0_closed_p99_ratio, c = item.callback_p99_ticks.closed, b = item.callback_p99_ticks['b0-keys'];
     lines.push(`| ${abi} | ${item.runs} | ${item.threshold_failures} | ${fmt(r?.median)} [${fmt(r?.min)}, ${fmt(r?.max)}] | ${fmt(c?.median,0)} [${fmt(c?.min,0)}, ${fmt(c?.max,0)}] | ${fmt(b?.median,0)} [${fmt(b?.min,0)}, ${fmt(b?.max,0)}] | ${item.classification} |`);
+  }
+  lines.push('');
+  lines.push('## run 内 paired delta');
+  lines.push('');
+  lines.push('p50/p99 は auditor の measured rows、mean は raw callback rows からの再計算。fixed arm order のため causal attribution ではない。');
+  lines.push('');
+  lines.push('| ABI | comparison | p50 delta median [min,max] | mean delta median [min,max] | p99 delta median [min,max] |');
+  lines.push('| --- | --- | --- | --- | --- |');
+  const distCell = value => value ? `${fmt(value.median,1)} [${fmt(value.min,1)}, ${fmt(value.max,1)}]` : '—';
+  for (const [abi,item] of Object.entries(summary)) {
+    for (const [key,label] of [['b0_minus_floating','B0 - floating'],['b0_minus_closed','B0 - closed']]) {
+      const delta = item.paired_deltas?.[key];
+      lines.push(`| ${abi} | ${label} | ${distCell(delta?.p50_ticks)} | ${distCell(delta?.mean_ticks)} | ${distCell(delta?.p99_ticks)} |`);
+    }
   }
   lines.push('');
   lines.push('## key → callback 時間相関');
@@ -316,6 +376,25 @@ function reportMarkdown(runs,summary) {
       const lag = key?.lag_after_key_up;
       const cell = bucket => bucket ? `${bucket.p50}/${bucket.p99}` : '—';
       lines.push(`| ${run.abi} | ${path.basename(run.path)} | ${arm} | ${key?.input_timing?.count ?? 0} | ${fmt(key?.input_timing?.pair_ms?.p50)}/${fmt(key?.input_timing?.pair_ms?.p99)} | ${lag?.overlap_send_or_paint?.n ?? 0} | ${cell(lag?.buckets?.['5-10ms'])} | ${cell(lag?.buckets?.['10-20ms'])} | ${cell(lag?.buckets?.['20-100ms'])} | ${cell(lag?.buckets?.['100-1000ms'])} |`);
+    }
+  }
+  lines.push('');
+  lines.push('## p99 tail rows の key 近接構成');
+  lines.push('');
+  lines.push('各セルは top rows に占める割合 / 全 classified rows に占める割合。100-1000ms が多数派なのは key が 1 秒周期で callback が 10 ms 周期だからであり、占有率そのものは因果を示さない。');
+  lines.push('');
+  lines.push('| ABI | run | arm | p99 ticks | top rows | 0-20ms | 20-100ms | 100-1000ms | unclassified top rows |');
+  lines.push('| --- | --- | --- | ---: | ---: | --- | --- | --- | ---: |');
+  const shareCell = (top,key) => {
+    if (!top?.classified_row_count || !top?.top_row_count) return '—';
+    const topCount = top.top_rows_by_lag?.[key] ?? 0;
+    const coverage = top.coverage_rows?.[key] ?? 0;
+    return `${fmt(100 * topCount / top.top_row_count,1)}%/${fmt(100 * coverage / top.classified_row_count,1)}%`;
+  };
+  for (const run of runs) {
+    for (const arm of EDITOR_ARMS) {
+      const top = run.arms[arm].key?.top_callback_composition;
+      lines.push(`| ${run.abi} | ${path.basename(run.path)} | ${arm} | ${fmt(top?.callback_p99_ticks,0)} | ${top?.top_row_count ?? 0} | ${shareCell(top,'0-20ms')} | ${shareCell(top,'20-100ms')} | ${shareCell(top,'100-1000ms')} | ${top?.unclassified_top_row_count ?? 0} |`);
     }
   }
   lines.push('');
@@ -338,6 +417,7 @@ function reportMarkdown(runs,summary) {
   lines.push('- host-wire key は 60 tick 周期で、WASAPI 10 ms callback に対してほぼ 100 callback 周期へ位相固定される。raw rows では因果ではなく時間相関だけを示す。');
   lines.push('- VST3 の fixture journal は OS window message 用で、wire `SendGuiKey` は HWND message として現れない。したがって VST3 では host 側 send の QPC と optical token / audio row の相関までしか観測できない。');
   lines.push('- desktop observer は attributed paint/present row を記録するが、全 GUI message の ETW 相当ではない。GUI メッセージ処理との相関が見えない場合も、message-level の寄与なしとは言えない。');
+  lines.push('- floating と b0-keys は同じ key workload を受ける。したがって B0−floating は key あり条件での docked/floating topology 差に近い一方、B0−closed は editor 生成と key workload を同時に含む。');
   lines.push('- arm 順は fixed workload の closed → floating → b0-keys であり、run 内の順序効果と B0 帰属はこのデータだけでは分離できない。');
   return lines.join('\n') + '\n';
 }
@@ -378,6 +458,7 @@ async function main() {
     interpretation_limits:[
       'exploratory correlations are not the predeclared oracle',
       'fixed arm order cannot separate B0 attribution from within-run order effects',
+      'floating and b0-keys both receive keys, so B0 minus closed includes editor creation and key workload together',
       'VST3 wire keys have no per-HWND raw-message receipt journal',
       'display rows are attributed paint/present observations, not a complete GUI message trace',
     ],
