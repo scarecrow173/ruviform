@@ -54,6 +54,7 @@ pub(crate) const HWND_NOTOPMOST: u64 = u64::MAX - 1;
 /// `HWND_BOTTOM`/`HWND_TOP` as the module's `u64` z-order vocabulary.
 pub(crate) const HWND_BOTTOM: u64 = 1;
 pub(crate) const HWND_TOP: u64 = 0;
+pub(crate) const HWND_TOPMOST: u64 = u64::MAX;
 /// `WM_SYSCOMMAND` plus the minimize/restore commands used by the
 /// ownerless-floating UX probe. These are window-management messages,
 /// never input injection.

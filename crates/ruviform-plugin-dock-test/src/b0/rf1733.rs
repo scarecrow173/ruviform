@@ -513,10 +513,10 @@ fn measure_arm(
                 0,
                 0,
                 win32::SWP_NOMOVE | win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
-                win32::HWND_TOP,
+                win32::HWND_TOPMOST,
             )
             .map_err(|e| format!("raise floating container: {e}"))?;
-            row["visibility_setup"]["floating_z_order"] = json!("HWND_TOP");
+            row["visibility_setup"]["floating_z_order"] = json!("HWND_TOPMOST");
             settle(100);
         }
     }
