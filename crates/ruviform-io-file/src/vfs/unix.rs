@@ -320,7 +320,7 @@ fn read_link_at(dirfd: RawFd, name: &OsStr) -> io::Result<OsString> {
 /// re-walks a path, and re-runs `MAY_READ`/LSM checks. `/proc`
 /// absent or reopen impossible → `Unsupported` (no silent fallback).
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn open_leaf(dirfd: RawFd, name: &OsStr) -> io::Result<(File, VfsProbe)> {
+pub(super) fn open_leaf(dirfd: RawFd, name: &OsStr) -> io::Result<(File, VfsProbe)> {
     let opath = open_opath(dirfd, name)?;
     let probe = probe_fd(opath.as_raw_fd())?;
     if probe.kind != VfsKind::File {
