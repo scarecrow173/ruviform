@@ -45,6 +45,7 @@ fn main() {
 
     patch_lib(&out.join("lib.rs"));
     patch_gui(&out.join("gui.rs"));
+    patch_gui_apartment(&out.join("gui/apartment.rs"));
 
     let wrapper = out.join("wrapper.rs");
     let lib = out.join("lib.rs");
@@ -104,8 +105,20 @@ fn patch_gui(path: &Path) {
     patch_gui_resize_visibility(&mut text);
     patch_gui_destroy_paths(&mut text);
     patch_gui_surface_ownership(&mut text);
+    patch_gui_capture_delivery(&mut text);
     patch_gui_insert_docked(&mut text);
     fs::write(path, text).expect("write patched gui.rs");
+}
+
+fn patch_gui_apartment(path: &Path) {
+    let mut text = fs::read_to_string(path).expect("read copied gui/apartment.rs");
+    replace_once(
+        &mut text,
+        "//! process. No OLE drag/drop, clipboard or other OleInitialize contract is\n",
+        "//! process. No OLE drag/drop, clipboard or other `OleInitialize` contract is\n",
+        "keep the copied B0 runner lint-clean without editing production",
+    );
+    fs::write(path, text).expect("write patched gui/apartment.rs");
 }
 
 fn patch_gui_dispatch(text: &mut String) {
@@ -296,6 +309,76 @@ fn patch_gui_surface_ownership(text: &mut String) {
                 },
 ",
         "mark floating containers as runner-owned",
+    );
+}
+
+fn patch_gui_capture_delivery(text: &mut String) {
+    replace_once(
+        text,
+        "use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};\n",
+        "use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};\nuse windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;\n",
+        "import GetCapture only in the copied B0 runner",
+    );
+    replace_once(
+        text,
+        "    DispatchMessageW, GetClassInfoW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,\n",
+        "    DispatchMessageW, GetClassInfoW, GetMessageW, IsChild, MSG, PM_NOREMOVE, PeekMessageW,\n    PostMessageW,\n",
+        "import IsChild only in the copied B0 runner",
+    );
+    replace_once(
+        text,
+        r"/// deepest visible descendant under the point and the message lands
+/// there carrying that child's client coordinates — exactly where a
+/// physical click at the same spot would land were this surface
+/// topmost. A point resolving to no descendant — outside the
+/// container's client bounds, or over chrome no child covers — is a
+/// defined drop: an uncaptured surface receives no out-of-bounds
+/// pointer messages, and the reply still reports `Ok`.
+",
+        r"/// deepest visible descendant under the point. In this RF#1763
+/// test-only copy, a capture owner inside this surface supersedes that
+/// hit-test answer for mouse delivery, matching Win32 capture routing;
+/// foreign capture owners and the no-capture case keep the original
+/// hit-test/drop behavior. The message lands on the selected target
+/// carrying that child's client coordinates — exactly where a physical
+/// click at the same spot would land were this surface topmost. A point
+/// resolving to no descendant and no in-surface capture — outside the
+/// container's client bounds, or over chrome no child covers — is a
+/// defined drop: an uncaptured surface receives no out-of-bounds pointer
+/// messages, and the reply still reports `Ok`.
+",
+        "document capture-aware routing in the copied B0 runner",
+    );
+    replace_once(
+        text,
+        r"    // SAFETY: `pt` is a valid POINT on the stack; `RealChildWindowFromPoint`
+    // takes the parent's client coordinates and searches only this
+    // window's own descendant tree — never the desktop z-order.
+    let target = unsafe { RealChildWindowFromPoint(surface.hwnd, POINT { x, y }) };
+    if target.is_null() {
+        return;
+    }
+",
+        r"    // SAFETY: `pt` is a valid POINT on the stack; `RealChildWindowFromPoint`
+    // takes the parent's client coordinates and searches only this
+    // window's own descendant tree — never the desktop z-order.
+    let hit = unsafe { RealChildWindowFromPoint(surface.hwnd, POINT { x, y }) };
+    // SAFETY: `GetCapture` queries only this UI thread's capture state.
+    // The editor plugin creates its HWND on this same runner UI thread, so
+    // this is the editor-side capture owner rather than the dispatcher's
+    // or orchestrator's queue state.
+    let capture = unsafe { GetCapture() };
+    // SAFETY: `IsChild` is a read-only ancestry query over Win32 handles;
+    // both handles are live for this surface delivery or the answer is
+    // merely false for a stale/foreign handle.
+    let capture_in_surface = !capture.is_null()
+        && (capture == surface.hwnd || unsafe { IsChild(surface.hwnd, capture) } != 0);
+    let target = if capture_in_surface { capture } else { hit };
+    if target.is_null() {
+        return;
+    }
+",
+        "route in-surface captured mouse delivery in the copied B0 runner",
     );
 }
 

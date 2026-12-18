@@ -985,6 +985,7 @@ fn win32_adapter_selftest() -> Value {
 impl Execute<B2Op> for B2HostBackend {
     type Output = B2Output;
 
+    #[expect(clippy::too_many_lines)]
     fn execute(&mut self, op: B2Op) -> B2Output {
         match op {
             B2Op::Instantiate {
