@@ -206,7 +206,20 @@ impl Desktop {
                 || origin.x > self.bounds.right - WIDTH as i32
                 || origin.y > self.bounds.bottom - HEIGHT as i32
             {
-                return Err("offscreen, DPI or clipped marker".into());
+                return Err(format!(
+                    "offscreen, DPI or clipped marker: visible={} iconic={} dpi_dock={} dpi_editor={} client={}x{} origin={},{} bounds={},{}",
+                    IsWindowVisible(dock).as_bool(),
+                    IsIconic(dock).as_bool(),
+                    GetDpiForWindow(dock),
+                    GetDpiForWindow(editor),
+                    rect.right,
+                    rect.bottom,
+                    origin.x,
+                    origin.y,
+                    self.bounds.right,
+                    self.bounds.bottom,
+                )
+                .into());
             }
             for (x, y) in [
                 (0, 0),
