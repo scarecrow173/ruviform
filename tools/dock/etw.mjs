@@ -6,6 +6,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 export const AUDIO_PROVIDER = '{AE4BD3BE-F36F-45B6-8D21-BDD6FB832853}';
 export const AUDIO_GLITCH_KEYWORD = '0x0400000000000000';
+export const AUDIO_CLIENT_PROVIDER = '{6E7B1892-5288-5FE5-8F34-E3B0DC671FD2}';
+export const AUDIO_SERVICE_PROVIDER = '{3D2B6366-47A4-5E10-6974-E5F7DE0D3F28}';
+export const AUDIO_CROSSPROCESS_PROVIDER = '{D375F14E-9624-5A18-F53E-5BCE2043A97F}';
 export const D3D11_PROVIDER = '{DB6F6DDB-AC77-4E88-8253-819DF9BBF140}';
 export const D3D11_RESOURCES_KEYWORD = '0x4';
 
@@ -50,9 +53,14 @@ function text(tag, xml) {
   return new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(xml)?.[1]?.trim() ?? null;
 }
 
+function xmlText(value) {
+  const entities = {'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'"};
+  return value.replace(/&(?:amp|lt|gt|quot|apos);/g,entity => entities[entity]);
+}
+
 function numberOrString(value) {
   if (value == null) return null;
-  const trimmed = value.trim();
+  const trimmed = xmlText(value).trim();
   if (/^0x[0-9a-f]+$/i.test(trimmed)) return trimmed.toUpperCase();
   const number = Number(trimmed);
   return Number.isSafeInteger(number) ? number : trimmed;
@@ -75,9 +83,11 @@ export function parseXmlEvents(xmlPath) {
       opcode:Number(text('Opcode',block)),
       task:Number(text('Task',block)),
       keywords:text('Keywords',block),
+      activity_id:/<Correlation ActivityID="([^"]+)"/.exec(block)?.[1]?.toUpperCase() ?? null,
+      task_name:(/<RenderingInfo\b[\s\S]*?<Task>([^<]*)<\/Task>/.exec(block)?.[1] ?? '').trim() || null,
       qpc:Number(/<TimeCreated RawTime="(\d+)"/.exec(block)?.[1] ?? 0),
       pid:Number(/<Execution ProcessID="(\d+)"/.exec(block)?.[1] ?? 0),
-      tid:Number(/ThreadID="(\d+)"/.exec(block)?.[1] ?? 0),
+      tid:Number(/\sThreadID="(\d+)"/.exec(block)?.[1] ?? 0),
       data,
     });
   }
