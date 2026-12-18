@@ -45,7 +45,6 @@ fn main() {
 
     patch_lib(&out.join("lib.rs"));
     patch_gui(&out.join("gui.rs"));
-    patch_gui_apartment(&out.join("gui/apartment.rs"));
 
     let wrapper = out.join("wrapper.rs");
     let lib = out.join("lib.rs");
@@ -108,17 +107,6 @@ fn patch_gui(path: &Path) {
     patch_gui_capture_delivery(&mut text);
     patch_gui_insert_docked(&mut text);
     fs::write(path, text).expect("write patched gui.rs");
-}
-
-fn patch_gui_apartment(path: &Path) {
-    let mut text = fs::read_to_string(path).expect("read copied gui/apartment.rs");
-    replace_once(
-        &mut text,
-        "//! process. No OLE drag/drop, clipboard or other OleInitialize contract is\n",
-        "//! process. No OLE drag/drop, clipboard or other `OleInitialize` contract is\n",
-        "keep the copied B0 runner lint-clean without editing production",
-    );
-    fs::write(path, text).expect("write patched gui/apartment.rs");
 }
 
 fn patch_gui_dispatch(text: &mut String) {
