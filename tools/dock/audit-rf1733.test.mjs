@@ -173,16 +173,25 @@ function writeTextureFixture(dir, arms) {
   },null,2) + '\n');
 }
 
-function fixture({separation = false, production = false, reverse = false} = {}) {
+function fixture({separation = false, production = false, reverse = false, productionOrder = null} = {}) {
   const dir = mkdtempSync(join(tmpdir(),'rf1733-audit-'));
   const forward = ['closed','floating','floating-320x240','b0-keys','b0-320x240'];
   const productionForward = ['closed','floating','prod-l1-direct'];
-  const armNames = production ? reverse ? [...productionForward].reverse() : productionForward :
+  const productionOrders = {
+    forward:productionForward,
+    reverse:[...productionForward].reverse(),
+    'closed-prod-floating':['closed','prod-l1-direct','floating'],
+    'floating-closed-prod':['floating','closed','prod-l1-direct'],
+    'floating-prod-closed':['floating','prod-l1-direct','closed'],
+    'prod-closed-floating':['prod-l1-direct','closed','floating'],
+  };
+  const order = production ? productionOrder ?? (reverse ? 'reverse' : 'forward') :
+    reverse ? 'reverse' : 'forward';
+  const armNames = production ? productionOrders[order] :
     separation ? reverse ? [...forward].reverse() : forward : ['closed','floating','b0-keys'];
   const schema = production ? RF1735_PRODUCTION_SCHEMA : separation ? RF1733_SEPARATION_SCHEMA : RF1733_SCHEMA;
   const method = production ? 'PROD' : 'B0';
   const ordered = separation || production;
-  const order = reverse ? 'reverse' : 'forward';
   const starts = Object.fromEntries(armNames.map((arm,i) => [arm,500_000_000 + i * 1_000_000_000]));
   const arms = {};
   const displayRows = [], resourceRows = [];
@@ -343,6 +352,17 @@ test('rf1735 production auditor validates the production suite, order and deltas
     for (const field of ['mean','p50','p99'])
       assert.deepEqual(Object.keys(report.production.deltas[field]),['prod_minus_floating','prod_minus_closed']);
     assert.equal(report.production.deltas.mean.prod_minus_floating,100);
+  }
+});
+
+
+
+test('rf1735 production auditor accepts every predeclared full-order permutation', async () => {
+  for (const order of ['forward','reverse','closed-prod-floating','floating-closed-prod','floating-prod-closed','prod-closed-floating']) {
+    const report = await auditRf1733(fixture({production:true,productionOrder:order}));
+    assert.equal(report.arm_order,order);
+    assert.equal(report.audio.verdict,'Pass');
+    assert.equal(report.visual.verdict,'Pass');
   }
 });
 

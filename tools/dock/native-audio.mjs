@@ -89,13 +89,15 @@ export async function measureAudio(dir, header, row) {
   check(Array.isArray(a.streams) && a.streams.length === n &&
     a.streams.every((s,i) => s.pid === (i ? row.sibling_pid : row.pid) &&
       natural(s.generation) && s.handle === (i ? row.sibling_handle : row.handle)), invalid('endpoint identity'));
-  const samplesFile = arm + '.audio.jsonl';
+  const samplesFile = row.kind === 'arm-segment' ?
+    `${arm}.seg${row.segment_index}.audio.jsonl` : arm + '.audio.jsonl';
   check(a.samples_file === samplesFile && digest(a.samples_sha256), invalid('samples file binding'));
   const hash = createHash('sha256');
   const ticks = [], legs = a.streams.map(count);
   let frames = 0, previous, late = 0, first, minFrames = Infinity, maxFrames = 0;
-  const target = header.seconds * a.rate;
-  const targetTicks = header.seconds * a.qpc_hz;
+  const seconds = row.segment_seconds ?? header.seconds;
+  const target = seconds * a.rate;
+  const targetTicks = seconds * a.qpc_hz;
   const strict = a.coverage === 'frames+qpc-v1';
   check(positive(targetTicks) && (strict || !Object.hasOwn(a, 'coverage')), invalid('unknown capture window'));
   const resize = arm === 'resize' ? resizeDiagnostics(row, strict) : null;
@@ -147,7 +149,7 @@ export async function measureAudio(dir, header, row) {
     invalid('incomplete audio window or silent path'));
   // Keep the historical edge rule only for existing frame-only captures.
   const span = previous.end_qpc - first;
-  check(span > header.seconds * a.qpc_hz / 2, invalid('shortened real-time observation'));
+  check(span > seconds * a.qpc_hz / 2, invalid('shortened real-time observation'));
   if (strict) check(span >= targetTicks, invalid('truncated callback span'));
   const short = !strict && (span + frameTicks(maxFrames, a.qpc_hz) < targetTicks ||
     row.end_qpc - row.start_qpc < targetTicks);

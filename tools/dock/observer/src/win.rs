@@ -128,6 +128,7 @@ pub fn run() -> Result<()> {
     let mut last_boundary = Instant::now();
 
     let mut recovery = false;
+    let mut next_recovery = 0_i64;
     let path = dir.join("live.json");
     loop {
         let live: Value = serde_json::from_slice(&fs::read(&path)?)?;
@@ -138,7 +139,8 @@ pub fn run() -> Result<()> {
                 "rf1242-native-v1"
                     | "rf1733-direct-callback-v1"
                     | "rf1733-separation-callback-v1"
-                    | "rf1735-production-callback-v1",
+                    | "rf1735-production-callback-v1"
+                    | "rf1795-production-soak-v1",
             )
         ) || live["kind"] != "live"
             || live["run_id"] != id
@@ -169,6 +171,7 @@ pub fn run() -> Result<()> {
                 groups = Some(Group::open(&live)?);
                 views = Default::default();
                 recovery = false;
+                next_recovery = 0;
             } else if previous["pid"] != live["pid"]
                 || previous["sibling_pid"] != live["sibling_pid"]
             {
@@ -197,7 +200,8 @@ pub fn run() -> Result<()> {
         let mut gap = |reason: String| -> Result<()> {
             if gaps.insert(reason.clone()) {
                 events.write(&json!({"kind":"gap","stage":stage,"reason":reason,"run_id":id,
-                    "observer_pid":std::process::id(),"host_pid":host,"arm":live["arm"],"qpc":now,"qpc_hz":hz}))?;
+                    "observer_pid":std::process::id(),"host_pid":host,"arm":live["arm"],
+                    "segment_index":live["segment_index"].clone(),"qpc":now,"qpc_hz":hz}))?;
             }
             Ok(())
         };
@@ -223,9 +227,22 @@ pub fn run() -> Result<()> {
                 };
                 Some((phase, due))
             }
-            "post-close" if !recovery && now >= number(&live, "qpc")? + hz => {
-                recovery = true;
-                Some(("after_close", now))
+            "post-close" if now >= number(&live, "qpc")? + hz => {
+                if next_recovery == 0 {
+                    next_recovery = number(&live, "qpc")? + hz;
+                }
+                if now >= next_recovery + hz {
+                    gap("missed post-close resource deadline".into())?;
+                    next_recovery = now + hz;
+                }
+                if now >= next_recovery {
+                    let due = next_recovery;
+                    next_recovery += hz;
+                    recovery = true;
+                    Some(("after_close", due))
+                } else {
+                    None
+                }
             }
             _ => None,
         };

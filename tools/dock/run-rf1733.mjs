@@ -13,16 +13,21 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const target = 'x86_64-pc-windows-msvc';
 const dock = 'ruviform-plugin-dock-test';
 
+export const PRODUCTION_ORDERS = ['forward','reverse','closed-prod-floating','floating-closed-prod','floating-prod-closed','prod-closed-floating'];
+
 export function plan(args, env, platform, arch) {
   if (platform !== 'win32' || arch !== 'x64') throw Error('NotRun: interactive Windows x64 required');
   if (args[0] !== '--abi' || !['vst3','clap'].includes(args[1]) || ![3,7].includes(args.length) || !args[2]?.trim())
-    throw Error('usage: node tools/dock/run-rf1733.mjs --abi vst3|clap NEW_OUTPUT_ROOT [--suite separation|production --order forward|reverse]');
+    throw Error('usage: node tools/dock/run-rf1733.mjs --abi vst3|clap NEW_OUTPUT_ROOT [--suite separation|production|production-soak --order ORDER]');
   let suite = 'canonical', order = 'forward';
   if (args.length === 7) {
-    if (args[3] !== '--suite' || !['separation','production'].includes(args[4]) || args[5] !== '--order' || !['forward','reverse'].includes(args[6]))
-      throw Error('only --suite separation|production --order forward|reverse is supported');
+    if (args[3] !== '--suite' || !['separation','production','production-soak'].includes(args[4]) || args[5] !== '--order')
+      throw Error('only --suite separation|production|production-soak --order ORDER is supported');
     suite = args[4];
     order = args[6];
+    const valid = suite === 'separation' ? ['forward','reverse'] :
+      suite === 'production' ? PRODUCTION_ORDERS : ['forward'];
+    if (!valid.includes(order)) throw Error(`order ${order} is not predeclared for suite ${suite}`);
   }
   if (!env.RVF_C4_MACHINE?.trim() || /mock|synthetic|^<.*>$/i.test(env.RVF_C4_MACHINE))
     throw Error('set RVF_C4_MACHINE: actual OS, CPU, GPU, driver and display; no personal identifiers');
@@ -43,7 +48,7 @@ export function plan(args, env, platform, arch) {
       '--bin','plugin-dock-b0-perf-rf1733','--bin','plugin-dock-b0-l1-runner'],
     [...build,'--manifest-path','tools/dock/observer/Cargo.toml'],
   ];
-  if (suite === 'production') {
+  if (suite === 'production' || suite === 'production-soak') {
     builds.push([...build,'-p',productionRunnerPackage(abi),'--features','host',
       '--bin',productionRunnerStem(abi)]);
   }
@@ -218,13 +223,14 @@ async function run() {
   if (sha !== revision()) throw Error('checkout changed during build');
   const fixtureName = abi === 'vst3' ? 'ruviform_plugin_test_vst3.dll' : 'ruviform_plugin_test_clap.dll';
   const names = ['plugin-dock-b0-perf-rf1733.exe','plugin-dock-b0-l1-runner.exe',fixtureName,'plugin-dock-observer.exe'];
-  if (suite === 'production') names.push(productionRunnerStem(abi) + '.exe');
+  if (suite === 'production' || suite === 'production-soak') names.push(productionRunnerStem(abi) + '.exe');
   const sha256 = Object.fromEntries(names.map(name =>
     [name, createHash('sha256').update(readFileSync(join(bin,name))).digest('hex')]));
   mkdirSync(out);
   const thresholdSource = suite === 'separation' ?
     'rf1733-separation-pre-measurement.md' : suite === 'production' ?
-    'rf1735-production-pre-measurement.md' : 'rf1733-thresholds-pre-measurement.md';
+    'rf1735-production-pre-measurement.md' : suite === 'production-soak' ?
+    'rf1795-tail-soak-pre-measurement.md' : 'rf1733-thresholds-pre-measurement.md';
   copyFileSync(join(root,'tools','dock',thresholdSource),join(out,'thresholds-pre-measurement.md'));
   copyFileSync(join(root,'tools','dock','rf1733-workload-keys.json'),join(out,'workload-keys.json'));
   const data = join(out,abi);
@@ -240,7 +246,7 @@ async function run() {
   let graphicsTrace = null;
   let audioTrace = null;
   let audioCorrelationTraces = [];
-  if (suite !== 'canonical') {
+  if (!['canonical','production-soak'].includes(suite)) {
     const unique = `${process.pid}-${Date.now().toString(36)}`;
     if (suite === 'separation') {
       try {
@@ -345,7 +351,7 @@ async function run() {
     if (summary.residual_processes.processes?.length) failed = true;
     save();
   }
-  if (suite === 'production' && existsSync(join(data,'audio-correlation-etw.json'))) {
+  if ((suite === 'production' || suite === 'production-soak') && existsSync(join(data,'audio-correlation-etw.json'))) {
     const xrunAudit = spawnSync(process.execPath,[join(root,'tools','dock','audit-rf1735-device-xruns.mjs'),data],
       {cwd:root,encoding:'utf8',maxBuffer:4*1024*1024});
     summary.device_xrun_oracle_exit = xrunAudit.status;
@@ -366,7 +372,8 @@ async function run() {
     writeFileSync(join(data,'audio-correlation-oracle.stdout.txt'),correlationAudit.stdout ?? '',{flag:'wx'});
     writeFileSync(join(data,'audio-correlation-oracle.stderr.txt'),correlationAudit.stderr ?? '',{flag:'wx'});
   }
-  const result = spawnSync(process.execPath,[join(root,'tools','dock','audit-rf1733.mjs'),data],
+  const auditScript = suite === 'production-soak' ? 'audit-rf1795-soak.mjs' : 'audit-rf1733.mjs';
+  const result = spawnSync(process.execPath,[join(root,'tools','dock',auditScript),data],
     {cwd:root,encoding:'utf8',maxBuffer:16*1024*1024});
   summary.audit_exit = result.status;
   summary.ended = new Date().toISOString();
