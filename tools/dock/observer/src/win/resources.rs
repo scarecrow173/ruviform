@@ -291,13 +291,16 @@ impl Group {
         let busy = adapter.and_then(|a| gpu::busiest(engines.as_ref()?, &self.pids, a));
         let bytes = adapter
             .and_then(|a| gpu::exclusive(dedicated.as_ref()?, shared.as_ref()?, &self.pids, a));
+        let host_busy = adapter.and_then(|a| gpu::host_busiest(engines.as_ref()?, &self.pids, a));
+        let host_bytes = adapter.and_then(|a| gpu::host_dedicated(dedicated.as_ref()?, &self.pids, a));
         Ok(json!({
             "run_id":live["run_id"],"arm":live["arm"],"pid":live["pid"],"phase":phase,
             "qpc_hz":live["qpc_hz"],"qpc":stamp,"read_end_qpc":qpc()?,
             "processes":proc,"observer_pid":std::process::id(),"adapter":adapter,
             "cpu_100ns":total.cpu,"private_bytes":total.private,"working_set_bytes":total.working_set,
             "handles":total.handles,"hwnds":hwnds,
-            "gpu_percent":busy,"gpu_bytes":bytes,"gpu_engines":engines,
+            "gpu_percent":busy,"gpu_bytes":bytes,"gpu_host_percent":host_busy,
+            "gpu_host_dedicated_bytes":host_bytes,"gpu_engines":engines,
             "gpu_dedicated":dedicated,"gpu_shared":shared,
             "textures":null,"leases":null
         }))

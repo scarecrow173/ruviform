@@ -121,6 +121,11 @@ impl Desktop {
             let mut rows = Vec::new();
             let visual_arm = if live["schema"] == "rf1733-direct-callback-v1" {
                 matches!(live["arm"].as_str(), Some("floating" | "b0-keys"))
+            } else if live["schema"] == "rf1733-separation-callback-v1" {
+                matches!(
+                    live["arm"].as_str(),
+                    Some("floating" | "floating-320x240" | "b0-keys" | "b0-320x240")
+                )
             } else {
                 matches!(
                     live["arm"].as_str(),

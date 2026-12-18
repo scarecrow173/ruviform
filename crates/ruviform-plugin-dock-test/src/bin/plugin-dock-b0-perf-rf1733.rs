@@ -14,6 +14,15 @@ fn main() -> ExitCode {
             }
         };
     }
+    if args.len() == 1 && args[0] == "--audio-glitch-control" {
+        return match ruviform_plugin_dock_test::b0::rf1733::audio_glitch_control() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("rf1733 audio glitch control: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let options = match ruviform_plugin_dock_test::b0::rf1733::Options::parse(&args) {
         Ok(options) => options,
         Err(error) => {

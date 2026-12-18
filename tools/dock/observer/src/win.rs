@@ -134,7 +134,9 @@ pub fn run() -> Result<()> {
         let stage = live["stage"].as_str().ok_or("no stage")?;
         if !matches!(
             live["schema"].as_str(),
-            Some("rf1242-native-v1" | "rf1733-direct-callback-v1")
+            Some(
+                "rf1242-native-v1" | "rf1733-direct-callback-v1" | "rf1733-separation-callback-v1",
+            )
         ) || live["kind"] != "live"
             || live["run_id"] != id
             || number(&live, "host_pid")? != host

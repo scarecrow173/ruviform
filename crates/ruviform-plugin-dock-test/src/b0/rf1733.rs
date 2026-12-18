@@ -36,8 +36,11 @@ use super::{
     release_native_slot, runner_path, settle, wait_editor_child, wait_window_gone, with_spawn_env,
 };
 
-/// Raw acquisition schema. The auditor compares the whole string.
+/// Raw canonical acquisition schema. The auditor compares the whole string.
 pub const SCHEMA: &str = "rf1733-direct-callback-v1";
+/// Raw separation-series acquisition schema. The extra controlled arms are
+/// deliberately not representable as the canonical three-arm schema.
+pub const SEPARATION_SCHEMA: &str = "rf1733-separation-callback-v1";
 /// Canonical workload digest fixed before measurement.
 pub const WORKLOAD_SHA256: &str =
     "9295982f8dafbbff92c092ba526cd6fd196d5928bc43389b1205a8f3d190e455";
@@ -47,6 +50,53 @@ const KEY_B: i16 = 0x42;
 const TICK_NS: u64 = 16_666_667;
 const KEY_EVERY_TICKS: u64 = 60;
 const WARMUP_TICKS: u64 = 60;
+const CONTROL_SURFACE_WIDTH: f64 = 320.0;
+const CONTROL_SURFACE_HEIGHT: f64 = 240.0;
+
+/// Acquisition suite selected before measurement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Suite {
+    /// Canonical three-arm RF#1733 comparison.
+    Canonical,
+    /// Five-arm surface-size/topology separation series.
+    Separation,
+}
+
+impl Suite {
+    fn schema(self) -> &'static str {
+        match self {
+            Self::Canonical => SCHEMA,
+            Self::Separation => SEPARATION_SCHEMA,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Canonical => "canonical",
+            Self::Separation => "separation",
+        }
+    }
+}
+
+/// Predeclared arm order for a separation series.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ArmOrder {
+    /// The canonical forward direction.
+    Forward,
+    /// Exact reverse of the forward separation direction.
+    Reverse,
+}
+
+impl ArmOrder {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Forward => "forward",
+            Self::Reverse => "reverse",
+        }
+    }
+}
 
 /// Parsed command-line options for the acquisition binary.
 pub struct Options {
@@ -56,6 +106,10 @@ pub struct Options {
     pub abi: Abi,
     /// Canonical workload JSON file.
     pub workload: PathBuf,
+    /// Predeclared comparison suite.
+    pub suite: Suite,
+    /// Predeclared execution order.
+    pub order: ArmOrder,
 }
 
 impl Options {
@@ -67,6 +121,8 @@ impl Options {
         let mut out_dir = None;
         let mut abi = None;
         let mut workload = None;
+        let mut suite = Suite::Canonical;
+        let mut order = ArmOrder::Forward;
         let mut i = 0;
         while i < args.len() {
             let value = |i: usize| args.get(i + 1).cloned();
@@ -87,14 +143,35 @@ impl Options {
                     workload = Some(PathBuf::from(value(i).ok_or("--workload requires a path")?));
                     i += 1;
                 }
+                "--suite" => {
+                    suite = match value(i).as_deref() {
+                        Some("canonical") => Suite::Canonical,
+                        Some("separation") => Suite::Separation,
+                        _ => return Err("--suite requires canonical or separation".into()),
+                    };
+                    i += 1;
+                }
+                "--order" => {
+                    order = match value(i).as_deref() {
+                        Some("forward") => ArmOrder::Forward,
+                        Some("reverse") => ArmOrder::Reverse,
+                        _ => return Err("--order requires forward or reverse".into()),
+                    };
+                    i += 1;
+                }
                 other => return Err(format!("unknown argument {other}")),
             }
             i += 1;
+        }
+        if suite == Suite::Canonical && order != ArmOrder::Forward {
+            return Err("canonical suite has only the predeclared forward order".into());
         }
         Ok(Self {
             out_dir: out_dir.ok_or("missing --out")?,
             abi: abi.ok_or("missing --abi")?,
             workload: workload.ok_or("missing --workload")?,
+            suite,
+            order,
         })
     }
 }
@@ -103,17 +180,44 @@ impl Options {
 enum PerfArm {
     Closed,
     Floating,
+    FloatingSmall,
     B0Keys,
+    B0Small,
 }
 
 impl PerfArm {
-    const ALL: [Self; 3] = [Self::Closed, Self::Floating, Self::B0Keys];
+    fn sequence(suite: Suite, order: ArmOrder) -> Vec<Self> {
+        match (suite, order) {
+            (Suite::Canonical, ArmOrder::Forward) => {
+                vec![Self::Closed, Self::Floating, Self::B0Keys]
+            }
+            (Suite::Separation, ArmOrder::Forward) => vec![
+                Self::Closed,
+                Self::Floating,
+                Self::FloatingSmall,
+                Self::B0Keys,
+                Self::B0Small,
+            ],
+            (Suite::Separation, ArmOrder::Reverse) => vec![
+                Self::B0Small,
+                Self::B0Keys,
+                Self::FloatingSmall,
+                Self::Floating,
+                Self::Closed,
+            ],
+            (Suite::Canonical, ArmOrder::Reverse) => {
+                unreachable!("canonical reverse is rejected while parsing")
+            }
+        }
+    }
 
     fn name(self) -> &'static str {
         match self {
             Self::Closed => "closed",
             Self::Floating => "floating",
+            Self::FloatingSmall => "floating-320x240",
             Self::B0Keys => "b0-keys",
+            Self::B0Small => "b0-320x240",
         }
     }
 
@@ -121,11 +225,19 @@ impl PerfArm {
         !matches!(self, Self::Closed)
     }
 
+    fn docked(self) -> bool {
+        matches!(self, Self::B0Keys | Self::B0Small)
+    }
+
+    fn normalized_size(self) -> bool {
+        matches!(self, Self::FloatingSmall | Self::B0Small)
+    }
+
     fn mode(self) -> Option<AttachMode> {
         match self {
             Self::Closed => None,
-            Self::Floating => Some(AttachMode::Floating),
-            Self::B0Keys => Some(AttachMode::Docked),
+            Self::Floating | Self::FloatingSmall => Some(AttachMode::Floating),
+            Self::B0Keys | Self::B0Small => Some(AttachMode::Docked),
         }
     }
 }
@@ -277,7 +389,7 @@ fn open_editor(
         .begin_session(handle)
         .map_err(|e| format!("begin_session: {e:?}"))?;
     let result = {
-        let mut ops = editor_ops(host, handle, gui, arm == PerfArm::B0Keys);
+        let mut ops = editor_ops(host, handle, gui, arm.docked());
         sessions
             .session_mut(id)
             .ok_or("session missing after begin")?
@@ -297,7 +409,7 @@ fn close_editor(
     arm: PerfArm,
 ) -> Result<(), String> {
     let close = {
-        let mut ops = editor_ops(host, handle, gui, arm == PerfArm::B0Keys);
+        let mut ops = editor_ops(host, handle, gui, arm.docked());
         sessions
             .session_mut(id)
             .ok_or("session missing before close")?
@@ -352,7 +464,7 @@ fn drive_keys(
         }
         return Ok(());
     };
-    let mut ops = editor_ops(host, handle, gui, arm == PerfArm::B0Keys);
+    let mut ops = editor_ops(host, handle, gui, arm.docked());
     let duration_qpc = |ticks: u64| -> Result<i64, String> {
         let ns = i128::from(TICK_NS) * i128::from(ticks);
         i64::try_from((ns * i128::from(hz) + 500_000_000) / 1_000_000_000)
@@ -436,8 +548,8 @@ fn arm_info(
         "child_exe": "plugin-dock-b0-l1-runner.exe",
         "handle": format!("{handle:?}"),
         "editor_hwnd": editor_hwnd,
-        "dock_hwnd": if arm == PerfArm::Floating { floating_container_hwnd } else { host_container_hwnd },
-        "dock_owner_pid": if arm == PerfArm::Floating { child_pid } else { std::process::id() },
+        "dock_hwnd": if matches!(arm, PerfArm::Floating | PerfArm::FloatingSmall) { floating_container_hwnd } else { host_container_hwnd },
+        "dock_owner_pid": if matches!(arm, PerfArm::Floating | PerfArm::FloatingSmall) { child_pid } else { std::process::id() },
         "generation": Value::Null,
         "sibling": Value::Null,
     })
@@ -451,6 +563,10 @@ fn measure_arm(
     run: &mut Run,
     arm: PerfArm,
     abi: Abi,
+    schema: &'static str,
+    order: ArmOrder,
+    sequence_index: usize,
+    sequence_len: usize,
     handle: PluginHandle,
     child_pid: u32,
     parent: ParentSlotLease,
@@ -459,10 +575,13 @@ fn measure_arm(
 ) -> Result<(), String> {
     let mut row = json!({
         "kind":"arm",
-        "schema":SCHEMA,
+        "schema":schema,
         "method":"B0",
         "workload_sha256":WORKLOAD_SHA256,
         "arm":arm.name(),
+        "arm_order":order.name(),
+        "sequence_index":sequence_index,
+        "sequence_len":sequence_len,
         "abi":abi.name(),
         "pid":child_pid,
         "host_pid":std::process::id(),
@@ -470,11 +589,13 @@ fn measure_arm(
         "sibling_pid":Value::Null,
         "sibling_handle":Value::Null,
     });
+    let before_open_qpc = now()?;
+    row["before_open_qpc"] = json!(before_open_qpc);
     run.publish_with_schema(
         arm_info(arm, handle, child_pid, 0, 0, host_container_hwnd),
         "before",
-        now()?,
-        SCHEMA,
+        before_open_qpc,
+        schema,
     )?;
     settle(1000);
 
@@ -485,15 +606,30 @@ fn measure_arm(
         let id = open_editor(host, sessions, gui, handle, parent, arm)?;
         session_id = Some(id);
         {
-            let mut ops = editor_ops(host, handle, gui, arm == PerfArm::B0Keys);
+            let mut ops = editor_ops(host, handle, gui, arm.docked());
             sessions
                 .session_mut(id)
                 .ok_or("visibility session missing")?
                 .set_visibility(&mut ops, true)
                 .map_err(|e| format!("show {}: {e:?}", arm.name()))?;
         }
+        if arm.normalized_size() {
+            let mut ops = editor_ops(host, handle, gui, arm.docked());
+            sessions
+                .session_mut(id)
+                .ok_or("surface-control session missing")?
+                .set_size(
+                    &mut ops,
+                    editor_size(CONTROL_SURFACE_WIDTH, CONTROL_SURFACE_HEIGHT),
+                )
+                .map_err(|e| format!("normalize {} surface: {e:?}", arm.name()))?;
+            row["surface_control"] = json!({
+                "set_gui_size":[CONTROL_SURFACE_WIDTH,CONTROL_SURFACE_HEIGHT],
+                "before_measurement":true,
+            });
+        }
         settle(250);
-        let (parent_hwnd, same_pid) = if arm == PerfArm::Floating {
+        let (parent_hwnd, same_pid) = if matches!(arm, PerfArm::Floating | PerfArm::FloatingSmall) {
             floating_container = win32::container(child_pid).ok_or("floating container missing")?;
             (floating_container, true)
         } else {
@@ -505,7 +641,7 @@ fn measure_arm(
             "set_gui_visibility":true,
             "input_injection":false,
         });
-        if arm == PerfArm::Floating {
+        if matches!(arm, PerfArm::Floating | PerfArm::FloatingSmall) {
             win32::set_window_pos(
                 floating_container,
                 0,
@@ -528,7 +664,7 @@ fn measure_arm(
         floating_container,
         host_container_hwnd,
     );
-    run.publish_with_schema(live.clone(), "ready", now()?, SCHEMA)?;
+    run.publish_with_schema(live.clone(), "ready", now()?, schema)?;
     settle(2000);
 
     let endpoint = host
@@ -552,7 +688,7 @@ fn measure_arm(
     let start = i64::try_from(worker.start_qpc()).map_err(|e| e.to_string())?;
     row["start_qpc"] = json!(start);
     live["start_qpc"] = json!(start);
-    run.publish_with_schema(live.clone(), "start", start, SCHEMA)?;
+    run.publish_with_schema(live.clone(), "start", start, schema)?;
 
     let activity_path = run.dir.join(format!("{}.activity.jsonl", arm.name()));
     let activity_file =
@@ -583,7 +719,7 @@ fn measure_arm(
     let end = now()?;
     row["end_qpc"] = json!(end);
     live["end_qpc"] = json!(end);
-    let publish_stop = run.publish_with_schema(live.clone(), "stop", end, SCHEMA);
+    let publish_stop = run.publish_with_schema(live.clone(), "stop", end, schema);
     let (endpoint, sibling, audio) = worker.stop().map_err(|e| format!("WASAPI stop: {e}"))?;
     if sibling.is_some() {
         return Err("unexpected sibling endpoint".into());
@@ -623,6 +759,8 @@ fn measure_arm(
     row["ownership"] = json!({
         "sessions_registered_end": sessions.session_for_instance(handle).is_none(),
     });
+    let post_close_qpc = now()?;
+    row["post_close_qpc"] = json!(post_close_qpc);
     run.row(row)?;
     run.publish_with_schema(
         arm_info(
@@ -634,8 +772,8 @@ fn measure_arm(
             host_container_hwnd,
         ),
         "post-close",
-        now()?,
-        SCHEMA,
+        post_close_qpc,
+        schema,
     )?;
     settle(2000);
     Ok(())
@@ -650,6 +788,20 @@ pub fn audio_inventory() -> Result<(), String> {
     println!(
         "{}",
         serde_json::to_string_pretty(&render_inventory()?).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+/// Runs the bounded private-stream audio glitch detector control and prints
+/// its raw session metadata as JSON. The control never manipulates machine
+/// priority or the measured MMCSS path.
+///
+/// # Errors
+/// Returns WASAPI setup/control errors or serialization errors.
+pub fn audio_glitch_control() -> Result<(), String> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&DeviceArm::control()?).map_err(|e| e.to_string())?
     );
     Ok(())
 }
@@ -683,14 +835,22 @@ pub fn run(options: &Options) -> Result<(), String> {
     fs::write(run.dir.join("wasapi-render-inventory.json"), inventory)
         .map_err(|e| format!("WASAPI inventory write: {e}"))?;
     let machine = std::env::var("RVF_C4_MACHINE").unwrap_or_else(|_| "unrecorded".into());
+    let schema = options.suite.schema();
+    let arm_order = PerfArm::sequence(options.suite, options.order)
+        .iter()
+        .map(|arm| arm.name())
+        .collect::<Vec<_>>();
     run.row(json!({
         "kind":"run",
-        "schema":SCHEMA,
+        "schema":schema,
         "method":"B0",
         "workload":"keys",
         "workload_sha256":workload_digest,
         "workload_json":workload,
         "abi":options.abi.name(),
+        "suite":options.suite.name(),
+        "arm_order":options.order.name(),
+        "arm_sequence":arm_order,
         "machine":machine,
         "os":"windows",
         "release":true,
@@ -699,7 +859,11 @@ pub fn run(options: &Options) -> Result<(), String> {
         "fixture_sha256":fixture_sha,
         "runner_sha256":runner_sha,
         "executable_sha256":executable_sha,
-        "thresholds":"evidence/rf1733/thresholds-pre-measurement.md",
+        "thresholds":if options.suite == Suite::Separation {
+            "tools/dock/rf1733-separation-pre-measurement.md"
+        } else {
+            "tools/dock/rf1733-thresholds-pre-measurement.md"
+        },
         "oracle":"independent raw-row auditor; artifact verdict fields are ignored",
     }))?;
 
@@ -709,7 +873,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         mounts,
         ruviform_ui_gpui::RealWindowOptions::default(),
         |gui| {
-            body_result = Some(acquire_body(gui, &mut run, options.abi, &fixture, hz));
+            body_result = Some(acquire_body(gui, &mut run, options, &fixture, hz));
         },
     );
     if let Err(error) = outcome {
@@ -725,10 +889,12 @@ pub fn run(options: &Options) -> Result<(), String> {
 fn acquire_body(
     gui: &mut RealOsGuiTest,
     run: &mut Run,
-    abi: Abi,
+    options: &Options,
     fixture: &Fixture,
     hz: i64,
 ) -> Result<(), String> {
+    let abi = options.abi;
+    let schema = options.suite.schema();
     let Some(window) = gui.windows().into_iter().next() else {
         return Err("real-window session mounted no window".into());
     };
@@ -758,7 +924,8 @@ fn acquire_body(
     drive_processing(&mut host, handle)?;
     let mut sessions = PluginEditorSessions::new();
 
-    for arm in PerfArm::ALL {
+    let sequence = PerfArm::sequence(options.suite, options.order);
+    for (sequence_index, arm) in sequence.iter().copied().enumerate() {
         measure_arm(
             &mut host,
             &mut sessions,
@@ -766,6 +933,10 @@ fn acquire_body(
             run,
             arm,
             abi,
+            schema,
+            options.order,
+            sequence_index,
+            sequence.len(),
             handle,
             child_pid,
             parent,
@@ -784,11 +955,11 @@ fn acquire_body(
     drop(host);
     run.row(json!({
         "kind":"cleanup",
-        "schema":SCHEMA,
+        "schema":schema,
         "api":cleanup,
     }))?;
     let release = release_native_slot(gui, window, &native_lease);
-    run.row(json!({"kind":"lease-release","schema":SCHEMA,"result":release}))?;
-    run.publish_with_schema(json!({"arm":"end"}), "end", now()?, SCHEMA)?;
+    run.row(json!({"kind":"lease-release","schema":schema,"result":release}))?;
+    run.publish_with_schema(json!({"arm":"end"}), "end", now()?, schema)?;
     Ok(())
 }

@@ -3,9 +3,10 @@
 // evidence directory, and never promotes observer/audio gaps to Pass.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { AUDIO_GLITCH_KEYWORD, AUDIO_PROVIDER, D3D11_PROVIDER, D3D11_RESOURCES_KEYWORD, exportXml, parseXmlEvents, sha256File, startTrace, stopTrace, writeJson, writeJsonl } from './etw.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const target = 'x86_64-pc-windows-msvc';
@@ -13,8 +14,15 @@ const dock = 'ruviform-plugin-dock-test';
 
 export function plan(args, env, platform, arch) {
   if (platform !== 'win32' || arch !== 'x64') throw Error('NotRun: interactive Windows x64 required');
-  if (args[0] !== '--abi' || !['vst3','clap'].includes(args[1]) || args.length !== 3 || !args[2]?.trim())
-    throw Error('usage: node tools/dock/run-rf1733.mjs --abi vst3|clap NEW_OUTPUT_ROOT');
+  if (args[0] !== '--abi' || !['vst3','clap'].includes(args[1]) || ![3,7].includes(args.length) || !args[2]?.trim())
+    throw Error('usage: node tools/dock/run-rf1733.mjs --abi vst3|clap NEW_OUTPUT_ROOT [--suite separation --order forward|reverse]');
+  let suite = 'canonical', order = 'forward';
+  if (args.length === 7) {
+    if (args[3] !== '--suite' || args[4] !== 'separation' || args[5] !== '--order' || !['forward','reverse'].includes(args[6]))
+      throw Error('only --suite separation --order forward|reverse is supported');
+    suite = args[4];
+    order = args[6];
+  }
   if (!env.RVF_C4_MACHINE?.trim() || /mock|synthetic|^<.*>$/i.test(env.RVF_C4_MACHINE))
     throw Error('set RVF_C4_MACHINE: actual OS, CPU, GPU, driver and display; no personal identifiers');
   if (env.RUVIFORM_L1_REAL_PLUGIN_DIR !== undefined) throw Error('unset RUVIFORM_L1_REAL_PLUGIN_DIR');
@@ -34,7 +42,7 @@ export function plan(args, env, platform, arch) {
       '--bin','plugin-dock-b0-perf-rf1733','--bin','plugin-dock-b0-l1-runner'],
     [...build,'--manifest-path','tools/dock/observer/Cargo.toml'],
   ];
-  return {out, builds, abi, bin:join(root,'target','dock-lab',target,'release')};
+  return {out, builds, abi, suite, order, bin:join(root,'target','dock-lab',target,'release')};
 }
 
 function execute(command, args, allowed = [0]) {
@@ -84,8 +92,113 @@ function residualProcesses(names) {
   return {processes};
 }
 
+function readJsonl(file) {
+  return readFileSync(file,'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+}
+
+function exportD3dTrace(trace, data) {
+  const xml = trace.etl.replace(/\.etl$/i,'.xml');
+  exportXml(trace,xml);
+  const events = parseXmlEvents(xml);
+  const runFile = join(data,'run.jsonl');
+  const arms = existsSync(runFile) ? readJsonl(runFile).filter(row => row.kind === 'arm') : [];
+  const pids = new Set();
+  for (const arm of arms) {
+    pids.add(arm.pid);
+    pids.add(arm.host_pid);
+  }
+  const rows = [];
+  for (const event of events) {
+    if (event.provider !== D3D11_PROVIDER.toUpperCase() || ![12,13,14,18].includes(event.event_id) ||
+      !pids.has(event.pid)) continue;
+    rows.push({
+      schema:'rf1733-d3d11-resource-event-v1',
+      qpc:event.qpc,pid:event.pid,tid:event.tid,event_id:event.event_id,opcode:event.opcode,task:event.task,
+      object:event.data.pID3D11Resource,surface:event.data.pIDXGISurface,device:event.data.pID3D11Device,
+      width:event.data.Width,height:event.data.Height,format:event.data.Format,usage:event.data.Usage,
+      bind_flags:event.data.BindFlags,misc_flags:event.data.MiscFlags,
+    });
+  }
+  const rowsFile = join(data,'d3d11-resource-events.jsonl');
+  writeJsonl(rowsFile,rows);
+  const header = events.find(event => event.data.EventsLost != null || event.data.BuffersLost != null);
+  const meta = {
+    schema:'rf1733-d3d11-resource-etw-v1',
+    provider:D3D11_PROVIDER,
+    keyword:D3D11_RESOURCES_KEYWORD,
+    session:trace.name,
+    qpc_clock:'perf',
+    etl_file:trace.etl,
+    etl_sha256:sha256File(trace.etl),
+    xml_sha256:sha256File(xml),
+    events_file:'d3d11-resource-events.jsonl',
+    events_sha256:sha256File(rowsFile),
+    event_rows:rows.length,
+    events_lost:header?.data.EventsLost ?? null,
+    buffers_lost:header?.data.BuffersLost ?? null,
+    tracerpt_xml_deleted:true,
+    filter:'Texture2D Start/Stop/DCStart/Rotate events for the measured host and child process IDs only; unfiltered ETL remains beside this evidence root',
+    stop_status:trace.stop?.status ?? null,
+  };
+  writeJson(join(data,'d3d11-resource-etw.json'),meta);
+  rmSync(xml,{force:true});
+  return meta;
+}
+
+function writeAudioControl(data, control) {
+  writeFileSync(join(data,'audio-glitch-control.stdout.txt'),control.stdout ?? '',{flag:'wx'});
+  writeFileSync(join(data,'audio-glitch-control.stderr.txt'),control.stderr ?? '',{flag:'wx'});
+  try {
+    writeJson(join(data,'audio-glitch-control.json'),JSON.parse(control.stdout));
+  } catch {
+    writeJson(join(data,'audio-glitch-control.json'),{parse_error:true});
+  }
+}
+
+function exportAudioTrace(trace, data, control, executable) {
+  const xml = trace.etl.replace(/\.etl$/i,'.xml');
+  exportXml(trace,xml);
+  const events = parseXmlEvents(xml);
+  const rows = events.filter(event => event.provider === AUDIO_PROVIDER.toUpperCase()).map(event => ({
+    schema:'rf1733-audio-glitch-event-v1',
+    qpc:event.qpc,pid:event.pid,tid:event.tid,event_id:event.event_id,version:event.version,
+    opcode:event.opcode,task:event.task,keywords:event.keywords,data:event.data,
+  }));
+  const rowsFile = join(data,'audio-glitch-events.jsonl');
+  writeJsonl(rowsFile,rows);
+  const header = events.find(event => event.data.EventsLost != null || event.data.BuffersLost != null);
+  writeJson(join(data,'audio-glitch-etw.json'),{
+    schema:'rf1733-audio-glitch-etw-v1',
+    provider:AUDIO_PROVIDER,
+    keyword:AUDIO_GLITCH_KEYWORD,
+    session:trace.name,
+    qpc_clock:'perf',
+    etl_file:trace.etl,
+    etl_sha256:sha256File(trace.etl),
+    xml_sha256:sha256File(xml),
+    events_file:'audio-glitch-events.jsonl',
+    events_sha256:sha256File(rowsFile),
+    event_rows:rows.length,
+    events_lost:header?.data.EventsLost ?? null,
+    buffers_lost:header?.data.BuffersLost ?? null,
+    tracerpt_xml_deleted:true,
+    stop_status:trace.stop?.status ?? null,
+    control:{
+      executable_sha256:sha256File(executable),
+      pid:control?.pid ?? null,
+      status:control?.status ?? null,
+      signal:control?.signal ?? null,
+      timed_out:control?.error?.code === 'ETIMEDOUT',
+      stdout_sha256:createHash('sha256').update(control?.stdout ?? '').digest('hex'),
+      stderr_sha256:createHash('sha256').update(control?.stderr ?? '').digest('hex'),
+    },
+    scope:'all Microsoft-Windows-Audio GlitchKeyword events during acquisition plus the bounded private-stream post-acquisition control; no machine-wide input or priority manipulation',
+  });
+  rmSync(xml,{force:true});
+}
+
 async function run() {
-  const {out, builds, bin, abi} = plan(process.argv.slice(2), process.env, process.platform, process.arch);
+  const {out, builds, bin, abi, suite, order} = plan(process.argv.slice(2), process.env, process.platform, process.arch);
   const sha = revision();
   const started = new Date().toISOString();
   for (const args of builds) execute('cargo', args);
@@ -95,10 +208,12 @@ async function run() {
   const sha256 = Object.fromEntries(names.map(name =>
     [name, createHash('sha256').update(readFileSync(join(bin,name))).digest('hex')]));
   mkdirSync(out);
-  copyFileSync(join(root,'evidence','rf1733','thresholds-pre-measurement.md'),join(out,'thresholds-pre-measurement.md'));
-  copyFileSync(join(root,'evidence','rf1733','workload-keys.json'),join(out,'workload-keys.json'));
+  const thresholdSource = suite === 'separation' ?
+    'rf1733-separation-pre-measurement.md' : 'rf1733-thresholds-pre-measurement.md';
+  copyFileSync(join(root,'tools','dock',thresholdSource),join(out,'thresholds-pre-measurement.md'));
+  copyFileSync(join(root,'tools','dock','rf1733-workload-keys.json'),join(out,'workload-keys.json'));
   const data = join(out,abi);
-  const summary = {abi, sha, sha256, target, builds, started,
+  const summary = {abi, suite, order, sha, sha256, target, builds, started,
     rustc:read('rustc',['+1.100.0','--version','--verbose']),
     sdk:process.env.WindowsSDKVersion || null, machine:process.env.RVF_C4_MACHINE,
     thresholds_sha256:createHash('sha256').update(readFileSync(join(out,'thresholds-pre-measurement.md'))).digest('hex'),
@@ -107,10 +222,39 @@ async function run() {
   const save = () => writeFileSync(join(out,'lab.json'),JSON.stringify(summary,null,2) + '\n');
   save();
   let failed = false;
+  let graphicsTrace = null;
+  let audioTrace = null;
+  if (suite === 'separation') {
+    const unique = `${process.pid}-${Date.now().toString(36)}`;
+    try {
+      graphicsTrace = startTrace({
+        name:`rf1733-d3d-${unique}`,
+        provider:D3D11_PROVIDER,
+        keyword:D3D11_RESOURCES_KEYWORD,
+        etl:join(out,'d3d11-resources.etl'),
+      });
+      summary.d3d11_etw_session = graphicsTrace.name;
+    } catch (e) {
+      summary.d3d11_etw_start_error = e.message;
+    }
+    try {
+      audioTrace = startTrace({
+        name:`rf1733-audio-${unique}`,
+        provider:AUDIO_PROVIDER,
+        keyword:AUDIO_GLITCH_KEYWORD,
+        etl:join(out,'audio-glitch.etl'),
+      });
+      summary.audio_etw_session = audioTrace.name;
+    } catch (e) {
+      summary.audio_etw_start_error = e.message;
+    }
+    save();
+  }
   try {
     const acquire = () => {
-      summary.runner_exit = execute(join(bin,names[0]),[
-        '--out',data,'--abi',abi,'--workload',join(out,'workload-keys.json')],[0,1]);
+      const args = ['--out',data,'--abi',abi,'--workload',join(out,'workload-keys.json')];
+      if (suite === 'separation') args.push('--suite','separation','--order',order);
+      summary.runner_exit = execute(join(bin,names[0]),args,[0,1]);
       if (summary.runner_exit) failed = true;
     };
     const sidecar = spawn(join(bin,names[3]),[data],{cwd:root,stdio:'inherit'});
@@ -120,10 +264,39 @@ async function run() {
     console.error('acquisition:', e.message);
     failed = true;
   } finally {
+    let audioControl = null;
+    if (audioTrace && summary.runner_exit === 0 && existsSync(data)) {
+      audioControl = spawnSync(join(bin,names[0]),['--audio-glitch-control'],{encoding:'utf8',timeout:10_000});
+      try { writeAudioControl(data,audioControl); }
+      catch (e) { summary.audio_control_write_error = e.message; }
+    }
+    if (audioTrace) {
+      try {
+        audioTrace = stopTrace(audioTrace);
+        if (existsSync(data) && audioControl) exportAudioTrace(audioTrace,data,audioControl,join(bin,names[0]));
+      } catch (e) {
+        summary.audio_etw_error = e.message;
+      }
+    }
+    if (graphicsTrace) {
+      try {
+        graphicsTrace = stopTrace(graphicsTrace);
+        if (existsSync(data)) exportD3dTrace(graphicsTrace,data);
+      } catch (e) {
+        summary.d3d11_etw_error = e.message;
+      }
+    }
     summary.capture_ended = new Date().toISOString();
     summary.residual_processes = residualProcesses([names[0],names[1],names[3]]);
     if (summary.residual_processes.processes?.length) failed = true;
     save();
+  }
+  if (existsSync(join(data,'audio-glitch-etw.json'))) {
+    const audioAudit = spawnSync(process.execPath,[join(root,'tools','dock','audit-rf1733-audio-etw.mjs'),data],
+      {cwd:root,encoding:'utf8',maxBuffer:4*1024*1024});
+    summary.audio_oracle_exit = audioAudit.status;
+    writeFileSync(join(data,'audio-glitch-oracle.stdout.txt'),audioAudit.stdout ?? '',{flag:'wx'});
+    writeFileSync(join(data,'audio-glitch-oracle.stderr.txt'),audioAudit.stderr ?? '',{flag:'wx'});
   }
   const result = spawnSync(process.execPath,[join(root,'tools','dock','audit-rf1733.mjs'),data],
     {cwd:root,encoding:'utf8',maxBuffer:16*1024*1024});
