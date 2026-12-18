@@ -1,0 +1,776 @@
+//! RF#1733 method-agnostic performance/RT non-interference acquisition.
+//!
+//! This lane deliberately contains no verdict logic. It fixes the workload,
+//! records raw WASAPI/input/live-observer inputs, and leaves Pass/Fail/NotRun
+//! to the independent Node.js auditor. It is test-only and never changes the
+//! production runner, production capability advertisement, or RT processing.
+
+use std::fs;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use ruviform_audio_core::SampleRate;
+use ruviform_plugin_core::ProcessConfig;
+use ruviform_plugin_host::{
+    AttachMode, EditorOpError, EndpointBounds, EndpointDetachStatus, EndpointDetachToken,
+    GuiKeyDirection, GuiKeyEvent, GuiModifiers, HostCommand, HostReply, L1EditorOps,
+    OutOfProcessIsolation, OutOfProcessSpec, ParentLease, ParentSlotLease, PluginEditorSessionId,
+    PluginEditorSessions, PluginHandle, PluginHost,
+};
+use ruviform_ui::dock::ViewInstanceId;
+use ruviform_ui::native_slot::SlotLease;
+use ruviform_ui_gpui::RealOsGuiTest;
+use ruviform_ui_test::SemanticGuiTest;
+use serde_json::{Value, json};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+
+use crate::artifact;
+use crate::c2_poc::win32;
+use crate::c2_poc::{DeviceArm, render_inventory};
+use crate::dock_device_plan::Run;
+
+use super::{
+    Abi, B0_RUNNER_STEM, Fixture, editor_size, lease_native_slot, load_fixture, real_window_mounts,
+    release_native_slot, runner_path, settle, wait_editor_child, wait_window_gone, with_spawn_env,
+};
+
+/// Raw acquisition schema. The auditor compares the whole string.
+pub const SCHEMA: &str = "rf1733-direct-callback-v1";
+/// Canonical workload digest fixed before measurement.
+pub const WORKLOAD_SHA256: &str =
+    "9295982f8dafbbff92c092ba526cd6fd196d5928bc43389b1205a8f3d190e455";
+const SECONDS: u32 = 60;
+const AUDIO_MAX_FRAMES: u32 = 512;
+const KEY_B: i16 = 0x42;
+const TICK_NS: u64 = 16_666_667;
+const KEY_EVERY_TICKS: u64 = 60;
+const WARMUP_TICKS: u64 = 60;
+
+/// Parsed command-line options for the acquisition binary.
+pub struct Options {
+    /// Fresh output directory, normally beneath `evidence/rf1733/`.
+    pub out_dir: PathBuf,
+    /// Real ABI fixture for this run.
+    pub abi: Abi,
+    /// Canonical workload JSON file.
+    pub workload: PathBuf,
+}
+
+impl Options {
+    /// Parses machine-facing arguments. No user-facing interactive UI.
+    ///
+    /// # Errors
+    /// Returns usage text for missing or contradictory arguments.
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut out_dir = None;
+        let mut abi = None;
+        let mut workload = None;
+        let mut i = 0;
+        while i < args.len() {
+            let value = |i: usize| args.get(i + 1).cloned();
+            match args[i].as_str() {
+                "--out" => {
+                    out_dir = Some(PathBuf::from(value(i).ok_or("--out requires a path")?));
+                    i += 1;
+                }
+                "--abi" => {
+                    abi = match value(i).as_deref() {
+                        Some("vst3") => Some(Abi::Vst3),
+                        Some("clap") => Some(Abi::Clap),
+                        _ => return Err("--abi requires vst3 or clap".into()),
+                    };
+                    i += 1;
+                }
+                "--workload" => {
+                    workload = Some(PathBuf::from(value(i).ok_or("--workload requires a path")?));
+                    i += 1;
+                }
+                other => return Err(format!("unknown argument {other}")),
+            }
+            i += 1;
+        }
+        Ok(Self {
+            out_dir: out_dir.ok_or("missing --out")?,
+            abi: abi.ok_or("missing --abi")?,
+            workload: workload.ok_or("missing --workload")?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PerfArm {
+    Closed,
+    Floating,
+    B0Keys,
+}
+
+impl PerfArm {
+    const ALL: [Self; 3] = [Self::Closed, Self::Floating, Self::B0Keys];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Floating => "floating",
+            Self::B0Keys => "b0-keys",
+        }
+    }
+
+    fn editor(self) -> bool {
+        !matches!(self, Self::Closed)
+    }
+
+    fn mode(self) -> Option<AttachMode> {
+        match self {
+            Self::Closed => None,
+            Self::Floating => Some(AttachMode::Floating),
+            Self::B0Keys => Some(AttachMode::Docked),
+        }
+    }
+}
+
+fn now() -> Result<i64, String> {
+    let mut value = 0_i64;
+    // SAFETY: writable stack output for the Win32 counter.
+    unsafe { QueryPerformanceCounter(&raw mut value) }.map_err(|e| e.to_string())?;
+    (value > 0)
+        .then_some(value)
+        .ok_or_else(|| "negative QPC".into())
+}
+
+fn qpc_hz() -> Result<i64, String> {
+    let mut value = 0_i64;
+    // SAFETY: writable stack output for the Win32 frequency.
+    unsafe { QueryPerformanceFrequency(&raw mut value) }.map_err(|e| e.to_string())?;
+    (value > 0)
+        .then_some(value)
+        .ok_or_else(|| "invalid QPC frequency".into())
+}
+
+fn validate_workload(path: &Path) -> Result<(Value, String), String> {
+    let bytes = fs::read(path).map_err(|e| format!("workload read: {e}"))?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|e| format!("workload JSON: {e}"))?;
+    let digest = artifact::sha256_hex(path).map_err(|e| format!("workload hash: {e}"))?;
+    if digest != WORKLOAD_SHA256 {
+        return Err(format!(
+            "canonical workload digest mismatch: got {digest}, require {WORKLOAD_SHA256}"
+        ));
+    }
+    let expected = json!({
+        "schema":"rf1733-workload-v1",
+        "workload":"keys",
+        "seconds":SECONDS,
+        "audio":{"rate":48_000,"channels":2,"max_frames":AUDIO_MAX_FRAMES},
+        "input":{
+            "kind":"host-wire-key",
+            "key":"b",
+            "key_code":KEY_B,
+            "every_ticks":KEY_EVERY_TICKS,
+            "tick_ns":TICK_NS,
+            "warmup_ticks":WARMUP_TICKS,
+            "pair":"down+up"
+        }
+    });
+    for (key, want) in expected.as_object().expect("object") {
+        if &value[key] != want {
+            return Err(format!("workload field {key} mismatch"));
+        }
+    }
+    Ok((value, digest))
+}
+
+fn drive_processing(host: &mut PluginHost, handle: PluginHandle) -> Result<(), String> {
+    let rate = SampleRate::new(48_000).map_err(|e| format!("sample rate: {e}"))?;
+    let config =
+        ProcessConfig::new(rate, 1, AUDIO_MAX_FRAMES).map_err(|e| format!("ProcessConfig: {e}"))?;
+    for command in [
+        HostCommand::Initialize { handle },
+        HostCommand::Activate { handle, config },
+        HostCommand::StartProcessing { handle },
+    ] {
+        host.execute(command)
+            .map_err(|e| format!("lifecycle command: {e}"))?;
+    }
+    Ok(())
+}
+
+fn instantiate_b0(
+    fixture: &Fixture,
+    spawn_env: &[(&str, String)],
+) -> Result<(PluginHost, PluginHandle, u32), String> {
+    let program = runner_path(B0_RUNNER_STEM)?;
+    let mut spec = OutOfProcessSpec::new(fixture.descriptor, program.into_os_string());
+    spec.isolation = OutOfProcessIsolation::Dedicated;
+    spec.command_timeout = Duration::from_millis(500);
+    let mut host = PluginHost::new();
+    host.register_out_of_process(spec)
+        .map_err(|e| format!("register_out_of_process: {e}"))?;
+    let runner_file = format!("{B0_RUNNER_STEM}{}", std::env::consts::EXE_SUFFIX);
+    with_spawn_env(spawn_env, || {
+        let before = win32::fixture_runners_named(&runner_file)?;
+        let reply = host
+            .execute(HostCommand::Instantiate {
+                plugin_id: fixture.descriptor.id.to_string(),
+            })
+            .map_err(|e| format!("Instantiate: {e}"))?;
+        let HostReply::Instantiated { handle } = reply else {
+            return Err(format!("Instantiate replied {reply:?}"));
+        };
+        let after = win32::fixture_runners_named(&runner_file)?;
+        let mut new: Vec<u32> = after
+            .into_iter()
+            .filter(|pid| !before.contains(pid))
+            .collect();
+        if new.len() != 1 {
+            return Err(format!("expected one new B0 runner, saw {}", new.len()));
+        }
+        let Some(child_pid) = new.pop() else {
+            return Err("missing B0 runner pid".into());
+        };
+        Ok((host, handle, child_pid))
+    })
+}
+
+fn key_b(direction: GuiKeyDirection) -> GuiKeyEvent {
+    GuiKeyEvent {
+        direction,
+        key: 'b',
+        key_code: KEY_B,
+        modifiers: GuiModifiers::NONE,
+    }
+}
+
+fn editor_ops<'a, 'g: 'a>(
+    host: &'a mut PluginHost,
+    handle: PluginHandle,
+    gui: &'g RealOsGuiTest,
+    docked: bool,
+) -> L1EditorOps<'a> {
+    if docked {
+        L1EditorOps::with_redeemer(
+            host,
+            handle,
+            Box::new(move |session_lease| {
+                gui.redeem_native_lease(session_lease.raw())
+                    .map(|token| ParentLease::new(SlotLease::new(session_lease.raw()).seq(), token))
+                    .map_err(|_| EditorOpError::LeaseRejected)
+            }),
+        )
+    } else {
+        L1EditorOps::new(host, handle)
+    }
+}
+
+fn open_editor(
+    host: &mut PluginHost,
+    sessions: &mut PluginEditorSessions,
+    gui: &RealOsGuiTest,
+    handle: PluginHandle,
+    parent: ParentSlotLease,
+    arm: PerfArm,
+) -> Result<PluginEditorSessionId, String> {
+    let Some(mode) = arm.mode() else {
+        return Err("closed arm has no editor mode".into());
+    };
+    let id = sessions
+        .begin_session(handle)
+        .map_err(|e| format!("begin_session: {e:?}"))?;
+    let result = {
+        let mut ops = editor_ops(host, handle, gui, arm == PerfArm::B0Keys);
+        sessions
+            .session_mut(id)
+            .ok_or("session missing after begin")?
+            .open(&mut ops, &parent, editor_size(400.0, 300.0), mode)
+    };
+    result
+        .map_err(|e| format!("open {}: {e:?}", arm.name()))
+        .map(|_| id)
+}
+
+fn close_editor(
+    host: &mut PluginHost,
+    sessions: &mut PluginEditorSessions,
+    gui: &RealOsGuiTest,
+    handle: PluginHandle,
+    id: PluginEditorSessionId,
+    arm: PerfArm,
+) -> Result<(), String> {
+    let close = {
+        let mut ops = editor_ops(host, handle, gui, arm == PerfArm::B0Keys);
+        sessions
+            .session_mut(id)
+            .ok_or("session missing before close")?
+            .close(&mut ops)
+    };
+    close.map_err(|e| format!("close {}: {e:?}", arm.name()))?;
+    sessions
+        .end_session(id)
+        .map_err(|e| format!("end_session {}: {e:?}", arm.name()))
+}
+
+fn wait_for_qpc(target: i64) -> Result<(), String> {
+    while now()? < target {
+        thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+fn write_activity_header(writer: &mut BufWriter<fs::File>, arm: PerfArm) -> Result<(), String> {
+    serde_json::to_writer(
+        &mut *writer,
+        &json!({
+            "kind":"activity-header",
+            "schema":"rf1733-activity-v1",
+            "arm":arm.name(),
+            "input":"host-wire SendGuiKey; no SendInput; no physical input",
+            "workload":"keys"
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    writer.write_all(b"\n").map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| e.to_string())
+}
+
+#[expect(clippy::too_many_arguments)]
+fn drive_keys(
+    host: &mut PluginHost,
+    sessions: &mut PluginEditorSessions,
+    gui: &RealOsGuiTest,
+    handle: PluginHandle,
+    session: Option<PluginEditorSessionId>,
+    arm: PerfArm,
+    start_qpc: i64,
+    hz: i64,
+    writer: &mut BufWriter<fs::File>,
+) -> Result<(), String> {
+    write_activity_header(writer, arm)?;
+    let end = start_qpc + i64::from(SECONDS) * hz;
+    let Some(session) = session.filter(|_| arm.editor()) else {
+        while now()? < end {
+            thread::sleep(Duration::from_millis(10));
+        }
+        return Ok(());
+    };
+    let mut ops = editor_ops(host, handle, gui, arm == PerfArm::B0Keys);
+    let duration_qpc = |ticks: u64| -> Result<i64, String> {
+        let ns = i128::from(TICK_NS) * i128::from(ticks);
+        i64::try_from((ns * i128::from(hz) + 500_000_000) / 1_000_000_000)
+            .map_err(|e| e.to_string())
+    };
+    let key_every_qpc = duration_qpc(KEY_EVERY_TICKS)?;
+    let mut target = start_qpc + duration_qpc(WARMUP_TICKS)?;
+    let mut input_id = 0_u64;
+    while target < end {
+        wait_for_qpc(target)?;
+        let before = now()?;
+        let down = sessions
+            .session_mut(session)
+            .ok_or("input session missing")?
+            .send_key(&mut ops, key_b(GuiKeyDirection::Down));
+        let after_down = now()?;
+        let up = sessions
+            .session_mut(session)
+            .ok_or("input session missing")?
+            .send_key(&mut ops, key_b(GuiKeyDirection::Up));
+        let after_up = now()?;
+        serde_json::to_writer(
+            &mut *writer,
+            &json!({
+                "kind":"input",
+                "arm":arm.name(),
+                "input_id":input_id,
+                "key":"b",
+                "key_code":KEY_B,
+                "scheduled_qpc":target,
+                "down_start_qpc":before,
+                "down_end_qpc":after_down,
+                "up_end_qpc":after_up,
+                "down_ok":down.is_ok(),
+                "down_error":down.err().map(|e| format!("{e:?}")),
+                "up_ok":up.is_ok(),
+                "up_error":up.err().map(|e| format!("{e:?}")),
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+        writer.write_all(b"\n").map_err(|e| e.to_string())?;
+        input_id += 1;
+        target += key_every_qpc;
+    }
+    serde_json::to_writer(
+        &mut *writer,
+        &json!({
+            "kind":"activity-complete",
+            "arm":arm.name(),
+            "inputs":input_id,
+            "end_qpc":now()?,
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    writer.write_all(b"\n").map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| e.to_string())
+}
+
+fn endpoint_identity(token: EndpointDetachToken) -> Value {
+    json!({
+        "host_run": token.host_run().to_string(),
+        "slot": token.slot(),
+        "instance_generation": token.instance_generation(),
+        "attach_sequence": token.attach_sequence(),
+    })
+}
+
+fn arm_info(
+    arm: PerfArm,
+    handle: PluginHandle,
+    child_pid: u32,
+    editor_hwnd: u64,
+    floating_container_hwnd: u64,
+    host_container_hwnd: u64,
+) -> Value {
+    json!({
+        "arm": arm.name(),
+        "pid": child_pid,
+        "host_pid": std::process::id(),
+        "host_exe": "plugin-dock-b0-perf-rf1733.exe",
+        "child_exe": "plugin-dock-b0-l1-runner.exe",
+        "handle": format!("{handle:?}"),
+        "editor_hwnd": editor_hwnd,
+        "dock_hwnd": if arm == PerfArm::Floating { floating_container_hwnd } else { host_container_hwnd },
+        "dock_owner_pid": if arm == PerfArm::Floating { child_pid } else { std::process::id() },
+        "generation": Value::Null,
+        "sibling": Value::Null,
+    })
+}
+
+#[expect(clippy::too_many_arguments)]
+fn measure_arm(
+    host: &mut PluginHost,
+    sessions: &mut PluginEditorSessions,
+    gui: &RealOsGuiTest,
+    run: &mut Run,
+    arm: PerfArm,
+    abi: Abi,
+    handle: PluginHandle,
+    child_pid: u32,
+    parent: ParentSlotLease,
+    host_container_hwnd: u64,
+    hz: i64,
+) -> Result<(), String> {
+    let mut row = json!({
+        "kind":"arm",
+        "schema":SCHEMA,
+        "method":"B0",
+        "workload_sha256":WORKLOAD_SHA256,
+        "arm":arm.name(),
+        "abi":abi.name(),
+        "pid":child_pid,
+        "host_pid":std::process::id(),
+        "handle":format!("{handle:?}"),
+        "sibling_pid":Value::Null,
+        "sibling_handle":Value::Null,
+    });
+    run.publish_with_schema(
+        arm_info(arm, handle, child_pid, 0, 0, host_container_hwnd),
+        "before",
+        now()?,
+        SCHEMA,
+    )?;
+    settle(1000);
+
+    let mut editor_hwnd = 0_u64;
+    let mut floating_container = 0_u64;
+    let mut session_id = None;
+    if arm.editor() {
+        let id = open_editor(host, sessions, gui, handle, parent, arm)?;
+        session_id = Some(id);
+        {
+            let mut ops = editor_ops(host, handle, gui, arm == PerfArm::B0Keys);
+            sessions
+                .session_mut(id)
+                .ok_or("visibility session missing")?
+                .set_visibility(&mut ops, true)
+                .map_err(|e| format!("show {}: {e:?}", arm.name()))?;
+        }
+        settle(250);
+        let (parent_hwnd, same_pid) = if arm == PerfArm::Floating {
+            floating_container = win32::container(child_pid).ok_or("floating container missing")?;
+            (floating_container, true)
+        } else {
+            (host_container_hwnd, false)
+        };
+        editor_hwnd = wait_editor_child(parent_hwnd, abi.editor_class(), Some(child_pid), same_pid)
+            .ok_or("editor HWND missing")?;
+    }
+    let mut live = arm_info(
+        arm,
+        handle,
+        child_pid,
+        editor_hwnd,
+        floating_container,
+        host_container_hwnd,
+    );
+    run.publish_with_schema(live.clone(), "ready", now()?, SCHEMA)?;
+    settle(2000);
+
+    let endpoint = host
+        .prepare_endpoint(
+            handle,
+            EndpointBounds {
+                max_frames: AUDIO_MAX_FRAMES,
+                channels: 2,
+            },
+        )
+        .map_err(|e| format!("prepare endpoint: {e:?}"))?;
+    let token = endpoint
+        .detach_token()
+        .ok_or("missing endpoint detach token")?;
+    live["endpoint"] = endpoint_identity(token);
+    row["endpoint"] = endpoint_identity(token);
+
+    let audio_path = run.dir.join(format!("{}.audio.jsonl", arm.name()));
+    let worker = DeviceArm::start(endpoint, None, SECONDS, audio_path.clone())
+        .map_err(|e| format!("WASAPI start: {e}"))?;
+    let start = i64::try_from(worker.start_qpc()).map_err(|e| e.to_string())?;
+    row["start_qpc"] = json!(start);
+    live["start_qpc"] = json!(start);
+    run.publish_with_schema(live.clone(), "start", start, SCHEMA)?;
+
+    let activity_path = run.dir.join(format!("{}.activity.jsonl", arm.name()));
+    let activity_file =
+        fs::File::create_new(&activity_path).map_err(|e| format!("activity create: {e}"))?;
+    let mut activity = BufWriter::new(activity_file);
+    let drive_result = drive_keys(
+        host,
+        sessions,
+        gui,
+        handle,
+        session_id,
+        arm,
+        start,
+        hz,
+        &mut activity,
+    );
+    if drive_result.is_err() {
+        worker.cancel();
+    } else {
+        let wait_end = std::time::Instant::now() + Duration::from_secs(5);
+        while !worker.is_finished() && std::time::Instant::now() < wait_end {
+            thread::sleep(Duration::from_millis(1));
+        }
+        if !worker.is_finished() {
+            worker.cancel();
+        }
+    }
+    let end = now()?;
+    row["end_qpc"] = json!(end);
+    live["end_qpc"] = json!(end);
+    let publish_stop = run.publish_with_schema(live.clone(), "stop", end, SCHEMA);
+    let (endpoint, sibling, audio) = worker.stop().map_err(|e| format!("WASAPI stop: {e}"))?;
+    if sibling.is_some() {
+        return Err("unexpected sibling endpoint".into());
+    }
+    settle(120);
+    drop(endpoint);
+    let receipt = host.finalize_endpoint_detach_receipt(token);
+    let endpoint_returned = receipt.status == EndpointDetachStatus::Success;
+    row["endpoint_detach"] = json!({
+        "status": format!("{:?}", receipt.status),
+        "returned": endpoint_returned,
+    });
+    row["endpoint_returned"] = json!(endpoint_returned);
+    let mut audio = audio;
+    audio["streams"] = json!([{
+        "pid":child_pid,
+        "handle":format!("{handle:?}"),
+        "generation":handle.generation(),
+        "host_run":token.host_run().to_string(),
+        "slot":token.slot(),
+        "instance_generation":token.instance_generation(),
+        "attach_sequence":token.attach_sequence(),
+    }]);
+    row["audio"] = audio;
+    row["audio_path"] = json!(audio_path.display().to_string());
+    row["activity_path"] = json!(activity_path.display().to_string());
+    row["input_drive_error"] = json!(drive_result.as_ref().err().map(ToString::to_string));
+    publish_stop?;
+    drive_result?;
+
+    if let Some(id) = session_id {
+        close_editor(host, sessions, gui, handle, id, arm)?;
+    }
+    if editor_hwnd != 0 {
+        row["editor_destroyed"] = json!(wait_window_gone(editor_hwnd));
+    }
+    row["ownership"] = json!({
+        "sessions_registered_end": sessions.session_for_instance(handle).is_none(),
+    });
+    run.row(row)?;
+    run.publish_with_schema(
+        arm_info(
+            arm,
+            handle,
+            child_pid,
+            0,
+            floating_container,
+            host_container_hwnd,
+        ),
+        "post-close",
+        now()?,
+        SCHEMA,
+    )?;
+    settle(2000);
+    Ok(())
+}
+
+/// Prints the active WASAPI render inventory as JSON for environment
+/// diagnosis. This is read-only and never alters endpoint settings.
+///
+/// # Errors
+/// Returns WASAPI enumeration or serialization errors.
+pub fn audio_inventory() -> Result<(), String> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&render_inventory()?).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+/// Runs the real-window acquisition. This function acquires raw evidence only;
+/// it intentionally returns no Pass/Fail oracle verdict.
+///
+/// # Errors
+/// Returns setup/acquisition errors. Independent audit decides NotRun/Fail.
+pub fn run(options: &Options) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Err("NotRun: use --release".into());
+    }
+    let (workload, workload_digest) = validate_workload(&options.workload)?;
+    let hz = qpc_hz()?;
+    let fixture = load_fixture(options.abi)?;
+    let explicit = std::env::var_os(options.abi.path_env()).map(PathBuf::from);
+    let fixture_path =
+        artifact::candidate_paths_named(explicit.as_deref(), &options.abi.lib_name())
+            .into_iter()
+            .find(|path| path.exists())
+            .ok_or("fixture artifact missing")?;
+    let runner = runner_path(B0_RUNNER_STEM)?;
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let fixture_sha = artifact::sha256_hex(&fixture_path).map_err(|e| e.to_string())?;
+    let runner_sha = artifact::sha256_hex(&runner).map_err(|e| e.to_string())?;
+    let executable_sha = artifact::sha256_hex(&executable).map_err(|e| e.to_string())?;
+
+    let mut run = Run::create(&options.out_dir, SECONDS, hz)?;
+    let inventory = serde_json::to_vec_pretty(&render_inventory()?).map_err(|e| e.to_string())?;
+    fs::write(run.dir.join("wasapi-render-inventory.json"), inventory)
+        .map_err(|e| format!("WASAPI inventory write: {e}"))?;
+    let machine = std::env::var("RVF_C4_MACHINE").unwrap_or_else(|_| "unrecorded".into());
+    run.row(json!({
+        "kind":"run",
+        "schema":SCHEMA,
+        "method":"B0",
+        "workload":"keys",
+        "workload_sha256":workload_digest,
+        "workload_json":workload,
+        "abi":options.abi.name(),
+        "machine":machine,
+        "os":"windows",
+        "release":true,
+        "seconds":SECONDS,
+        "host_pid":std::process::id(),
+        "fixture_sha256":fixture_sha,
+        "runner_sha256":runner_sha,
+        "executable_sha256":executable_sha,
+        "thresholds":"evidence/rf1733/thresholds-pre-measurement.md",
+        "oracle":"independent raw-row auditor; artifact verdict fields are ignored",
+    }))?;
+
+    let mounts = real_window_mounts("rf1733 B0 performance oracle acquisition")?;
+    let mut body_result = None;
+    let outcome = RealOsGuiTest::run(
+        mounts,
+        ruviform_ui_gpui::RealWindowOptions::default(),
+        |gui| {
+            body_result = Some(acquire_body(gui, &mut run, options.abi, &fixture, hz));
+        },
+    );
+    if let Err(error) = outcome {
+        return Err(format!("real-window session: {error}"));
+    }
+    match body_result {
+        Some(Ok(())) => Ok(()),
+        Some(Err(error)) => Err(error),
+        None => Err("real-window body did not run".into()),
+    }
+}
+
+fn acquire_body(
+    gui: &mut RealOsGuiTest,
+    run: &mut Run,
+    abi: Abi,
+    fixture: &Fixture,
+    hz: i64,
+) -> Result<(), String> {
+    let Some(window) = gui.windows().into_iter().next() else {
+        return Err("real-window session mounted no window".into());
+    };
+    let _ = gui.request_focus(window, true);
+    settle(240);
+    let view = ViewInstanceId::new(1733).expect("non-zero view id");
+    let native_lease = lease_native_slot(gui, window, view)?;
+    let parent = native_lease.session;
+    let host_container = native_lease.container;
+
+    let input_log = run.dir.join(format!("{}-fixture-input.jsonl", abi.name()));
+    let spawn_env: Vec<(&str, String)> = match abi {
+        Abi::Vst3 => vec![
+            ("RVF_B0_PLUGIN_ABI", abi.name().to_string()),
+            ("RVF_C4_MARKER", "1".to_string()),
+            ("RVF_TEST_EDITOR_INPUT_LOG", input_log.display().to_string()),
+        ],
+        Abi::Clap => vec![
+            ("RVF_B0_PLUGIN_ABI", abi.name().to_string()),
+            (
+                "RVF_CLAP_FUNCTIONAL_INPUT_LOG",
+                input_log.display().to_string(),
+            ),
+        ],
+    };
+    let (mut host, handle, child_pid) = instantiate_b0(fixture, &spawn_env)?;
+    drive_processing(&mut host, handle)?;
+    let mut sessions = PluginEditorSessions::new();
+
+    for arm in PerfArm::ALL {
+        measure_arm(
+            &mut host,
+            &mut sessions,
+            gui,
+            run,
+            arm,
+            abi,
+            handle,
+            child_pid,
+            parent,
+            host_container,
+            hz,
+        )?;
+    }
+
+    let cleanup = json!({
+        "close_gui": format!("{:?}", host.execute(HostCommand::CloseGui { handle })),
+        "stop_processing": format!("{:?}", host.execute(HostCommand::StopProcessing { handle })),
+        "deactivate": format!("{:?}", host.execute(HostCommand::Deactivate { handle })),
+        "destroy": format!("{:?}", host.execute(HostCommand::Destroy { handle })),
+    });
+    settle(250);
+    drop(host);
+    run.row(json!({
+        "kind":"cleanup",
+        "schema":SCHEMA,
+        "api":cleanup,
+    }))?;
+    let release = release_native_slot(gui, window, &native_lease);
+    run.row(json!({"kind":"lease-release","schema":SCHEMA,"result":release}))?;
+    run.publish_with_schema(json!({"arm":"end"}), "end", now()?, SCHEMA)?;
+    Ok(())
+}

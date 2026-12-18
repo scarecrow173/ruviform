@@ -132,8 +132,10 @@ pub fn run() -> Result<()> {
     loop {
         let live: Value = serde_json::from_slice(&fs::read(&path)?)?;
         let stage = live["stage"].as_str().ok_or("no stage")?;
-        if live["schema"] != "rf1242-native-v1"
-            || live["kind"] != "live"
+        if !matches!(
+            live["schema"].as_str(),
+            Some("rf1242-native-v1" | "rf1733-direct-callback-v1")
+        ) || live["kind"] != "live"
             || live["run_id"] != id
             || number(&live, "host_pid")? != host
             || number(&live, "qpc_hz")? != hz

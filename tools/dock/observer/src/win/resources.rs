@@ -247,11 +247,13 @@ impl Group {
             if pids[..i].contains(&pid) {
                 return Err("aliased process".into());
             }
-            let name = if i == 0 {
+            let fallback = if i == 0 {
                 "plugin-dock-c4-device.exe"
             } else {
                 "ruviform-plugin-test-vst3-l1-runner.exe"
             };
+            let key = if i == 0 { "host_exe" } else { "child_exe" };
+            let name = live[key].as_str().unwrap_or(fallback);
             processes.push(Process::open(pid, name)?)
         }
         Ok(Self { pids, processes })
