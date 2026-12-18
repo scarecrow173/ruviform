@@ -55,7 +55,14 @@ const BACKEND_CAPS: SlotCapabilities = SlotCapabilities {
     popup: Support::Unsupported,
     clip: Support::Supported,
     z_order: Support::Supported,
-    out_of_process_parent: Support::Unsupported,
+    out_of_process_parent: if cfg!(target_os = "windows") {
+        // The per-slot container is a real child HWND the redemption
+        // seam can hand to the L1 artifact-runner child for direct
+        // parent attach. Non-Windows backends have no container surface.
+        Support::Supported
+    } else {
+        Support::Unsupported
+    },
 };
 
 /// Element-wise `declared ∧ implemented` — a capability reports

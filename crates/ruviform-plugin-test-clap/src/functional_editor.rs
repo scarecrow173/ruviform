@@ -85,6 +85,7 @@ pub(super) fn install(hwnd: HWND) -> bool {
     if !std::env::current_exe().is_ok_and(|p| {
         let stem = p.file_stem();
         stem == Some(std::ffi::OsStr::new("ruviform-plugin-test-clap-l1-runner"))
+            || stem == Some(std::ffi::OsStr::new("ruviform-plugin-clap-artifact-runner"))
             || stem == Some(std::ffi::OsStr::new("plugin-dock-b0-l1-runner"))
     }) {
         return false;

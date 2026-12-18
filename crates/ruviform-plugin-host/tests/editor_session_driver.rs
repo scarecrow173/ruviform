@@ -128,8 +128,8 @@ impl ScriptedOps {
     /// `Hello` advertised neither GUI mechanism bit (`GUI_FLOATING`
     /// bit0 / `GUI_DOCKED` bit4 — wire v15); an advertised child
     /// reports the advertised mechanism(s) plus `close` pre-open
-    /// (`{float, close}` for the production runners' floating-only
-    /// advertisement), then the `Opened` reply's bits supersede —
+    /// (`{float, close}` for a floating-only child advertisement), then
+    /// the `Opened` reply's bits supersede —
     /// while this fake returns `Ok(caps)` unconditionally (matching
     /// `InProcessEditorOps` pre-open).
     fn unsupported() -> Self {

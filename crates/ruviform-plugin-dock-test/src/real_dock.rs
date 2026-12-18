@@ -1374,8 +1374,8 @@ fn probe_out_of_process_route(
 /// per-frame projection overwrites it with real layout bounds before
 /// `lease_parent` reads it. Declared capabilities match the Windows
 /// backend's implemented set exactly (`attach_parent`, `hide_show`,
-/// `focus`, `clip`, `z_order`) — never claiming keyboard/IME/
-/// reparent/resize negotiation the backend refuses.
+/// `focus`, `clip`, `z_order`, Windows `out_of_process_parent`) — never
+/// claiming keyboard/IME/reparent/resize negotiation the backend refuses.
 fn real_slot_spec(window: WindowId, view: ViewInstanceId) -> SlotSpec {
     SlotSpec {
         window,
@@ -1396,6 +1396,11 @@ fn real_slot_spec(window: WindowId, view: ViewInstanceId) -> SlotSpec {
             focus: Support::Supported,
             clip: Support::Supported,
             z_order: Support::Supported,
+            out_of_process_parent: if cfg!(target_os = "windows") {
+                Support::Supported
+            } else {
+                Support::Unsupported
+            },
             ..SlotCapabilities::default()
         },
     }
@@ -19989,10 +19994,13 @@ mod tests {
             spec.capabilities.resize_negotiate,
             spec.capabilities.cross_window_move,
             spec.capabilities.popup,
-            spec.capabilities.out_of_process_parent,
         ] {
             assert!(!capability.supported());
         }
+        assert_eq!(
+            spec.capabilities.out_of_process_parent.supported(),
+            cfg!(target_os = "windows")
+        );
     }
 
     /// A session that never started must produce `NotRun`

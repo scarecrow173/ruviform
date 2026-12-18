@@ -91,6 +91,10 @@ const WORKER_GAIN: f32 = 0.5;
 /// seq was never doorbell'd".
 const ZERO_DIM_RESULT: ProcessResult = ProcessResult::new(ProcessStatus::Sleep, 0xDEAD);
 
+fn gui_surface_probe_enabled(flags: &Flags) -> bool {
+    flags.dock_lease_probe || flags.gui_capable
+}
+
 fn probe_open_gui(
     mode: wire::OpenGuiMode,
     parent: ruviform_plugin_core::ParentLease,
@@ -525,10 +529,12 @@ impl WorkerEntry {
                 self.state.clone_from(bytes);
                 Ok(wire::Reply::Ok)
             }
-            wire::Command::OpenGui { mode, parent, .. } if flags.dock_lease_probe => {
+            wire::Command::OpenGui { mode, parent, .. }
+                if flags.dock_lease_probe || flags.gui_capable =>
+            {
                 probe_open_gui(*mode, *parent)
             }
-            wire::Command::CloseGui if flags.dock_lease_probe => Ok(wire::Reply::Ok),
+            wire::Command::CloseGui if gui_surface_probe_enabled(flags) => Ok(wire::Reply::Ok),
             wire::Command::SetGuiVisibility { .. } if flags.gui_capable => Ok(wire::Reply::Ok),
             // `ReenumerateParameters` joins the wildcard deliberately:
             // this fixture is static-only, so explicit refresh is

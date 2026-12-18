@@ -67,7 +67,7 @@ thread_local! {
 fn path() -> Option<&'static str> {
     static LOG: OnceLock<Option<String>> = OnceLock::new();
     LOG.get_or_init(|| {
-        (std::env::current_exe().ok()?.file_stem()? == "ruviform-plugin-test-vst3-l1-runner")
+        (matches!(std::env::current_exe().ok()?.file_stem()?, stem if stem == "ruviform-plugin-test-vst3-l1-runner" || stem == "ruviform-plugin-vst3-artifact-runner"))
             .then(|| std::env::var("RVF_TEST_EDITOR_NATIVE_POPUPS").ok())
             .flatten()
             .filter(|s| !s.is_empty())

@@ -170,12 +170,16 @@ const EXIT_USAGE: u8 = 2;
 /// because the runner implements those verb transports and child-side
 /// mechanisms; neither is a claim that any individual plugin, instance,
 /// or provenance dimension is supported. [`wire::WIRE_CAPABILITY_GUI_FLOATING`]
-/// joins them only where the child-owned UI-thread mechanism exists
-/// (Windows, this slice). The video runner always passes `0`: its
-/// dispatch owns none of the GUI, audio state-capture, or audio
+/// and [`wire::WIRE_CAPABILITY_GUI_DOCKED`] join them only where the
+/// child-side UI-thread mechanisms exist (Windows, this slice). The
+/// docked bit is a mechanism advertisement, not a claim that every
+/// plugin editor accepts an embedded parent; the plugin's own open hook
+/// remains the per-instance verdict. The video runner always passes `0`:
+/// its dispatch owns none of the GUI, audio state-capture, or audio
 /// provenance legs.
 #[cfg(windows)]
 const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_GUI_FLOATING
+    | wire::WIRE_CAPABILITY_GUI_DOCKED
     | wire::WIRE_CAPABILITY_STATE_CAPTURE
     | wire::WIRE_CAPABILITY_PROVENANCE
     | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
@@ -1777,15 +1781,14 @@ impl Runner {
     /// The GUI leg of [`Runner::dispatch`] (Windows — the wire-v6 UI
     /// thread mechanism, now carrying the wire-v8 verbs too): handle
     /// resolve precedes everything (the shared dispatch order), then
-    /// the defined rejections that need no UI mechanism — `Docked`
-    /// mode (the cross-process `WS_CHILD`/`SetParent` topology Issue
-    /// #115 banned; this runner never advertises
-    /// [`wire::WIRE_CAPABILITY_GUI_DOCKED`], so the mode is refused
-    /// here before the lazy spawn/marshal — rf#1242) and every verb
+    /// the defined rejection that needs no UI mechanism — every verb
     /// but `OpenGui` against a surface-less instance (`CloseGui`'s
     /// settled no-surface vocabulary, `InvalidValue`, generalized to
     /// the family) — then the marshal boundary: spawn the UI thread
-    /// lazily and hand the verb over **without parking**.
+    /// lazily and hand the verb over **without parking**. Docked open
+    /// reaches the same UI thread: the host-side capability gate owns
+    /// mechanism negotiation, while the plugin's own embedded-attach
+    /// hook owns the per-instance verdict.
     ///
     /// rf#1316: the marshal is asynchronous — the command loop keeps
     /// serving `BlockIn` doorbells (and any later command) while the
@@ -1817,19 +1820,6 @@ impl Runner {
         }
         if entry.gui_handle.is_none() && !matches!(command, WireCommand::OpenGui { .. }) {
             return DispatchOutcome::Answer(Err(HostError::InvalidValue));
-        }
-        // rf#1242: `OpenGui{Docked}` is a defined refusal that needs
-        // no UI mechanism — reject it before the lazy UI-thread spawn
-        // so a doomed verb never starts the GUI machinery. `run_verb`
-        // keeps the identical verdict as its totality backstop.
-        if matches!(
-            &command,
-            WireCommand::OpenGui {
-                mode: wire::OpenGuiMode::Docked,
-                ..
-            }
-        ) {
-            return DispatchOutcome::Answer(Err(HostError::Unsupported));
         }
         // Refuse requested ownership before marshal or lazy GUI startup.
         // An owner/owned cross-thread relationship joins Windows input queues.
@@ -4149,6 +4139,7 @@ mod tests {
         assert_eq!(
             AUDIO_HELLO_CAPABILITIES,
             wire::WIRE_CAPABILITY_GUI_FLOATING
+                | wire::WIRE_CAPABILITY_GUI_DOCKED
                 | wire::WIRE_CAPABILITY_STATE_CAPTURE
                 | wire::WIRE_CAPABILITY_PROVENANCE
                 | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT

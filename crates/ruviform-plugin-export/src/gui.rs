@@ -1,10 +1,11 @@
-//! The runner's child-owned floating-GUI mechanism (wire v6 — the
-//! Issue #872 design, slice 2 / Issue #883; wire v8's
+//! The runner's floating-GUI mechanism (wire v6 — the Issue #872
+//! design, slice 2 / Issue #883; wire v8's
 //! `SetGuiFocusTarget`/`SetGuiPopup` of Issue #630 ride the same
-//! marshal seam): a lazily spawned UI thread owning the Win32
-//! message pump and the container toplevel each instance's editor
-//! attaches into, plus the marshal seam that hands GUI verbs from
-//! the command thread to that UI thread.
+//! marshal seam) plus the production direct-docked mechanism of
+//! rf#1735: a lazily spawned UI thread owns the Win32 message pump,
+//! every child-owned floating container, and every plugin GUI hook
+//! call. Docked attach borrows the host-redeemed parent only for the
+//! plugin hook; the host keeps ownership of that window.
 //!
 //! ## Topology
 //!
@@ -26,13 +27,14 @@
 //! a wedged hook — but the child no longer stalls its whole command
 //! loop (and with it the audio data plane) waiting for the editor.
 //!
-//! The container is an unowned top-level on the runner's UI thread.
-//! A cross-thread owner/owned relationship, even within one process,
-//! can implicitly attach the Windows input queues just like a parent/child
-//! relationship. An owner HWND from the host is not safe metadata.
-//! Floating therefore refuses a nonzero parent payload; callers that
-//! require ownership receive `Unsupported`, not a misleading open.
-//! See <https://devblogs.microsoft.com/oldnewthing/20130412-00/?p=4683>.
+//! A floating container is an unowned top-level on the runner's UI
+//! thread. A cross-thread owner/owned relationship, even within one
+//! process, can implicitly attach the Windows input queues just like a
+//! parent/child relationship. An owner HWND from the host is not safe
+//! metadata. Floating therefore refuses a nonzero parent payload;
+//! callers that require ownership receive `Unsupported`, not a
+//! misleading open. See
+//! <https://devblogs.microsoft.com/oldnewthing/20130412-00/?p=4683>.
 //! The rf#1727 Windows contrast observed that implicit edge:
 //! `AttachThreadInput(FALSE)` succeeded for the reconstructed foreign-owner
 //! arm and failed for the ownerless control. Posted window messages did
@@ -40,9 +42,15 @@
 //! third-party popup/modal isolation remain residual risks rather than
 //! disproven outcomes.
 //!
-//! The plugin's own hook receives a runner-minted [`ParentLease`] carrying
-//! the **container** HWND. Any child window the plugin attaches under
-//! that container is local to the runner, never parented to the host.
+//! Floating open gives the plugin hook a runner-minted [`ParentLease`]
+//! carrying the child-owned container HWND. Docked open instead forwards
+//! the host-redeemed lease payload verbatim: the host-side issuer has
+//! already validated its opaque slot lease and narrowed it to this one
+//! parent token. The token never becomes public ruviform vocabulary and
+//! the runner never destroys, resizes, hides, or otherwise owns the
+//! foreign parent. The parent/child edge is the verified Windows
+//! cross-process mechanism rf#1735 integrates; it is not the banned
+//! child-created owner/owned floating topology.
 //!
 //! UX inventory for the ownerless topology: there is no OS-supplied host
 //! Z-order follow, minimize/restore follow, activation coupling, or close
@@ -85,29 +93,33 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleExW,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetClassInfoW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
-    PostThreadMessageW, RealChildWindowFromPoint, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOMOVE,
-    SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_LBUTTONDBLCLK,
+    DispatchMessageW, GetClassInfoW, GetMessageW, IsChild, MSG, PM_NOREMOVE, PeekMessageW,
+    PostMessageW, PostThreadMessageW, RealChildWindowFromPoint, RegisterClassW, SW_HIDE, SW_SHOW,
+    SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSW,
     WS_CLIPCHILDREN, WS_OVERLAPPED,
 };
 
-/// The `Opened.capabilities` bitfield this runner reports — `float`
-/// (bit 1) + `close` (bit 7) = `0x82`, in `EditorCapabilities` field
-/// declaration order (`dock`/`float`/`resize`/`hide_show`/`reparent`/
-/// `ime`/`popup`/`close`/`input`/`focus`). Both bits are
-/// runner-mechanism facts — an accepted open proves the child can
-/// float and close — so the value is constant: `ErasedControlPlugin`
-/// carries no per-plugin capability query hook (`open_gui` returns a
-/// bare `GuiHandle`), and per-plugin `resize`/`hide_show`/`input`/
-/// `focus` support stays unclaimed until the verb executes — the L0
-/// `editor_session.rs` precedent ("accepted open is the
-/// caps-discovery path"). `dock`/`reparent`/`ime`/`popup` are `0` —
-/// the docked family and IME are out of the wire-v6 design scope.
-const OPENED_CAPABILITIES: u32 = 0x82;
+/// The `Opened.capabilities` bitfields this runner reports, in
+/// `EditorCapabilities` field declaration order
+/// (`dock`/`float`/`resize`/`hide_show`/`reparent`/`ime`/`popup`/
+/// `close`/`input`/`focus`). An accepted floating open proves `float`
+/// (bit 1) + `close` (bit 7) = `0x82`; an accepted docked open proves
+/// `dock` (bit 0) + `close` = `0x81`. Both are runner-mechanism facts
+/// about the surface just opened. `ErasedControlPlugin` carries no
+/// per-plugin capability query hook (`open_gui` returns a bare
+/// `GuiHandle`), and per-plugin `resize`/`hide_show`/`input`/`focus`
+/// support stays unclaimed until the verb executes — the L0
+/// `editor_session.rs` precedent ("accepted open is the caps-discovery
+/// path"). `reparent`/`ime`/`popup` stay `0`. These reply bits are not
+/// the `Hello.capabilities` mechanism bits: `WIRE_CAPABILITY_GUI_DOCKED`
+/// is bit 4 there, while bit 4 here means `reparent`.
+const OPENED_FLOATING_CAPABILITIES: u32 = 0x82;
+const OPENED_DOCKED_CAPABILITIES: u32 = 0x81;
 
 /// The thread-queue message that wakes the UI thread's pump to drain
 /// the marshal channel — `WM_APP`-range (app-private, never a window
@@ -703,6 +715,7 @@ fn control_event_name(request: &crate::OwnerRequest) -> &'static str {
 /// consumed semantics) though every payload field is `Copy`, hence
 /// the scoped permit.
 #[expect(clippy::needless_pass_by_value)]
+#[expect(clippy::too_many_lines)]
 fn run_verb(
     surfaces: &mut HashMap<u32, GuiSurface>,
     instance: u32,
@@ -726,27 +739,17 @@ fn run_verb(
     // control face is dereferenced only on this UI thread, so the
     // `&mut` is exclusive for the call's duration and never stored.
     let plugin = unsafe { &mut *plugin.0 };
-    // rf#1242: `OpenGui{Docked}` is refused on the command thread
-    // before marshal — keep the identical defined verdict here as a
-    // totality backstop if the dispatch order ever changes. The
-    // cross-process `WS_CHILD`/`SetParent` topology Issue #115
-    // banned is never attempted, and no floating surface is
-    // substituted.
-    if matches!(
-        &command,
-        WireCommand::OpenGui {
-            mode: wire::OpenGuiMode::Docked,
-            ..
-        }
-    ) {
-        return Err(HostError::Unsupported);
-    }
     match command {
         WireCommand::OpenGui {
             mode: wire::OpenGuiMode::Floating,
             parent,
             size,
         } => open_floating(surfaces, instance, plugin, parent, size),
+        WireCommand::OpenGui {
+            mode: wire::OpenGuiMode::Docked,
+            parent,
+            size,
+        } => open_docked(surfaces, instance, plugin, parent, size),
         WireCommand::CloseGui => {
             // The command thread only marshals a close with a live
             // surface; a missing map entry is the same defined
@@ -755,7 +758,9 @@ fn run_verb(
                 return Err(HostError::InvalidValue);
             }
             crate::guarded(plugin, ErasedControlPlugin::close_gui).and_then(|inner| inner)?;
-            if let Some(surface) = surfaces.remove(&instance) {
+            if let Some(surface) = surfaces.remove(&instance)
+                && surface.owns_container
+            {
                 destroy_container(surface.hwnd);
             }
             Ok(WireReply::Ok)
@@ -765,12 +770,13 @@ fn run_verb(
                 return Err(HostError::InvalidValue);
             }
             crate::guarded(plugin, |plugin| plugin.set_gui_size(size)).and_then(|inner| inner)?;
-            // The container follows the negotiated size — a plugin
-            // whose constraint hook adjusted the rect carries the
-            // final geometry on its own view, so the runner sizes
-            // the container to the requested logical size (the same
-            // unit≈pixel deviation the attach path documents).
-            if let Some(surface) = surfaces.get(&instance) {
+            // A floating container follows the negotiated size. A docked
+            // parent belongs to the host dock layout; resizing that foreign
+            // window is the host surface's job, while the plugin's own hook
+            // above resizes its child HWND.
+            if let Some(surface) = surfaces.get(&instance)
+                && surface.owns_container
+            {
                 resize_container(surface.hwnd, size);
             }
             Ok(WireReply::Ok)
@@ -783,8 +789,17 @@ fn run_verb(
             let Some(surface) = surfaces.get(&instance) else {
                 return Err(HostError::InvalidValue);
             };
-            set_container_visible(surface.hwnd, visible != 0);
-            Ok(WireReply::Ok)
+            if surface.owns_container {
+                set_container_visible(surface.hwnd, visible != 0);
+                Ok(WireReply::Ok)
+            } else {
+                // The host-owned dock container remains under the host's
+                // visibility control; the plugin-owned child is hidden or
+                // shown through the standard plugin hook.
+                crate::guarded(plugin, |plugin| plugin.set_gui_visibility(visible != 0))
+                    .and_then(|inner| inner)?;
+                Ok(WireReply::Ok)
+            }
         }
         WireCommand::SetGuiFocus { focused } => {
             if !surfaces.contains_key(&instance) {
@@ -836,6 +851,40 @@ fn run_verb(
     }
 }
 
+/// `OpenGui` with `mode = Docked`: pass the host-redeemed parent lease
+/// directly to the plugin's standard embedded attach API. No child-owned
+/// container is created, no owner-hint rewrite occurs, and the host remains
+/// the owner of the parent HWND. The runner records the parent only as the
+/// coordinate/delivery root for later wire input verbs.
+fn open_docked(
+    surfaces: &mut HashMap<u32, GuiSurface>,
+    instance: u32,
+    plugin: &mut (dyn ErasedControlPlugin + 'static),
+    parent: ParentLease,
+    _size: GuiSize,
+) -> Result<WireReply, HostError> {
+    if parent.payload() == 0 {
+        return Err(HostError::InvalidValue);
+    }
+    // A second open on a live surface receives the plugin's own defined
+    // decline, the same policy `open_floating` implements.
+    let result = crate::guarded(plugin, |plugin| plugin.open_gui(parent)).and_then(|inner| inner);
+    result.map(|gui| {
+        surfaces.insert(
+            instance,
+            GuiSurface {
+                hwnd: parent.payload() as HWND,
+                buttons_down: 0,
+                owns_container: false,
+            },
+        );
+        WireReply::Opened {
+            gui,
+            capabilities: OPENED_DOCKED_CAPABILITIES,
+        }
+    })
+}
+
 /// `OpenGui` with `mode = Floating`: an independent, unowned runner
 /// container. The hook receives the local container HWND with the request's
 /// generation; a host HWND is never interpreted or forwarded.
@@ -863,7 +912,7 @@ fn open_floating(
         .and_then(|inner| inner)
         .map(|gui| WireReply::Opened {
             gui,
-            capabilities: OPENED_CAPABILITIES,
+            capabilities: OPENED_FLOATING_CAPABILITIES,
         });
     }
     let Some(hwnd) = create_container(size) else {
@@ -883,11 +932,12 @@ fn open_floating(
                 GuiSurface {
                     hwnd,
                     buttons_down: 0,
+                    owns_container: true,
                 },
             );
             Ok(WireReply::Opened {
                 gui,
-                capabilities: OPENED_CAPABILITIES,
+                capabilities: OPENED_FLOATING_CAPABILITIES,
             })
         }
         Err(error) => {
@@ -920,7 +970,9 @@ fn retire_control(
     }
     if surfaces.contains_key(&instance) {
         let _ = crate::guarded(&mut *plugin, ErasedControlPlugin::close_gui);
-        if let Some(surface) = surfaces.remove(&instance) {
+        if let Some(surface) = surfaces.remove(&instance)
+            && surface.owns_container
+        {
             destroy_container(surface.hwnd);
         }
     }
@@ -933,7 +985,9 @@ fn retire_control(
 /// request that hand-carries the plugin pointer.
 fn destroy_all(surfaces: &mut HashMap<u32, GuiSurface>) {
     for (_instance, surface) in surfaces.drain() {
-        destroy_container(surface.hwnd);
+        if surface.owns_container {
+            destroy_container(surface.hwnd);
+        }
     }
 }
 
@@ -954,8 +1008,13 @@ fn destroy_all(surfaces: &mut HashMap<u32, GuiSurface>) {
 /// `WM_MOUSEMOVE`/button/wheel `wParam`s carry the same `MK_*`
 /// held-button bits a real OS stream implies.
 struct GuiSurface {
-    /// The child-owned container toplevel.
+    /// The child-owned floating container toplevel, or the host-owned
+    /// direct-dock parent HWND.
     hwnd: HWND,
+    /// `true` only for the runner-owned floating container. A docked
+    /// surface borrows its parent from the host: the runner never destroys,
+    /// resizes, or hides that foreign window.
+    owns_container: bool,
     /// Held-button bitmask for `MK_*` wParam synthesis — bit `0x1`
     /// left, `0x2` right, `0x4` middle; set on `ButtonDown`/
     /// `DoubleClick`, cleared on `ButtonUp`. Scoped to this surface:
@@ -1081,13 +1140,16 @@ fn mouse_lparam(x: i32, y: i32) -> isize {
 /// 1:1 onto device pixels, but through [`gui_coord`], not the
 /// size-flooring [`gui_len`]: `0` and negatives stay meaningful
 /// coordinates); the hit-test finds the
-/// deepest visible descendant under the point and the message lands
-/// there carrying that child's client coordinates — exactly where a
-/// physical click at the same spot would land were this surface
-/// topmost. A point resolving to no descendant — outside the
-/// container's client bounds, or over chrome no child covers — is a
-/// defined drop: an uncaptured surface receives no out-of-bounds
-/// pointer messages, and the reply still reports `Ok`.
+/// deepest visible descendant under the point. A capture owner inside
+/// this surface supersedes that hit-test answer for mouse delivery,
+/// matching Win32 capture routing; foreign capture owners and the
+/// no-capture case keep hit-test/drop behavior. The message lands on the
+/// selected target carrying that child's client coordinates — exactly
+/// where a physical click at the same spot would land were this surface
+/// topmost. A point resolving to no descendant and no in-surface capture —
+/// outside the container's client bounds, or over chrome no child covers — is a
+/// defined drop: an uncaptured surface receives no out-of-bounds pointer
+/// messages, and the reply still reports `Ok`.
 fn deliver_pointer(surface: &mut GuiSurface, event: GuiPointerEvent) {
     // Button state transitions first — the OS updates its button
     // state before dispatching the message, so the event's own
@@ -1111,7 +1173,18 @@ fn deliver_pointer(surface: &mut GuiSurface, event: GuiPointerEvent) {
     // SAFETY: `pt` is a valid POINT on the stack; `RealChildWindowFromPoint`
     // takes the parent's client coordinates and searches only this
     // window's own descendant tree — never the desktop z-order.
-    let target = unsafe { RealChildWindowFromPoint(surface.hwnd, POINT { x, y }) };
+    let hit = unsafe { RealChildWindowFromPoint(surface.hwnd, POINT { x, y }) };
+    // SAFETY: `GetCapture` queries only this UI thread's capture state.
+    // The editor plugin creates its HWND on this same runner UI thread, so
+    // this is the editor-side capture owner rather than the dispatcher's
+    // or orchestrator's queue state.
+    let capture = unsafe { GetCapture() };
+    // SAFETY: `IsChild` is a read-only ancestry query over Win32 handles;
+    // both handles are live for this surface delivery or the answer is
+    // merely false for a stale/foreign handle.
+    let capture_in_surface = !capture.is_null()
+        && (capture == surface.hwnd || unsafe { IsChild(surface.hwnd, capture) } != 0);
+    let target = if capture_in_surface { capture } else { hit };
     if target.is_null() {
         return;
     }
@@ -1372,6 +1445,23 @@ mod webview2_probe_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Reply::Opened.capabilities` uses the editor-capability field
+    /// layout, not the distinct `Hello.capabilities` mechanism-bit
+    /// layout. In particular `WIRE_CAPABILITY_GUI_DOCKED` is bit 4 in
+    /// `Hello`, while bit 4 in an `Opened` reply means `reparent`.
+    #[test]
+    fn opened_capabilities_use_the_editor_reply_layout() {
+        assert_eq!(OPENED_FLOATING_CAPABILITIES, 0x82);
+        assert_eq!(OPENED_DOCKED_CAPABILITIES, 0x81);
+        assert_eq!(OPENED_DOCKED_CAPABILITIES & 0x1, 0x1, "dock bit");
+        assert_eq!(OPENED_DOCKED_CAPABILITIES & 0x80, 0x80, "close bit");
+        assert_eq!(
+            OPENED_DOCKED_CAPABILITIES & wire::WIRE_CAPABILITY_GUI_DOCKED,
+            0,
+            "the Hello docked mechanism bit must not be copied into Opened capabilities"
+        );
+    }
 
     /// Startup readiness is fail-closed for every typed COM refusal:
     /// the refused thread exits before queue creation/readiness and

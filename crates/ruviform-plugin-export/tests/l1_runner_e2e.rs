@@ -242,8 +242,8 @@ impl MiniHost {
     /// `Hello` must be the first frame, at `WIRE_VERSION`. Every audio
     /// runner advertises the wire-v11 state-capture and wire-v12
     /// provenance-query mechanism bits; on Windows it also advertises the
-    /// GUI-floating mechanism bit (wire v6). No bit claims per-instance
-    /// plugin support.
+    /// verified GUI-floating and direct docked-attach mechanism bits.
+    /// No bit claims per-instance plugin support.
     fn expect_hello(&self) {
         match self.recv() {
             Message::Hello {
@@ -255,11 +255,12 @@ impl MiniHost {
                 assert_eq!(
                     capabilities,
                     wire::WIRE_CAPABILITY_GUI_FLOATING
+                        | wire::WIRE_CAPABILITY_GUI_DOCKED
                         | wire::WIRE_CAPABILITY_STATE_CAPTURE
                         | wire::WIRE_CAPABILITY_PROVENANCE
                         | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
                         | wire::WIRE_CAPABILITY_DECLARED_TAIL,
-                    "the audio runner must advertise the GUI, capture, provenance, parameter-snapshot and declared-tail mechanisms on Windows"
+                    "the audio runner must advertise the floating/docked GUI, capture, provenance, parameter-snapshot and declared-tail mechanisms on Windows"
                 );
                 #[cfg(not(windows))]
                 assert_eq!(
@@ -4348,9 +4349,9 @@ fn e2e_gui_floating_open_and_verb_round_trip() {
 /// a session-0 environment — no container work ever happens): every
 /// GUI verb but `OpenGui` against a surface-less instance is
 /// `Err(InvalidValue)` (`CloseGui`'s settled vocabulary generalized
-/// to the family), `OpenGui mode=Docked` is the defined
-/// `Err(Unsupported)`, and the handle check still precedes the GUI
-/// vocabulary on an unregistered handle.
+/// to the family), `OpenGui mode=Docked` with a null parent is the
+/// defined `Err(InvalidValue)`, and the handle check still precedes
+/// the GUI vocabulary on an unregistered handle.
 #[test]
 #[cfg(windows)]
 fn e2e_gui_defined_rejections_are_window_independent() {
@@ -4393,9 +4394,9 @@ fn e2e_gui_defined_rejections_are_window_independent() {
         );
     }
 
-    // `Docked` is a typed capability-unsupported refusal — it must
-    // not fall back to floating or attempt the unapproved cross-process
-    // child-window topology.
+    // `Docked` is an implemented mechanism here. The zero lease is
+    // invalid input, proving the mode dispatched without performing
+    // an attach; it must not fall back to floating.
     assert_eq!(
         host.command(
             instance,
@@ -4408,7 +4409,7 @@ fn e2e_gui_defined_rejections_are_window_independent() {
                 },
             },
         ),
-        Err(HostError::Unsupported)
+        Err(HostError::InvalidValue)
     );
 
     // A nonzero parent is refused regardless of its HWND validity, before

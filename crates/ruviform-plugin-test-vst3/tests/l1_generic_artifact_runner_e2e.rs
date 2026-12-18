@@ -237,9 +237,9 @@ fn generic_artifact_runner_serves_vst3_from_arbitrary_staging_path() {
     let handle = instantiate(&mut host, descriptor.id).unwrap();
     let gui_mask = host.negotiated_gui_capabilities(handle).unwrap();
     assert_eq!(
-        gui_mask & wire::WIRE_CAPABILITY_GUI_DOCKED,
-        0,
-        "production generic artifact runner must not advertise the unapproved cross-process docked topology"
+        gui_mask & wire::WIRE_CAPABILITY_GUI_DOCKED != 0,
+        cfg!(target_os = "windows"),
+        "production generic artifact runner advertises GUI_DOCKED exactly where its verified direct-attach mechanism exists"
     );
     drive_to_processing(&mut host, handle);
     assert_instance_provenance(&mut host, handle, descriptor, launcher.artifact());

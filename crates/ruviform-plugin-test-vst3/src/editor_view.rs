@@ -185,7 +185,7 @@ static HANG_ON_KEYDOWN: OnceLock<Option<i16>> = OnceLock::new();
 fn exit_during_callback(stage: &str, code: i32) {
     if std::env::var("RVF_C3_EXIT_DURING").as_deref() == Ok(stage)
         && std::env::current_exe().is_ok_and(|exe| {
-            exe.file_stem() == Some(std::ffi::OsStr::new("ruviform-plugin-test-vst3-l1-runner"))
+            matches!(exe.file_stem(), Some(stem) if stem == std::ffi::OsStr::new("ruviform-plugin-test-vst3-l1-runner") || stem == std::ffi::OsStr::new("ruviform-plugin-vst3-artifact-runner"))
         })
     {
         std::process::exit(code);
@@ -1135,8 +1135,7 @@ mod win32 {
             || !*ENABLED.get_or_init(|| {
                 std::env::var("RVF_TEST_EDITOR_DIRECT").as_deref() == Ok("1")
                     && std::env::current_exe().is_ok_and(|file| {
-                        file.file_stem()
-                            == Some(std::ffi::OsStr::new("ruviform-plugin-test-vst3-l1-runner"))
+                        matches!(file.file_stem(), Some(stem) if stem == std::ffi::OsStr::new("ruviform-plugin-test-vst3-l1-runner") || stem == std::ffi::OsStr::new("ruviform-plugin-vst3-artifact-runner"))
                     })
             })
         {

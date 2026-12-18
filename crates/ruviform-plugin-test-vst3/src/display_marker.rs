@@ -58,6 +58,7 @@ pub(super) fn install(hwnd: HWND) -> bool {
                 path.file_stem(),
                 Some(stem)
                     if stem == std::ffi::OsStr::new("ruviform-plugin-test-vst3-l1-runner")
+                        || stem == std::ffi::OsStr::new("ruviform-plugin-vst3-artifact-runner")
                         || stem == std::ffi::OsStr::new("plugin-dock-b0-l1-runner")
             )
         })

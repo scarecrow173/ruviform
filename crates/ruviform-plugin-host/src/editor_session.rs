@@ -20,10 +20,13 @@
 //! `OpenGui` is mode-specific while the post-open verbs accept
 //! either bit, and an unadvertised instance gets the defined
 //! `Err(EditorOpError::Unsupported)` before any wire traffic.
-//! `Docked` stays refused unless the child advertises
-//! `GUI_DOCKED` — the production artifact runners never do — and
-//! `reattach` stays refused outright (Issue #115 owns the
-//! docked/reparent scope); the plugin→host request channel keeps
+//! `Docked` is admitted only when the child advertises
+//! `GUI_DOCKED` and the GUI adapter supplies its issuer-side lease
+//! redeemer. The production Windows artifact runners advertise the
+//! verified direct cross-process attach mechanism; unsupported
+//! children and platforms still fail closed. `reattach` stays refused
+//! outright (Issue #115 owns the docked/reparent scope); the
+//! plugin→host request channel keeps
 //! its refusal (no wire verbs exist). It never silently degrades
 //! to L0. L0 dispatch
 //! lives through [`InProcessEditorOps`], which drives the existing
@@ -2227,14 +2230,14 @@ impl EditorSessionOps for InProcessEditorOps<'_> {
 /// spends a lease.
 ///
 /// Defined refusals that stay refused by design: `Docked` attach
-/// *unless the child advertises `GUI_DOCKED`* — the production
-/// artifact runners never do, so the negotiated check answers the
-/// typed `Unsupported` and no floating surface is substituted —
-/// and `reattach` (Issue #115 owns the docked/reparent scope — the
-/// wire ships no `SetGuiParent` verb), plus the plugin→host request
-/// channel (`drain_gui_requests`/`adjudicate_gui_request` — the wire
-/// has no request verbs, Issue #873's channel is L0-local). The ops
-/// never silently degrades to L0.
+/// *unless the child advertises `GUI_DOCKED` and this ops has a lease
+/// redeemer* — the negotiated check answers the typed `Unsupported`
+/// and no floating surface is substituted — and `reattach` (the wire
+/// ships no `SetGuiParent` verb; adding one would be a wire semantic
+/// change outside this adapter's authority), plus the plugin→host
+/// request channel (`drain_gui_requests`/`adjudicate_gui_request` —
+/// the wire has no request verbs, Issue #873's channel is L0-local).
+/// The ops never silently degrades to L0.
 ///
 /// **RT contract:** non-RT only — UI-thread only.
 pub struct L1EditorOps<'a> {
