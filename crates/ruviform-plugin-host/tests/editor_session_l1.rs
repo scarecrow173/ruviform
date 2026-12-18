@@ -47,6 +47,7 @@ const GUI_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
 /// floating-only child even on Windows. Unlike the production runner,
 /// `--gui-capable` without `--dock-lease-probe` advertises
 /// `GUI_FLOATING` and deliberately not `GUI_DOCKED`.
+#[cfg(windows)]
 const WORKER_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
     id: "org.ruviform.test.l1-test-worker",
     name: "L1 Test Worker",
@@ -171,6 +172,7 @@ fn gui_host() -> (PluginHost, PluginHandle) {
     (host, handle)
 }
 
+#[cfg(windows)]
 fn floating_only_worker_host() -> (PluginHost, PluginHandle) {
     let mut spec = OutOfProcessSpec::new(
         WORKER_DESCRIPTOR,
