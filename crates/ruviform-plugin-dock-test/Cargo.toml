@@ -99,6 +99,11 @@ path = "src/bin/plugin-dock-b0-l1-runner.rs"
 required-features = ["b0-poc"]
 
 [[bin]]
+name = "plugin-dock-b0-perf-rf1733"
+path = "src/bin/plugin-dock-b0-perf-rf1733.rs"
+required-features = ["b0-poc", "c4-device"]
+
+[[bin]]
 name = "plugin-dock-real-scenario"
 path = "src/bin/plugin-dock-real-scenario.rs"
 required-features = ["real-dock"]

@@ -75,7 +75,7 @@ function resizeDiagnostics(row, strict) {
 
 export async function measureAudio(dir, header, row) {
   const {arm, audio: a} = row;
-  actual(a);
+  actual(a, header.abi);
   const invalid = reason => arm + ': ' + reason;
   const n = two(arm) ? 2 : 1;
   check(a.backend === 'wasapi-shared' && a.channels === 2 && a.rate === 48000 &&
@@ -100,7 +100,7 @@ export async function measureAudio(dir, header, row) {
   check(positive(targetTicks) && (strict || !Object.hasOwn(a, 'coverage')), invalid('unknown capture window'));
   const resize = arm === 'resize' ? resizeDiagnostics(row, strict) : null;
   for await (const s of records(join(dir, samplesFile), false, hash)) {
-    actual(s);
+    actual(s, header.abi);
     const require = (ok, problem) => check(ok, arm + ' sample ' + ticks.length + ': ' + problem);
     // Reject padding past the FIRST callback satisfying both floors. A v1
     // frame-only acquisition may not supply a tail or lose its original gap.
@@ -129,7 +129,7 @@ export async function measureAudio(dir, header, row) {
     ticks.push(s.end_qpc - s.start_qpc);
     require(Array.isArray(s.legs) && s.legs.length === n, 'missing or extra audio route');
     s.legs.forEach((leg,i) => {
-      actual(leg);
+      actual(leg, header.abi);
       require(leg.stimulus === route[i] && Object.hasOwn(legs[i], leg.status) &&
         typeof leg.status === 'string', 'route identity or status');
       require(leg.stimulus_block === s.seq + 8 &&

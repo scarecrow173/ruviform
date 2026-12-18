@@ -54,7 +54,12 @@ thread_local! {
 pub(super) fn install(hwnd: HWND) -> bool {
     if std::env::var("RVF_C4_MARKER").as_deref() != Ok("1")
         || !std::env::current_exe().is_ok_and(|path| {
-            path.file_stem() == Some(std::ffi::OsStr::new("ruviform-plugin-test-vst3-l1-runner"))
+            matches!(
+                path.file_stem(),
+                Some(stem)
+                    if stem == std::ffi::OsStr::new("ruviform-plugin-test-vst3-l1-runner")
+                        || stem == std::ffi::OsStr::new("plugin-dock-b0-l1-runner")
+            )
         })
     {
         return false;

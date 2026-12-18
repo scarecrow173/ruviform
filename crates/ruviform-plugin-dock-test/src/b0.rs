@@ -81,6 +81,9 @@ use crate::b2_host::{B2BackendConfig, B2HostBackend, B2Op, B2Output};
 use crate::c2_poc::win32;
 use crate::ospix::{self, PixelCapture};
 
+#[cfg(feature = "c4-device")]
+pub mod rf1733;
+
 /// Evidence schema version. Consumers must compare the whole string.
 pub const SCHEMA: &str = "rf1726-b0/v1";
 /// VST3 editor child class.

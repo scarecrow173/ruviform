@@ -101,9 +101,21 @@ impl Run {
     }
 
     // Rename a complete file: another process should never see a torn status.
-    pub(crate) fn publish(&self, mut info: Value, stage: &str, ticks: i64) -> Result<(), String> {
+    pub(crate) fn publish(&self, info: Value, stage: &str, ticks: i64) -> Result<(), String> {
+        self.publish_with_schema(info, stage, ticks, SCHEMA)
+    }
+
+    /// Same atomic live-row publication for a lane-specific schema. The
+    /// RF#1733 oracle is not allowed to masquerade as the rf1242 plan.
+    pub(crate) fn publish_with_schema(
+        &self,
+        mut info: Value,
+        stage: &str,
+        ticks: i64,
+        schema: &str,
+    ) -> Result<(), String> {
         info["kind"] = json!("live");
-        info["schema"] = json!(SCHEMA);
+        info["schema"] = json!(schema);
         info["run_id"] = json!(self.id);
         info["seconds"] = json!(self.seconds);
         info["host_pid"] = json!(std::process::id());

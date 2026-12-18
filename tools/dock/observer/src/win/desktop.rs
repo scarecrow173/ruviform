@@ -119,11 +119,16 @@ impl Desktop {
         }
         let outcome = (|| -> Result<Vec<Value>> {
             let mut rows = Vec::new();
-            if live["stage"] != "start"
-                || !matches!(
+            let visual_arm = if live["schema"] == "rf1733-direct-callback-v1" {
+                matches!(live["arm"].as_str(), Some("floating" | "b0-keys"))
+            } else {
+                matches!(
                     live["arm"].as_str(),
                     Some("composed" | "resize" | "keys" | "pair")
                 )
+            };
+            if live["stage"] != "start"
+                || !visual_arm
                 || info.LastPresentTime == 0
                 || info.LastPresentTime < number(live, "start_qpc")?
             {
@@ -175,7 +180,8 @@ impl Desktop {
         let editor = HWND(get("editor_hwnd")? as *mut _);
         let mut origin = POINT::default();
         let mut rect = RECT::default();
-        if owner(editor) != pid || owner(dock) != host {
+        let dock_owner = live["dock_owner_pid"].as_u64().unwrap_or(u64::from(host));
+        if owner(editor) != pid || u64::from(owner(dock)) != dock_owner {
             return Err("foreign HWND".into());
         }
         // SAFETY: All window calls use OS handles and local out parameters.
@@ -202,12 +208,28 @@ impl Desktop {
                 (WIDTH - 1, HEIGHT - 1),
                 (WIDTH / 2, HEIGHT / 2),
             ] {
-                if WindowFromPoint(POINT {
+                let hit = WindowFromPoint(POINT {
                     x: origin.x + x as i32,
                     y: origin.y + y as i32,
-                }) != dock
-                {
-                    return Err("dock occluded".into());
+                });
+                let same_surface = hit == dock
+                    || hit == editor
+                    || IsChild(editor, hit).as_bool()
+                    || GetAncestor(hit, GA_ROOT) == dock;
+                if !same_surface {
+                    let hit_pid = owner(hit);
+                    let mut class = [0u16; 128];
+                    let len = GetClassNameW(hit, &mut class);
+                    let class = String::from_utf16_lossy(&class[..len as usize]);
+                    return Err(format!(
+                        "dock occluded at {},{} by hwnd {} pid {} class {}",
+                        origin.x + x as i32,
+                        origin.y + y as i32,
+                        hit.0 as usize,
+                        hit_pid,
+                        class,
+                    )
+                    .into());
                 }
             }
         }
@@ -238,7 +260,12 @@ impl Desktop {
             "run_id":live["run_id"],"arm":live["arm"],"pid":pid,
             "host_pid":host,"qpc_hz":live["qpc_hz"],"editor_hwnd":get("editor_hwnd")?,
             "child_hwnd":token.child,"dock_hwnd":get("dock_hwnd")?,
-            "generation":token.generation,"wgc_generation":get("generation")?,
+            "generation":token.generation,
+            "wgc_generation":if live["schema"] == "rf1242-native-v1" {
+                json!(get("generation")?)
+            } else {
+                live["generation"].clone()
+            },
             "seq":token.seq,"child_qpc":token.qpc,"present_qpc":info.LastPresentTime,
             "accumulated_frames":info.AccumulatedFrames,"width":rect.right,"height":rect.bottom,
             "marker_event":token.event,"marker_kind":token.kind,

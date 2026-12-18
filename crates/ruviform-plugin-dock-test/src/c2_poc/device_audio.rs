@@ -23,9 +23,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioClient3, IAudioClock,
-    IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
-    WAVEFORMATEXTENSIBLE, eConsole, eRender,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE_ACTIVE,
+    IAudioClient3, IAudioClock, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
+    MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eConsole, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateGuid, CoCreateInstance, CoInitializeEx,
@@ -42,12 +42,145 @@ type Endpoints = (PluginEndpoint, Option<PluginEndpoint>);
 type Completed = Result<(PluginEndpoint, Option<PluginEndpoint>, Value), String>;
 
 #[derive(Clone, Copy)]
+struct MixFields {
+    rate: u32,
+    channels: u16,
+    bits: u16,
+    block: u16,
+    tag: u16,
+    float: bool,
+}
+
+fn mix_fields(format: *const WAVEFORMATEX) -> Result<MixFields, String> {
+    // SAFETY: WASAPI owns the format allocation for the enclosing `Format`
+    // guard. Packed scalar fields are copied before use, never borrowed.
+    unsafe {
+        let f = format.as_ref().ok_or("missing WASAPI format")?;
+        let (rate, channels, bits, block, tag, size) = (
+            f.nSamplesPerSec,
+            f.nChannels,
+            f.wBitsPerSample,
+            f.nBlockAlign,
+            f.wFormatTag,
+            f.cbSize,
+        );
+        let ieee_float = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+        let extensible_float = tag == 0xfffe && size >= 22 && {
+            let subtype = std::ptr::read_unaligned(
+                &raw const (*format.cast::<WAVEFORMATEXTENSIBLE>()).SubFormat,
+            );
+            subtype == ieee_float
+        };
+        Ok(MixFields {
+            rate,
+            channels,
+            bits,
+            block,
+            tag,
+            float: tag == 3 || extensible_float,
+        })
+    }
+}
+
+struct EndpointProbe {
+    client: IAudioClient3,
+    endpoint_id: String,
+    endpoint_hash: String,
+    default: bool,
+    compatible: bool,
+    mix: MixFields,
+}
+
+/// Enumerates active render endpoints without changing any device setting.
+/// The endpoint ids stay in memory only for deterministic ordering; evidence
+/// records hashes rather than machine-specific endpoint paths.
+unsafe fn active_render_endpoints() -> Result<Vec<EndpointProbe>, String> {
+    // SAFETY: the caller has initialized this thread's COM apartment. Every
+    // interface remains inside this synchronous enumeration.
+    unsafe {
+        let err = |e: windows::core::Error| format!("WASAPI endpoint enumeration: {e}");
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(err)?;
+        let collection = enumerator
+            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+            .map_err(err)?;
+        let count = collection.GetCount().map_err(err)?;
+        let default_id = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .ok()
+            .and_then(|device| device.GetId().ok())
+            .and_then(|id| {
+                let value = id.to_string().ok();
+                CoTaskMemFree(Some(id.0.cast()));
+                value
+            });
+        let mut probes = Vec::new();
+        for index in 0..count {
+            let device: IMMDevice = collection.Item(index).map_err(err)?;
+            let id = device.GetId().map_err(err)?;
+            let endpoint_id = id.to_string().map_err(|_| "invalid endpoint id")?;
+            CoTaskMemFree(Some(id.0.cast()));
+            let client: IAudioClient3 = device.Activate(CLSCTX_ALL, None).map_err(err)?;
+            let format = Format(client.GetMixFormat().map_err(err)?);
+            let mix = mix_fields(format.0)?;
+            let compatible = mix.rate == RATE
+                && mix.channels == 2
+                && mix.bits == 32
+                && mix.block == 8
+                && mix.float;
+            probes.push(EndpointProbe {
+                client,
+                endpoint_hash: format!("{:x}", Sha256::digest(endpoint_id.as_bytes())),
+                default: Some(&endpoint_id) == default_id.as_ref(),
+                compatible,
+                mix,
+                endpoint_id,
+            });
+        }
+        probes.sort_by(|a, b| a.endpoint_id.cmp(&b.endpoint_id));
+        Ok(probes)
+    }
+}
+
+fn endpoint_row(probe: &EndpointProbe) -> Value {
+    json!({
+        "endpoint_hash":probe.endpoint_hash,
+        "default":probe.default,
+        "rate":probe.mix.rate,
+        "channels":probe.mix.channels,
+        "bits":probe.mix.bits,
+        "block_align":probe.mix.block,
+        "format_tag":format!("{:#x}", probe.mix.tag),
+        "ieee_float":probe.mix.float,
+        "rf1733_compatible":probe.compatible,
+    })
+}
+
+/// Inventories active render endpoints and their current shared-mode mix
+/// formats. This is diagnostic evidence only; it does not mutate device
+/// settings.
+pub(crate) fn render_inventory() -> Result<Value, String> {
+    // SAFETY: a private COM apartment owns every interface until the end of
+    // this synchronous inventory. No interface or format pointer escapes.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .map_err(|e| e.to_string())?;
+    let _apartment = Apartment;
+    let probes = unsafe { active_render_endpoints() }?;
+    Ok(json!({
+        "kind":"wasapi-render-inventory",
+        "selection_rule":"default compatible endpoint, else first compatible active endpoint ordered by endpoint id",
+        "endpoints":probes.iter().map(endpoint_row).collect::<Vec<_>>(),
+    }))
+}
+
+#[derive(Clone, Copy)]
 enum Span {
     Comparison(u32),
     PopupInput,
 }
 
-pub(super) struct DeviceArm {
+pub(crate) struct DeviceArm {
     cancel: Arc<AtomicBool>,
     start: Arc<AtomicU64>,
     worker: Option<JoinHandle<Result<(Endpoints, Trace), String>>>,
@@ -70,7 +203,7 @@ impl DeviceArm {
         )
     }
 
-    pub(super) fn start(
+    pub(crate) fn start(
         endpoint: PluginEndpoint,
         sibling: Option<PluginEndpoint>,
         seconds: u32,
@@ -140,7 +273,7 @@ impl DeviceArm {
         Ok(arm)
     }
 
-    pub(super) fn start_qpc(&self) -> u64 {
+    pub(crate) fn start_qpc(&self) -> u64 {
         self.start.load(Ordering::Acquire)
     }
 
@@ -161,15 +294,15 @@ impl DeviceArm {
         worker.join().map_err(|_| "detector control panic")?
     }
 
-    pub(super) fn is_finished(&self) -> bool {
+    pub(crate) fn is_finished(&self) -> bool {
         self.worker.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
-    pub(super) fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.cancel.store(true, Ordering::Release);
     }
 
-    pub(super) fn stop(mut self) -> Completed {
+    pub(crate) fn stop(mut self) -> Completed {
         let timeout = Instant::now() + Duration::from_secs(3);
         while !self.is_finished() {
             if Instant::now() >= timeout {
@@ -430,26 +563,15 @@ impl Drop for Format {
 }
 impl Format {
     fn validate(&self) -> Result<(), String> {
-        // SAFETY: owned format from IAudioClient. Check the extended size
-        // before reading the subtype. Require stereo interleaved f32.
-        unsafe {
-            let f = self.0.as_ref().ok_or("missing WASAPI format")?;
-            if f.nChannels != 2
-                || f.nSamplesPerSec != RATE
-                || f.nBlockAlign != 8
-                || f.wBitsPerSample != 32
-            {
-                return Err("requires 48 kHz stereo f32 shared device".into());
-            }
-            let float = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
-            let ieee_float = f.wFormatTag == 3
-                || (f.wFormatTag == 0xfffe && f.cbSize >= 22 && {
-                    let subtype = (*self.0.cast::<WAVEFORMATEXTENSIBLE>()).SubFormat;
-                    subtype == float
-                });
-            if !ieee_float {
-                return Err("requires IEEE float PCM".into());
-            }
+        let mix = mix_fields(self.0)?;
+        if mix.rate != RATE || mix.channels != 2 || mix.block != 8 || mix.bits != 32 {
+            return Err(format!(
+                "requires 48 kHz stereo f32 shared device; mix is {} Hz, {} channels, {} bits, block {}, tag {:#x}",
+                mix.rate, mix.channels, mix.bits, mix.block, mix.tag
+            ));
+        }
+        if !mix.float {
+            return Err("requires IEEE float PCM".into());
         }
         Ok(())
     }
@@ -474,19 +596,39 @@ impl Session {
         unsafe {
             let err = |e: windows::core::Error| format!("WASAPI setup: {e}");
             let event = Event(CreateEventW(None, false, false, None).map_err(err)?);
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(err)?;
-            let device = enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .map_err(err)?;
-            let id = device.GetId().map_err(err)?;
-            let name = id.to_string();
-            CoTaskMemFree(Some(id.0.cast()));
-            let endpoint_hash = format!(
-                "{:x}",
-                Sha256::digest(name.map_err(|_| "invalid endpoint id")?.as_bytes())
-            );
-            let client: IAudioClient3 = device.Activate(CLSCTX_ALL, None).map_err(err)?;
+            let mut probes = active_render_endpoints()?;
+            let endpoint_count = probes.len();
+            let selected = probes
+                .iter()
+                .position(|probe| probe.default && probe.compatible)
+                .map(|index| (index, "default-compatible"))
+                .or_else(|| {
+                    probes
+                        .iter()
+                        .position(|probe| probe.compatible)
+                        .map(|index| (index, "first-compatible-active-endpoint-id-order"))
+                });
+            let Some((selected, selection_rule)) = selected else {
+                let mixes = probes
+                    .iter()
+                    .map(|probe| {
+                        format!(
+                            "{}: {} Hz/{} ch/{} bits/tag {:#x}",
+                            probe.endpoint_hash,
+                            probe.mix.rate,
+                            probe.mix.channels,
+                            probe.mix.bits,
+                            probe.mix.tag
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(format!(
+                    "requires 48 kHz stereo f32 shared render endpoint; active endpoints: {mixes}"
+                ));
+            };
+            let probe = probes.remove(selected);
+            let client = probe.client;
             let format = Format(client.GetMixFormat().map_err(err)?);
             format.validate()?;
             let (mut default, mut step, mut min, mut max) = (0, 0, 0, 0);
@@ -534,7 +676,9 @@ impl Session {
                 return Err("missing clock rate".into());
             }
             let info = json!({"backend":"wasapi-shared","rate":RATE,"channels":2,"host_pid":std::process::id(),
-                "session_guid":format!("{guid:?}"),"endpoint_hash":endpoint_hash,"requested_frames":requested,
+                "session_guid":format!("{guid:?}"),"endpoint_hash":probe.endpoint_hash,
+                "endpoint_default":probe.default,"endpoint_selection":selection_rule,
+                "active_render_endpoints":endpoint_count,"requested_frames":requested,
                 "buffer_frames":capacity,"period_frames":frames,"warmup":WARMUP,
                 "clock_hz":clock_hz,"qpc_hz":qpc_hz,"device_xruns":null,"underruns":null});
             Ok((
@@ -677,7 +821,7 @@ impl Session {
             let block = WARMUP + u32::try_from(seq).map_err(|_| "too many callbacks")?;
             *row = self.tick(legs, block, submitted, epoch)?;
             if seq == 0 {
-                ready.store(qpc()?, Ordering::Release);
+                ready.store(row.start, Ordering::Release);
             }
             *used += 1;
             epoch.get_or_insert(row.position);

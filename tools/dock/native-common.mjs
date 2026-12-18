@@ -19,9 +19,9 @@ export const digest = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 export function check(valid, why) {
   if (!valid) throw new Error(why);
 }
-export function actual(row) {
+export function actual(row, abi = 'vst3') {
   check(row && typeof row === 'object' && !Array.isArray(row), 'expected JSON object');
-  check(!row.synthetic && !row.mock && (row.abi == null || row.abi === 'vst3') && !row.simulated && !row.native_dock_pass &&
+  check(!row.synthetic && !row.mock && (row.abi == null || row.abi === abi) && !row.simulated && !row.native_dock_pass &&
     row.verdict !== 'Pass' && row.pass !== true, 'synthetic input or precomputed pass');
 }
 

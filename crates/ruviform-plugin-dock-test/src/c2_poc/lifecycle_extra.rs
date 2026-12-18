@@ -2,7 +2,7 @@
 //! floating child; none of these observations advertise `GUI_DOCKED`.
 #[cfg(feature = "c4-device")]
 #[path = "device_audio.rs"]
-mod device_audio;
+pub(in crate::c2_poc) mod device_audio;
 #[cfg(feature = "c4-device")]
 #[path = "functional.rs"]
 pub(in crate::c2_poc) mod functional;

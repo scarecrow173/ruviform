@@ -43,6 +43,8 @@ pub(crate) mod win32;
 
 pub use input::run as run_input;
 #[cfg(feature = "c4-device")]
+pub(crate) use lifecycle::extra::device_audio::{DeviceArm, render_inventory};
+#[cfg(feature = "c4-device")]
 pub use lifecycle::extra::replacement::run as run_pair_replacement;
 pub use lifecycle::run as run_lifecycle;
 #[cfg(feature = "c4-device")]
