@@ -29,6 +29,16 @@ async function rows(file, optional = false) {
   return out;
 }
 
+function parseJsonLines(text, file) {
+  return text.split(/\r?\n/).filter(line => line.length > 0).map((line,index) => {
+    let row;
+    try { row = JSON.parse(line); }
+    catch { throw new Error(`${file}:${index + 1}: invalid JSON`); }
+    check(row && typeof row === 'object' && !Array.isArray(row), `${file}:${index + 1}: not a record`);
+    return row;
+  });
+}
+
 function sha256(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex');
 }
@@ -291,14 +301,17 @@ async function auditVisual(dir, armRows, info) {
     activity[arm] = validateActivity(await rows(file),armRows[arm],armRows[arm].qpc_hz);
   }
   const visualGap = reason => /desktop|dock|marker|HWND|token|output|frame|DPI|clipped|occluded|foreign/i.test(reason);
-  const arms = {};
+  const arms = {}, controlledSize = {};
   for (const arm of info.editorArms) {
     const rowsForArm = visualRowsFor(displayRows,armRows[arm]);
     const gaps = observerRows.filter(row => row.kind === 'gap' && row.arm === arm &&
       row.stage === 'start' && visualGap(row.reason ?? ''));
     if (SMALL_ARMS.includes(arm)) {
       const controlled = rowsForArm.filter(row => row.width === 320 && row.height === 240).length;
-      if (!rowsForArm.length || controlled / rowsForArm.length < 0.95)
+      const ratio = rowsForArm.length ? controlled / rowsForArm.length : 0;
+      controlledSize[arm] = {rows:rowsForArm.length, controlled_rows:controlled, ratio,
+        pass:rowsForArm.length > 0 && ratio >= 0.95};
+      if (!controlledSize[arm].pass)
         gaps.push({reason:`controlled editor surface is 320x240 in ${controlled}/${rowsForArm.length} desktop rows`});
     }
     const journal = activity[arm];
@@ -327,7 +340,7 @@ async function auditVisual(dir, armRows, info) {
   }
   if (!positiveControl.pass) combined.gap('Floating positive control produced no input→visual correlation');
   const result = combined.result();
-  return {...result, arms, positive_control:positiveControl,
+  return {...result, arms, controlled_size:controlledSize, positive_control:positiveControl,
     negative_control:{verdict:'NotRun', reason:'resource/visual negative-control hooks are not implemented; endpoint negative control is the predeclared oracle control'}};
 }
 
@@ -468,12 +481,16 @@ function compareResources(byArm, gaps, info) {
         f.gap(`${arm}: missing before-open or post-close+1s resource sample`);
         continue;
       }
+      const gpuValue = row => info.separation ? row.gpu_host_dedicated_bytes : row.gpu_bytes;
       const item = {
         private_bytes_delta:after.private_bytes - before.private_bytes,
         handles_delta:after.handles - before.handles,
         hwnd_delta:(after.hwnds ?? 0) - (before.hwnds ?? 0),
-        gpu_bytes_delta:after.gpu_bytes != null && before.gpu_bytes != null ?
-          after.gpu_bytes - before.gpu_bytes : null,
+        gpu_bytes_delta:gpuValue(after) != null && gpuValue(before) != null ?
+          gpuValue(after) - gpuValue(before) : null,
+        gpu_bytes_scope:info.separation ?
+          'measured host process dedicated bytes only; child and compositor memory remain unobserved' :
+          'legacy process-attributed bytes',
       };
       retirement[arm] = item;
       if (Math.abs(item.private_bytes_delta) > 32 * 1024 * 1024)
@@ -481,7 +498,8 @@ function compareResources(byArm, gaps, info) {
       if (Math.abs(item.handles_delta) > before.handles * 0.05)
         f.fail(`${arm}: handle count did not retire within ±5%`);
       if (item.hwnd_delta > 0) f.fail(`${arm}: HWND count increased after close`);
-      if (item.gpu_bytes_delta == null) f.gap(`${arm}: GPU byte retirement unobserved`);
+      if (item.gpu_bytes_delta == null)
+        f.gap(`${arm}: ${info.separation ? 'host-scope GPU byte' : 'GPU byte'} retirement unobserved`);
       else if (Math.abs(item.gpu_bytes_delta) > 32 * 1024 * 1024)
         f.fail(`${arm}: GPU bytes did not retire within ±32 MiB`);
     }
@@ -494,7 +512,7 @@ function compareResources(byArm, gaps, info) {
 }
 
 function pointer(value) {
-  return typeof value === 'string' && /^0x[0-9A-F]+$/.test(value);
+  return typeof value === 'string' && /^0[xX][0-9A-Fa-f]+$/.test(value);
 }
 
 function auditTextureRetirement(dir, armRows) {
@@ -529,8 +547,10 @@ function auditTextureRetirement(dir, armRows) {
   };
   for (const [index,row] of rows.entries()) {
     check(row.schema === 'rf1733-d3d11-resource-event-v1' && allowedPids.has(row.pid) &&
-      positive(row.qpc) && [12,13,14,18].includes(row.event_id) && pointer(row.object) && pointer(row.device),
+      positive(row.qpc) && [12,13,14,18].includes(row.event_id),
       `malformed D3D11 resource event ${index}`);
+    if (row.event_id !== 18)
+      check(pointer(row.object) && pointer(row.device), `malformed D3D11 Texture2D event ${index}`);
     if (row.event_id === 12) push(starts,row);
     if (row.event_id === 14) push(preexisting,row);
     if (row.event_id === 13) {

@@ -3,12 +3,13 @@
 // consistency; it does not convert performance regressions into Pass.
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { auditRf1733 } from './audit-rf1733.mjs';
 
-function usable(report) {
+export function usable(report) {
   return report.schema === 'rf1733-separation-callback-v1' && report.separation &&
     report.audio?.positive_control?.pass === true &&
-    report.audio?.negative_control?.verdict === 'Pass' &&
+    report.audio?.negative_control?.detected === true &&
     ['closed','floating','floating-320x240','b0-keys','b0-320x240']
       .every(arm => report.audio?.measured?.[arm]?.callback_mean != null);
 }
@@ -61,6 +62,35 @@ function compareMetric(forward, reverse, metric) {
   return out;
 }
 
+export async function auditSeparationSeries(forwardArg, reverseArg) {
+  const forward = await auditRf1733(resolve(forwardArg));
+  const reverse = await auditRf1733(resolve(reverseArg));
+  if (forward.arm_order !== 'forward' || reverse.arm_order !== 'reverse')
+    throw Error('input directories are not the predeclared forward/reverse pair');
+  const sameIdentity = forward.audio?.endpoint?.floating?.endpoint_hash === reverse.audio?.endpoint?.floating?.endpoint_hash;
+  const ok = usable(forward) && usable(reverse);
+  return {
+    oracle:'rf1733-separation-series-v1',
+    verdict:ok ? 'Pass' : 'NotRun',
+    semantics:'Pass means the paired separation reduction has complete, control-validated callback data; it is not a performance-pass claim',
+    classification:classification(forward,reverse,ok),
+    not_run:ok ? [] : ['one or both directional runs lack complete control-validated callback data'],
+    identity:{
+      same_endpoint_hash:sameIdentity,
+      forward_verdict:forward.verdict,
+      reverse_verdict:reverse.verdict,
+    },
+    unit:'QPC ticks; positive delta means the first named arm is slower',
+    metrics:{
+      mean:compareMetric(forward,reverse,'mean'),
+      p50:compareMetric(forward,reverse,'p50'),
+      p99:compareMetric(forward,reverse,'p99'),
+    },
+    forward,
+    reverse,
+  };
+}
+
 async function main() {
   const [forwardArg,reverseArg,outArg] = process.argv.slice(2);
   if (!forwardArg || !reverseArg || !outArg) {
@@ -69,39 +99,14 @@ async function main() {
     return;
   }
   try {
-    const forward = await auditRf1733(resolve(forwardArg));
-    const reverse = await auditRf1733(resolve(reverseArg));
-    if (forward.arm_order !== 'forward' || reverse.arm_order !== 'reverse')
-      throw Error('input directories are not the predeclared forward/reverse pair');
-    const sameIdentity = forward.audio?.endpoint?.floating?.endpoint_hash === reverse.audio?.endpoint?.floating?.endpoint_hash;
-    const ok = usable(forward) && usable(reverse);
-    const report = {
-      oracle:'rf1733-separation-series-v1',
-      verdict:ok ? 'Pass' : 'NotRun',
-      semantics:'Pass means the paired separation reduction has complete, control-validated callback data; it is not a performance-pass claim',
-      classification:classification(forward,reverse,ok),
-      not_run:ok ? [] : ['one or both directional runs lack complete control-validated callback data'],
-      identity:{
-        same_endpoint_hash:sameIdentity,
-        forward_verdict:forward.verdict,
-        reverse_verdict:reverse.verdict,
-      },
-      unit:'QPC ticks; positive delta means the first named arm is slower',
-      metrics:{
-        mean:compareMetric(forward,reverse,'mean'),
-        p50:compareMetric(forward,reverse,'p50'),
-        p99:compareMetric(forward,reverse,'p99'),
-      },
-      forward,
-      reverse,
-    };
+    const report = await auditSeparationSeries(forwardArg,reverseArg);
     writeFileSync(resolve(outArg),JSON.stringify(report,null,2) + '\n',{flag:'wx'});
     console.log(JSON.stringify({...report, forward:undefined, reverse:undefined},null,2));
-    process.exitCode = ok ? 0 : 2;
+    process.exitCode = report.verdict === 'Pass' ? 0 : 2;
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   }
 }
 
-await main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) await main();

@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 function readJsonl(file) {
   return readFileSync(file,'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
@@ -13,7 +14,7 @@ function normalizeGuid(value) {
   return String(value ?? '').trim().replace(/^\{|\}$/g,'').toUpperCase();
 }
 
-function audit(dir) {
+export function auditAudioEtw(dir) {
   const metaPath = join(dir,'audio-glitch-etw.json');
   const rowsPath = join(dir,'audio-glitch-events.jsonl');
   const controlPath = join(dir,'audio-glitch-control.json');
@@ -109,7 +110,7 @@ function main() {
     return;
   }
   try {
-    const report = audit(resolve(dir));
+    const report = auditAudioEtw(resolve(dir));
     writeFileSync(join(resolve(dir),'audio-glitch-oracle.json'),JSON.stringify(report,null,2) + '\n',{flag:'wx'});
     console.log(JSON.stringify(report,null,2));
     process.exitCode = report.verdict === 'Pass' ? 0 : report.verdict === 'NotRun' ? 2 : 3;
@@ -119,4 +120,4 @@ function main() {
   }
 }
 
-main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) main();
