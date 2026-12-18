@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -21,7 +22,8 @@ use ruviform_plugin_host::{
 };
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::native_slot::SlotLease;
-use ruviform_ui_gpui::RealOsGuiTest;
+use ruviform_ui::{DriverEvent, LogicalSize, WindowDriver, WindowId, WindowSpec};
+use ruviform_ui_gpui::{RealOsGuiTest, WindowLifecycleEvent};
 use ruviform_ui_test::SemanticGuiTest;
 use serde_json::{Value, json};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -804,6 +806,319 @@ pub fn audio_glitch_control() -> Result<(), String> {
         serde_json::to_string_pretty(&DeviceArm::control()?).map_err(|e| e.to_string())?
     );
     Ok(())
+}
+
+#[derive(Default)]
+struct GpuiSurfaceControlState {
+    before_create_qpc: Option<i64>,
+    after_create_qpc: Option<i64>,
+    window: Option<WindowId>,
+    create_error: Option<String>,
+}
+
+fn surface_window_spec(width: u32, height: u32, title: &str) -> WindowSpec {
+    WindowSpec {
+        title: title.to_string(),
+        logical_size: LogicalSize::new(width, height),
+        position: None,
+        resizable: true,
+    }
+}
+
+/// Runs the bounded GPUI-composited surface lifetime control and prints raw
+/// QPC metadata as JSON. The control is independent of the native plugin
+/// editor: it exists to test whether the Direct3D11 object oracle can observe
+/// a real GPUI surface when the surface itself is GPU-rendered.
+///
+/// # Errors
+/// Returns real-window setup, close or serialization errors.
+pub fn gpui_surface_control() -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Err("NotRun: use --release".into());
+    }
+    let hz = qpc_hz()?;
+    let state = Arc::new(Mutex::new(GpuiSurfaceControlState::default()));
+    let setup_state = Arc::clone(&state);
+    let outcome = RealOsGuiTest::run_with_app(
+        ruviform_ui_gpui::RealWindowOptions::default(),
+        move |driver| {
+            driver
+                .create_window(&surface_window_spec(
+                    640,
+                    480,
+                    "rf1733 gpui surface control noise window",
+                ))
+                .map_err(|error| ruviform_ui::UiError::host(error.to_string()))?;
+            let handler_state = Arc::clone(&setup_state);
+            let mut ticks = 0_u32;
+            let mut created = false;
+            Ok(move |event, driver: &mut dyn WindowDriver| {
+                if created || !matches!(event, DriverEvent::Tick) {
+                    return;
+                }
+                ticks += 1;
+                if ticks < 10 {
+                    return;
+                }
+                created = true;
+                let before = now().unwrap_or(0);
+                let created_window = driver.create_window(&surface_window_spec(
+                    CONTROL_SURFACE_WIDTH as u32,
+                    CONTROL_SURFACE_HEIGHT as u32,
+                    "rf1733 gpui surface control",
+                ));
+                let after = now().unwrap_or(0);
+                let mut guard = handler_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.before_create_qpc = Some(before);
+                guard.after_create_qpc = Some(after);
+                match created_window {
+                    Ok(window) => guard.window = Some(window),
+                    Err(error) => guard.create_error = Some(error.to_string()),
+                }
+            })
+        },
+        |gui, _| gpui_surface_control_body(gui, &state, hz),
+    );
+    match outcome {
+        Ok(Ok(value)) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        Ok(Err(error)) => Err(error),
+        Err(error) => Err(format!("real-window GPUI surface session: {error}")),
+    }
+}
+
+fn gpui_surface_control_body(
+    gui: &mut RealOsGuiTest,
+    state: &Arc<Mutex<GpuiSurfaceControlState>>,
+    hz: i64,
+) -> Result<Value, String> {
+    let mut window = None;
+    for _ in 0..100 {
+        gui.settle()
+            .map_err(|e| format!("surface create settle: {e}"))?;
+        let guard = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(error) = &guard.create_error {
+            return Err(format!("surface create: {error}"));
+        }
+        if let Some(id) = guard.window {
+            window = Some(id);
+            if gui
+                .window_events(id)
+                .iter()
+                .any(|event| matches!(event, WindowLifecycleEvent::Ready))
+            {
+                break;
+            }
+        }
+    }
+    let Some(window) = window else {
+        return Err("timed out waiting for controlled GPUI surface creation".into());
+    };
+    if !gui
+        .window_events(window)
+        .iter()
+        .any(|event| matches!(event, WindowLifecycleEvent::Ready))
+    {
+        return Err("timed out waiting for controlled GPUI surface Ready".into());
+    }
+    let ready_qpc = now()?;
+    let physical_size = gui
+        .window_events(window)
+        .iter()
+        .find_map(|event| match event {
+            WindowLifecycleEvent::Resized { width, height } => Some([*width, *height]),
+            _ => None,
+        });
+    let before_close_request_qpc = now()?;
+    gui.request_close(window)
+        .map_err(|e| format!("surface request_close: {e}"))?;
+    let after_close_request_qpc = now()?;
+    for _ in 0..30 {
+        gui.settle()
+            .map_err(|e| format!("surface close settle: {e}"))?;
+        if gui
+            .window_events(window)
+            .iter()
+            .any(|event| matches!(event, WindowLifecycleEvent::Destroyed))
+        {
+            break;
+        }
+    }
+    let after_close_wait_qpc = now()?;
+    let events = gui
+        .window_events(window)
+        .iter()
+        .map(|event| format!("{event:?}"))
+        .collect::<Vec<_>>();
+    if !gui
+        .window_events(window)
+        .iter()
+        .any(|event| matches!(event, WindowLifecycleEvent::Destroyed))
+    {
+        return Err("controlled GPUI surface did not destroy after close".into());
+    }
+    let guard = state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Ok(json!({
+        "schema":"rf1733-gpui-surface-control-v1",
+        "qpc_hz":hz,
+        "host_pid":std::process::id(),
+        "host_exe":"plugin-dock-b0-perf-rf1733.exe",
+        "surface_window":window.get(),
+        "logical_size":[CONTROL_SURFACE_WIDTH,CONTROL_SURFACE_HEIGHT],
+        "physical_size":physical_size,
+        "before_create_qpc":guard.before_create_qpc,
+        "after_create_qpc":guard.after_create_qpc,
+        "ready_qpc":ready_qpc,
+        "before_close_request_qpc":before_close_request_qpc,
+        "after_close_request_qpc":after_close_request_qpc,
+        "after_close_wait_qpc":after_close_wait_qpc,
+        "lifecycle_events":events,
+    }))
+}
+
+/// Runs the bounded native-editor surface lifetime control and prints raw QPC
+/// metadata as JSON. This control creates no verdict; it only gives an ETW
+/// capture exact open/resize/close windows for the real test editor child.
+///
+/// # Errors
+/// Returns fixture, real-window, editor or serialization errors.
+pub fn texture_control(abi: Abi) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Err("NotRun: use --release".into());
+    }
+    let hz = qpc_hz()?;
+    let fixture = load_fixture(abi)?;
+    let mounts = real_window_mounts("rf1733 texture lifetime control")?;
+    let mut body_result = None;
+    let outcome = RealOsGuiTest::run(
+        mounts,
+        ruviform_ui_gpui::RealWindowOptions::default(),
+        |gui| {
+            body_result = Some(texture_control_body(gui, abi, &fixture, hz));
+        },
+    );
+    if let Err(error) = outcome {
+        return Err(format!("real-window session: {error}"));
+    }
+    match body_result {
+        Some(Ok(value)) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        Some(Err(error)) => Err(error),
+        None => Err("real-window texture control body did not run".into()),
+    }
+}
+
+fn texture_control_body(
+    gui: &mut RealOsGuiTest,
+    abi: Abi,
+    fixture: &Fixture,
+    hz: i64,
+) -> Result<Value, String> {
+    let Some(window) = gui.windows().into_iter().next() else {
+        return Err("real-window session mounted no window".into());
+    };
+    let _ = gui.request_focus(window, true);
+    settle(240);
+    let view = ViewInstanceId::new(17_331).expect("non-zero view id");
+    let native_lease = lease_native_slot(gui, window, view)?;
+    let parent = native_lease.session;
+    let host_container = native_lease.container;
+    let spawn_env: Vec<(&str, String)> = vec![("RVF_B0_PLUGIN_ABI", abi.name().to_string())];
+    let (mut host, handle, child_pid) = instantiate_b0(fixture, &spawn_env)?;
+    drive_processing(&mut host, handle)?;
+    let mut sessions = PluginEditorSessions::new();
+    let id = sessions
+        .begin_session(handle)
+        .map_err(|e| format!("begin_session: {e:?}"))?;
+    let before_open_qpc = now()?;
+    {
+        let mut ops = editor_ops(&mut host, handle, gui, true);
+        sessions
+            .session_mut(id)
+            .ok_or("session missing after begin")?
+            .open(
+                &mut ops,
+                &parent,
+                editor_size(400.0, 300.0),
+                AttachMode::Docked,
+            )
+            .map_err(|e| format!("texture control open: {e:?}"))?;
+        sessions
+            .session_mut(id)
+            .ok_or("visibility session missing")?
+            .set_visibility(&mut ops, true)
+            .map_err(|e| format!("texture control show: {e:?}"))?;
+    }
+    let after_open_qpc = now()?;
+    settle(500);
+    let editor_hwnd = wait_editor_child(host_container, abi.editor_class(), Some(child_pid), false)
+        .ok_or("editor HWND missing")?;
+    let before_resize_qpc = now()?;
+    {
+        let mut ops = editor_ops(&mut host, handle, gui, true);
+        sessions
+            .session_mut(id)
+            .ok_or("surface-control session missing")?
+            .set_size(
+                &mut ops,
+                editor_size(CONTROL_SURFACE_WIDTH, CONTROL_SURFACE_HEIGHT),
+            )
+            .map_err(|e| format!("texture control resize: {e:?}"))?;
+    }
+    let after_resize_qpc = now()?;
+    settle(500);
+    let before_close_qpc = now()?;
+    close_editor(&mut host, &mut sessions, gui, handle, id, PerfArm::B0Small)?;
+    let after_close_qpc = now()?;
+    let editor_destroyed = wait_window_gone(editor_hwnd);
+    settle(500);
+    let after_destroy_wait_qpc = now()?;
+    let cleanup = json!({
+        "close_gui": format!("{:?}", host.execute(HostCommand::CloseGui { handle })),
+        "stop_processing": format!("{:?}", host.execute(HostCommand::StopProcessing { handle })),
+        "deactivate": format!("{:?}", host.execute(HostCommand::Deactivate { handle })),
+        "destroy": format!("{:?}", host.execute(HostCommand::Destroy { handle })),
+    });
+    settle(250);
+    drop(host);
+    let release = release_native_slot(gui, window, &native_lease);
+    Ok(json!({
+        "schema":"rf1733-texture-control-v1",
+        "abi":abi.name(),
+        "qpc_hz":hz,
+        "host_pid":std::process::id(),
+        "child_pid":child_pid,
+        "host_container_hwnd":host_container,
+        "editor_hwnd":editor_hwnd,
+        "initial_size":[400,300],
+        "controlled_size":[CONTROL_SURFACE_WIDTH,CONTROL_SURFACE_HEIGHT],
+        "before_open_qpc":before_open_qpc,
+        "after_open_qpc":after_open_qpc,
+        "before_resize_qpc":before_resize_qpc,
+        "after_resize_qpc":after_resize_qpc,
+        "before_close_qpc":before_close_qpc,
+        "after_close_qpc":after_close_qpc,
+        "after_destroy_wait_qpc":after_destroy_wait_qpc,
+        "editor_destroyed":editor_destroyed,
+        "cleanup":cleanup,
+        "lease_release":release,
+    }))
 }
 
 /// Runs the real-window acquisition. This function acquires raw evidence only;

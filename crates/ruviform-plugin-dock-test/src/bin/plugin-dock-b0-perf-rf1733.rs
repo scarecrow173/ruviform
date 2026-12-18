@@ -23,6 +23,32 @@ fn main() -> ExitCode {
             }
         };
     }
+    if args.len() == 1 && args[0] == "--gpui-surface-control" {
+        return match ruviform_plugin_dock_test::b0::rf1733::gpui_surface_control() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("rf1733 GPUI surface control: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.len() == 2 && args[0] == "--texture-control" {
+        let abi = match args[1].as_str() {
+            "vst3" => ruviform_plugin_dock_test::b0::Abi::Vst3,
+            "clap" => ruviform_plugin_dock_test::b0::Abi::Clap,
+            _ => {
+                eprintln!("rf1733 texture control requires vst3 or clap");
+                return ExitCode::from(2);
+            }
+        };
+        return match ruviform_plugin_dock_test::b0::rf1733::texture_control(abi) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("rf1733 texture control: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let options = match ruviform_plugin_dock_test::b0::rf1733::Options::parse(&args) {
         Ok(options) => options,
         Err(error) => {
