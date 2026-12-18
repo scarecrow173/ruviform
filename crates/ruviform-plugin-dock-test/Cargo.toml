@@ -62,6 +62,7 @@ c3-loss-probe = ["c2-poc", "dep:wgc-device-abi"]
 b0-poc = [
     "real-dock",
     "c2-poc",
+    "dep:windows",
     "dep:ruviform-media-core",
     "dep:ruviform-video-core",
     "dep:shared_memory",
@@ -222,10 +223,13 @@ wgc-device-abi = { package = "windows", version = "=0.61.3", optional = true, fe
     "Win32_System_Performance",
 ] }
 # Already locked Windows bindings; COM audio is not linked into the paced control.
+# `b0-poc` reuses the same optional edge for its client-side UIA observation
+# oracle (RF#1794); `Win32_UI_Accessibility` adds no new crate or lockfile line.
 windows = { version = "0.62.2", optional = true, features = [
     "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Multimedia",
     "Win32_System_Performance", "Win32_System_Threading", "Win32_Security",
     "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+    "Win32_UI_Accessibility",
 ] }
 # - windows-sys 0.61 (optional; `real-dock` feature only — Issue #631
 #   real-editor-attach slice + Issue #532 dcomp-pixel slice):

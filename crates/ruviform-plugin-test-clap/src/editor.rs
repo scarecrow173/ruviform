@@ -1406,7 +1406,7 @@ impl RuviformEditorOpsImpl for TestEditorMainThread<'_> {
 #[cfg(any(test, all(windows, feature = "c5-fixture")))]
 #[path = "../../ruviform-plugin-test-vst3/src/display_token.rs"]
 mod display_token;
-#[cfg(all(windows, feature = "c5-fixture"))]
+#[cfg(target_os = "windows")]
 #[path = "functional_editor.rs"]
 mod functional;
 
@@ -1581,7 +1581,6 @@ mod win32 {
         if child.is_null() {
             None
         } else {
-            #[cfg(feature = "c5-fixture")]
             if !super::functional::install(child) {
                 destroy(child as usize);
                 return None;

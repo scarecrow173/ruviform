@@ -1,11 +1,16 @@
-//! Opt-in C5 physical-operation receipts in the dedicated test runner only.
+//! Opt-in window-message journal in the dedicated test runners, plus the
+//! C5 physical-operation paint/popup receipts behind `c5-fixture`.
 #![expect(unsafe_code)]
 
+#[cfg(feature = "c5-fixture")]
 use super::display_token::State;
 use std::cell::RefCell;
 use std::io::Write;
 use std::sync::atomic::{AtomicU16, Ordering};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+#[cfg(feature = "c5-fixture")]
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+#[cfg(feature = "c5-fixture")]
 use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject,
     EndPaint, FillRect, GetDC, InvalidateRect, PAINTSTRUCT, ReleaseDC, SetDIBitsToDevice,
@@ -13,14 +18,21 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::Input::{
     GetCurrentInputMessageSource, IMDT_MOUSE, IMDT_UNAVAILABLE, IMO_HARDWARE, IMO_UNAVAILABLE,
     INPUT_MESSAGE_SOURCE,
-    KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture, SetCapture},
+    KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GA_ROOT, GWLP_WNDPROC, GetAncestor, GetForegroundWindow, GetWindowLongPtrW,
-    KillTimer, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    WM_CAPTURECHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_PAINT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
+    GetWindowThreadProcessId, SetWindowLongPtrW, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED,
+    WM_CHAR, WM_DEADCHAR, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_COMPOSITIONFULL, WM_IME_CONTROL,
+    WM_IME_ENDCOMPOSITION, WM_IME_KEYDOWN, WM_IME_KEYUP, WM_IME_NOTIFY, WM_IME_REQUEST,
+    WM_IME_SELECT, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETFOCUS, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+#[cfg(feature = "c5-fixture")]
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    KillTimer, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, WM_PAINT, WM_TIMER,
 };
 
 #[link(name = "kernel32")]
@@ -28,7 +40,9 @@ unsafe extern "system" {
     fn QueryPerformanceCounter(value: *mut i64) -> i32;
 }
 
+#[cfg(feature = "c5-fixture")]
 const TIMER: usize = 0x1243;
+#[cfg(feature = "c5-fixture")]
 static BOX: RECT = RECT {
     left: 8,
     top: 8,
@@ -41,8 +55,15 @@ thread_local! {
 }
 
 struct Editor {
-    marker: State,
+    window: usize,
+    generation: u16,
+    #[cfg(feature = "c5-fixture")]
+    seq: u32,
+    #[cfg(feature = "c5-fixture")]
+    kind: u8,
+    event: u32,
     log: std::fs::File,
+    #[cfg(feature = "c5-fixture")]
     popup: usize,
     /// The active capture-test attempt id, stamped onto every journal
     /// record so the orchestrator can reject foreign contamination
@@ -61,6 +82,14 @@ struct Editor {
 /// `GetCapture` observation at that instant.
 const CAPTURE_TEST_START_MSG: u32 = 0x8040;
 const CAPTURE_TEST_END_MSG: u32 = 0x8041;
+
+/// Test-only IMM32 composition drive trigger (`WM_APP` range), posted
+/// by the orchestrator (RF#1794). The editor's own window proc performs
+/// the drive on the editor thread itself — the only thread where IMM32
+/// composition for this HWND is legal — so the resulting `WM_IME_*`/
+/// `WM_CHAR` traffic is the real OS composition pipeline rather than
+/// injected window messages.
+const IME_DRIVE_MSG: u32 = 0x8042;
 
 fn qpc() -> Option<i64> {
     let mut value = 0;
@@ -114,18 +143,27 @@ pub(super) fn install(hwnd: HWND) -> bool {
             return false;
         }
         *current = Some(Editor {
-            marker: State {
-                window: hwnd as usize,
-                generation: prior + 1,
-                ..State::default()
-            },
+            window: hwnd as usize,
+            generation: prior + 1,
+            #[cfg(feature = "c5-fixture")]
+            seq: 0,
+            #[cfg(feature = "c5-fixture")]
+            kind: 0,
+            event: 0,
             log,
+            #[cfg(feature = "c5-fixture")]
             popup: 0,
             attempt: 0,
             fault: false,
         });
-        // SAFETY: message timer for the currently owned HWND, no callback.
-        unsafe { SetTimer(hwnd, TIMER, 16, None) != 0 }
+        #[cfg(feature = "c5-fixture")]
+        {
+            // SAFETY: message timer for the currently owned HWND, no callback.
+            if unsafe { SetTimer(hwnd, TIMER, 16, None) } == 0 {
+                return false;
+            }
+        }
+        true
     })
 }
 
@@ -138,15 +176,15 @@ fn capture_identity(editor: &Editor) -> String {
     let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     format!(
         ",\"capture_pid\":{pid},\"capture_tid\":{tid},\"capture_generation\":{}",
-        editor.marker.generation
+        editor.generation
     )
 }
 
 fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
     TRACK.with_borrow_mut(|maybe| {
-        let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) else { return; };
+        let Some(ed) = maybe.as_mut().filter(|e| e.window == hwnd) else { return; };
         let Some(stamp) = qpc() else { return; };
-        let Some(event) = ed.marker.event.checked_add(1) else { return; };
+        let Some(event) = ed.event.checked_add(1) else { return; };
         let pid = std::process::id();
         let mut source = INPUT_MESSAGE_SOURCE::default();
         // SAFETY: ownership was checked above; no raw handles leave the
@@ -187,19 +225,23 @@ fn record(hwnd: usize, kind: u8, msg: u32, wp: usize, lp: isize) {
         // write, so a failed write leaves a visible gap instead of
         // renumbering later records — the orchestrator's completeness
         // oracle depends on exactly this.
-        ed.marker.event = event;
-        ed.marker.kind = kind;
+        ed.event = event;
+        #[cfg(feature = "c5-fixture")]
+        {
+            ed.kind = kind;
+        }
         let attempt = ed.attempt;
         let fault = ed.fault;
         let identity = capture_identity(ed);
         if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"generation\":{},\"event\":{event},\"seq\":{event},\"attempt\":{attempt},\"kind\":{kind},\"msg\":{msg},\"wp\":{wp},\"lp\":{},\"qpc\":{stamp},\"hardware\":{hardware},\"origin_id\":{origin_id},\"device_type\":{device_type},\"root\":{root},\"foreground\":{foreground},\"capture\":{capture},\"journal_fault\":{fault}{identity}}}",
-            ed.marker.generation, lp.cast_unsigned() & 0xffff_ffff).is_err()
+            ed.generation, lp.cast_unsigned() & 0xffff_ffff).is_err()
         {
             ed.fault = true;
         }
     });
 }
 
+#[cfg(feature = "c5-fixture")]
 pub(super) fn control(hwnd: usize, kind: u8) {
     record(hwnd, kind, 0, 0, 0);
 }
@@ -209,10 +251,10 @@ pub(super) fn control(hwnd: usize, kind: u8) {
 /// wire-injected message stream.
 fn record_capture_transition(hwnd: usize, event: &str) {
     TRACK.with_borrow_mut(|maybe| {
-        let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) else { return; };
+        let Some(ed) = maybe.as_mut().filter(|e| e.window == hwnd) else { return; };
         let Some(stamp) = qpc() else { return; };
-        let Some(seq) = ed.marker.event.checked_add(1) else { return; };
-        ed.marker.event = seq;
+        let Some(seq) = ed.event.checked_add(1) else { return; };
+        ed.event = seq;
         // SAFETY: no arguments; queries this thread's capture state.
         let capture = unsafe { GetCapture() as usize };
         let pid = std::process::id();
@@ -232,10 +274,10 @@ fn record_capture_transition(hwnd: usize, event: &str) {
 /// other record so the interval stays gap-checkable.
 fn record_capture_test_marker(hwnd: usize, phase: &str) {
     TRACK.with_borrow_mut(|maybe| {
-        let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) else { return; };
+        let Some(ed) = maybe.as_mut().filter(|e| e.window == hwnd) else { return; };
         let Some(stamp) = qpc() else { return; };
-        let Some(seq) = ed.marker.event.checked_add(1) else { return; };
-        ed.marker.event = seq;
+        let Some(seq) = ed.event.checked_add(1) else { return; };
+        ed.event = seq;
         // SAFETY: no arguments; queries this thread's capture state.
         let capture = unsafe { GetCapture() as usize };
         let pid = std::process::id();
@@ -243,6 +285,115 @@ fn record_capture_test_marker(hwnd: usize, phase: &str) {
         let fault = ed.fault;
         let identity = capture_identity(ed);
         if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{hwnd},\"seq\":{seq},\"attempt\":{attempt},\"capture_test\":\"{phase}\",\"capture\":{capture},\"qpc\":{stamp},\"journal_fault\":{fault}{identity}}}").is_err() {
+            ed.fault = true;
+        }
+    });
+}
+
+/// Drives one bounded IMM32 composition (`かな`) on this editor thread
+/// for `hwnd` — the fixture half of the RF#1794 IME oracle. Every API
+/// outcome is journaled in one `ime_drive` marker record; the
+/// composition/commit messages the OS generates are ordinary journal
+/// records on the same thread, so the orchestrator can correlate drive
+/// success with actual delivery. No composition state is faked:
+/// `ImmSetCompositionStringW` either convinces the real active
+/// IME/IMM32 layer or fails honestly into the record. The drive
+/// mirrors the in-process `os_ime` baseline exactly: `SetFocus`
+/// first — composition delivery targets the focused window, so
+/// skipping it would measure an artifact — then the open/set/complete
+/// sequence. Focus and foreground facts land in the record so the
+/// orchestrator can attribute a non-delivery instead of guessing.
+fn drive_imm32_composition(hwnd: HWND) {
+    use windows_sys::Win32::UI::Input::Ime::{
+        CPS_COMPLETE, GCS_COMPSTR, ImmGetContext, ImmNotifyIME, ImmReleaseContext,
+        ImmSetCompositionStringW, ImmSetOpenStatus, NI_COMPOSITIONSTR, SCS_SETSTR,
+    };
+    // SAFETY: every call targets this thread's own editor HWND from
+    // inside its own message procedure — exactly the thread-affinity
+    // contract IMM32 composition requires. `SetFocus`/`GetFocus` target
+    // the same own-thread window; the foreground queries are pure
+    // observations. `wide` outlives the call and its byte length
+    // follows the `SCS_SETSTR|GCS_COMPSTR` contract; the context is
+    // released exactly once.
+    let (
+        focus_before,
+        focus_after,
+        foreground,
+        foreground_pid,
+        context,
+        opened,
+        composition,
+        notified,
+    ) = unsafe {
+        let previous_focus = GetFocus();
+        let focus_before = previous_focus == hwnd;
+        SetFocus(hwnd);
+        let focus_after = GetFocus() == hwnd;
+        let foreground = GetForegroundWindow() as usize;
+        let mut foreground_pid = 0u32;
+        if foreground != 0 {
+            GetWindowThreadProcessId(foreground as HWND, &raw mut foreground_pid);
+        }
+        let himc = ImmGetContext(hwnd);
+        if himc.is_null() {
+            if focus_after && !focus_before && !previous_focus.is_null() {
+                SetFocus(previous_focus);
+            }
+            (
+                focus_before,
+                focus_after,
+                foreground,
+                foreground_pid,
+                false,
+                false,
+                false,
+                false,
+            )
+        } else {
+            let opened = ImmSetOpenStatus(himc, 1) != 0;
+            let wide: Vec<u16> = "かな".encode_utf16().collect();
+            let len = u32::try_from(wide.len() * 2).unwrap_or(u32::MAX);
+            let composition = ImmSetCompositionStringW(
+                himc,
+                SCS_SETSTR | GCS_COMPSTR,
+                wide.as_ptr().cast(),
+                len,
+                std::ptr::null(),
+                0,
+            ) != 0;
+            let notified = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0) != 0;
+            ImmReleaseContext(hwnd, himc);
+            // Posted composition/commit records are already addressed
+            // to this HWND — delivery no longer depends on focus — so
+            // the stolen focus returns to its previous owner now rather
+            // than at editor teardown, where the late reactivation churn
+            // would land on the host window just before the lane session
+            // ends.
+            if focus_after && !focus_before && !previous_focus.is_null() {
+                SetFocus(previous_focus);
+            }
+            (
+                focus_before,
+                focus_after,
+                foreground,
+                foreground_pid,
+                true,
+                opened,
+                composition,
+                notified,
+            )
+        }
+    };
+    TRACK.with_borrow_mut(|maybe| {
+        let Some(ed) = maybe.as_mut().filter(|e| e.window == hwnd as usize) else { return; };
+        let Some(stamp) = qpc() else { return; };
+        let Some(seq) = ed.event.checked_add(1) else { return; };
+        ed.event = seq;
+        let pid = std::process::id();
+        let attempt = ed.attempt;
+        let fault = ed.fault;
+        let identity = capture_identity(ed);
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{},\"seq\":{seq},\"attempt\":{attempt},\"ime_drive\":\"complete\",\"focus_before\":{focus_before},\"focus_after\":{focus_after},\"foreground_hwnd\":{foreground},\"foreground_pid\":{foreground_pid},\"imm_context\":{context},\"open_set\":{opened},\"composition_set\":{composition},\"complete_notified\":{notified},\"qpc\":{stamp},\"journal_fault\":{fault}{identity}}}", hwnd as usize).is_err() {
             ed.fault = true;
         }
     });
@@ -260,7 +411,7 @@ fn on_capture_test_message(hwnd: usize, msg: u32, wparam: usize) -> bool {
     };
     if msg == CAPTURE_TEST_START_MSG {
         TRACK.with_borrow_mut(|maybe| {
-            if let Some(ed) = maybe.as_mut().filter(|e| e.marker.window == hwnd) {
+            if let Some(ed) = maybe.as_mut().filter(|e| e.window == hwnd) {
                 ed.attempt = wparam as u64;
             }
         });
@@ -269,6 +420,7 @@ fn on_capture_test_message(hwnd: usize, msg: u32, wparam: usize) -> bool {
     true
 }
 
+#[cfg(feature = "c5-fixture")]
 pub(super) fn focus(hwnd: usize) {
     // SAFETY: GetFocus reads this UI thread's queue only.
     if unsafe { GetFocus() } as usize == hwnd {
@@ -276,11 +428,12 @@ pub(super) fn focus(hwnd: usize) {
     }
 }
 
+#[cfg(feature = "c5-fixture")]
 pub(super) fn prepare_popup(editor: usize, popup: usize) {
     TRACK.with_borrow_mut(|tracked| {
         let Some(ed) = tracked
             .as_mut()
-            .filter(|e| e.marker.window == editor && e.popup == 0)
+            .filter(|e| e.window == editor && e.popup == 0)
         else {
             return;
         };
@@ -307,6 +460,7 @@ pub(super) fn prepare_popup(editor: usize, popup: usize) {
     });
 }
 
+#[cfg(feature = "c5-fixture")]
 unsafe extern "system" fn popup_wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_PAINT {
         // SAFETY: valid synchronous paint scope on the owned CLAP popup.
@@ -340,6 +494,32 @@ unsafe extern "system" fn popup_wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_ACTIVATE
+        | WM_SETFOCUS
+        | WM_KILLFOCUS
+        | WM_ACTIVATEAPP
+        | WM_KEYDOWN
+        | WM_KEYUP
+        | WM_CHAR
+        | WM_DEADCHAR
+        | WM_SYSKEYDOWN
+        | WM_SYSKEYUP
+        | WM_SYSCHAR
+        | WM_SYSDEADCHAR
+        | WM_IME_STARTCOMPOSITION
+        | WM_IME_ENDCOMPOSITION
+        | WM_IME_COMPOSITION
+        | WM_IME_SETCONTEXT
+        | WM_IME_NOTIFY
+        | WM_IME_CONTROL
+        | WM_IME_COMPOSITIONFULL
+        | WM_IME_SELECT
+        | WM_IME_CHAR
+        | WM_IME_REQUEST
+        | WM_IME_KEYDOWN
+        | WM_IME_KEYUP => {
+            record(hwnd as usize, 3, msg, wp, lp);
+        }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP
         | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK | WM_MOUSEWHEEL
         | WM_MOUSEHWHEEL | WM_MOUSEMOVE => {
@@ -365,6 +545,11 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             on_capture_test_message(hwnd as usize, msg, wp);
             return 0;
         }
+        IME_DRIVE_MSG => {
+            drive_imm32_composition(hwnd);
+            return 0;
+        }
+        #[cfg(feature = "c5-fixture")]
         WM_TIMER if wp == TIMER => {
             // SAFETY: valid HWND and static local-region rectangle.
             unsafe { InvalidateRect(hwnd, &raw const BOX, 0) };
@@ -374,16 +559,24 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             // SAFETY: return this window to the system proc before releasing
             // fixture state. No persistent class callback in the DLL.
             unsafe {
+                #[cfg(feature = "c5-fixture")]
                 KillTimer(hwnd, TIMER);
                 SetWindowLongPtrW(hwnd, GWLP_WNDPROC, DefWindowProcW as *const () as isize);
             }
             TRACK.with_borrow_mut(|s| *s = None);
         }
+        #[cfg(feature = "c5-fixture")]
         WM_PAINT => {
             let state = TRACK.with_borrow_mut(|maybe| {
                 let editor = maybe.as_mut()?;
-                editor.marker.seq = editor.marker.seq.checked_add(1)?;
-                Some(editor.marker)
+                editor.seq = editor.seq.checked_add(1)?;
+                Some(State {
+                    window: editor.window,
+                    generation: editor.generation,
+                    seq: editor.seq,
+                    kind: editor.kind,
+                    event: editor.event,
+                })
             });
             // SAFETY: release the ordinary paint region (solid class brush)
             // before drawing the optical patch. Neither DC is retained.
@@ -403,6 +596,7 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
+#[cfg(feature = "c5-fixture")]
 fn paint(hwnd: HWND, state: State) {
     let Some(stamp) = qpc() else {
         return;

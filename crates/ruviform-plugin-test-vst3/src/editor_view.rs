@@ -869,6 +869,15 @@ mod win32 {
     const CAPTURE_TEST_START_MSG: u32 = 0x8040;
     const CAPTURE_TEST_END_MSG: u32 = 0x8041;
 
+    /// Test-only IMM32 composition drive trigger (`WM_APP` range),
+    /// posted by the orchestrator (RF#1794). The subclass proc performs
+    /// the drive on the editor thread itself — the only thread where
+    /// IMM32 composition for this HWND is legal — so the resulting
+    /// `WM_IME_*`/`WM_CHAR` traffic is the real OS composition pipeline
+    /// rather than injected window messages, and the journal records
+    /// both the API outcomes and the delivered messages.
+    const IME_DRIVE_MSG: u32 = 0x8042;
+
     /// Log path resolved once — the env var is set before the runner
     /// spawns this module and never changes afterwards.
     static INPUT_LOG_PATH: OnceLock<Option<String>> = OnceLock::new();
@@ -903,6 +912,20 @@ mod win32 {
             0x0103 => "WM_DEADCHAR",
             0x0104 => "WM_SYSKEYDOWN",
             0x0105 => "WM_SYSKEYUP",
+            0x0106 => "WM_SYSCHAR",
+            0x0107 => "WM_SYSDEADCHAR",
+            0x010D => "WM_IME_STARTCOMPOSITION",
+            0x010E => "WM_IME_ENDCOMPOSITION",
+            0x010F => "WM_IME_COMPOSITION",
+            0x0281 => "WM_IME_SETCONTEXT",
+            0x0282 => "WM_IME_NOTIFY",
+            0x0283 => "WM_IME_CONTROL",
+            0x0284 => "WM_IME_COMPOSITIONFULL",
+            0x0285 => "WM_IME_SELECT",
+            0x0286 => "WM_IME_CHAR",
+            0x0288 => "WM_IME_REQUEST",
+            0x0290 => "WM_IME_KEYDOWN",
+            0x0291 => "WM_IME_KEYUP",
             0x0200 => "WM_MOUSEMOVE",
             0x0201 => "WM_LBUTTONDOWN",
             0x0202 => "WM_LBUTTONUP",
@@ -942,6 +965,10 @@ mod win32 {
             CAPTURE_GENERATIONS.with_borrow_mut(|ids| ids.remove(&(hwnd as usize)));
         }
         if on_capture_test_message(hwnd, msg, wparam) {
+            return 0;
+        }
+        if msg == IME_DRIVE_MSG {
+            drive_imm32_composition(hwnd);
             return 0;
         }
         record_input_message(hwnd, msg, wparam, lparam);
@@ -1065,6 +1092,123 @@ mod win32 {
         let identity = capture_identity(hwnd, attempt);
         let line = format!(
             "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"capture_test\":\"{phase}\",\"capture\":{capture},\"t_ms\":{t_ms},\"journal_fault\":{fault}{identity}}}\n",
+            hwnd as usize,
+        );
+        write_line(&line);
+    }
+
+    /// Drives one bounded IMM32 composition (`かな`) on this editor
+    /// thread for `hwnd` — the fixture half of the RF#1794 IME oracle.
+    /// Every API outcome is journaled in one `ime_drive` marker record;
+    /// the composition/commit messages the OS generates are ordinary
+    /// journal records on the same thread, so the orchestrator can
+    /// correlate drive success with actual delivery. No composition
+    /// state is faked: `ImmSetCompositionStringW` either convinces the
+    /// real active IME/IMM32 layer or fails honestly into the record.
+    /// The drive mirrors the in-process `os_ime` baseline exactly:
+    /// `SetFocus` first — composition delivery targets the focused
+    /// window, so skipping it would measure an artifact — then the
+    /// open/set/complete sequence. Focus and foreground facts land in
+    /// the record so the orchestrator can attribute a non-delivery
+    /// instead of guessing.
+    fn drive_imm32_composition(hwnd: HWND) {
+        use windows_sys::Win32::UI::Input::Ime::{
+            CPS_COMPLETE, GCS_COMPSTR, ImmGetContext, ImmNotifyIME, ImmReleaseContext,
+            ImmSetCompositionStringW, ImmSetOpenStatus, NI_COMPOSITIONSTR, SCS_SETSTR,
+        };
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        // SAFETY: every call targets this thread's own editor HWND from
+        // inside its own message procedure — exactly the thread-affinity
+        // contract IMM32 composition requires. `SetFocus`/`GetFocus`
+        // target the same own-thread window; the foreground queries are
+        // pure observations. `wide` outlives the call and its byte
+        // length follows the `SCS_SETSTR|GCS_COMPSTR` contract; the
+        // context is released exactly once.
+        let (
+            focus_before,
+            focus_after,
+            foreground,
+            foreground_pid,
+            context,
+            opened,
+            composition,
+            notified,
+        ) = unsafe {
+            let previous_focus = GetFocus();
+            let focus_before = previous_focus == hwnd;
+            SetFocus(hwnd);
+            let focus_after = GetFocus() == hwnd;
+            let foreground = GetForegroundWindow() as usize;
+            let mut foreground_pid = 0u32;
+            if foreground != 0 {
+                GetWindowThreadProcessId(foreground as HWND, &raw mut foreground_pid);
+            }
+            let himc = ImmGetContext(hwnd);
+            if himc.is_null() {
+                if focus_after && !focus_before && !previous_focus.is_null() {
+                    SetFocus(previous_focus);
+                }
+                (
+                    focus_before,
+                    focus_after,
+                    foreground,
+                    foreground_pid,
+                    false,
+                    false,
+                    false,
+                    false,
+                )
+            } else {
+                let opened = ImmSetOpenStatus(himc, 1) != 0;
+                let wide: Vec<u16> = "かな".encode_utf16().collect();
+                let len = u32::try_from(wide.len() * 2).unwrap_or(u32::MAX);
+                let composition = ImmSetCompositionStringW(
+                    himc,
+                    SCS_SETSTR | GCS_COMPSTR,
+                    wide.as_ptr().cast(),
+                    len,
+                    ptr::null(),
+                    0,
+                ) != 0;
+                let notified = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0) != 0;
+                ImmReleaseContext(hwnd, himc);
+                // Posted composition/commit records are already
+                // addressed to this HWND — delivery no longer depends
+                // on focus — so the stolen focus returns to its
+                // previous owner now rather than at editor teardown,
+                // where the late reactivation churn would land on the
+                // host window just before the lane session ends.
+                if focus_after && !focus_before && !previous_focus.is_null() {
+                    SetFocus(previous_focus);
+                }
+                (
+                    focus_before,
+                    focus_after,
+                    foreground,
+                    foreground_pid,
+                    true,
+                    opened,
+                    composition,
+                    notified,
+                )
+            }
+        };
+        let seq = INPUT_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+        if seq >= INPUT_LOG_MAX {
+            INPUT_LOG_FAULT.store(true, Ordering::Relaxed);
+            return;
+        }
+        let t_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let attempt = INPUT_LOG_ATTEMPT.load(Ordering::Relaxed);
+        let fault = INPUT_LOG_FAULT.load(Ordering::Relaxed);
+        let identity = capture_identity(hwnd, attempt);
+        let line = format!(
+            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"ime_drive\":\"complete\",\"focus_before\":{focus_before},\"focus_after\":{focus_after},\"foreground_hwnd\":{foreground},\"foreground_pid\":{foreground_pid},\"imm_context\":{context},\"open_set\":{opened},\"composition_set\":{composition},\"complete_notified\":{notified},\"t_ms\":{t_ms},\"journal_fault\":{fault}{identity}}}\n",
             hwnd as usize,
         );
         write_line(&line);
