@@ -501,6 +501,24 @@ fn measure_arm(
         };
         editor_hwnd = wait_editor_child(parent_hwnd, abi.editor_class(), Some(child_pid), same_pid)
             .ok_or("editor HWND missing")?;
+        row["visibility_setup"] = json!({
+            "set_gui_visibility":true,
+            "input_injection":false,
+        });
+        if arm == PerfArm::Floating {
+            win32::set_window_pos(
+                floating_container,
+                0,
+                0,
+                0,
+                0,
+                win32::SWP_NOMOVE | win32::SWP_NOSIZE | win32::SWP_NOACTIVATE,
+                win32::HWND_TOP,
+            )
+            .map_err(|e| format!("raise floating container: {e}"))?;
+            row["visibility_setup"]["floating_z_order"] = json!("HWND_TOP");
+            settle(100);
+        }
     }
     let mut live = arm_info(
         arm,
