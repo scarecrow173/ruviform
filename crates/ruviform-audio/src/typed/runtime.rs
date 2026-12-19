@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ruviform_graph::{NodeId, PortId};
+use ruviform_graph::{NodeId, NodeSpec, PortId};
 use ruviform_rt::{
     Consumer, DropCollector, Producer, Retirer, RtContext, SnapshotReader, SnapshotWriter,
     retire_channel,
@@ -78,6 +78,13 @@ pub trait GraphProcessor: Send {
 
     /// Called once before removal. RT-suitable — bounded.
     fn deactivate(&mut self, _ctx: &RtContext) {}
+
+    /// Non-RT restriction on the instance's offline attestation. Override if
+    /// equal channel counts alone do not establish the certified node format.
+    /// This can only narrow support; returning true never upgrades Unknown.
+    fn matches_offline_node(&self, _node: &NodeSpec) -> bool {
+        true
+    }
 
     /// Offline (non-realtime) sequential render support for this
     /// instance — the capability gate of the Issue #198 sequential

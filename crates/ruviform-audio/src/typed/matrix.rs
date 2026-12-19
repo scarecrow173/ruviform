@@ -1,7 +1,9 @@
 //! Static, explicitly weighted channel routing. The graph's ordinary
 //! one-to-one channel-map rules are deliberately unchanged.
-use super::{FactoryError, GraphProcessor, NodeIo, PrepareOutcome, ProcessorIoGeometry};
-use ruviform_audio_core::{AudioFormat, SampleFormat};
+use super::{
+    FactoryError, GraphProcessor, NodeIo, OfflineRenderSupport, PrepareOutcome, ProcessorIoGeometry,
+};
+use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat};
 use ruviform_graph::{Direction, NodeSpec, PortFormat};
 use ruviform_rt::RtContext;
 
@@ -132,21 +134,55 @@ impl ChannelMatrixProcessor {
     /// Call from the node factory on *each* compilation. Immutable
     /// coefficients are installed afresh, never implicitly reused by id.
     pub fn for_node(self, node: &NodeSpec) -> Result<PrepareOutcome, FactoryError> {
+        if !self.matches_node(node) {
+            return Err(FactoryError("matrix port format mismatch".into()));
+        }
+        Ok(PrepareOutcome::New(Box::new(self)))
+    }
+
+    fn matches_node(&self, node: &NodeSpec) -> bool {
         let matching = |dir, fmt| {
             node.ports()
                 .iter()
                 .any(|p| p.direction() == dir && p.format() == PortFormat::Audio(fmt))
         };
-        if node.ports().len() != 2
-            || !matching(Direction::Input, self.input)
-            || !matching(Direction::Output, self.output)
-        {
-            return Err(FactoryError("matrix port format mismatch".into()));
-        }
-        Ok(PrepareOutcome::New(Box::new(self)))
+        node.ports().len() == 2
+            && matching(Direction::Input, self.input)
+            && matching(Direction::Output, self.output)
     }
 }
 impl GraphProcessor for ChannelMatrixProcessor {
+    // Non-RT: inspect the immutable, validated and canonicalized rows. No
+    // default channel law is inferred. Keep other rates, rows and budgets
+    // Unknown until their sequential render contract has its own evidence.
+    fn offline_support(&self) -> OfflineRenderSupport {
+        if self.input.sample_rate.get() != 48_000 || !(1..=4).contains(&self.max_frames) {
+            return OfflineRenderSupport::Unknown;
+        }
+        let [a, b] = self.taps.as_slice() else {
+            return OfflineRenderSupport::Unknown;
+        };
+        let gain: f64 = match (
+            self.input.layout,
+            self.output.layout,
+            self.offsets.as_slice(),
+            [a.src, b.src],
+        ) {
+            (ChannelLayout::Stereo, ChannelLayout::Mono, [0, 2], [0, 1]) => 0.5,
+            (ChannelLayout::Mono, ChannelLayout::Stereo, [0, 1, 2], [0, 0]) => 1.0,
+            _ => return OfflineRenderSupport::Unknown,
+        };
+        if a.gain.to_bits() == gain.to_bits() && b.gain.to_bits() == gain.to_bits() {
+            OfflineRenderSupport::Verified
+        } else {
+            OfflineRenderSupport::Unknown
+        }
+    }
+
+    fn matches_offline_node(&self, node: &NodeSpec) -> bool {
+        self.matches_node(node)
+    }
+
     fn io_geometry(&self) -> ProcessorIoGeometry {
         ProcessorIoGeometry::PlanarF32SingleInputSingleOutput {
             input_channels: self.input.layout.channels() as usize,
