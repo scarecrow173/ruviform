@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // tracker.mjs — Issue #368 CI failure Issue Tracker.
 //
-// Watches `workflow_run` completions of the tracked workflows (`ci` Full CI
-// and, since Issue #294, `consumer-verify`) and keeps at most ONE open
-// failure issue per scope (repo × workflow × branch). For Full CI this
+// Watches `workflow_run` completions of the configured workflow and keeps
+// at most ONE open failure issue per scope (repo × workflow × branch).
+// Ruviform currently tracks its Full CI, which
 // reuses the Daily job/checkout proof before accepting a success; recovery
 // must still cover both the failure revision and the current main tip.
 //
@@ -80,7 +80,7 @@ export const ALLOWED_EVENTS = ["push", "workflow_dispatch"];
 // under another workflow's name. `ci` keeps its historical title verbatim —
 // existing open issues are found by marker scope, not by title, so the
 // mapping only has to stay stable going forward.
-const WORKFLOW_TITLES = { ci: "Full CI", "consumer-verify": "consumer-verify" };
+const WORKFLOW_TITLES = { ci: "Full CI" };
 export function issueTitle(scope) {
   const what = WORKFLOW_TITLES[scope.workflow] ?? sanitizeText(scope.workflow, 60);
   return `[CI failure][${sanitizeText(scope.branch, 60)}] ${what || "workflow"} failed`;

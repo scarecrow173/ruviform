@@ -56,7 +56,7 @@ body:
       description: |
         impacted → 対応する Ruviform Issue と Consumer 側 Issue（synvelis/audio-lens repo）への相互リンク。
         no impact → 影響が及ばない根拠（不要 Issue は立てない）。
-        unknown → 未検証の理由と解消先（起票 Issue / consumer-verify dispatch 予定）。
+        unknown → 未検証の理由と解消先（Consumer 側の対応 Issue / 依存更新 PR / 検証予定）。
     validations:
       required: true
   - type: textarea
