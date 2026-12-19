@@ -821,6 +821,15 @@ run = "node --test ci/daily/ ci/provenance/tests/full-ci.test.mjs"
 description = "Run OBS-06 provenance verifier contract tests via `node --test ci/provenance/tests/` (positive + negative controls over fixture git repos; repository-bound and --external modes; requires node + git from the pinned toolchain)"
 run = "node --test ci/provenance/tests/"
 
+# Issue #1826: external-consumer regression probe. The generated consumers
+# live only under target/ so the dependency workspace's [patch.crates-io]
+# cannot affect them; the graph consumer includes plugin-export and the
+# optional dock-test edge, while the runtime consumer exercises the L1 link
+# path plus std thread parking.
+[tasks.test-rf1826-win-sys-consumer]
+description = "Build temporary external consumers outside the workspace patch context; verify one vendored shared_memory, no registry shared_memory or win-sys, no windows 0.34, and a Windows runtime probe exit without 0xc0000005"
+run = "node tools/check-rf1826-win-sys-consumer.mjs"
+
 [tasks.test-plugin-core]
 description = "Run plugin-core contract tests"
 run = "cargo test -p ruviform-plugin-core"

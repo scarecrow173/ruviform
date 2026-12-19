@@ -20,7 +20,7 @@ ruviform-video-core = { path = "../ruviform-video-core" }
 # adoption record / containment condition as plugin-host: MIT OR Apache-2.0,
 # confined to the internal `shm`/`vshm` modules, never exposed on the public
 # API or feature names.
-shared_memory = "0.12"
+shared_memory = { path = "../../vendor/shared_memory-0.12.4" }
 
 # The `#[cfg(windows)]` lazy UI thread + container toplevel of the
 # wire-v6 GUI mechanism (Issue #883, internal `gui` module): Win32
