@@ -710,6 +710,8 @@ fn map_noop_u32() -> impl FnMut(&ScheduledEvent<u32>, u64) -> Option<NodeEvent> 
 /// `open_demuxer` requires a `'static` `MediaSource`.
 fn verify_wav(
     expected: Vec<Vec<f32>>,
+    equal_sample: fn(f32, f32) -> bool,
+    equal_layout: fn(ChannelLayout, ChannelLayout) -> bool,
 ) -> impl Fn(&mut SealedFile, &OutputFacts) -> Result<(), MediaError> {
     move |sealed, facts| {
         let mut bytes = Vec::new();
@@ -732,7 +734,7 @@ fn verify_wav(
         let CodecFormat::Audio(af) = &stream.codec.format else {
             return Err(MediaError::from_kind(ErrorKind::InvalidData));
         };
-        if af.sample_rate != facts.sample_rate || af.layout != facts.layout {
+        if af.sample_rate != facts.sample_rate || !equal_layout(af.layout, facts.layout) {
             return Err(MediaError::from_kind(ErrorKind::InvalidData));
         }
         let mut decoder = demuxer
@@ -762,15 +764,15 @@ fn verify_wav(
         while let Some(frame) = decoder.receive_frame()? {
             take(&frame);
         }
-        if frames != facts.frames_emitted {
+        if frames != facts.frames_emitted || planes.len() != expected.len() {
             return Err(MediaError::from_kind(ErrorKind::InvalidData));
         }
         // PCM content must match the analytic prediction.
-        for (ch, plane) in planes.iter().enumerate() {
-            for (i, &v) in plane.iter().enumerate() {
-                if (v - expected[ch][i]).abs() > 1e-6 {
-                    return Err(MediaError::from_kind(ErrorKind::InvalidData));
-                }
+        for (plane, oracle) in planes.iter().zip(&expected) {
+            if plane.len() != oracle.len()
+                || !plane.iter().zip(oracle).all(|(&v, &e)| equal_sample(v, e))
+            {
+                return Err(MediaError::from_kind(ErrorKind::InvalidData));
             }
         }
         Ok(())
@@ -811,7 +813,7 @@ fn of05_wav_reopen_verify() {
     play_at(&mut t, 0);
     let sp = spec(&c, (0, len as u64), TailSpec::None, (0, len as u64), 0);
     let mut feeder = SignalFeeder { data: input };
-    let verify = verify_wav(expected);
+    let verify = verify_wav(expected, |v, e| (v - e).abs() <= 1e-6, |v, e| v == e);
 
     let receipt = render(
         &mut p,
@@ -1860,5 +1862,268 @@ mod aligned_taps {
                 assert!((x - 2. * y).abs() < 1e-7);
             }
         }
+    }
+}
+
+/// Immutable matrices use the actual production processor, NOT the fixture's
+/// attestation wrapper above. Each path has its own fixed PCM oracle.
+#[test]
+fn rt_fixed_matrix_and_sequential_exact_wav_match_independent_pcm() {
+    use ruviform_audio::typed::{
+        ChannelMatrixProcessor, FactoryError, InstalledInfo, MatrixBudget, MatrixRow,
+        PrepareOutcome, Tap,
+    };
+    use ruviform_graph::{NodeKind, NodeSpec, PortFormat};
+
+    let half = MatrixRow::Sum(vec![Tap { src: 1, gain: 0.5 }, Tap { src: 0, gain: 0.5 }]);
+    let unit = MatrixRow::Sum(vec![Tap { src: 0, gain: 1.0 }]);
+    let mono = common::fmt(RATE, ChannelLayout::Mono);
+    let stereo = common::fmt(RATE, ChannelLayout::Stereo);
+    let cases = [
+        (
+            stereo,
+            mono,
+            vec![half],
+            vec![vec![1., 0., 1., 1., 0.], vec![0., 1., 1., -1., 0.]],
+            vec![vec![0.5_f32, 0.5, 1., 0., 0.]],
+        ),
+        (
+            mono,
+            stereo,
+            vec![unit.clone(), unit],
+            vec![vec![1., 0., -1., 0.25, 0.]],
+            vec![vec![1., 0., -1., 0.25, 0.]; 2],
+        ),
+    ];
+    for (input, output, rows, pcm, expected) in cases {
+        let c = common::chain_with_formats(PortFormat::Audio(input), PortFormat::Audio(output));
+        let g = validate(&c.spec);
+        for block in 1..=4_u32 {
+            let max = usize::try_from(block).unwrap();
+            let mut factory = |node: &NodeSpec, _: Option<&InstalledInfo>| {
+                if node.kind() != NodeKind::Processor {
+                    return Ok(PrepareOutcome::Boundary);
+                }
+                ChannelMatrixProcessor::prepare(
+                    input,
+                    output,
+                    &rows,
+                    MatrixBudget {
+                        max_frames: max,
+                        max_inputs: 2,
+                        max_outputs: 2,
+                        max_taps: 2,
+                        max_macs_per_block: 2 * max,
+                    },
+                )
+                .map_err(|_| FactoryError::from("invalid oracle declaration"))?
+                .for_node(node)
+            };
+            check_fixed_matrix_rt(&c, &mut factory, max, &pcm, &expected);
+            let mut exact = PreparedRender::compile(&g, &mut factory, config(max), 8, 8).unwrap();
+            assert_eq!(
+                exact.capabilities()[&c.proc],
+                OfflineRenderSupport::Verified
+            );
+            exact.validate_offline_capabilities().unwrap();
+            assert_eq!(exact.total_latency(), 0);
+            check_fixed_matrix_wav(&c, &mut exact, output.layout, block, &pcm, &expected);
+        }
+    }
+}
+
+fn check_fixed_matrix_wav(
+    c: &Chain,
+    exact: &mut PreparedRender,
+    layout: ChannelLayout,
+    block: u32,
+    pcm: &[Vec<f32>],
+    expected: &[Vec<f32>],
+) {
+    let mut t = transport::<u32>(block);
+    play_at(&mut t, 0);
+    let sp = RenderSpec {
+        layout,
+        ..spec(c, (0, 5), TailSpec::None, (0, 5), block)
+    };
+    let wire = WavOutputSpec {
+        sample_rate: rate(),
+        layout,
+        sample_format: SampleFormat::F32,
+    }
+    .stream_info();
+    let (_scratch, dest) = Scratch::new("fixed-matrix");
+    let receipt = render(
+        exact,
+        &mut t,
+        &sp,
+        &mut SignalFeeder { data: pcm.to_vec() },
+        RenderOutput {
+            staged: StagedFile::create(&dest).unwrap(),
+            make_muxer: wav_muxer_ctor(wire.clone()),
+            encoder: Box::new(ruviform_io_wav::make_encoder(&wire).unwrap()),
+            publish_options: NO_OVERWRITE,
+            verify: Some(verify_wav(
+                expected.to_vec(),
+                |a, b| a.to_bits() == b.to_bits(),
+                |decoded, rendered| {
+                    // Legacy one-channel WAV has no speaker mask. The
+                    // independent reader defaults it to front left, while the
+                    // graph and RenderSpec use mono (front center). Check the
+                    // single wire plane without treating other masks alike.
+                    decoded == rendered
+                        || (rendered == ChannelLayout::Mono
+                            && decoded
+                                == ChannelLayout::custom(
+                                    ruviform_audio_core::SpeakerMask::FRONT_LEFT,
+                                )
+                                .unwrap())
+                },
+            )),
+            publish: SealedFile::publish,
+        },
+        &Progress::new(),
+        &CancellationToken::new(),
+        &mut no_events,
+    )
+    .unwrap();
+    assert!(dest.exists());
+    assert_eq!(
+        (
+            receipt.range_start,
+            receipt.range_end_with_tail,
+            receipt.frames_emitted
+        ),
+        (0, 5, 5)
+    );
+    assert_eq!(receipt.blocks_processed, 5_u64.div_ceil(u64::from(block)));
+}
+
+fn check_fixed_matrix_rt(
+    c: &Chain,
+    factory: &mut dyn ruviform_audio::typed::NodeFactory,
+    max: usize,
+    pcm: &[Vec<f32>],
+    expected: &[Vec<f32>],
+) {
+    let g = validate(&c.spec);
+    let (mut owner, mut rt) = GraphRuntime::new(&config(max), 8, 8);
+    let plan = Compiler::new(config(max))
+        .compile(&g, factory, owner.registry(), owner.allocator(), 1)
+        .unwrap();
+    assert_eq!(plan.plan.total_latency, 0);
+    owner.publish(plan).unwrap();
+    for start in (0..5).step_by(max) {
+        let end = (start + max).min(5);
+        let planes: Vec<_> = pcm.iter().map(|p| &p[start..end]).collect();
+        common::feed(&mut rt, c.src_out, &planes);
+        rt.process(end - start, &RtContext::mint()).unwrap();
+        let actual = common::drain(&mut rt, c.sink_in);
+        assert_eq!(actual.len(), expected.len());
+        for (p, oracle) in actual.iter().zip(expected) {
+            assert!(
+                p[..end - start]
+                    .iter()
+                    .zip(&oracle[start..end])
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
+        owner.collect();
+    }
+}
+
+#[test]
+fn exact_matrix_out_of_scope_rejects_before_any_pcm_or_publish() {
+    use ruviform_audio::typed::{ChannelMatrixProcessor, MatrixBudget, MatrixRow, Tap};
+    use ruviform_audio_core::SpeakerMask;
+    use ruviform_graph::PortFormat;
+    let stereo = common::fmt(RATE, ChannelLayout::Stereo);
+    let mono = common::fmt(RATE, ChannelLayout::Mono);
+    let slow = |layout| common::fmt(44_100, layout);
+    let custom = common::fmt(
+        RATE,
+        ChannelLayout::custom(SpeakerMask::FRONT_LEFT).unwrap(),
+    );
+    let half = MatrixRow::Sum(vec![Tap { src: 0, gain: 0.5 }, Tap { src: 1, gain: 0.5 }]);
+    let next_gain = MatrixRow::Sum(vec![
+        Tap {
+            src: 0,
+            gain: 0.5_f64.next_up(),
+        },
+        Tap { src: 1, gain: 0.5 },
+    ]);
+    let scenarios = [
+        (stereo, mono, vec![next_gain], 4, stereo, mono),
+        (stereo, mono, vec![half.clone()], 5, stereo, mono),
+        (
+            slow(ChannelLayout::Stereo),
+            slow(ChannelLayout::Mono),
+            vec![half.clone()],
+            4,
+            slow(ChannelLayout::Stereo),
+            slow(ChannelLayout::Mono),
+        ),
+        (
+            stereo,
+            stereo,
+            vec![half.clone(), half.clone()],
+            4,
+            stereo,
+            stereo,
+        ),
+        // Same channel counts, but the low-level node factory bypassed for_node.
+        (
+            stereo,
+            mono,
+            vec![half.clone()],
+            4,
+            slow(ChannelLayout::Stereo),
+            slow(ChannelLayout::Mono),
+        ),
+        (stereo, mono, vec![half], 4, stereo, custom),
+    ];
+    for (input, output, rows, max_frames, actual_in, actual_out) in scenarios {
+        let c =
+            common::chain_with_formats(PortFormat::Audio(actual_in), PortFormat::Audio(actual_out));
+        let mut factory = MockFactory::default();
+        let matrix = ChannelMatrixProcessor::prepare(
+            input,
+            output,
+            &rows,
+            MatrixBudget {
+                max_frames,
+                max_inputs: 2,
+                max_outputs: 2,
+                max_taps: 4,
+                max_macs_per_block: 4 * max_frames,
+            },
+        )
+        .unwrap();
+        factory.pending.insert(c.proc, Box::new(matrix));
+        let mut exact =
+            PreparedRender::compile(&validate(&c.spec), &mut factory, config(4), 8, 8).unwrap();
+        let mut t = transport::<u32>(4);
+        play_at(&mut t, 0);
+        let (scratch, dest) = Scratch::new("uncertified-matrix");
+        let captured = Arc::new(Mutex::new(Captured::default()));
+        let err = render(
+            &mut exact,
+            &mut t,
+            &RenderSpec {
+                layout: actual_out.layout,
+                ..spec(&c, (0, 5), TailSpec::None, (0, 5), 4)
+            },
+            &mut SilentFeeder,
+            capture_output(&dest, Arc::clone(&captured), NO_OVERWRITE),
+            &Progress::new(),
+            &CancellationToken::new(),
+            &mut no_events,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err,RenderError::Preflight(PreflightError::OfflineUnsupported {node,support:OfflineRenderSupport::Unknown}) if node == c.proc)
+        );
+        assert_eq!(captured.lock().unwrap().planes, [] as [Vec<f32>; 0]);
+        assert_no_output(&scratch, &dest);
     }
 }

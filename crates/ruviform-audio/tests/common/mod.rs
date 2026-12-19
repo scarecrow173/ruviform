@@ -85,21 +85,26 @@ pub struct Chain {
 }
 
 pub fn chain() -> Chain {
+    chain_with_formats(stereo(), stereo())
+}
+
+/// Source → processor → sink without imposing a same-layout processor.
+pub fn chain_with_formats(input: PortFormat, output: PortFormat) -> Chain {
     let mut b = GraphBuilder::new();
     let (src, sp) = b.add_node(&node(
         NodeKind::Source,
-        vec![port(Direction::Output, PortRole::Main, stereo())],
+        vec![port(Direction::Output, PortRole::Main, input)],
     ));
     let (proc, pp) = b.add_node(&node(
         NodeKind::Processor,
         vec![
-            port(Direction::Input, PortRole::Main, stereo()),
-            port(Direction::Output, PortRole::Main, stereo()),
+            port(Direction::Input, PortRole::Main, input),
+            port(Direction::Output, PortRole::Main, output),
         ],
     ));
     let (sink, kp) = b.add_node(&node(
         NodeKind::Sink,
-        vec![port(Direction::Input, PortRole::Main, stereo())],
+        vec![port(Direction::Input, PortRole::Main, output)],
     ));
     b.connect(&conn(pref(src, sp[0]), pref(proc, pp[0])));
     b.connect(&conn(pref(proc, pp[1]), pref(sink, kp[0])));

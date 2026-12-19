@@ -51,7 +51,7 @@ use std::sync::Arc;
 
 use ruviform_audio_core::{AudioBuffer, BufferSpec, ChannelLayout, SampleRate};
 use ruviform_exec::{CancellationToken, Progress};
-use ruviform_graph::{NodeId, PortId, ValidatedGraph};
+use ruviform_graph::{NodeId, NodeSpec, PortId, ValidatedGraph};
 use ruviform_io_file::{
     CleanupFailure, PublishEffect, PublishFailure, PublishFailureKind, PublishMode, PublishOptions,
     PublishReceipt, SealedFile, StagedFile,
@@ -65,8 +65,8 @@ use ruviform_media_io::{AudioFrame, Encoder, Error as MediaError, ErrorKind, Fra
 use ruviform_rt::RtContext;
 
 use crate::typed::{
-    Compiler, CompilerConfig, GraphRuntime, NodeEvent, NodeFactory, OfflineRenderSupport,
-    PreparedPlan, RtRuntime, Slot,
+    Compiler, CompilerConfig, GraphRuntime, InstalledInfo, NodeEvent, NodeFactory,
+    OfflineRenderSupport, PrepareOutcome, PreparedPlan, RtRuntime, Slot,
 };
 
 mod taps;
@@ -671,12 +671,25 @@ impl PreparedRender {
     ) -> Result<Self, RenderError> {
         let (mut graph_rt, rt) = GraphRuntime::new(&config, command_capacity, event_capacity);
         let builder = Compiler::new(config);
+        let mut capabilities = BTreeMap::new();
+        let mut scoped_factory = |node: &NodeSpec, existing: Option<&InstalledInfo>| {
+            let outcome = factory.prepare(node, existing)?;
+            if let PrepareOutcome::New(processor) = &outcome {
+                let support = if processor.matches_offline_node(node) {
+                    processor.offline_support()
+                } else {
+                    OfflineRenderSupport::Unknown
+                };
+                capabilities.insert(node.id(), support);
+            }
+            Ok(outcome)
+        };
         let compiled = if let Some(options) = feedback {
-            builder.compile_feedback(graph, factory, &graph_rt, options)
+            builder.compile_feedback(graph, &mut scoped_factory, &graph_rt, options)
         } else {
             builder.compile(
                 graph,
-                factory,
+                &mut scoped_factory,
                 graph_rt.registry(),
                 graph_rt.allocator(),
                 graph_rt.generation() + 1,
@@ -685,11 +698,6 @@ impl PreparedRender {
         .map_err(|e| RenderError::Process {
             detail: format!("compile failed: {e:?}"),
         })?;
-        let capabilities = compiled
-            .installs
-            .iter()
-            .map(|install| (install.node, install.processor.offline_support()))
-            .collect();
         graph_rt
             .publish(compiled)
             .map_err(|e| RenderError::Process {
@@ -700,7 +708,7 @@ impl PreparedRender {
             .spec()
             .nodes()
             .iter()
-            .flat_map(ruviform_graph::NodeSpec::ports)
+            .flat_map(NodeSpec::ports)
             .filter_map(|p| {
                 if let ruviform_graph::PortFormat::Audio(format) = p.format() {
                     Some((p.id(), format))

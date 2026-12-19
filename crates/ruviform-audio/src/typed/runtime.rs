@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ruviform_graph::{NodeId, PortId};
+use ruviform_graph::{NodeId, NodeSpec, PortId};
 use ruviform_rt::{
     Consumer, DropCollector, Producer, Retirer, RtContext, SnapshotReader, SnapshotWriter,
     retire_channel,
@@ -78,6 +78,13 @@ pub trait GraphProcessor: Send {
 
     /// Called once before removal. RT-suitable — bounded.
     fn deactivate(&mut self, _ctx: &RtContext) {}
+
+    /// Non-RT restriction on the instance's offline attestation. Override if
+    /// equal channel counts alone do not establish the certified node format.
+    /// This can only narrow support; returning true never upgrades Unknown.
+    fn matches_offline_node(&self, _node: &NodeSpec) -> bool {
+        true
+    }
 
     /// Offline (non-realtime) sequential render support for this
     /// instance — the capability gate of the Issue #198 sequential
@@ -1115,7 +1122,13 @@ fn stale_install_saturation_never_destroys_on_rt() {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
-    let (mut graph, rt) = GraphRuntime::new(&CompilerConfig::default(), 2, 8);
+    // This fixture only retires stale commands against the empty plan:
+    // no delay lines are used. Do not allocate the default 1 GiB pool.
+    let config = CompilerConfig {
+        max_delay_lines: 0,
+        ..CompilerConfig::default()
+    };
+    let (mut graph, rt) = GraphRuntime::new(&config, 2, 8);
     let counters: [Arc<AtomicU64>; 6] = std::array::from_fn(|_| Arc::default());
     for pair in counters.as_chunks::<2>().0 {
         for counter in pair {
