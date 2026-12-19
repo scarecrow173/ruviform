@@ -618,6 +618,38 @@ fn probe_keyboard(probe: &dyn Probe, timing: ProbeTiming) -> PreflightCheck {
     }
 }
 
+#[cfg(any(windows, test))]
+fn div_round(num: i64, den: i64) -> i64 {
+    debug_assert!(den > 0);
+    if num >= 0 {
+        (num + den / 2) / den
+    } else {
+        -((-num + den / 2) / den)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn normalized_axis(position: i32, origin: i32, extent: i32) -> i32 {
+    debug_assert!(extent > 1);
+    let offset = i64::from(position) - i64::from(origin);
+    div_round(offset * 65_535, i64::from(extent) - 1)
+        .clamp(0, 65_535)
+        .try_into()
+        .unwrap_or(0)
+}
+
+#[cfg(any(windows, test))]
+fn normalized_absolute_coordinate(
+    x: i32,
+    y: i32,
+    vx: i32,
+    vy: i32,
+    vw: i32,
+    vh: i32,
+) -> (i32, i32) {
+    (normalized_axis(x, vx, vw), normalized_axis(y, vy, vh))
+}
+
 #[cfg(windows)]
 mod imp {
     use windows_sys::Win32::Foundation::POINT;
@@ -754,15 +786,7 @@ mod imp {
     /// than assuming the primary monitor.
     fn normalized(x: i32, y: i32) -> Result<(i32, i32), UiError> {
         let (vx, vy, vw, vh) = virtual_screen()?;
-        let nx = ((i64::from(x) - i64::from(vx)) * 65_535 / i64::from(vw))
-            .clamp(0, 65_535)
-            .try_into()
-            .unwrap_or(0);
-        let ny = ((i64::from(y) - i64::from(vy)) * 65_535 / i64::from(vh))
-            .clamp(0, 65_535)
-            .try_into()
-            .unwrap_or(0);
-        Ok((nx, ny))
+        Ok(super::normalized_absolute_coordinate(x, y, vx, vy, vw, vh))
     }
 
     pub(super) fn move_to(x: i32, y: i32) -> Result<(), UiError> {
@@ -969,6 +993,62 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::*;
+
+    #[test]
+    fn normalized_absolute_coordinate_maps_inclusive_virtual_screen_edges() {
+        assert_eq!(
+            normalized_absolute_coordinate(0, 0, 0, 0, 1920, 1080),
+            (0, 0)
+        );
+        assert_eq!(
+            normalized_absolute_coordinate(1919, 1079, 0, 0, 1920, 1080),
+            (65_535, 65_535)
+        );
+    }
+
+    #[test]
+    fn normalized_absolute_coordinate_rounds_center_positions() {
+        // The real-OS lane compares the commanded pixel with
+        // `GetCursorPos`. These center-line positions exposed the
+        // truncating conversion as a 1px up-left read-back; rounding
+        // selects the nearest normalized coordinate instead.
+        assert_eq!(
+            normalized_absolute_coordinate(960, 540, 0, 0, 1920, 1080),
+            (32_785, 32_798)
+        );
+        assert_eq!(
+            normalized_absolute_coordinate(1280, 505, 0, 0, 1920, 1080),
+            (43_713, 30_672)
+        );
+        assert_eq!(
+            normalized_absolute_coordinate(960, 505, 0, 0, 1920, 1080),
+            (32_785, 30_672)
+        );
+    }
+
+    #[test]
+    fn normalized_absolute_coordinate_honors_negative_virtual_screen_origin() {
+        assert_eq!(
+            normalized_absolute_coordinate(-1920, -1080, -1920, -1080, 3840, 2160),
+            (0, 0)
+        );
+        assert_eq!(
+            normalized_absolute_coordinate(1919, 1079, -1920, -1080, 3840, 2160),
+            (65_535, 65_535)
+        );
+        assert_eq!(
+            normalized_absolute_coordinate(100, 200, -1920, -1080, 3840, 2160),
+            (34_483, 38_854)
+        );
+    }
+
+    #[test]
+    fn normalized_absolute_coordinate_uses_independent_axis_spans() {
+        assert_eq!(
+            normalized_absolute_coordinate(1000, 500, 0, 0, 2000, 1000),
+            (32_784, 32_800)
+        );
+    }
 
     /// Mock [`Probe`]: `*_effective` simulates whether injected events
     /// take effect at the OS level — `false` reproduces the observed
