@@ -3,11 +3,9 @@
 //
 // Watches `workflow_run` completions of the tracked workflows (`ci` Full CI
 // and, since Issue #294, `consumer-verify`) and keeps at most ONE open
-// failure issue per scope (repo × workflow × branch). It is the
-// Issue-side counterpart of `ci/summary/summary.mjs`: where ci-summary
-// fail-closes the run, the tracker records that a main Full CI failure
-// exists and closes the issue only when a NEWER success covers the failed
-// revision AND the current main tip.
+// failure issue per scope (repo × workflow × branch). For Full CI this
+// reuses the Daily job/checkout proof before accepting a success; recovery
+// must still cover both the failure revision and the current main tip.
 //
 // Trust model (Issue #368 implementation 2): this script runs from the
 // default branch inside a privileged `workflow_run` job. It never checks
@@ -61,6 +59,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { assessFullCiRun, readFullCiAttempt } from "../provenance/full-ci.mjs";
 
 // ---------------------------------------------------------------- scope ---
 
@@ -178,6 +177,7 @@ function normalizeRun(wr, scope) {
     conclusion: typeof wr.conclusion === "string" ? wr.conclusion : null,
     event: wr.event,
     attempt: sanitizeRunId(wr.run_attempt) ?? 1,
+    branch: scope.branch,
     updatedAt: sanitizeIso(wr.updated_at),
     startedAt: sanitizeIso(wr.run_started_at),
     branch: wr.head_branch,
@@ -1047,6 +1047,7 @@ export async function run({ payload, client, scope, reconcile = false }) {
     historyRuns.some(
       (r) => r.id === mergedState.latest.runId && (r.attempt ?? 1) >= (mergedState.latest.attempt ?? 1),
     );
+  const fullCiScope = scope.workflowFile === "ci.yml" && scope.workflow === "ci";
   const storedCandidates = [];
   if (mergedState != null) {
     if (!latestIsCovered) {
@@ -1055,7 +1056,7 @@ export async function run({ payload, client, scope, reconcile = false }) {
         run: { ...mergedState.latest, id: mergedState.latest.runId, src: "marker" },
       });
     }
-    if (!realAttempts.has(`${mergedState.failure.runId}:${mergedState.failure.attempt ?? 1}`)) {
+    if (fullCiScope || !realAttempts.has(`${mergedState.failure.runId}:${mergedState.failure.attempt ?? 1}`)) {
       storedCandidates.push({
         kind: "failure",
         run: { ...mergedState.failure, id: mergedState.failure.runId, src: "marker" },
@@ -1063,11 +1064,95 @@ export async function run({ payload, client, scope, reconcile = false }) {
     }
   }
   const evidence = [
-    ...storedCandidates,
     toCand(classified.run, "event"),
     ...historyRuns.map((r) => toCand(r, "history")),
+    ...storedCandidates,
     ...unknownEvidence,
   ].filter(Boolean);
+  const fullCiProofs = new Map();
+  const proofKey = (r) => r.id + ":" + r.attempt;
+  const compared = new Map();
+  const compareCoverage = async (base, head) => {
+    const key = base + ":" + head;
+    if (!compared.has(key)) compared.set(key, await client.compareCommits(base, head));
+    return compared.get(key);
+  };
+  const storedFailure = mergedState?.failure;
+  const needsProof = (c) => c != null && c.run.src !== "marker" &&
+    ["success", "failure"].includes(c.kind) && c.run.conclusion === c.kind &&
+    !fullCiProofs.has(proofKey(c.run)) &&
+    !(c.kind === "failure" && storedFailure?.runId === c.run.id &&
+      (storedFailure.attempt ?? 1) === c.run.attempt && storedFailure.sha === c.run.sha);
+  // Inspect decisive records to a fixed point. A row disappearing after
+  // classification (for example Mac-only) cannot expose an unchecked raw
+  // failure to the planner. On budget exhaustion, write no issue action.
+  if (fullCiScope) {
+    const inspect = async (candidate) => {
+      const { id, attempt } = candidate.run;
+      const key = proofKey(candidate.run);
+      const verification = assessFullCiRun(candidate.run, await client.getFullCiAttempt(candidate.run));
+      fullCiProofs.set(key, verification);
+      for (const c of evidence) {
+        if (c.run.id !== id || c.run.attempt !== attempt || c.run.src === "marker") continue;
+        c.run.fullCiVerification = verification.outcome;
+        if (verification.outcome === "failure") {
+          c.kind = "failure";
+          c.run.conclusion = "failure";
+        } else if (verification.outcome !== "verified") {
+          c.kind = "operational";
+          c.run.conclusion = verification.outcome === "mac-not-run" ? "cancelled" : null;
+        }
+      }
+    };
+    const maxDecisions = 12;
+    let settled = false;
+    for (let decision = 0; decision < maxDecisions; decision++) {
+      const current = pickNewest(evidence);
+      if (needsProof(current)) {
+        await inspect(current);
+        continue;
+      }
+      const failure = pickNewest(evidence.filter((c) => c.kind === "failure"));
+      if (failure == null) {
+        settled = true;
+        break;
+      }
+      const laterSuccess = pickNewest(evidence.filter((c) => c.kind === "success" &&
+        compareRunOrder(c.run, refOf(failure.run)) === "newer" &&
+        !(current?.kind === "success" && current.ambiguous && c.run.id === current.run.id)));
+      if (needsProof(laterSuccess)) {
+        await inspect(laterSuccess);
+        continue;
+      }
+      if (!needsProof(failure)) {
+        settled = true;
+        break;
+      }
+      if (laterSuccess?.run.fullCiVerification === "verified" && unknownEvidence.length === 0) {
+        const ancestry = await compareCoverage(failure.run.sha, laterSuccess.run.sha);
+        if (ancestry === "identical" || ancestry === "ahead") {
+          // The old planner only acts on the newest failure. Once that raw
+          // failure is covered, older unchecked raw failures at that same
+          // revision also cannot trigger. A different revision needs its
+          // own comparison/proof. Keep the canonical failure for Close.
+          for (const c of evidence) {
+            if (needsProof(c) && c.kind === "failure" && c.run.sha === failure.run.sha &&
+                ["stale", "same"].includes(compareRunOrder(c.run, refOf(failure.run)))) {
+              c.kind = "observed";
+            }
+          }
+          continue;
+        }
+      }
+      await inspect(failure);
+    }
+    if (!settled) {
+      result.effective = pickNewest(evidence);
+      result.actions = result.applied = [{ type: "noop", reason: "full-ci-proof-budget:held" }];
+      return result;
+    }
+  }
+
   // Evidence is incomplete while any live run (pending — its completion is
   // still in the future) or any unclassifiable record exists: a close
   // requires the evidence to be complete AND to show a verifiable success.
@@ -1101,12 +1186,13 @@ export async function run({ payload, client, scope, reconcile = false }) {
       evidence.filter(
         (c) =>
           c.kind === "success" &&
+          (!fullCiScope || c.run.fullCiVerification === "verified") &&
           compareRunOrder(c.run, refOf(newestFailure.run)) === "newer" &&
           !(newest?.kind === "success" && newest.ambiguous && c.run.id === newest.run.id),
       ),
     );
     if (coveringSuccess != null) {
-      coverage = await client.compareCommits(newestFailure.run.sha, coveringSuccess.run.sha);
+      coverage = await compareCoverage(newestFailure.run.sha, coveringSuccess.run.sha);
     }
   }
   // resolved suppresses a create only when coverage is proven AND the
@@ -1152,12 +1238,16 @@ export async function run({ payload, client, scope, reconcile = false }) {
       : orderForState(newestFailure.run, stored?.failure) === "newer");
   let jobs = null;
   if (willWriteFailure) {
-    jobs = (await client.getRunJobs(newestFailure.run.id)).map((j) => ({
+    const verification = fullCiProofs.get(proofKey(newestFailure.run));
+    jobs = (verification?.jobs?.length ? verification.jobs : await client.getRunJobs(newestFailure.run.id)).map((j) => ({
       // sanitize at the input boundary: these values end up both in the
       // rendered table and inside the marker JSON state.
       name: sanitizeText(j?.name),
       conclusion: sanitizeConclusion(j?.conclusion),
     }));
+    for (const reason of verification?.reasons ?? []) {
+      jobs.push({ name: sanitizeText(reason), conclusion: "failure" });
+    }
   }
 
   result.actions = plan({
@@ -1230,6 +1320,9 @@ export function makeGhClient({ repo, gh = "gh", execFile = execFileSync } = {}) 
         runs.push(...out.workflow_runs);
         if (out.workflow_runs.length < HISTORY_PAGE_SIZE) return runs;
       }
+    },
+    async getFullCiAttempt(run) {
+      return readFullCiAttempt((path) => apiJson([path.slice(1)]), repo, run);
     },
     async getRunJobs(runId) {
       return apiJsonLines([

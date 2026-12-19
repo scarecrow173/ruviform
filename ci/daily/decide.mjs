@@ -6,7 +6,8 @@
 // Actions run history of the target workflow (default `ci.yml`). If not,
 // it dispatches that workflow on `ref: main` with `expected_sha` set to
 // the observed SHA — the Issue #366/#367 dispatch contract enforced by
-// `ci-summary` against the measured common checkout SHA.
+// each Full CI lane's actual-checkout step. The Jobs API must attest the
+// required jobs and their checkout steps before a successful run can verify.
 //
 // The ONLY state authority is the GitHub Actions run history itself: no
 // dedicated DB, no repository variables. Every difficulty (eventual
@@ -77,6 +78,7 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { inflateRawSync } from "node:zlib";
+import { assessFullCiRun, CHECKOUT_STEP, FULL_CI_JOBS, readFullCiAttempt } from "../provenance/full-ci.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -211,7 +213,10 @@ function isAutoDispatch(run, autoActors) {
 //   -> { decision, reason, latest, inFlight, autoDispatches, latestVerified }
 // decision ∈ skip-verified | suppress-in-flight | hold-unknown |
 //            budget-exhausted | dispatch
-export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-actions[bot]"], maxAutoDispatches = 2 }) {
+export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-actions[bot]"], maxAutoDispatches = 2, proofs = null }) {
+  // Without proofs this pure ordering routine accepts prevalidated fixture
+  // inputs. The live execution supplies a map even when nothing was proven.
+  const verified = (run) => isSuccess(run) && (proofs == null || proofs.get(run.id)?.outcome === "verified");
   const all = runs ?? [];
   const attempts = all
     .filter((r) => isFullCiRun(r, mainRef) && r.head_sha === mainSha)
@@ -229,7 +234,7 @@ export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-
   const autoDispatches = attempts.filter((r) => isAutoDispatch(r, autoActors));
 
   const verifiedPool = all
-    .filter((r) => isFullCiRun(r, mainRef) && isSuccess(r))
+    .filter((r) => isFullCiRun(r, mainRef) && verified(r))
     .sort(newestFirst);
   const latestVerified = verifiedPool[0] ?? null;
 
@@ -247,7 +252,10 @@ export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-
     // classify — hold rather than guess success or dispatch a duplicate.
     decision = "hold-unknown";
     reason = `unrecognised state "${latest.status}"/"${latest.conclusion ?? "null"}" on latest run ${latest.id}`;
-  } else if (latest != null && isSuccess(latest)) {
+  } else if (latest != null && proofs?.get(latest.id)?.outcome === "mac-not-run") {
+    decision = "hold-unknown";
+    reason = `run ${latest.id} has only optional macOS cancellations but its workflow did not report success`;
+  } else if (latest != null && verified(latest)) {
     // A success claim is only sound if `latest` is provably the newest
     // effective attempt on the SHA. A tied or unorderable non-success
     // run, or one with newer unexplained activity (updated_at past the
@@ -256,7 +264,7 @@ export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-
     // record a false verified.
     const top = attemptTime(latest);
     const contender = attempts.find((r) => {
-      if (r === latest || isSuccess(r)) return false;
+      if (r === latest || verified(r)) return false;
       const at = attemptTime(r);
       if (top == null || at == null || at === top) return true;
       const act = activityTime(r);
@@ -270,7 +278,7 @@ export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-
       reason = `run ${latest.id} completed success on ${mainSha.slice(0, 12)}`;
     }
   } else {
-    const base = latest == null ? "no-history" : `latest:${latest.status}/${latest.conclusion ?? "null"}`;
+    const base = latest == null ? "no-history" : `latest:${latest.status}/${latest.conclusion ?? "null"}${isSuccess(latest) ? " (Full CI jobs unverified)" : ""}`;
     if (autoDispatches.length >= maxAutoDispatches) {
       decision = "budget-exhausted";
       reason = `${base}; ${autoDispatches.length} auto dispatches >= limit ${maxAutoDispatches}`;
@@ -715,6 +723,9 @@ export function createGitHubClient({ token, repo, apiBase = "https://api.github.
       }
       return { runs: all, truncated: true };
     },
+    async getFullCiAttempt(run) {
+      return readFullCiAttempt((path) => request("GET", path), repo, run);
+    },
     // POST dispatches returns 204 with no body; a non-2xx throws.
     async dispatch({ workflow, ref, inputs }) {
       await request("POST", `/repos/${repo}/actions/workflows/${workflow}/dispatches`, { ref, inputs });
@@ -858,6 +869,13 @@ export function createFixtureClient(fixture) {
       const group = listCalls[Math.min(calls.listCalls++, listCalls.length - 1)];
       return { runs: group.flat(), truncated: fixture.truncated === true };
     },
+    async getFullCiAttempt(run) {
+      if (fixture.fullCiJobsError) throw new ApiError("fixture Full CI Jobs API error");
+      return fixture.fullCiJobs?.[run.id] ?? FULL_CI_JOBS.map((name) => ({
+        name, run_attempt: run.attempt, conclusion: run.conclusion,
+        steps: [{ name: CHECKOUT_STEP, status: "completed", conclusion: run.conclusion }],
+      }));
+    },
     async dispatch({ ref, inputs }) {
       const entry = dispatchCalls.length
         ? dispatchCalls[Math.min(calls.dispatches.length, dispatchCalls.length - 1)]
@@ -968,17 +986,28 @@ export async function execute(cfg) {
     return { outcome, exitCode: 0, report, warnings, ...extra };
   };
 
+  const decideObserved = async (sha, listed) => {
+    const proofs = new Map();
+    const input = { mainSha: sha, runs: listed.runs, mainRef: cfg.mainRef, autoActors: cfg.autoActors, maxAutoDispatches: cfg.maxAutoDispatches, proofs };
+    const d = decide(input);
+    const latest = d.latest;
+    if (cfg.workflow === "ci.yml" && !listed.truncated && d.inFlight.length === 0 && d.unidentifiable.length === 0 &&
+        latest?.status === "completed" && ["success", "failure"].includes(latest.conclusion)) {
+      const run = { id: latest.id, sha, attempt: latest.run_attempt, conclusion: latest.conclusion, branch: cfg.mainRef };
+      if (latest.head_repository?.full_name !== cfg.repo || latest.path?.split("@")[0] !== ".github/workflows/ci.yml") {
+        throw new ApiError("latest Full CI run has no trusted repository/workflow identity");
+      }
+      proofs.set(run.id, assessFullCiRun(run, await cfg.client.getFullCiAttempt(run)));
+      return decide(input);
+    }
+    return d;
+  };
+
   try {
     let sha = await cfg.client.getRefSha(cfg.mainRef);
     report.observedShas.push(sha);
     let listed = await cfg.client.listRuns({ workflow: cfg.workflow, branch: cfg.mainRef, maxPages: cfg.maxPages });
-    let d = decide({
-      mainSha: sha,
-      runs: listed.runs,
-      mainRef: cfg.mainRef,
-      autoActors: cfg.autoActors,
-      maxAutoDispatches: cfg.maxAutoDispatches,
-    });
+    let d = await decideObserved(sha, listed);
 
     const recordDecision = () => {
       report.decisionSha = sha;
@@ -1021,13 +1050,7 @@ export async function execute(cfg) {
       }
       sha = current;
       listed = await cfg.client.listRuns({ workflow: cfg.workflow, branch: cfg.mainRef, maxPages: cfg.maxPages });
-      d = decide({
-        mainSha: sha,
-        runs: listed.runs,
-        mainRef: cfg.mainRef,
-        autoActors: cfg.autoActors,
-        maxAutoDispatches: cfg.maxAutoDispatches,
-      });
+      d = await decideObserved(sha, listed);
       if (listed.truncated) return truncatedHold();
     }
 
@@ -1073,7 +1096,7 @@ export async function execute(cfg) {
     report.dispatch.confirmedRun = attemptRow(confirmed);
     if (confirmed.head_sha !== sha) {
       warnings.push(
-        `dispatched run ${confirmed.id} landed on ${confirmed.head_sha} not ${sha}; ci-summary's expected_sha check fails that run — the expected SHA is NOT verified`,
+        `dispatched run ${confirmed.id} landed on ${confirmed.head_sha} not ${sha}; the per-lane expected_sha check prevents verification — the expected SHA is NOT verified`,
       );
       return done(
         "dispatch-landed-mismatch",

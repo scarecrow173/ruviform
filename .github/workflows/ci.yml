@@ -12,10 +12,8 @@ on:
   workflow_dispatch:
     inputs:
       # Issue #366/#367 dispatch contract: the daily scheduler passes the
-      # main HEAD it intends to verify. `ci-summary` fails when the run
-      # actually checked out a different revision — a different SHA is never
-      # recorded as the expected one. Empty disables the check (manual
-      # dispatch without the input).
+      # main HEAD it intends to verify. Each lane independently checks its
+      # actual checkout against the event SHA and this input when nonempty.
       expected_sha:
         description: "Expected main HEAD SHA this run verifies (daily-ci dispatch contract; empty = no check)"
         required: false
@@ -42,19 +40,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Issue #366 (Full CI Stage 1): every lane job runs unconditionally — no
-  # classifier, no `needs: [impact]`, no lane `if:`. The fail-closed half
-  # lives in the terminal `ci-summary` job, where any lane that did not end
-  # in `success` (failure / cancelled / skipped / not-run / unknown) fails
-  # the whole run.
-  #
-  # Issue #333/#326 rev 2026-11-05, kept in Stage 1: macOS legs were split
-  # into physically separate `*-macos` jobs so macOS starvation could not
-  # queue-cancel what were then the nine required Linux/Windows contexts
-  # (the `main-checkstatus` ruleset is disabled since Issue #326 Stage 4 —
-  # the split is retained: `ci-summary` consumes each per-OS result from
-  # `needs` directly). Folding them into the matrices is a deferred
-  # Stage-2 simplification (docs/designs/issue-366-full-ci-stage1.md).
+  # Required Linux/Windows jobs run independently of the optional Mac runners.
+  # Each lane verifies its own checkout. Daily and Issue Tracker decide from
+  # those job/step results; there is no separate summary job.
   verify:
     name: verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -68,8 +56,6 @@ jobs:
       # actionlint is required by the staged-file hygiene hook in this lane.
       MISE_ENABLE_TOOLS: rust,prek,actionlint,node
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: verify-${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -79,29 +65,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Measure disk usage (before build)
         if: matrix.os == 'ubuntu-latest'
@@ -177,6 +146,10 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: mise exec -- prek run --all-files
 
+      - name: Check repository instructions, routes and frozen baselines (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: mise run test-ci-static
+
       - name: Check Dock callback comparison controls (Linux; no native measurement)
         if: matrix.os == 'ubuntu-latest'
         run: mise exec -- node --test tools/dock/native-arm-budget.test.mjs
@@ -216,7 +189,7 @@ jobs:
 
   # macOS leg of `verify` (Issue #333/#326 rev 2026-11-05,
   # kept in #366 Stage 1): identical lane steps, physically separate job —
-  # `ci-summary` consumes its per-OS result from `needs` directly.
+  # The existing evidence consumers inspect its per-OS job result directly.
   verify-macos:
     name: verify-macos
     runs-on: macos-latest
@@ -224,8 +197,6 @@ jobs:
       # actionlint is required by the staged-file hygiene hook in this lane.
       MISE_ENABLE_TOOLS: rust,prek,actionlint
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: verify-macos
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -235,29 +206,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -333,8 +287,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: rt-verify
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -344,29 +296,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -411,8 +346,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: icc-verify
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -422,29 +355,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -486,8 +402,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: compression-verify
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -497,29 +411,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -562,8 +459,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: io-structured-verify
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -573,29 +468,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -637,7 +515,7 @@ jobs:
   # requires native build/link/test on Windows and macOS too, so the
   # lane is a ubuntu+windows matrix plus a separate `*-macos` job
   # (Issue #333/#326 split convention: macOS runner starvation must
-  # not queue-cancel the Linux/Windows legs, and ci-summary consumes
+  # not queue-cancel the Linux/Windows legs, and the evidence checker consumes
   # a per-OS result from `needs` directly).
   observability-verify:
     name: observability-verify (${{ matrix.os }})
@@ -650,8 +528,6 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: observability-verify-${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -661,29 +537,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -724,8 +583,6 @@ jobs:
     runs-on: macos-latest
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: observability-verify-macos
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -735,29 +592,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -797,9 +637,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    env:
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: ui-verify-${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -809,29 +646,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -885,13 +705,10 @@ jobs:
       - name: Test UI guitest (mise run test-ui-guitest)
         run: mise run test-ui-guitest
 
-  # Keep the macOS result visible to the fail-closed summary.
+  # Keep the macOS result separate for the Full CI evidence checker.
   ui-verify-macos:
     name: ui-verify-macos
     runs-on: macos-latest
-    env:
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: ui-verify-macos
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -901,29 +718,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -980,9 +780,6 @@ jobs:
   bench:
     name: bench
     runs-on: ubuntu-latest
-    env:
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: bench
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -992,29 +789,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -1058,8 +838,6 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: l1-real-verify-${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -1069,29 +847,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -1131,7 +892,7 @@ jobs:
 
   # macOS leg of `l1-real-verify` (Issue #333/#326 rev
   # 2026-11-05, kept in #366 Stage 1): physically separate job —
-  # `ci-summary` consumes its per-OS result from `needs` directly. First
+  # The evidence checker uses the standalone job result directly. First
   # exercise on macOS: the raw-.dylib (non-bundle) CLAP resolution and the
   # VST3 bundleEntry paths run here for the first time.
   l1-real-verify-macos:
@@ -1139,8 +900,6 @@ jobs:
     runs-on: macos-latest
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: l1-real-verify-macos
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -1150,29 +909,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -1219,8 +961,6 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: ui-gpui-verify-${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -1230,29 +970,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -1381,7 +1104,7 @@ jobs:
   # tests, used features) holds on all three OSes. Kept as a physically
   # separate job, not a matrix leg, for the same reasons as the other
   # `*-macos` splits (Issue #333/#326): macOS runner starvation must not
-  # queue-cancel the Linux/Windows legs, and `ci-summary` consumes a
+  # queue-cancel the Linux/Windows legs, and the evidence checker consumes a
   # per-OS result from `needs` directly. The Linux-only dependency
   # install step is dropped (dead config on a macOS-only job — the same
   # precedent as `verify-macos` dropping ALSA/disk-usage); GPUI's macOS
@@ -1392,8 +1115,6 @@ jobs:
     runs-on: macos-latest
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: ui-gpui-verify-macos
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -1403,29 +1124,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -1547,27 +1251,18 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: ui-gpui-offscreen-verify
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
 
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -1670,8 +1365,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: "0"
-      # checkout-sha artifact leg name (Issue #366 sha evidence)
-      CHECKOUT_LEG: msrv-verify
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -1681,29 +1374,12 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      # Issue #366 sha evidence: measure what this leg actually checked out
-      # and ship it to ci-summary — the leg name comes from the job-level
-      # CHECKOUT_LEG env (matrix lanes expand matrix.os there, where the
-      # context is valid), keeping these two steps identical across lanes.
-      - name: Record actual checkout SHA
+      - name: Verify actual checkout SHA (v1)
         shell: bash
         env:
-          CHECKOUT_SHA_FILE: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-        run: git rev-parse HEAD > "$CHECKOUT_SHA_FILE"
-
-      - name: Upload checkout SHA evidence
-        # Artifact names are unique per workflow run under
-        # upload-artifact v4, so the run attempt is part of the name:
-        # re-running all or failed jobs uploads a fresh artifact instead
-        # of failing with a name conflict or overwriting the earlier
-        # attempt's evidence. ci-summary selects the latest attempt per
-        # leg (matching `needs.<job>.result` latest-attempt semantics).
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}
-          path: checkout-sha-${{ env.CHECKOUT_LEG }}-attempt-${{ github.run_attempt }}.txt
-          if-no-files-found: error
-          retention-days: 30
+          CI_EVENT_SHA: ${{ github.sha }}
+          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: bash ci/provenance/check-full-ci-checkout.sh
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -1772,95 +1448,3 @@ jobs:
             echo "| test-observability-msrv | ${{ steps.msrv-observability.outcome || 'not run' }} |"
             echo "| test-io-msrv | ${{ steps.msrv-io.outcome || 'not run' }} |"
           } >> "$GITHUB_STEP_SUMMARY"
-
-  # Issue #366 (Full CI Stage 1): aggregated fail-closed summary — the
-  # single terminal job every lane feeds. `if: always()` keeps it running
-  # on skipped/failed needs; the verdict is a pure function of the `needs`
-  # context evaluated by ci/summary/summary.mjs: only explicitly cancelled
-  # or abandoned dedicated macOS jobs are nonblocking NotRun. Other lanes
-  # must end in `success`; a real macOS failure also fails the run. Keep
-  # standalone macOS jobs so their own results reach `needs` directly.
-  # Records head/expected SHA, event, per-job result, per-leg measured
-  # checkout SHA, workflow revision, and run URL into the step summary +
-  # `ci-summary-report` JSON artifact, and enforces the `expected_sha`
-  # dispatch contract (Issue #367 daily-ci input) against the measured
-  # common checkout — never `github.sha` alone.
-  #
-  # Post-migration note (Issue #326/#365 rule 1): this job is the run-level
-  # fail-closed verdict for Daily/manual verification. PR-level required
-  # checks were retired first — the `main-checkstatus` ruleset (nine lane
-  # contexts) is disabled, so no check is required and no merge deadlock
-  # exists. `ci-summary` is NOT a required context; merge gating is the
-  # `main-protect` ruleset's PR requirement plus human review.
-  ci-summary:
-    name: ci-summary
-    needs: [verify, verify-macos, rt-verify, icc-verify, compression-verify, io-structured-verify, observability-verify, observability-verify-macos, ui-verify, ui-verify-macos, ui-gpui-verify, ui-gpui-verify-macos, ui-gpui-offscreen-verify, bench, l1-real-verify, l1-real-verify-macos, msrv-verify]
-    if: always()
-    runs-on: ubuntu-latest
-    env:
-      MISE_ENABLE_TOOLS: node
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head.
-          ref: ${{ github.sha }}
-
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
-        with:
-          install: false
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked node
-
-      # A broken evaluator must not emit a verdict — run its contract
-      # tests first so the summary sees a job failure rather than a wrong
-      # pass/fail (same self-test pattern the retired impact job used).
-      - name: Self-test ci-summary evaluator (mise run test-ci-summary)
-        run: mise run test-ci-summary
-
-      # Fetch every lane's measured `git rev-parse HEAD` file
-      # (checkout-sha-<leg>-attempt-<n>.txt from every attempt, merged into
-      # one dir). A lane that ran green but did not ship its measured sha
-      # fails closed. A missing artifact for a macOS NotRun lane adds no
-      # evidence; any artifact it did ship is still checked.
-      - name: Download checkout SHA evidence
-        uses: actions/download-artifact@v4
-        with:
-          pattern: checkout-sha-*
-          path: checkout-shas/
-          merge-multiple: true
-
-      - name: Evaluate ci-summary verdict
-        shell: bash
-        env:
-          NEEDS_JSON: ${{ toJson(needs) }}
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
-          EVENT_SHA: ${{ github.sha }}
-          WORKFLOW_REF: ${{ github.workflow_ref }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
-          CHECKOUT_DIR: checkout-shas
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          # Measure THIS job's actual checkout — never `github.sha` — so the
-          # summary records what was really on disk. The evaluator requires
-          # it to agree with every lane's measured sha and `expected_sha`.
-          HEAD_SHA="$(git rev-parse HEAD)"
-          export HEAD_SHA
-          mise exec -- node ci/summary/summary.mjs --report ci-summary-report.json
-
-      - name: Upload ci-summary report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          # Unique-per-run names (upload-artifact v4): keep every
-          # attempt's report instead of conflicting on rerun.
-          name: ci-summary-report-attempt-${{ github.run_attempt }}
-          path: ci-summary-report.json
-          if-no-files-found: warn

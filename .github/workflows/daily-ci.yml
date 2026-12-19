@@ -82,7 +82,7 @@ jobs:
 
       # A broken evaluator must not emit a decision — run its contract
       # tests first so the job fails rather than emitting a wrong
-      # skip/dispatch (same self-test pattern ci-summary uses).
+      # skip/dispatch.
       - name: Self-test daily-ci evaluator (mise run test-ci-daily)
         run: mise run test-ci-daily
 

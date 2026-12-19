@@ -171,6 +171,10 @@ anti-recursion ルールにより完了時の `workflow_run` event は**発火�
   （ADR-vJvyZNtrHi2xnycJxbnSPv）。reconcile が Actions 一覧から消えた
   場合は `gh workflow enable ci-issue-tracker-reconcile` で再有効化する。
 
+## Full CI の検証証明
+
+`ci.yml` の各レーンは、実際のcheckoutを GitHub event SHA と指定のある `expected_sha` に照合する。Daily と Tracker は同じ Jobs API 判定を用い、指定 Run/attempt のレーンと必要な実checkout検査の成功を確認する。APIが不完全なら確定せず、過去の集約名だけを成功証跡にしない。任意の独立macOSジョブがキャンセルされただけなら未検証とし、観測済みの失敗は無視しない。
+
 ## 自動 close の条件（多重 guard）
 
 以下を **全て** 満たす時のみ close（回復 SHA・Run URL を comment に記録）:
