@@ -53,20 +53,29 @@ name: virtual-audio-driver-probe
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'device: existing Audio/MIDI/OS validation; upstream-comparison: bounded RF vs SysVAD'
+        type: choice
+        required: false
+        default: device
+        options:
+          - device
+          - upstream-comparison
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.mode || 'device' }}
   cancel-in-progress: false
-
-env:
-  MISE_ENABLE_TOOLS: rust
-  MISE_ENV: ci
 
 jobs:
   probe:
+    if: ${{ (inputs.mode || 'device') == 'device' }}
+    env:
+      MISE_ENABLE_TOOLS: rust
+      MISE_ENV: ci
     name: vaudio-probe (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -1118,5 +1127,200 @@ jobs:
             vaudio-pkg/
             drivers/rvf-virtual-audio/**/RvfVirtualAudio.pdb
             vaudio-cert.cer
+          if-no-files-found: warn
+          retention-days: 30
+
+  # Separate, explicitly selected job on the same runner/timeout as the old
+  # #1118 workflow. Its comparison output is observational, not product CI.
+  compare:
+    if: ${{ inputs.mode == 'upstream-comparison' }}
+    env:
+      MISE_ENABLE_TOOLS: rust
+      MISE_ENV: ci
+      RUVIFORM_RUN_REPO: ${{ github.repository }}
+      RUVIFORM_RUN_SHA: ${{ github.sha }}
+    name: upstream-sysvad-comparison (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Reset comparison workspace
+        shell: pwsh
+        run: |
+          foreach ($path in 'upstream-sysvad-state.json', 'upstream-sysvad-evidence', 'rvf-control-evidence', 'upstream-comparison-windows-2025.json', 'cpal-wasapi-probe-windows-2025') {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop }
+          }
+          $root = Join-Path $env:RUNNER_TEMP "rf1118-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "RVF_COMPARISON_RUN_ROOT=$root"
+
+      - name: Set up mise
+        uses: jdx/mise-action@v5.2.0
+        with:
+          install: false
+
+      - name: Restore Rust toolchain from mise.lock
+        run: |
+          mise trust
+          mise install --locked rust
+
+      - name: Restore cargo registry/git index cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Run RVF CPAL and Native controls
+        id: rvf-control
+        shell: pwsh
+        run: |
+          . ./tools/testsigned-driver/probe-stage.ps1
+          $json = 'upstream-comparison-windows-2025.json'
+          $root = Join-Path $env:RVF_COMPARISON_RUN_ROOT 'rvf-control'
+          $workspace = Join-Path $root 'workspace'
+          $evidence = Join-Path $root 'evidence'
+          New-Item -ItemType Directory -Force $workspace, $evidence | Out-Null
+          $args = @(
+            '-NoProfile', '-NonInteractive', '-File', './tools/virtual-audio-driver/Invoke-RvfCpalControlLeg.ps1',
+            '-SourceRoot', $PWD.Path,
+            '-ExpectedSourceRev', '${{ github.sha }}',
+            '-WorkspaceRoot', $workspace,
+            '-EvidenceDir', $evidence,
+            '-Arch', 'x64',
+            '-Configuration', 'Release',
+            '-TimeoutSeconds', '3600',
+            '-IncludeNative'
+          )
+          & pwsh @args 2>&1 | Tee-Object -FilePath (Join-Path $evidence 'workflow-adapter.txt')
+          $controlExit = $LASTEXITCODE
+          "control primitive exit=$controlExit" | Tee-Object -FilePath (Join-Path $evidence 'workflow-adapter.txt') -Append
+          Copy-Item -LiteralPath $evidence -Destination 'rvf-control-evidence' -Recurse -Force -ErrorAction SilentlyContinue
+          $status = if ($controlExit -eq 0) { 'ok' } elseif ($controlExit -eq 2) { 'error' } else { 'not_run' }
+          Add-StageRecord -JsonPath $json -Stage rvf-cpal-control-leg -Status $status -Detail "control_exit=$controlExit" -ExitCode $controlExit
+          if ($controlExit -eq 2) { exit 2 }
+          exit 0
+
+      - name: Run upstream SysVAD comparison after verified RVF cleanup
+        if: always()
+        shell: pwsh
+        env:
+          RVF_CONTROL_OUTCOME: ${{ steps.rvf-control.outcome }}
+        run: |
+          . ./tools/testsigned-driver/probe-stage.ps1
+          $json = 'upstream-comparison-windows-2025.json'
+          . ./tools/virtual-audio-driver/RvfSysVadHandoff.ps1
+          $decision = if ($env:RVF_CONTROL_OUTCOME -cne 'success' -or -not $env:RVF_COMPARISON_RUN_ROOT) {
+            @{ ready = $false; contract_error = $false; detail = 'CONTROL_DID_NOT_COMPLETE' }
+          } else {
+            Get-RvfSysVadHandoff -ControlEvidence (Join-Path $env:RVF_COMPARISON_RUN_ROOT 'rvf-control/evidence') `
+              -ExpectedSourceRev $env:GITHUB_SHA -ExpectedOrigin "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+          }
+          Add-StageRecord -JsonPath $json -Stage rvf-control-cleanup-gate -Status $(if ($decision.ready) { 'ok' } else { 'not_run' }) -Detail $decision.detail
+          if (-not $decision.ready) {
+            Add-StageRecord -JsonPath $json -Stage upstream-sysvad-comparison -Status not_run -Detail $decision.detail
+            Add-StageRecord -JsonPath $json -Stage upstream-sysvad-cleanup -Status not_run -Detail 'upstream process did not start'
+            if ($decision.contract_error) { exit 2 }
+            exit 0
+          }
+          $root = Join-Path $env:RVF_COMPARISON_RUN_ROOT 'upstream'
+          $workspace = Join-Path $root 'workspace'
+          $evidence = Join-Path $root 'evidence'
+          $statePath = Join-Path $root 'upstream-sysvad-state.json'
+          New-Item -ItemType Directory -Force $workspace, $evidence | Out-Null
+          $args = @(
+            '-NoProfile', '-NonInteractive', '-File', './tools/virtual-audio-driver/Invoke-UpstreamSysVadComparison.ps1',
+            '-SourceRoot', $PWD.Path,
+            '-ExpectedSourceRev', '${{ github.sha }}',
+            '-WorkspaceRoot', $workspace,
+            '-StatePath', $statePath,
+            '-EvidenceDir', $evidence,
+            '-Arch', 'x64',
+            '-Configuration', 'Release',
+            '-TimeoutSeconds', '3600',
+            '-AllowWdkInstall',
+            '-IncludeNative'
+          )
+          & pwsh @args 2>&1 | Tee-Object -FilePath (Join-Path $evidence 'workflow-adapter.txt')
+          $primitiveExit = $LASTEXITCODE
+          "primitive exit=$primitiveExit" | Tee-Object -FilePath (Join-Path $evidence 'workflow-adapter.txt') -Append
+
+          Copy-Item -LiteralPath $statePath -Destination 'upstream-sysvad-state.json' -Force -ErrorAction SilentlyContinue
+          Copy-Item -LiteralPath $evidence -Destination 'upstream-sysvad-evidence' -Recurse -Force -ErrorAction SilentlyContinue
+          if (Test-Path -LiteralPath 'cpal-wasapi-probe-windows-2025') {
+            Copy-Item -LiteralPath 'cpal-wasapi-probe-windows-2025' -Destination 'upstream-sysvad-evidence\cpal-wasapi-probe-workspace-copy' -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+          if (Test-Path -LiteralPath $statePath) {
+            $state = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $status = switch ($state.status) {
+              'pass' { 'ok' }
+              'blocked' { 'blocked' }
+              'absent' { 'absent' }
+              'not_run' { 'not_run' }
+              default { 'error' }
+            }
+            Add-StageRecord -JsonPath $json -Stage upstream-sysvad-comparison -Status $status -Detail "$($state.detail); primitive_exit=$primitiveExit" -ExitCode $primitiveExit
+            $cleanup = Get-RvfUpstreamCleanupObservation -State $state
+            Add-StageRecord -JsonPath $json -Stage upstream-sysvad-cleanup -Status $cleanup.status -Detail $cleanup.detail
+            if ($cleanup.status -ne 'ok') { Write-Warning "Upstream cleanup: $($cleanup.detail); acquisition is recorded separately" }
+          } else {
+            Add-StageRecord -JsonPath $json -Stage upstream-sysvad-comparison -Status error -Detail "PRIMITIVE_STATE_MISSING exit=$primitiveExit" -ExitCode $primitiveExit
+            Add-StageRecord -JsonPath $json -Stage upstream-sysvad-cleanup -Status error -Detail 'PRIMITIVE_STATE_MISSING; cleanup unverified'
+            exit 2
+          }
+          if ($primitiveExit -eq 2) { exit 2 }
+          exit 0
+
+      - name: Compare RVF and upstream artifacts
+        if: always()
+        shell: pwsh
+        run: |
+          . ./tools/testsigned-driver/probe-stage.ps1
+          $json = 'upstream-comparison-windows-2025.json'
+          New-Item -ItemType Directory -Force 'upstream-sysvad-evidence' | Out-Null
+          $outJson = 'upstream-sysvad-evidence/rvf-upstream-comparison.json'
+          $outMd = 'upstream-sysvad-evidence/rvf-upstream-comparison.md'
+          if (-not $env:RVF_COMPARISON_RUN_ROOT) {
+            Add-StageRecord -JsonPath $json -Stage rvf-upstream-artifact-comparison -Status not_run -Detail 'comparison workspace was not initialized'
+            Add-StageRecord -JsonPath $json -Stage rvf-upstream-audio-comparison -Status not_run -Detail 'comparison workspace was not initialized'
+            exit 0
+          }
+          $rvfEvidence = Join-Path $env:RVF_COMPARISON_RUN_ROOT 'rvf-control/evidence'
+          $upstreamEvidence = Join-Path $env:RVF_COMPARISON_RUN_ROOT 'upstream/evidence'
+          $upstreamState = Join-Path $env:RVF_COMPARISON_RUN_ROOT 'upstream/upstream-sysvad-state.json'
+          $rvfDir = Join-Path $rvfEvidence 'rvf-cpal-wasapi-probe'
+          $upstreamDir = Join-Path $upstreamEvidence 'cpal-wasapi-probe'
+          & pwsh -NoProfile -NonInteractive -File './tools/virtual-audio-driver/Compare-RvfUpstreamCpalArtifacts.ps1' -RvfArtifactDir $rvfDir -UpstreamArtifactDir $upstreamDir -OutputJsonPath $outJson -OutputMarkdownPath $outMd 2>&1 | Tee-Object -FilePath 'upstream-sysvad-evidence/comparison-merge.log'
+          $mergeExit = $LASTEXITCODE
+          $status = if ($mergeExit -eq 0) { 'ok' } else { 'not_run' }
+          Add-StageRecord -JsonPath $json -Stage rvf-upstream-artifact-comparison -Status $status -Detail "merge_exit=$mergeExit; NotRun means one or both legs absent/incomplete" -ExitCode $mergeExit
+          & pwsh -NoProfile -NonInteractive -File './tools/virtual-audio-driver/Compare-RvfUpstreamAudioArtifacts.ps1' -RvfEvidenceDir $rvfEvidence -UpstreamEvidenceDir $upstreamEvidence -UpstreamStatePath $upstreamState -OutputDir 'upstream-sysvad-evidence' 2>&1 | Tee-Object -FilePath 'upstream-sysvad-evidence/audio-comparison.log'
+          $audioExit = $LASTEXITCODE
+          $audioStatus = if ($audioExit -eq 0) { 'ok' } else { 'not_run' }
+          Add-StageRecord -JsonPath $json -Stage rvf-upstream-audio-comparison -Status $audioStatus -Detail "merge_exit=$audioExit; see audio-comparison.json for per-case acquisition and gaps" -ExitCode $audioExit
+          exit 0
+
+      - name: Upload comparison evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-sysvad-comparison-${{ matrix.os }}-attempt-${{ github.run_attempt }}
+          path: |
+            upstream-comparison-${{ matrix.os }}.json
+            upstream-sysvad-state.json
+            upstream-sysvad-evidence/
+            rvf-control-evidence/
           if-no-files-found: warn
           retention-days: 30

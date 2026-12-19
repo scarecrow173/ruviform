@@ -107,6 +107,10 @@ record/state key/log 名を投影する。primitive の exit 1 は absence-is-da
 stream roundtrip、MIDI probe/loopback、os-endpoint wiring/e2e、fault casesは
 primitive の責務に含めず、従来どおり consumer/test stage 側で実行する。
 
+手動入口は同じ Workflow の `mode` で選ぶ。未指定/`device` は通常検証のみ、
+`upstream-comparison` は同一 runner で Ruviform 対照の Full cleanup と残留なしを
+確認してから上流 SysVAD を比較する。cleanup が未確認なら比較は `NotRun`。
+
 ## 使い方
 
 ```powershell
