@@ -83,7 +83,7 @@ fn info(mut data: &[u8]) -> Result<(), Error> {
     require(seen & 7 == 7)
 }
 
-fn sample_count(mut data: &[u8]) -> Result<usize, Error> {
+fn sample_payload(mut data: &[u8]) -> Result<&[u8], Error> {
     let (id, samples) = chunk(&mut data)?;
     require(id == b"smpl" && samples.len() >= 4)?;
     if samples.starts_with(b"OggS") {
@@ -97,7 +97,7 @@ fn sample_count(mut data: &[u8]) -> Result<usize, Error> {
             Error::Unsupported
         });
     }
-    Ok(samples.len() / 2)
+    Ok(samples)
 }
 
 struct Table<'a> {
@@ -231,7 +231,20 @@ fn samples(table: &Table<'_>, frames: usize) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn validate(bytes: &[u8]) -> Result<(), Error> {
+struct Hydra<'a> {
+    sample_data: &'a [u8],
+    ph: Table<'a>,
+    pb: Table<'a>,
+    pm: Table<'a>,
+    pg: Table<'a>,
+    ih: Table<'a>,
+    ib: Table<'a>,
+    im: Table<'a>,
+    ig: Table<'a>,
+    sh: Table<'a>,
+}
+
+fn hydra(bytes: &[u8]) -> Result<Hydra<'_>, Error> {
     if !bytes.starts_with(b"RIFF") {
         return Err(Error::Unsupported);
     }
@@ -240,7 +253,7 @@ pub(super) fn validate(bytes: &[u8]) -> Result<(), Error> {
     require(whole.is_empty())?;
     let mut lists = body.strip_prefix(b"sfbk").ok_or(Error::Unsupported)?;
     info(list(&mut lists, b"INFO")?)?;
-    let frames = sample_count(list(&mut lists, b"sdta")?)?;
+    let sample_data = sample_payload(list(&mut lists, b"sdta")?)?;
     let mut pdta = list(&mut lists, b"pdta")?;
     require(lists.is_empty())?;
     let ph = table(&mut pdta, 0)?;
@@ -253,9 +266,40 @@ pub(super) fn validate(bytes: &[u8]) -> Result<(), Error> {
     let ig = table(&mut pdta, 7)?;
     let sh = table(&mut pdta, 8)?;
     require(pdta.is_empty())?;
+    Ok(Hydra {
+        sample_data,
+        ph,
+        pb,
+        pm,
+        pg,
+        ih,
+        ib,
+        im,
+        ig,
+        sh,
+    })
+}
+
+pub(super) fn validate(bytes: &[u8]) -> Result<(), Error> {
+    let Hydra {
+        sample_data,
+        ph,
+        pb,
+        pm,
+        pg,
+        ih,
+        ib,
+        im,
+        ig,
+        sh,
+    } = hydra(bytes)?;
+    let frames = sample_data.len() / 2;
     ph.terminal(b"EOP", Some(24))?;
     ih.terminal(b"EOI", Some(20))?;
     samples(&sh, frames)?;
     hierarchy(&ph, 24, &pb, &pm, &pg, 41, ih.count() - 1)?;
     hierarchy(&ih, 20, &ib, &im, &ig, 53, sh.count() - 1)
 }
+
+mod playback;
+pub(super) use playback::sample_zones;

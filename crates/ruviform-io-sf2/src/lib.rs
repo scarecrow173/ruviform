@@ -1,8 +1,9 @@
-//! Non-RT, metadata-only SF2 inspection. The bytes used for identity and
-//! parsing are the same immutable slice; no path or playback API is accepted.
+//! Non-RT SF2 inspection and explicit, bounded offline sample playback.
+//! Identity, metadata selection and playback preparation use the same immutable bytes.
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
 
+pub mod offline;
 mod preflight;
 
 /// Maximum serialized input, including RIFF and headers.
