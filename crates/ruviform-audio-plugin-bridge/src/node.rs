@@ -51,8 +51,8 @@ use ruviform_plugin_core::{
     ParamId, ParamValue, ResolvedControlSegment, TransportInfo, materialize_control_chunk_call,
 };
 use ruviform_plugin_core::{
-    ChaseStats, build_call_event_list, call_transport_info, calls_for_span, chase_span_events,
-    merge_call_events_with_generated_sources, sort_events_by_frame_offset,
+    ChaseStats, PitchChaseSources, build_call_event_list, call_transport_info, calls_for_span,
+    chase_span_events, merge_call_events_with_pitch_chase, sort_events_by_frame_offset,
 };
 use ruviform_plugin_host::{HostError, PluginEndpoint};
 use ruviform_rt::RtContext;
@@ -730,9 +730,11 @@ impl CallSink<'_, '_> {
         // chase streams. Plan/chunk/live sources are authored input whose
         // same-source causal order the merge must not cross.
         const GENERATED_SOURCES: u32 = (1 << 0) | (1 << 1) | (1 << 2);
-        if let Ok(outcome) = merge_call_events_with_generated_sources(
+        const PITCH_CHASE_SOURCES: PitchChaseSources = PitchChaseSources { chase: 2, plan: 3 };
+        if let Ok(outcome) = merge_call_events_with_pitch_chase(
             sources,
             GENERATED_SOURCES,
+            PITCH_CHASE_SOURCES,
             scratch,
             src_scratch,
             order_scratch,
@@ -912,8 +914,9 @@ impl CallSink<'_, '_> {
         // input last. The defined choice vs unrelated sources: the
         // chunk stream outranks same-offset authored plan values
         // while live input keeps its existing last-source precedence;
-        // same-key same-offset collisions are normalized by the
-        // merge's cross-source note-off priority.
+        // same-key same-offset collisions are normalized by the merge's
+        // note-off priority. A generated attack also waits for a plan
+        // bend on its channel at that offset, with no duplicate bend.
         let sources = [
             &self.evict_events[..evict_n],
             &self.release_events[..release_n],

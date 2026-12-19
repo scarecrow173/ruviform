@@ -436,7 +436,19 @@ fn emit_chase_events(
 /// ([`event_generation_matches`]): effective note-ons (including
 /// re-triggers, which bump the count) minus note-offs. A controller
 /// event whose latest state sits *at* the span position is not chased —
-/// the normal event window already delivers it at offset 0.
+/// the normal event window already delivers it at offset 0. When
+/// combining the two streams, [`crate::merge_call_events_with_pitch_chase`]
+/// lets a generated note attack read the same-frame plan's bend without
+/// duplicating or rearranging the authored plan events.
+///
+/// A plan owner needing defined pitch *before* its first automation
+/// event can author an initial MIDI Pitch Bend with
+/// [`ruviform_media_core::TransportPlanBuilder::event`] at the plan's
+/// declared start, before the first note on that group/channel. The
+/// initial value is ordinary generation-bound history and is chased
+/// at later in-range seeks within the same budgets. A plan without such
+/// history does not send a synthetic center or borrow a retired
+/// plan's value. Stop releases notes; it does not initialize pitch.
 ///
 /// Exact-position notes need ordering-aware treatment because note-ons
 /// are attacks, not idempotent controller state. The exact-position
