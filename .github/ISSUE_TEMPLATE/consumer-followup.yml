@@ -31,7 +31,7 @@ body:
     attributes:
       label: 検証 lane / 結果
       description: |
-        consumer-verify workflow の run リンク、または Consumer 側 CI の run リンク。
+        Consumer 側の依存更新 PR と、対象 SHA を検証した CI run のリンク。
         lane ごとに pass/fail/not run を明記する。`unknown` 残置は互換性確認済みではない。
       placeholder: |
         | lane | OS | feature | 結果 | 例外 | リンク |

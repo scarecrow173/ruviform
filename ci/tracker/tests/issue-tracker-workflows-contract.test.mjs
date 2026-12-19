@@ -1,29 +1,10 @@
-// issue-tracker-workflows-contract.test.mjs — Issue #294 contract test:
-// consumer-verify failure tracking wiring.
-//
-// Pins the boundary between the two tracked workflows and the evaluator:
-//   - ci-issue-tracker.yml watches BOTH `ci` and `consumer-verify`
-//     workflow_run completions on main, with one job per scope gated on
-//     the completed run's workflow name — a consumer-verify completion
-//     can never be evaluated as `ci` evidence.
-//   - ci-issue-tracker-reconcile.yml reconciles BOTH scopes, covering the
-//     anti-recursion gap: daily-ci dispatches consumer-verify with
-//     GITHUB_TOKEN, which fires no workflow_run event.
-//   - The verdict mapping stays honest end to end: consumer evidence
-//     statuses (pass/fail/not_run/unsupported/skipped) derive through
-//     ci/consumer-verify/evidence.mjs, the workflow summary fail-closes
-//     the run conclusion, and the tracker maps only failure conclusions
-//     to failure — operational conclusions are neither pass nor fail.
-//
-// Textual YAML inspection only (stdlib, no yaml dep) — same convention as
-// ci/daily/tests/ci-yml-contract.test.mjs.
+// Static wiring contracts for the Full CI failure tracker.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deriveStatus, OUTCOMES } from "../../consumer-verify/evidence.mjs";
 import { FAILURE_CONCLUSIONS, kindOfConclusion } from "../tracker.mjs";
 
 const WORKFLOWS_DIR = fileURLToPath(
@@ -144,203 +125,47 @@ function jobBlock(yamlText, name) {
 
 const EVENT_YML = readWorkflow("ci-issue-tracker.yml");
 const RECONCILE_YML = readWorkflow("ci-issue-tracker-reconcile.yml");
-const CONSUMER_YML = readWorkflow("consumer-verify.yml");
 
-// ------------------------------------------------------- event entry ----
-
-test("contract: ci-issue-tracker.yml watches ci AND consumer-verify on main", () => {
-  const block = onBlock(EVENT_YML);
-  const triggers = directTriggers(block);
-  assert.deepEqual(triggers, ["workflow_run"]);
-  const wr = block.body.join("\n");
-  // workflows: [ci, consumer-verify] — both names present in the filter.
-  const wfLine = block.body.find((l) => /workflows:/.test(l));
-  assert.ok(wfLine, "workflow_run.workflows filter missing");
-  for (const name of ["ci", "consumer-verify"]) {
-    assert.ok(
-      wfLine.includes(name),
-      `workflow_run.workflows must include '${name}'`,
-    );
-  }
-  assert.ok(/types:\s*\[?completed/.test(wr), "types must be [completed]");
-  assert.ok(/branches:\s*\[?main/.test(wr), "branches must be [main]");
-  // The event entry stays free of every other trigger class.
-  for (const banned of [
-    "pull_request",
-    "pull_request_target",
-    "push",
-    "schedule",
-    "workflow_dispatch",
-  ]) {
-    assert.ok(
-      !triggers.includes(banned),
-      `ci-issue-tracker.yml must not declare ${banned}`,
-    );
-  }
+test("contract: the event tracker watches completed Full CI on main only", () => {
+  const on = onBlock(EVENT_YML);
+  assert.deepEqual(directTriggers(on), ["workflow_run"]);
+  assert.match(on.body.join("\n"), /workflows:\s*\[ci\]/);
+  assert.match(on.body.join("\n"), /types:\s*\[completed\]/);
+  assert.match(on.body.join("\n"), /branches:\s*\[main\]/);
+  assert.deepEqual(jobNames(EVENT_YML), ["track"]);
+  const job = jobBlock(EVENT_YML, "track").join("\n");
+  assert.match(job, /if:\s*github\.event\.workflow_run\.name == 'ci'/);
+  assert.doesNotMatch(job, /--workflow(\s|=)/);
+  assert.match(job, /TRACKER_EVENT_PATH: \$\{\{ github\.event_path \}\}/);
+  assert.match(job, /contents: read/);
+  assert.match(job, /actions: read/);
+  assert.match(job, /issues: write/);
+  const self = job.indexOf("run: mise run test-ci-tracker");
+  const run = job.indexOf("node ci/tracker/tracker.mjs --report");
+  assert.ok(self >= 0 && run > self, "self-test before issue writes");
+  assert.match(job, /ci-issue-tracker-report-attempt-\$\{\{ github\.run_attempt \}\}/);
 });
 
-test("contract: one gated job per tracked workflow scope", () => {
-  const names = jobNames(EVENT_YML);
-  assert.ok(names.includes("track"), "track job missing");
-  assert.ok(
-    names.includes("track-consumer-verify"),
-    "track-consumer-verify job missing",
-  );
-
-  const ciJob = jobBlock(EVENT_YML, "track").join("\n");
-  const cvJob = jobBlock(EVENT_YML, "track-consumer-verify").join("\n");
-
-  // Each job is pinned to exactly its own workflow_run name.
-  assert.match(ciJob, /if:\s*github\.event\.workflow_run\.name == 'ci'/);
-  assert.match(
-    cvJob,
-    /if:\s*github\.event\.workflow_run\.name == 'consumer-verify'/,
-  );
-
-  // The ci job keeps the default scope (no --workflow override)…
-  assert.ok(
-    !/--workflow(\s|=)/.test(ciJob),
-    "ci job must not pass --workflow (default scope is ci)",
-  );
-  // …and the consumer job pins BOTH identity args explicitly.
-  assert.match(cvJob, /--workflow consumer-verify/);
-  assert.match(cvJob, /--workflow-file consumer-verify\.yml/);
-
-  // Both jobs run the evaluator self-test before touching issues, and
-  // upload attempt-unique reports under distinct artifact names.
-  for (const [label, job] of [
-    ["track", ciJob],
-    ["track-consumer-verify", cvJob],
-  ]) {
-    assert.match(job, /mise run test-ci-tracker/, `${label} lost self-test`);
-    assert.match(job, /TRACKER_EVENT_PATH/, `${label} lost event path env`);
-    assert.match(job, /actions: read/, `${label} lost actions:read`);
-    assert.match(job, /issues: write/, `${label} lost issues:write`);
-    assert.match(job, /if-no-files-found: warn/, `${label} lost report upload`);
+test("contract: the reconcile entry resumes only the same Full CI scope", () => {
+  const on = onBlock(RECONCILE_YML);
+  assert.deepEqual(directTriggers(on), ["schedule", "workflow_dispatch"]);
+  assert.match(on.body.join("\n"), /cron: "23 \*\/6 \* \* \*"/);
+  assert.deepEqual(jobNames(RECONCILE_YML), ["reconcile"]);
+  const job = jobBlock(RECONCILE_YML, "reconcile").join("\n");
+  assert.equal([...job.matchAll(/node ci\/tracker\/tracker\.mjs/g)].length, 1);
+  assert.match(job, /--reconcile --report ci-issue-tracker-report\.json/);
+  assert.doesNotMatch(job, /^\s*TRACKER_EVENT_PATH:|--workflow\s|report-consumer-verify/m);
+  assert.match(job, /ref: \$\{\{ github\.event\.repository\.default_branch \|\| 'main' \}\}/);
+  assert.match(job, /path: ci-issue-tracker-report\.json/);
+  assert.match(job, /issues: write/);
+  for (const yaml of [EVENT_YML, RECONCILE_YML]) {
+    assert.match(yaml, /group: ci-issue-tracker-\$\{\{ github\.repository \}\}/);
+    assert.match(yaml, /cancel-in-progress: false/);
   }
-  assert.match(ciJob, /ci-issue-tracker-report-attempt-\$\{\{ github\.run_attempt \}\}/);
-  assert.match(
-    cvJob,
-    /ci-issue-tracker-report-consumer-verify-attempt-\$\{\{ github\.run_attempt \}\}/,
-  );
-});
-
-// ------------------------------------------------------ reconcile entry --
-
-test("contract: reconcile entry stays schedule+dispatch only and covers both scopes", () => {
-  const triggers = directTriggers(onBlock(RECONCILE_YML));
-  assert.deepEqual(
-    new Set(triggers),
-    new Set(["schedule", "workflow_dispatch"]),
-    "reconcile triggers must stay exactly {schedule, workflow_dispatch}",
-  );
-
-  // Both scopes reconcile in the same job — sequential invocations of the
-  // same evaluator, never a second framework.
-  assert.match(
-    RECONCILE_YML,
-    /--reconcile --report ci-issue-tracker-report\.json/,
-  );
-  assert.match(RECONCILE_YML, /--workflow consumer-verify/);
-  assert.match(RECONCILE_YML, /--workflow-file consumer-verify\.yml/);
-  assert.match(
-    RECONCILE_YML,
-    /--report ci-issue-tracker-report-consumer-verify\.json/,
-  );
-  // Failure of one scope must not starve the other, but must still fail
-  // the job.
-  assert.match(RECONCILE_YML, /\|\| rc=1/);
-  assert.match(RECONCILE_YML, /exit "\$rc"/);
-  // Shared serialization group with the event entry is unchanged.
-  assert.match(
-    RECONCILE_YML,
-    /group: ci-issue-tracker-\$\{\{ github\.repository \}\}/,
-  );
-});
-
-// ------------------------------------------------- verdict → tracker input
-//
-// The tracker consumes the workflow_run CONCLUSION, not evidence statuses.
-// The honest chain is: consumer evidence status → lane/job result →
-// consumer-verify summary fail-closed → workflow conclusion → tracker
-// kind. Pin each link so a future change cannot silently turn
-// not_run/unsupported into pass or failure evidence.
-
-test("contract: consumer evidence statuses never collapse into pass/fail", () => {
-  const lane = (outcome) => ({
-    name: "lane",
-    command: "x",
-    feature: null,
-    os: null,
-    outcome,
-    reason: null,
-  });
-  const base = {
-    gate: "run",
-    gateReason: null,
-    shaMatch: true,
-    lanes: [],
-  };
-
-  // Sanctioned mappings that MUST stay: preflight-blocked and tuple
-  // mismatch are failures; a real lane failure is a failure.
-  assert.equal(
-    deriveStatus({ ...base, gate: "blocked", gateReason: "preflight" }).status,
-    "fail",
-  );
-  assert.equal(
-    deriveStatus({ ...base, shaMatch: false }).status,
-    "fail",
-  );
-  assert.equal(
-    deriveStatus({ ...base, lanes: [lane("fail")] }).status,
-    "fail",
-  );
-
-  // not_run / unsupported must never be read as pass OR fail — they are
-  // their own honest statuses.
-  assert.equal(
-    deriveStatus({ ...base, lanes: [lane("not_run")] }).status,
-    "not_run",
-  );
-  assert.equal(
-    deriveStatus({ ...base, lanes: [lane("unsupported")] }).status,
-    "unsupported",
-  );
-  assert.equal(
-    deriveStatus({ ...base, lanes: [lane("not_run"), lane("unsupported")] }).status,
-    "unsupported",
-  );
-  assert.equal(deriveStatus({ ...base }).status, "not_run");
-  assert.equal(
-    deriveStatus({ ...base, gate: "not_run" }).status,
-    "not_run",
-  );
-
-  // And the reverse direction: nothing but a real pass may produce pass —
-  // skipped lanes alone still leave the consumer unverified.
-  assert.equal(
-    deriveStatus({ ...base, lanes: [lane("skipped")] }).status,
-    "not_run",
-  );
-  assert.equal(
-    deriveStatus({ ...base, lanes: [lane("pass"), lane("unsupported")] }).status,
-    "pass",
-  );
-
-  // The lane outcome vocabulary stays closed — exactly the five honest
-  // outcomes, nothing that could smuggle a pass/fail alias.
-  assert.deepEqual([...OUTCOMES].sort(), [
-    "fail",
-    "not_run",
-    "pass",
-    "skipped",
-    "unsupported",
-  ]);
 });
 
 test("contract: tracker conclusion matrix keeps operational ≠ failure", () => {
-  // The tracker sees only the workflow conclusion. `cancelled`, `skipped`,
+  // The raw workflow conclusion is classified before evidence checks. `cancelled`, `skipped`,
   // `neutral`, etc. are operational — never failure evidence, never a
   // pass that could close an issue.
   for (const c of FAILURE_CONCLUSIONS) {
@@ -352,22 +177,6 @@ test("contract: tracker conclusion matrix keeps operational ≠ failure", () => 
     assert.notEqual(kindOfConclusion(c), "failure");
   }
   assert.equal(kindOfConclusion("success"), "success");
-});
-
-test("contract: consumer-verify summary still fail-closes the run", () => {
-  // The workflow conclusion the tracker consumes is produced by the
-  // summary job. Pin the enforcement so a weakened summary cannot turn a
-  // consumer failure into a `success` conclusion the tracker would treat
-  // as recovery.
-  const summaryIdx = CONSUMER_YML.indexOf("summary:");
-  assert.ok(summaryIdx > 0, "consumer-verify.yml lost the summary job");
-  const summary = CONSUMER_YML.slice(summaryIdx);
-  assert.match(summary, /needs:/);
-  assert.match(summary, /if:\s*always\(\)/);
-  // Failure/cancelled/preflight-fail and the all-not-run guard must still
-  // be referenced in the summary's fail-closed logic.
-  assert.match(summary, /failure|cancelled/);
-  assert.match(summary, /not_run|unsupported/);
 });
 
 test("contract: no other workflow file gained a tracker trigger", () => {

@@ -3,7 +3,7 @@ Issue #219: Ruviform は Synvelis・AudioLens 両 Consumer の共通基盤。
 公開 API / feature / behavior / dependency / CI 基盤の変更では、
 両 Consumer を独立して impacted / no impact / unknown に分類する。
 unknown を残す場合は未検証理由と解消先（Issue リンクまたは
-consumer-verify workflow の dispatch 予定）を必須で記す。
+Consumer 側の依存更新 PR または検証予定）を必須で記す。
 レビュアーは merge 前に分類欄の記入と unknown 解消先を確認する。
 -->
 
@@ -26,7 +26,7 @@ consumer-verify workflow の dispatch 予定）を必須で記す。
 ### unknown の解消先
 
 <!-- unknown を 1 行でも付けた場合: 未検証の理由と、解消を追跡する
-     Issue / consumer-verify dispatch 予定 / 別 PR へのリンクを記す -->
+     Consumer 側の Issue / 検証予定 / 依存更新 PR へのリンクを記す -->
 
 ## 検証証拠
 
@@ -42,4 +42,4 @@ consumer-verify workflow の dispatch 予定）を必須で記す。
 ## Test plan
 
 <!-- 本 repo の検証手順（mise run verify-ci 等）。Consumer 側の検証は
-     上の証拠表と consumer-verify workflow の結果リンクで示す -->
+     上の証拠表と Consumer 側 CI の結果リンクで示す -->

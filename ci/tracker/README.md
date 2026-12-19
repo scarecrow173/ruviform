@@ -1,7 +1,6 @@
-# ci/tracker — CI failure Issue Tracker（Issue #368 / #294）
+# ci/tracker — CI failure Issue Tracker（Issue #368）
 
-`.github/workflows/ci-issue-tracker.yml` が `ci`（Full CI）と
-`consumer-verify`（Issue #294 Cross-Repo 候補 tuple 検証）の
+`.github/workflows/ci-issue-tracker.yml` が `ci`（Full CI）の
 `workflow_run` 完了を監視し、**この repo の `main` に対する有効な
 実行**だけを対象に、scope（repo × workflow × branch）ごとの未解決
 障害 Issue を原則 1 件に集約する（Issue #365 ルール 5）。
@@ -12,12 +11,7 @@ GITHUB_TOKEN dispatch で event が起きない完了は、別 workflow の
 
 ## 構成
 
-- `ci-issue-tracker.yml` — `workflow_run: {workflows: [ci,
-  consumer-verify], types: [completed], branches: [main]}` でのみ起動。
-  job は scope ごとに 1 つ: `track`（`if: workflow_run.name == 'ci'`、
-  既定 scope）と `track-consumer-verify`
-  （`if: workflow_run.name == 'consumer-verify'`、`--workflow
-  consumer-verify --workflow-file consumer-verify.yml`）。両 job とも
+- `ci-issue-tracker.yml` — Full CI の main 完了だけを監視し、`track` が既定の `ci` scope を評価。
   `contents: read` / `actions: read` / `issues: write`。
   `concurrency` で repo 単位に直列化（`cancel-in-progress: false`）。
   event 入口は `schedule`/`workflow_dispatch`/`pull_request`/`push` を
@@ -26,9 +20,8 @@ GITHUB_TOKEN dispatch で event が起きない完了は、別 workflow の
   （UTC・6 時間間隔）+ `workflow_dispatch`（入力なし）で起動する
   reconcile 入口。job `reconcile` は `if: github.ref_name == 'main'`
   で非 default ref 起動を skip し、checkout を
-  `github.event.repository.default_branch` に pin する。1 job が
-  **全 scope を順に reconcile** する（`ci` 既定 → `consumer-verify`
-  明示）。権限・concurrency group は event 入口と同一（group を共有
+  `github.event.repository.default_branch` に pin する。Full CI の履歴を
+  reconcile する。権限・concurrency group は event 入口と同一（group を共有
   して workflow 横断で直列化）。**TRACKER_EVENT_PATH は渡さない**。
 - `ci/tracker/tracker.mjs` — stdlib-only。`classifyRun`（有効 run +
   conclusion 分類）→ run-history reconciliation（権威ある run 一覧と
@@ -53,12 +46,10 @@ event モードの payload は JSON object 必須 — `null`/スカラ/配列に
 - `head_branch == "main"`
 - workflow 同一性: `name`/`path` の存在する方が全て scope の
   `workflow`/`workflowFile` と一致（両方欠落は malformed → skip。
-  event 入口は複数 workflow を監視するため、payload 側でも scope を
-  再検証する — job の `if` gate と二重の防御）
+  payload 側でも scope を再検証する — job の `if` gate と二重の防御）
 - `event ∈ {push, workflow_dispatch}`（PR・merge_group・schedule・未知
   event は skip — 追跡 workflow に新 trigger が増えても黙って追跡対象
-  にしない。`consumer-verify` は dispatch-only なので実質
-  `workflow_dispatch` のみが届く）
+  にしない）
 
 ## conclusion 分類
 
@@ -145,11 +136,8 @@ eventual consistency も同様）。そこで非 skip イベントごとに
 Daily Scheduler（Issue #367）が `GITHUB_TOKEN` で `workflow_dispatch`
 した bot run は dispatch 自体は実行されるが、GitHub の
 anti-recursion ルールにより完了時の `workflow_run` event は**発火し
-ない**。これは `ci`（daily-ci の Full CI dispatch）と
-`consumer-verify`（daily-ci の tuple scheduler dispatch、Issue #294）
-の**両 scope** に当てはまる — bot 失敗も bot 成功も event 入口には
-届かず、起票済み Issue が閉じない（観測: #375 で manual Replay が
-必要だった）。
+ない**。したがって bot 失敗・成功は、定期または手動の reconcile が
+権威履歴を読むまで起票・クローズに反映されない（観測: #375）。
 
 `ci-issue-tracker-reconcile.yml` は同一判定器を event 非依存で呼ぶ
 第二の入口:
@@ -262,8 +250,7 @@ pending/unknown 証跡の残存は**close しない**。close 候補で branch h
   `FAILURE_CONCLUSIONS` の定数。
 - marker の `scope` が `repo`/`workflow`/`branch` を持ち、Issue title
   も `issueTitle(scope)` で scope 別に導出されるため、同一 repo で
-  複数 workflow を追跡しても Issue は scope 単位で分離される
-  （`ci` と `consumer-verify` は別 Issue・別 title・別 marker）。
+  複数 workflow を追跡しても Issue は scope 単位で分離される。旧 Consumer 互換ワークフローの記録は、現行の Full CI scope には流用しない。
 - 依存は GitHub-hosted runner 標準の `gh` CLI + Node のみ。Ruviform の
   Cargo/frontend artifact への依存は一切ない。
 - Consumer repo 側の Actions 設定（`GITHUB_TOKEN` の default permission が
