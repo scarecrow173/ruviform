@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { auditRf1795Soak, RF1795_SOAK_SCHEMA } from './audit-rf1795-soak.mjs';
+import { auditRf1795Soak, RF1795_SOAK_SCHEMA, soakStabilityNegativeControl } from './audit-rf1795-soak.mjs';
 import { RF1733_WORKLOAD_SHA256 } from './audit-rf1733.mjs';
 
 const hex = ch => ch.repeat(64);
@@ -29,4 +29,25 @@ test('rf1795 soak audit keeps an interrupted or incomplete acquisition NotRun ra
   assert.equal(report.failures.length,0);
   assert.ok(report.not_run.some(reason => reason.includes('completed soak segments')));
   assert.ok(report.not_run.some(reason => reason.includes('soak-close row is missing')));
+});
+
+test('rf1795 soak stability negative control still fails when early Missing counts are high', () => {
+  const measured = Array.from({length:8},(_,segment_index) => ({
+    segment_index,
+    metrics:{
+      mean:segment_index < 4 ? 220 : 170,
+      p50:segment_index < 4 ? 184 : 150,
+      p99:segment_index < 4 ? 620 : 460,
+      late:0,
+      Missing:segment_index < 4 ? 80 : 0,
+      SubmitDropped:segment_index < 4 ? 80 : 0,
+      Observed:180_000,
+    },
+  }));
+  const negative = soakStabilityNegativeControl(measured);
+  assert.equal(negative.detected,true);
+  assert.ok(negative.failures.some(reason => reason.includes('callback mean')));
+  assert.ok(negative.failures.some(reason => reason.includes('callback p50')));
+  assert.ok(negative.failures.some(reason => reason.includes('callback p99')));
+  assert.ok(negative.failures.some(reason => reason.includes('Missing count')));
 });

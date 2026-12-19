@@ -149,6 +149,26 @@ export function evaluateCallbackStability(segments) {
   return {failures, comparison, counts};
 }
 
+export function soakStabilityNegativeControl(measured) {
+  const tampered = structuredClone(measured);
+  const first = tampered.slice(0,4);
+  const earlyMissing = first.reduce((sum,segment) => sum + segment.metrics.Missing,0);
+  for (const segment of tampered.slice(4)) {
+    for (const field of ['mean','p50','p99']) {
+      const earlyMaximum = Math.max(...first.map(item => item.metrics[field]));
+      segment.metrics[field] = earlyMaximum * 2 + 1;
+    }
+    segment.metrics.Missing = earlyMissing + 1;
+  }
+  const negative = evaluateCallbackStability(tampered);
+  return {
+    kind:'in-memory soak stability negative control',
+    synthetic_control:true,
+    detected:negative.failures.length >= 4,
+    failures:negative.failures,
+  };
+}
+
 async function auditSoakAudio(dir, header, segments) {
   const measured = [];
   for (const row of segments) {
@@ -172,19 +192,7 @@ async function auditSoakAudio(dir, header, segments) {
   let negativeControl = {kind:'in-memory soak stability negative control', synthetic_control:true, detected:false};
   if (measured.length === SEGMENTS) {
     stability = evaluateCallbackStability(measured);
-    const tampered = structuredClone(measured);
-    for (const segment of tampered.slice(4)) {
-      segment.metrics.mean *= 2;
-      segment.metrics.p50 *= 2;
-      segment.metrics.p99 *= 2;
-      segment.metrics.Missing += 1;
-    }
-    const negative = evaluateCallbackStability(tampered);
-    negativeControl = {
-      ...negativeControl,
-      detected:negative.failures.length >= 4,
-      failures:negative.failures,
-    };
+    negativeControl = soakStabilityNegativeControl(measured);
   }
   return {segments:measured, positive_control:positiveControl,
     negative_control:negativeControl, stability};
