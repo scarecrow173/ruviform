@@ -341,6 +341,13 @@ pub(crate) fn open_selected_publish_parent(path: &Path) -> io::Result<File> {
     unix::open_dir_at(path)
 }
 
+/// Chooses a validated existing relative directory in one kernel lookup.
+#[cfg(target_os = "linux")]
+pub(crate) fn open_selected_publish_child(parent: &File, child: &Path) -> io::Result<File> {
+    use std::os::fd::AsRawFd;
+    unix::open_dir_beneath(parent.as_raw_fd(), child)
+}
+
 /// Opens one validated direct child using the already-held Linux parent.
 #[cfg(target_os = "linux")]
 pub(crate) fn open_selected_parent_leaf(

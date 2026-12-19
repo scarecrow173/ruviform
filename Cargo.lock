@@ -5862,6 +5862,8 @@ dependencies = [
  "ruviform-io-wav",
  "ruviform-media-core",
  "ruviform-media-io",
+ "ruviform-video-core",
+ "ruviform-video-proc",
  "serde",
 ]
 
@@ -5911,6 +5913,7 @@ dependencies = [
  "ruviform-audio-core",
  "ruviform-media-core",
  "ruviform-media-io",
+ "ruviform-video-core",
  "symphonia",
 ]
 

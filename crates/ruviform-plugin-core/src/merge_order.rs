@@ -6,7 +6,13 @@
 
 use ruviform_media_core::{MidiKind, NoteIdentity};
 
-use crate::{Event, EventKind, MAX_MERGE_SOURCES, MAX_SOLVED_SAME_OFFSET_RUN};
+use crate::{Event, EventKind, MAX_MERGE_SOURCES, MAX_SOLVED_SAME_OFFSET_RUN, PitchChaseSources};
+
+#[derive(Clone, Copy)]
+pub(crate) struct SourceOrder {
+    pub generated: u32,
+    pub pitch_chase: Option<PitchChaseSources>,
+}
 
 pub(crate) const NOTE_KEY_DOMAIN_LEN: usize = 1 << 15;
 pub(crate) const ORDER_SINGLE_ARRAY_WORDS: usize = 11 * MAX_SOLVED_SAME_OFFSET_RUN;
@@ -16,6 +22,8 @@ pub(crate) const ORDER_EDGE_ARRAY_WORDS: usize = 2 * 3 * MAX_SOLVED_SAME_OFFSET_
 
 const ORDER_NONE: u16 = u16::MAX;
 const HARD_EDGE_FACTOR: usize = 3;
+const PITCH_CHANNEL_COUNT: usize = 16 * 16;
+const _: () = assert!(PITCH_CHANNEL_COUNT <= MAX_SOLVED_SAME_OFFSET_RUN);
 
 pub(crate) struct OrderScratch<'a> {
     key_masks: &'a mut [u16],
@@ -385,6 +393,47 @@ fn build_control_precedence_edges(
     }
 }
 
+fn pitch_channel(midi: ruviform_media_core::MidiEvent) -> usize {
+    usize::from(midi.group.get()) * 16 + usize::from(midi.channel.get())
+}
+
+// A single hard predecessor per generated attack. The index is reusable
+// after constructing the ordinary control chains; this adds no workspace
+// or heap allocation. The pitch predecessor targets a Note On, never a
+// controller target, so it does not consume capacity from both edge roles.
+fn build_pitch_chase_edges(
+    run: &[Event],
+    run_src: &[u8],
+    pitch: PitchChaseSources,
+    scratch: &mut OrderScratch<'_>,
+    edge_count: &mut usize,
+) {
+    if !run_src.iter().any(|&src| usize::from(src) == pitch.chase) {
+        return;
+    }
+    scratch.control_sorted[..PITCH_CHANNEL_COUNT].fill(ORDER_NONE);
+    for (index, (&event, &source)) in run.iter().zip(run_src).enumerate() {
+        if usize::from(source) == pitch.plan
+            && let EventKind::Midi(midi) = event.kind()
+            && matches!(midi.kind, MidiKind::PitchBend { .. })
+        {
+            scratch.control_sorted[pitch_channel(midi)] =
+                u16::try_from(index).unwrap_or(ORDER_NONE);
+        }
+    }
+    for (index, (&event, &source)) in run.iter().zip(run_src).enumerate() {
+        if usize::from(source) == pitch.chase
+            && let EventKind::Midi(midi) = event.kind()
+            && midi.effective_note_state() == Some(true)
+        {
+            let last = scratch.control_sorted[pitch_channel(midi)];
+            if last != ORDER_NONE {
+                add_hard_edge(scratch, edge_count, usize::from(last), index);
+            }
+        }
+    }
+}
+
 fn heap_push(heap: &mut [u16], len: &mut usize, value: u16) {
     let mut index = *len;
     heap[index] = value;
@@ -485,7 +534,7 @@ fn run_needs_solver(
 pub(crate) fn apply_note_off_priority(
     events: &mut [Event],
     event_src: &mut [u8],
-    generated_sources: u32,
+    order: SourceOrder,
     source_count: usize,
     order_scratch: &mut [u16],
 ) -> (usize, usize) {
@@ -511,14 +560,14 @@ pub(crate) fn apply_note_off_priority(
             sacrificed += note_off_priority_run(
                 &mut events[start..end],
                 &mut event_src[start..end],
-                generated_sources,
+                order,
                 source_count,
                 &mut scratch,
             );
         } else if run_needs_solver(
             &events[start..end],
             &event_src[start..end],
-            generated_sources,
+            order.generated,
             &mut scratch,
         ) {
             ordering_overflow += end - start;
@@ -631,7 +680,7 @@ fn cycle_sort_by_rank(run: &mut [Event], run_src: &mut [u8], rank: &mut [u16]) {
 fn note_off_priority_run(
     run: &mut [Event],
     run_src: &mut [u8],
-    generated_sources: u32,
+    order: SourceOrder,
     source_count: usize,
     scratch: &mut OrderScratch<'_>,
 ) -> usize {
@@ -640,7 +689,7 @@ fn note_off_priority_run(
         return 0;
     }
     debug_assert!(len <= MAX_SOLVED_SAME_OFFSET_RUN);
-    if !run_needs_solver(run, run_src, generated_sources, scratch) {
+    if !run_needs_solver(run, run_src, order.generated, scratch) {
         return 0;
     }
 
@@ -652,16 +701,19 @@ fn note_off_priority_run(
         scratch.hard_adjacency_head[index] = ORDER_NONE;
     }
     let mut edge_count = 0usize;
-    build_authored_source_edges(run_src, generated_sources, scratch, &mut edge_count);
+    build_authored_source_edges(run_src, order.generated, scratch, &mut edge_count);
     build_note_constraints(
         run,
         run_src,
-        generated_sources,
+        order.generated,
         source_count,
         scratch,
         &mut edge_count,
     );
     build_control_precedence_edges(run, run_src, source_count, scratch, &mut edge_count);
+    if let Some(pitch) = order.pitch_chase {
+        build_pitch_chase_edges(run, run_src, pitch, scratch, &mut edge_count);
+    }
 
     let mut ready_len = 0usize;
     let mut hard_len = 0usize;

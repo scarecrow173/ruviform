@@ -14,6 +14,8 @@ ruviform-media-io = { path = "../ruviform-media-io" }
 # the domain crates directly).
 ruviform-media-core = { path = "../ruviform-media-core" }
 ruviform-audio-core = { path = "../ruviform-audio-core" }
+# #1805: typed native Y′ output for the explicit Matroska I420 reader.
+ruviform-video-core = { path = "../ruviform-video-core" }
 #
 # Dependency addition record (provisional convention + licensing ADR
 # per-dependency investigation duty):

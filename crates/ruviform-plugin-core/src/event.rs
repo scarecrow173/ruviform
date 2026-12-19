@@ -473,6 +473,9 @@ pub enum MergeError {
         /// The supplied source count.
         count: usize,
     },
+    /// The requested pitch-chase ordering roles are outside the source
+    /// range, aliased, or inconsistent with generated/authored provenance.
+    InvalidPitchChaseSources,
     /// The explicit ordering scratch is smaller than
     /// [`MERGE_ORDER_SCRATCH_U16_LEN`].
     OrderScratchTooSmall {
@@ -492,6 +495,9 @@ impl core::fmt::Display for MergeError {
                     "event merge source count {count} exceeds {MAX_MERGE_SOURCES}"
                 )
             }
+            Self::InvalidPitchChaseSources => f.write_str(
+                "pitch-chase merge requires distinct generated chase and authored plan sources",
+            ),
             Self::OrderScratchTooSmall { required, supplied } => {
                 write!(
                     f,
@@ -567,8 +573,8 @@ pub struct MergeOutcome<'a> {
 /// playback therefore stays linear. Velocity-zero Note-Ons count as
 /// note-offs per the MIDI 1.0 running-status convention.
 ///
-/// Hard edges always point forward in input order, but fail-safe edges
-/// can close a cycle with them (notably degenerate generated/authored
+/// In this entry point, hard edges always point forward in input order,
+/// but fail-safe edges can close a cycle with them (notably degenerate generated/authored
 /// same-identity retrigger pairs). The defined cycle resolution emits
 /// the earliest hard-ready unresolved event in stable input order and
 /// resumes topological solving: only the fail-safe edges still blocking
@@ -680,10 +686,85 @@ pub fn merge_call_events_with_generated_sources<'a>(
     src_scratch: &mut [u8],
     order_scratch: &mut [u16],
 ) -> core::result::Result<MergeOutcome<'a>, MergeError> {
+    merge_ordered_sources(
+        sources,
+        crate::merge_order::SourceOrder {
+            generated: generated_sources,
+            pitch_chase: None,
+        },
+        scratch,
+        src_scratch,
+        order_scratch,
+    )
+}
+
+/// Identifies the two sources that meet at a transport discontinuity.
+/// Only the caller's generated re-fires can move; ordinary plan events
+/// always retain their authored order.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PitchChaseSources {
+    /// Index of the generated chase stream, marked in `generated_sources`.
+    pub chase: usize,
+    /// Index of the scheduled plan stream, not marked as generated.
+    pub plan: usize,
+}
+
+/// Merges call events with the shared, transport-specific pitch constraint:
+/// a generated chase Note On follows the last ordinary Pitch Bend at the
+/// same offset and same MIDI group/channel. Every authored event (including
+/// all bends and note commands in that source) retains its sequence and is
+/// delivered only once. Other channels, controller kinds, and normal
+/// playback keep [`merge_call_events_with_generated_sources`] semantics.
+///
+/// A bend at the landing frame belongs to the normal plan window, not an
+/// extra chased copy. The solver gives its edge to the generated attack
+/// hard priority. It can point backwards in the stable merge input, but
+/// only into a generated note-state chain, which has no hard edge out to
+/// the authored/parameter-control chains. The same scratch, solver caps,
+/// and observable degradation on overflow apply; no RT allocation.
+///
+/// # Errors
+/// Same as [`merge_call_events`], or [`MergeError::InvalidPitchChaseSources`]
+/// if the two roles are aliased, absent, or have the wrong provenance.
+pub fn merge_call_events_with_pitch_chase<'a>(
+    sources: &[&[Event]],
+    generated_sources: u32,
+    pitch_chase: PitchChaseSources,
+    scratch: &'a mut [Event],
+    src_scratch: &mut [u8],
+    order_scratch: &mut [u16],
+) -> core::result::Result<MergeOutcome<'a>, MergeError> {
+    merge_ordered_sources(
+        sources,
+        crate::merge_order::SourceOrder {
+            generated: generated_sources,
+            pitch_chase: Some(pitch_chase),
+        },
+        scratch,
+        src_scratch,
+        order_scratch,
+    )
+}
+
+fn merge_ordered_sources<'a>(
+    sources: &[&[Event]],
+    order: crate::merge_order::SourceOrder,
+    scratch: &'a mut [Event],
+    src_scratch: &mut [u8],
+    order_scratch: &mut [u16],
+) -> core::result::Result<MergeOutcome<'a>, MergeError> {
     if sources.len() > MAX_MERGE_SOURCES {
         return Err(MergeError::TooManySources {
             count: sources.len(),
         });
+    }
+    if let Some(pitch) = order.pitch_chase
+        && (pitch.chase >= sources.len()
+            || pitch.plan >= sources.len()
+            || order.generated & (1 << pitch.chase) == 0
+            || order.generated & (1 << pitch.plan) != 0)
+    {
+        return Err(MergeError::InvalidPitchChaseSources);
     }
     if order_scratch.len() < MERGE_ORDER_SCRATCH_U16_LEN {
         return Err(MergeError::OrderScratchTooSmall {
@@ -723,7 +804,7 @@ pub fn merge_call_events_with_generated_sources<'a>(
     let (fail_safe_sacrificed, ordering_overflow) = crate::merge_order::apply_note_off_priority(
         out,
         out_src,
-        generated_sources,
+        order,
         sources.len(),
         order_scratch,
     );
@@ -778,6 +859,33 @@ mod tests {
         )
     }
     use ruviform_media_core::{MidiChannel, MidiGroup, MidiKind, MidiProgram, MidiValue, NoteKey};
+
+    #[test]
+    fn pitch_chase_requires_distinct_authored_and_generated_sources() {
+        let event = param_event(0, 0.5);
+        let sources: [&[Event]; 2] = [&[event], &[event]];
+        let mut scratch = [event; 2];
+        let mut source_scratch = [0; 2];
+        let mut order_scratch = vec![0; MERGE_ORDER_SCRATCH_U16_LEN];
+        for roles in [
+            PitchChaseSources { chase: 0, plan: 0 },
+            PitchChaseSources { chase: 1, plan: 0 },
+            PitchChaseSources { chase: 2, plan: 1 },
+            PitchChaseSources { chase: 0, plan: 2 },
+        ] {
+            assert!(matches!(
+                merge_call_events_with_pitch_chase(
+                    &sources,
+                    0b01,
+                    roles,
+                    &mut scratch,
+                    &mut source_scratch,
+                    &mut order_scratch,
+                ),
+                Err(MergeError::InvalidPitchChaseSources)
+            ));
+        }
+    }
 
     fn param_event(offset: u32, value: f64) -> Event {
         Event::new(

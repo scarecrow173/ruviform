@@ -1,6 +1,6 @@
 //! Strict single-leaf publication, optionally paired with read authority.
 
-use crate::rooted::RelativePath;
+use crate::rooted::{RelativePath, RootedDir};
 use crate::{FileError, FileErrorKind, StagedFile};
 use std::ffi::OsStr;
 use std::fmt;
@@ -80,6 +80,60 @@ impl PublishParent {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = path;
+            Err(FileError::from_kind(FileErrorKind::Unsupported))
+        }
+    }
+
+    /// Opens a non-empty, existing directory under an explicitly approved
+    /// root, then returns the strict publication and read-only leaf ports
+    /// for that same held child directory.
+    ///
+    /// `approved_root` is the caller's authority to select this root;
+    /// `expected_root` supplies a live identity comparison, not write
+    /// authority. The child is reached relative to that matched root in a
+    /// single constrained resolution, without following links or crossing
+    /// mounts. Neither the root nor the child is created by this method.
+    ///
+    /// Non-RT only. No child traversal, listing, or write operations are
+    /// added to the returned read port.
+    ///
+    /// # Errors
+    ///
+    /// An empty child is [`InvalidInput`](FileErrorKind::InvalidInput), a
+    /// different root object is [`IdentityMismatch`](FileErrorKind::IdentityMismatch),
+    /// and a missing or non-directory component is
+    /// [`NotFound`](FileErrorKind::NotFound) or [`NotDirectory`](FileErrorKind::NotDirectory).
+    /// A child resolution outside the permitted root/mount is
+    /// [`EscapesRoot`](FileErrorKind::EscapesRoot). Unsupported platforms,
+    /// filesystems, or primitives are [`Unsupported`](FileErrorKind::Unsupported);
+    /// no path-based fallback is attempted.
+    pub fn open_selected_child_with_leaf_read(
+        approved_root: &Path,
+        expected_root: &RootedDir,
+        child: &RelativePath,
+    ) -> Result<(Self, ReadLeafParent), FileError> {
+        #[cfg(target_os = "linux")]
+        {
+            // The broader read API also constructs locators from raw
+            // directory entry names. Require full portable grammar here.
+            let relative = child.components().collect::<Vec<_>>().join("/");
+            if relative.is_empty() {
+                return Err(FileError::from_kind(FileErrorKind::InvalidInput));
+            }
+            RelativePath::new(&relative)?;
+            let publish = Self {
+                inner: linux::Parent::open_child(
+                    approved_root,
+                    expected_root,
+                    Path::new(&relative),
+                )?,
+            };
+            let read = publish.inner.read_port();
+            Ok((publish, read))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (approved_root, expected_root, child);
             Err(FileError::from_kind(FileErrorKind::Unsupported))
         }
     }
@@ -189,7 +243,11 @@ mod linux {
     use crate::platform::{
         ApplyOutcome, CleanupAttempt, PlatformFileOps, PublishAttempt, ReadSeek, TempDisposition,
     };
-    use crate::{Durability, PublishMode, PublishOptions, StagedFile, VisibilityRequirement};
+    use crate::rooted::{RootedDir, ops_error};
+    use crate::{
+        Durability, FileError, FileErrorKind, PublishMode, PublishOptions, StagedFile,
+        VisibilityRequirement,
+    };
     use std::ffi::{CStr, CString};
     use std::fs::File;
     use std::io::{self, Seek, SeekFrom, Write};
@@ -215,6 +273,26 @@ mod linux {
             })
         }
 
+        pub(super) fn open_child(
+            approved_root: &Path,
+            expected_root: &RootedDir,
+            child: &Path,
+        ) -> Result<Self, FileError> {
+            let diagnostic = std::path::absolute(approved_root).map_err(ops_error)?;
+            let root = crate::vfs::open_selected_publish_parent(&diagnostic).map_err(ops_error)?;
+            expected_root.verify_selected_linux_dir(&root)?;
+            require_local_family(&root).map_err(ops_error)?;
+
+            let dir = crate::vfs::open_selected_publish_child(&root, child)
+                .map_err(child_resolution_error)?;
+            require_local_family(&dir).map_err(ops_error)?;
+            Ok(Self {
+                dir: Arc::new(dir),
+                // The absolute spelling is only a stage diagnostic.
+                diagnostic: diagnostic.join(child),
+            })
+        }
+
         pub(super) fn read_port(&self) -> super::ReadLeafParent {
             super::ReadLeafParent {
                 dir: Arc::clone(&self.dir),
@@ -235,6 +313,17 @@ mod linux {
                 self.diagnostic.join(leaf),
             ))
         }
+    }
+
+    fn child_resolution_error(error: io::Error) -> FileError {
+        let kind = match error.raw_os_error() {
+            Some(libc::EXDEV) => FileErrorKind::EscapesRoot,
+            // The request always uses the same validated UAPI flags and
+            // structure. An unavailable syscall/flag cannot be emulated.
+            Some(libc::ENOSYS | libc::E2BIG | libc::EINVAL) => FileErrorKind::Unsupported,
+            _ => return ops_error(error),
+        };
+        FileError::with_source(kind, error)
     }
 
     struct Anonymous {
@@ -462,6 +551,22 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn child_resolution_refuses_unavailable_or_out_of_scope_operations() {
+            for (errno, kind) in [
+                (libc::EXDEV, FileErrorKind::EscapesRoot),
+                (libc::ENOSYS, FileErrorKind::Unsupported),
+                (libc::EINVAL, FileErrorKind::Unsupported),
+                (libc::E2BIG, FileErrorKind::Unsupported),
+                (libc::EOPNOTSUPP, FileErrorKind::Unsupported),
+                (libc::EAGAIN, FileErrorKind::Io),
+                (libc::EACCES, FileErrorKind::Io),
+            ] {
+                let error = child_resolution_error(io::Error::from_raw_os_error(errno));
+                assert_eq!(error.kind(), kind, "errno {errno}");
+            }
+        }
 
         #[test]
         fn native_link_errors_preserve_uncertainty_and_owned_stage() {

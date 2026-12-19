@@ -220,6 +220,7 @@ enum Ev {
     Cc(u8, u8),
     CcAt(u8, u8, u8, u8),
     Bend(i32),
+    BendAt(u8, u8, i32),
     Param(u32),
     Other,
 }
@@ -257,7 +258,8 @@ fn classify(e: &ruviform_plugin_core::Event) -> Ev {
                         )
                     }
                 }
-                MidiKind::PitchBend { value } => Ev::Bend(value),
+                MidiKind::PitchBend { value } if plain => Ev::Bend(value),
+                MidiKind::PitchBend { value } => Ev::BendAt(m.group.get(), m.channel.get(), value),
                 _ => Ev::Other,
             }
         }
@@ -269,10 +271,23 @@ fn classify(e: &ruviform_plugin_core::Event) -> Ev {
 /// Flat, pre-reserved call recording: `marks[i]` is the index into
 /// `events` where call `i`'s events begin. Reserving both vectors at
 /// build time keeps `process` allocation-free on the RT lane.
+/// Test instrument's actual pitch value as it processes an attack, not
+/// the end-of-call value and not a separate simulation of the plan.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+struct LatchedAttack {
+    call: usize,
+    offset: u32,
+    group: u8,
+    channel: u8,
+    key: u8,
+    bend_at_attack: Option<i32>,
+}
+
 #[derive(Debug, Default)]
 struct Recording {
     marks: Vec<usize>,
     events: Vec<(u32, Ev)>,
+    attacks: Vec<LatchedAttack>,
 }
 
 impl Recording {
@@ -280,12 +295,14 @@ impl Recording {
         Self {
             marks: Vec::with_capacity(256),
             events: Vec::with_capacity(8_192),
+            attacks: Vec::with_capacity(8_192),
         }
     }
 }
 
 struct RecPlugin {
     rec: Arc<Mutex<Recording>>,
+    bend: [Option<i32>; 16 * 16],
 }
 
 impl PluginProcessor for RecPlugin {
@@ -310,10 +327,31 @@ impl PluginProcessor for RecPlugin {
         O: BufferViewMut,
     {
         let mut rec = self.rec.lock().unwrap();
+        let call = rec.marks.len();
         let mark = rec.events.len();
         rec.marks.push(mark);
-        rec.events
-            .extend(events.iter().map(|e| (e.frame_offset(), classify(&e))));
+        for event in events.iter() {
+            if let EventKind::Midi(midi) = event.kind() {
+                let group = midi.group.get();
+                let channel = midi.channel.get();
+                let bank = usize::from(group) * 16 + usize::from(channel);
+                match midi.kind {
+                    MidiKind::PitchBend { value } => self.bend[bank] = Some(value),
+                    MidiKind::NoteOn { key, velocity } if velocity != 0 => {
+                        rec.attacks.push(LatchedAttack {
+                            call,
+                            offset: event.frame_offset(),
+                            group,
+                            channel,
+                            key: key.get(),
+                            bend_at_attack: self.bend[bank],
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            rec.events.push((event.frame_offset(), classify(&event)));
+        }
         ProcessResult::CONTINUE
     }
 }
@@ -341,11 +379,13 @@ impl PluginFactory for RecFactory {
     fn create(&self) -> Box<dyn ErasedPlugin> {
         ruviform_plugin_core::erase(RecPlugin {
             rec: Arc::clone(&self.rec),
+            bend: [None; 16 * 16],
         })
     }
     fn create_sendable(&self) -> Option<Box<dyn ErasedPlugin + Send>> {
         Some(erase_sendable(RecPlugin {
             rec: Arc::clone(&self.rec),
+            bend: [None; 16 * 16],
         }))
     }
 }
@@ -959,6 +999,9 @@ fn seek_exact_position_controller_events_are_not_duplicated() {
     );
 }
 
+#[path = "midi_wiring/pitch_chase.rs"]
+mod pitch_chase;
+
 #[test]
 fn seek_mixed_groups_preserves_exact_controls_and_next_frame_release() {
     let mut rig = build_rig(128, false);
@@ -990,9 +1033,9 @@ fn seek_mixed_groups_preserves_exact_controls_and_next_frame_release() {
         events_of(&rig.rec),
         [vec![
             (0, Ev::CcAt(1, 0, 7, 30)),
-            (0, Ev::On(60)),
             (0, Ev::Cc(7, 84)),
             (0, Ev::Bend(-4)),
+            (0, Ev::On(60)),
             (1, Ev::Off(60)),
         ]]
     );

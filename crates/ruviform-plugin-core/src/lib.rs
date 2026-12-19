@@ -146,8 +146,9 @@ pub use descriptor::{
 };
 pub use event::{
     Event, EventKind, EventList, MAX_MERGE_SOURCES, MAX_SOLVED_SAME_OFFSET_RUN,
-    MERGE_ORDER_SCRATCH_U16_LEN, MergeError, MergeOutcome, ParamEvent, merge_call_events,
-    merge_call_events_with_generated_sources, sort_events_by_frame_offset,
+    MERGE_ORDER_SCRATCH_U16_LEN, MergeError, MergeOutcome, ParamEvent, PitchChaseSources,
+    merge_call_events, merge_call_events_with_generated_sources,
+    merge_call_events_with_pitch_chase, sort_events_by_frame_offset,
 };
 pub use fixture_artifact::resolve_workspace_fixture_artifact;
 pub use frame_ring_diagnostics::{
