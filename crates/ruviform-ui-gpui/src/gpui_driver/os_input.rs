@@ -619,6 +619,26 @@ fn probe_keyboard(probe: &dyn Probe, timing: ProbeTiming) -> PreflightCheck {
 }
 
 #[cfg(any(windows, test))]
+fn div_round(num: i64, den: i64) -> i64 {
+    debug_assert!(den > 0);
+    if num >= 0 {
+        (num + den / 2) / den
+    } else {
+        -((-num + den / 2) / den)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn normalized_axis(position: i32, origin: i32, extent: i32) -> i32 {
+    debug_assert!(extent > 1);
+    let offset = i64::from(position) - i64::from(origin);
+    div_round(offset * 65_535, i64::from(extent) - 1)
+        .clamp(0, 65_535)
+        .try_into()
+        .unwrap_or(0)
+}
+
+#[cfg(any(windows, test))]
 fn normalized_absolute_coordinate(
     x: i32,
     y: i32,
@@ -627,17 +647,7 @@ fn normalized_absolute_coordinate(
     vw: i32,
     vh: i32,
 ) -> (i32, i32) {
-    debug_assert!(vw > 1);
-    debug_assert!(vh > 1);
-    let nx = ((i64::from(x) - i64::from(vx)) * 65_535 / i64::from(vw))
-        .clamp(0, 65_535)
-        .try_into()
-        .unwrap_or(0);
-    let ny = ((i64::from(y) - i64::from(vy)) * 65_535 / i64::from(vh))
-        .clamp(0, 65_535)
-        .try_into()
-        .unwrap_or(0);
-    (nx, ny)
+    (normalized_axis(x, vx, vw), normalized_axis(y, vy, vh))
 }
 
 #[cfg(windows)]
