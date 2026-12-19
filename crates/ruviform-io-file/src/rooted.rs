@@ -269,6 +269,18 @@ impl RootedDir {
             .map_err(ops_error)
     }
 
+    // Compare two simultaneously held objects. The public read-only
+    // capability is only a witness, never a source of publication rights.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_selected_linux_dir(&self, selected: &File) -> Result<(), FileError> {
+        let expected = self.dir_identity()?;
+        let observed = self.ops.stat_file(selected).map_err(ops_error)?;
+        if observed.kind != VfsKind::Dir || expected.inner != observed.identity {
+            return Err(kind_err(FileErrorKind::IdentityMismatch));
+        }
+        Ok(())
+    }
+
     /// Facts of the object `rel` resolves to: leaf no-follow kind,
     /// resolved kind, byte length, mtime, identity and its strength —
     /// one call gives both the "was the leaf a link" signal and the

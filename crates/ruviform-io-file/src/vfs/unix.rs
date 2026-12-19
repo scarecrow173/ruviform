@@ -205,6 +205,42 @@ fn open_component(dirfd: RawFd, name: impl AsRef<OsStr>) -> io::Result<File> {
     }
 }
 
+/// One beneath-root lookup from a live approved directory. Componentwise
+/// traversal and path-based opens are not substitutes for this operation.
+#[cfg(target_os = "linux")]
+#[expect(unsafe_code, reason = "openat2(2) Linux UAPI; see SAFETY comments")]
+pub(super) fn open_dir_beneath(dirfd: RawFd, child: &Path) -> io::Result<File> {
+    let child = cstring(child.as_os_str())?;
+    // SAFETY: open_how is the zero-initializable openat2 UAPI structure.
+    let mut how = unsafe { std::mem::zeroed::<libc::open_how>() };
+    how.flags =
+        u64::try_from(libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .expect("open flags are non-negative");
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_XDEV;
+    loop {
+        // SAFETY: dirfd is live, child is a NUL-terminated relative C
+        // string, and how and its exact size specify the Linux UAPI.
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_openat2,
+                dirfd,
+                child.as_ptr(),
+                &raw const how,
+                size_of_val(&how),
+            )
+        };
+        if fd >= 0 {
+            let fd = RawFd::try_from(fd).expect("openat2 returns a file descriptor");
+            // SAFETY: a successful openat2 returns a new owned fd.
+            return Ok(unsafe { File::from_raw_fd(fd) });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// `openat(dirfd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
 /// O_CLOEXEC, 0600)` — atomic exclusive create: refuses any existing
 /// name (including links) and never follows.
