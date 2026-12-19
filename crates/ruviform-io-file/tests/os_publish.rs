@@ -533,6 +533,7 @@ fn create_new_contention_multi_process() {
 #[cfg(target_os = "linux")]
 mod held_parent {
     use super::{DirGuard, workdir};
+    use ruviform_io_file::rooted::{RelativePath, RootedDir};
     use ruviform_io_file::{
         Durability, DurabilityEvidence, FileErrorKind, PublishEffect, PublishFailure,
         PublishFailureKind, PublishMode, PublishOptions, PublishParent, PublishPhase, SealedFile,
@@ -663,6 +664,117 @@ mod held_parent {
         let mut suffix = Vec::new();
         input.read_to_end(&mut suffix).unwrap();
         assert_eq!(suffix, &PAYLOAD[9..]);
+    }
+
+    #[test]
+    #[ignore = "requires Linux openat2, descriptor-link support and an admitted filesystem in TMPDIR"]
+    fn approved_nested_child_uses_one_held_object_for_read_and_publish() {
+        const BYTES: &[u8] = b"approved child bytes\0\xff";
+        let dir = workdir("approved-child");
+        let _guard = DirGuard::new(dir.clone());
+        let root = dir.join("approved");
+        let child = root.join("media/blobs/sha256");
+        fs::create_dir_all(&child).unwrap();
+        let expected = RootedDir::open(&root).unwrap();
+        let relative = RelativePath::new("media/blobs/sha256").unwrap();
+        let (publish, read) =
+            PublishParent::open_selected_child_with_leaf_read(&root, &expected, &relative).unwrap();
+        assert_eq!(fs::read_dir(&child).unwrap().count(), 0);
+        let leaf = OsStr::new("clip.bin");
+
+        // Rename an owned fixture directory normally, then make a
+        // different directory available under its former spelling.
+        let retained = dir.join("retained");
+        fs::rename(&child, &retained).unwrap();
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join(leaf), BYTES).unwrap();
+        let Err(error) = read.open_regular_leaf(leaf) else {
+            panic!("the replacement directory cannot supply the leaf");
+        };
+        assert_eq!(error.kind(), FileErrorKind::NotFound);
+
+        let mut sealed = make_stage(&publish, "clip.bin", BYTES);
+        let mut staged = Vec::new();
+        sealed
+            .open_readback()
+            .unwrap()
+            .read_to_end(&mut staged)
+            .unwrap();
+        assert_eq!(staged, BYTES);
+        assert_eq!(fs::read_dir(&retained).unwrap().count(), 0);
+        let receipt = sealed.publish(STRICT).unwrap();
+        assert_eq!(
+            receipt.durability(),
+            DurabilityEvidence::FileAndDirectorySynced
+        );
+        assert_eq!(receipt.temp_state(), TempState::Absent);
+        let collision = make_stage(&publish, "clip.bin", b"different")
+            .publish(STRICT)
+            .unwrap_err();
+        assert_unconfirmed_collision(&collision);
+        drop(collision);
+
+        let (mut reader, len) = read.open_regular_leaf(leaf).unwrap();
+        drop((publish, read));
+        let mut published = Vec::new();
+        reader.read_to_end(&mut published).unwrap();
+        assert_eq!(len, u64::try_from(BYTES.len()).unwrap());
+        assert_eq!(published, BYTES);
+        assert_eq!(fs::read(retained.join(leaf)).unwrap(), BYTES);
+        assert_eq!(fs::read(child.join(leaf)).unwrap(), BYTES);
+    }
+
+    #[test]
+    #[ignore = "requires Linux openat2 and an admitted filesystem in TMPDIR"]
+    fn approved_child_refuses_wrong_root_and_invalid_existing_components() {
+        let dir = workdir("approved-child-refusal");
+        let _guard = DirGuard::new(dir.clone());
+        let root = dir.join("approved");
+        let different = dir.join("different");
+        let media = root.join("media");
+        let child = media.join("real");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir_all(different.join("media/real")).unwrap();
+        fs::write(media.join("ordinary"), b"ordinary").unwrap();
+        std::os::unix::fs::symlink("real", media.join("link")).unwrap();
+        let expected = RootedDir::open(&root).unwrap();
+        let check = |approved: &std::path::Path, child, kind| {
+            let child = RelativePath::new(child).unwrap();
+            assert_eq!(
+                PublishParent::open_selected_child_with_leaf_read(approved, &expected, &child)
+                    .unwrap_err()
+                    .kind(),
+                kind,
+                "{child:?}",
+            );
+        };
+
+        check(&different, "media/real", FileErrorKind::IdentityMismatch);
+        check(&root, "", FileErrorKind::InvalidInput);
+        for name in ["", "not:portable"] {
+            let alternate = RelativePath::from_component(OsStr::new(name)).unwrap();
+            assert_eq!(
+                PublishParent::open_selected_child_with_leaf_read(&root, &expected, &alternate)
+                    .unwrap_err()
+                    .kind(),
+                FileErrorKind::InvalidInput,
+            );
+        }
+        check(&root, "media/missing", FileErrorKind::NotFound);
+        check(&root, "media/ordinary", FileErrorKind::NotDirectory);
+        check(&root, "media/ordinary/sub", FileErrorKind::NotDirectory);
+        check(&root, "media/link", FileErrorKind::NotDirectory);
+        check(&root, "media/link/sub", FileErrorKind::NotDirectory);
+        assert_eq!(fs::read_dir(&child).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(different.join("media/real")).unwrap().count(),
+            0
+        );
+        assert_eq!(fs::read(media.join("ordinary")).unwrap(), b"ordinary");
+        assert_eq!(
+            fs::read_link(media.join("link")).unwrap(),
+            std::path::Path::new("real")
+        );
     }
 
     #[test]
