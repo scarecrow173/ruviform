@@ -1,41 +1,20 @@
 name: ci-issue-tracker
 
-# Issue #368 (CI-DAILY-03): watch completed `ci` (Full CI) runs and keep
-# at most ONE open failure issue per repo × workflow × main scope. Each event is a TRIGGER, not the truth: the
-# evaluator reconciles the authoritative run list for the matching
-# workflow/branch against the payload and marker state, so dropped or
-# out-of-order notifications self-heal instead of deciding on arrival
-# order. It auto-closes only when the NEWEST evidence is a success that is
-# unambiguously newer than the newest recorded failure AND covers both the
-# failed revision and the current main tip (updated_at-aware ordering +
-# compare API guards — an old, ambiguous, or divergent success never closes
-# a newer failure). `cancelled`/`skipped`/unknown conclusions are neither
-# success nor failure — they update the operational note only.
-#
-# Trust model: workflow_run jobs always execute THIS file and
-# ci/tracker/tracker.mjs from the default branch — never the completed
-# run's head, PR code, or artifacts. The job touches GitHub REST metadata
-# only (issues, jobs, run history, compare, branch head); untrusted values
-# are sanitized before they land in issue bodies or logs.
-#
-# Deliberately NO pull_request/push/schedule/workflow_dispatch triggers:
-# the tracker reacts to ci completions and nothing else (manual ops are
-# documented in ci/tracker/README.md).
+# Both paths replay authoritative run history; a completion payload is only a hint.
+# Never check out a completed run's code or consume its artifacts.
 on:
   workflow_run:
     workflows: [ci]
     types: [completed]
     branches: [main]
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Serialize tracker runs repo-wide: completed runs queue up instead of
-# racing each other. Never cancel an in-flight tracker mid-write. NOTE:
-# this group holds at most running-1 + pending-1 and a NEWER pending run
-# replaces the queued one — completion notifications CAN be dropped, so
-# ordering/dedup is not guaranteed here; the evaluator's run-history
-# reconciliation is what makes a dropped notification safe.
+# One running writer per repo. A replaced pending run is recovered by reconciliation.
 concurrency:
   group: ci-issue-tracker-${{ github.repository }}
   cancel-in-progress: false
@@ -45,11 +24,15 @@ env:
 
 jobs:
   track:
-    if: github.event.workflow_run.name == 'ci'
+    # A schedule already runs on the default branch; its payload may omit repository.
+    # Compare the full dispatch ref so a tag with the same name cannot select this job.
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'ci') ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
-    # Least privilege: issues:write to manage the failure issue,
-    # actions:read for run/job metadata, contents:read for the compare API
-    # and default-branch checkout.
+    # Preserve the event job's original runner default and the reconcile job's cap.
+    timeout-minutes: ${{ github.event_name == 'workflow_run' && 360 || 15 }}
     permissions:
       contents: read
       actions: read
@@ -58,10 +41,9 @@ jobs:
       - name: Checkout repository (default branch tracker code)
         uses: actions/checkout@v7.0.1
         with:
-          # workflow_run resolves github.sha to the default branch head —
-          # pin it explicitly so the checkout can only ever be trusted
-          # mainline code, never the completed run's revision.
-          ref: ${{ github.sha }}
+          # Event: default-branch SHA from workflow_run context (not workflow_run.head_sha).
+          # Reconcile: explicit default branch, falling back to main for a sparse cron payload.
+          ref: ${{ github.event_name == 'workflow_run' && github.sha || github.event.repository.default_branch || 'main' }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -73,22 +55,26 @@ jobs:
           mise trust
           mise install --locked node
 
-      # A broken evaluator must not write a tracker issue: a stale or partial result
-      # must fail this job rather than create/update/close the wrong
-      # issue. All tests run against a mock client — no API calls.
       - name: Self-test tracker evaluator (mise run test-ci-tracker)
         run: mise run test-ci-tracker
 
       - name: Evaluate completed run and update failure issue
+        if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TRACKER_EVENT_PATH: ${{ github.event_path }}
         run: mise exec -- node ci/tracker/tracker.mjs --report ci-issue-tracker-report.json
 
+      - name: Reconcile authoritative run history and update failure issues
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: mise exec -- node ci/tracker/tracker.mjs --reconcile --report ci-issue-tracker-report.json
+
       - name: Upload tracker report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ci-issue-tracker-report-attempt-${{ github.run_attempt }}
+          name: ${{ github.event_name == 'workflow_run' && 'ci-issue-tracker-report' || 'ci-issue-tracker-reconcile-report' }}-attempt-${{ github.run_attempt }}
           path: ci-issue-tracker-report.json
           if-no-files-found: warn

@@ -532,7 +532,7 @@ export function renderBody(scope, state) {
     "",
     `## CI failure tracker — \`${sanitizeText(scope.branch)}\` × \`${sanitizeText(scope.workflow)}\``,
     "",
-    "Managed by `.github/workflows/ci-issue-tracker.yml` + `ci-issue-tracker-reconcile.yml` (Issues #368, #294).",
+    "Managed by `.github/workflows/ci-issue-tracker.yml` (Issues #368, #294).",
     "Do not edit the leading marker comment — it identifies this issue to the tracker.",
     "",
     "### Status: OPEN — unresolved workflow failure",
