@@ -2656,32 +2656,38 @@ fn drive_text_area(
         .unwrap(),
         "Enter must add a newline"
     );
-    let (outcome, delivery) = gui.os_compose_input(target, "漢").unwrap();
+    let (outcome, delivery) = gui.os_type_composition(target, "ka").unwrap();
     let (text, caret) = if matches!(
         outcome,
         ruviform_ui_gpui::os_ime::OsImeOutcome::Injected { .. }
     ) {
         assert!(delivery.commit_confirmed(), "{delivery:?}");
+        let committed = try_settle_until(
+            gui,
+            |g| {
+                g.text_area_state(target, &key).map(|s| {
+                    s.is_some_and(|s| {
+                        s.painted
+                            && s.marked_updates > 0
+                            && !s.composing
+                            && s.text == "A😀\nか\nあ"
+                            && s.selection.head == 9
+                    })
+                })
+            },
+            40,
+        )
+        .unwrap();
+        let state = gui.text_area_state(target, &key).unwrap();
         assert!(
-            try_settle_until(
-                gui,
-                |g| g
-                    .text_area_state(target, &key)
-                    .map(|s| s.is_some_and(|s| s.painted
-                        && s.marked_updates > 0
-                        && !s.composing
-                        && s.text == "A😀\n漢\nあ"
-                        && s.selection.head == 9)),
-                40
-            )
-            .unwrap(),
-            "composition and final draft not both observed"
+            committed,
+            "composition and final draft not both observed: state={state:?} delivery={delivery:?}"
         );
         legs.ime = Some((
             "pass",
-            "marked update, IMM32 delivery, committed draft and byte caret".into(),
+            "marked update, keystroke-driven IME delivery, committed draft and byte caret".into(),
         ));
-        ("A😀\n漢\nあ", 9)
+        ("A😀\nか\nあ", 9)
     } else {
         legs.ime = Some(("not_run", format!("{outcome:?}")));
         ("A😀\n\nあ", 6)

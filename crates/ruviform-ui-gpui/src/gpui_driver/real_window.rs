@@ -989,6 +989,32 @@ impl RealOsGuiTest {
         target: &ScenarioTarget,
         text: &str,
     ) -> Result<(os_ime::OsImeOutcome, os_ime::ImeDelivery), ScenarioError> {
+        self.os_ime_drive(target, text, false)
+    }
+
+    /// Drives a native IME composition produced by real roman-letter
+    /// keystrokes (committed with Enter) on the focused test window —
+    /// the only composition shape TSF-based IMEs surface to IMM-only
+    /// windows with an observable marked-text phase. `romaji` must be
+    /// lowercase ASCII letters; the committed text is whatever the IME
+    /// produces for the unconverted composition.
+    ///
+    /// # Errors
+    /// Returns target/pin errors or a scenario command failure.
+    pub fn os_type_composition(
+        &mut self,
+        target: &ScenarioTarget,
+        romaji: &str,
+    ) -> Result<(os_ime::OsImeOutcome, os_ime::ImeDelivery), ScenarioError> {
+        self.os_ime_drive(target, romaji, true)
+    }
+
+    fn os_ime_drive(
+        &mut self,
+        target: &ScenarioTarget,
+        text: &str,
+        typed: bool,
+    ) -> Result<(os_ime::OsImeOutcome, os_ime::ImeDelivery), ScenarioError> {
         let no_delivery = |outcome| Ok((outcome, os_ime::ImeDelivery::default()));
         if !os_ime::supported() {
             return no_delivery(os_ime::OsImeOutcome::Unsupported {
@@ -1039,12 +1065,21 @@ impl RealOsGuiTest {
                                 }));
                             return;
                         }
-                        let result = os_ime::drive_composition_observed(
-                            hwnd,
-                            &text,
-                            Duration::from_millis(100),
-                            32,
-                        );
+                        let result = if typed {
+                            os_ime::drive_typed_composition_observed(
+                                hwnd,
+                                &text,
+                                Duration::from_millis(400),
+                                64,
+                            )
+                        } else {
+                            os_ime::drive_composition_observed(
+                                hwnd,
+                                &text,
+                                Duration::from_millis(100),
+                                32,
+                            )
+                        };
                         let _ = reply.send(Ok(result));
                     })
                     .detach();
