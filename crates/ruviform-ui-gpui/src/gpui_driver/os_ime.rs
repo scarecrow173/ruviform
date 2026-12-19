@@ -14,7 +14,16 @@
 //!   drive: `SetFocus` → `ImmGetContext` → `ImmSetOpenStatus` →
 //!   `ImmSetCompositionStringW` (`SCS_SETSTR|GCS_COMPSTR`) →
 //!   `ImmNotifyIME` (`CPS_COMPLETE`) → `ImmReleaseContext`. Acceptance
-//!   is *not* evidence — it only means the OS took the call.
+//!   is *not* evidence — it only means the OS took the call. The
+//!   programmatic drive proves commits only: TSF-based IMEs (MS-IME on
+//!   Windows 10/11) never surface a programmatic composition as a
+//!   visible session — measured on Windows 11 MS-IME, no `GCS_COMPSTR`
+//!   `WM_IME_COMPOSITION` ever reaches the window, so no marked-text
+//!   phase exists to observe.
+//! - [`drive_typed_composition_observed`] is the composition-phase
+//!   lane: roman-letter keystrokes into the native-mode IME committed
+//!   by Enter — the shape a real user produces, and the only one with
+//!   an observable composition session on TSF-based IMEs.
 //! - [`collect_ime_messages`] is the independent oracle: a temporary
 //!   `GWLP_WNDPROC` subclass on the *target window* (installed by the
 //!   calling thread, removed before return — the proc lives in this
@@ -78,6 +87,13 @@ const WM_IME_KEYUP_ID: u32 = 0x0291;
 /// helpers — keep them out of non-Windows non-test builds (dead code).
 #[cfg(any(windows, test))]
 const GCS_RESULTSTR_BIT: isize = 0x0800;
+/// `GCS_COMPSTR` bit inside a `WM_IME_COMPOSITION` `lParam` — the OS
+/// signalling an in-progress composition string exists (`imm.h`).
+/// Only the Windows tap pump consumes it (the tests use no composition
+/// bits), so it is Windows-only — unlike `GCS_RESULTSTR_BIT`, which the
+/// cross-platform analysis folds.
+#[cfg(windows)]
+const GCS_COMPSTR_BIT: isize = 0x0008;
 
 /// Reports whether this platform has an OS-level IME composition
 /// backend.
@@ -277,6 +293,21 @@ trait ImeProbe {
     /// `ImmSetCompositionStringW(ctx, SCS_SETSTR|GCS_COMPSTR, text)` —
     /// accepted or refused.
     fn set_composition(&self, ctx: u64, text: &str) -> bool;
+    /// `ImmGetConversionStatus(ctx)` — current conversion/sentence
+    /// modes. Only the keystroke drive consumes the conversion/key
+    /// methods — they share its `any(windows, test)` gate so
+    /// non-Windows non-test builds carry no dead surface.
+    #[cfg(any(windows, test))]
+    fn conversion_status(&self, ctx: u64) -> (u32, u32);
+    /// `ImmSetConversionStatus(ctx, conversion, sentence)` — accepted
+    /// or refused.
+    #[cfg(any(windows, test))]
+    fn set_conversion_status(&self, ctx: u64, conversion: u32, sentence: u32) -> bool;
+    /// One `SendInput` key down+up pair for a virtual-key code —
+    /// `true` when the OS accepted both events. Acceptance is not
+    /// effectiveness; the delivery oracle is the evidence.
+    #[cfg(any(windows, test))]
+    fn press_key(&self, vk: u16) -> bool;
     /// `ImmNotifyIME(ctx, NI_COMPOSITIONSTR, op)` — accepted or
     /// refused. `op` is `CPS_COMPLETE_OP`/`CPS_CANCEL_OP`.
     fn notify(&self, ctx: u64, op: u32) -> bool;
@@ -318,54 +349,21 @@ fn drive_inner(probe: &dyn ImeProbe, hwnd: u64, text: &str) -> OsImeOutcome {
             reason: "empty composition text — nothing to drive".to_string(),
         };
     }
-    let owner = probe.owner_thread(hwnd);
-    let caller = probe.current_thread();
-    if owner == 0 {
-        return OsImeOutcome::NotRun {
-            reason: format!("target HWND {hwnd:#x} is not a live window"),
-        };
-    }
-    if owner != caller {
-        return OsImeOutcome::NotRun {
-            reason: format!(
-                "target HWND {hwnd:#x} is owned by thread {owner}, not the \
-                 caller thread {caller} — its IME message queue cannot be \
-                 driven or pumped from here"
-            ),
-        };
-    }
-    if !probe.focused(hwnd) {
-        return OsImeOutcome::EnvironmentBlocked {
-            detail: "SetFocus did not leave the target focused — WM_IME_* \
-                 messages would route to a different window"
-                .to_string(),
-        };
-    }
-    let Some(ctx) = probe.context(hwnd) else {
-        return OsImeOutcome::EnvironmentBlocked {
-            detail: "ImmGetContext returned no input context — the thread \
-                 has no IME association"
-                .to_string(),
-        };
+    let prepared = match prepare_context(probe, hwnd) {
+        Ok(prepared) => prepared,
+        Err(outcome) => return outcome,
     };
-    // A closed IME may ignore composition input — open it for the
-    // drive and restore the status afterwards (the caller thread's
-    // HIMC is lane-owned, but leaving state flipped is still sloppy).
-    let was_open = probe.open_status(ctx);
-    if !was_open {
-        probe.set_open_status(ctx, true);
-    }
-    let outcome = if !probe.set_composition(ctx, text) {
+    let outcome = if !probe.set_composition(prepared.ctx, text) {
         OsImeOutcome::EnvironmentBlocked {
             detail: format!(
                 "ImmSetCompositionStringW refused {text:?} — the active IME \
                  does not accept a programmatic composition"
             ),
         }
-    } else if !probe.notify(ctx, CPS_COMPLETE_OP) {
+    } else if !probe.notify(prepared.ctx, CPS_COMPLETE_OP) {
         // Never leave a half-driven composition behind — best-effort
         // cancel before reporting the block.
-        probe.notify(ctx, CPS_CANCEL_OP);
+        probe.notify(prepared.ctx, CPS_CANCEL_OP);
         OsImeOutcome::EnvironmentBlocked {
             detail: "composition accepted but ImmNotifyIME(CPS_COMPLETE) \
                  refused — the commit could not be driven"
@@ -381,11 +379,213 @@ fn drive_inner(probe: &dyn ImeProbe, hwnd: u64, text: &str) -> OsImeOutcome {
             ),
         }
     };
-    if !was_open {
-        probe.set_open_status(ctx, was_open);
-    }
-    probe.release_context(hwnd, ctx);
+    release_prepared(probe, &prepared);
     outcome
+}
+
+/// An acquired input context mid-drive — owns the obligations to
+/// restore the IME open status and release the context, both of which
+/// [`release_prepared`] performs.
+struct PreparedContext {
+    hwnd: u64,
+    ctx: u64,
+    was_open: bool,
+}
+
+/// The shared preconditions of every IME drive: live caller-owned
+/// `hwnd` → focus → input context → open conversion window (opened
+/// here when closed, restored by [`release_prepared`]).
+fn prepare_context(probe: &dyn ImeProbe, hwnd: u64) -> Result<PreparedContext, OsImeOutcome> {
+    let owner = probe.owner_thread(hwnd);
+    let caller = probe.current_thread();
+    if owner == 0 {
+        return Err(OsImeOutcome::NotRun {
+            reason: format!("target HWND {hwnd:#x} is not a live window"),
+        });
+    }
+    if owner != caller {
+        return Err(OsImeOutcome::NotRun {
+            reason: format!(
+                "target HWND {hwnd:#x} is owned by thread {owner}, not the \
+                 caller thread {caller} — its IME message queue cannot be \
+                 driven or pumped from here"
+            ),
+        });
+    }
+    if !probe.focused(hwnd) {
+        return Err(OsImeOutcome::EnvironmentBlocked {
+            detail: "SetFocus did not leave the target focused — WM_IME_* \
+                 messages would route to a different window"
+                .to_string(),
+        });
+    }
+    let Some(ctx) = probe.context(hwnd) else {
+        return Err(OsImeOutcome::EnvironmentBlocked {
+            detail: "ImmGetContext returned no input context — the thread \
+                 has no IME association"
+                .to_string(),
+        });
+    };
+    // A closed IME may ignore composition input — open it for the
+    // drive and restore the status afterwards (the caller thread's
+    // HIMC is lane-owned, but leaving state flipped is still sloppy).
+    let was_open = probe.open_status(ctx);
+    if !was_open {
+        probe.set_open_status(ctx, true);
+    }
+    Ok(PreparedContext {
+        hwnd,
+        ctx,
+        was_open,
+    })
+}
+
+/// Restores the open status [`prepare_context`] saved and releases
+/// the input context.
+fn release_prepared(probe: &dyn ImeProbe, prepared: &PreparedContext) {
+    if !prepared.was_open {
+        probe.set_open_status(prepared.ctx, prepared.was_open);
+    }
+    probe.release_context(prepared.hwnd, prepared.ctx);
+}
+
+/// `IME_CMODE_NATIVE | IME_CMODE_FULLSHAPE | IME_CMODE_ROMAN` — the
+/// hiragana + romaji-input conversion mode a Japanese user types in.
+/// Forced for the keystroke drive so roman letters compose into
+/// hiragana regardless of the mode the session was left in, then
+/// restored afterwards. Only the Windows delivery path and the
+/// tests consume the keystroke drive — keep it out of non-Windows
+/// non-test builds (dead code).
+#[cfg(any(windows, test))]
+const NATIVE_ROMAJI_CONVERSION: u32 = 0x19;
+/// `VK_RETURN` — the keystroke that commits an active composition.
+#[cfg(any(windows, test))]
+const VK_RETURN_KEY: u16 = 0x0D;
+
+/// Where the typed drive is when it hands control to the caller's
+/// pump — the pump differs per point (composition wait vs. final
+/// drain), and only the Windows oracle knows how.
+#[cfg(any(windows, test))]
+enum TypedPumpPoint {
+    /// Romaji keys are injected; the composition session should
+    /// appear — pump until a `GCS_COMPSTR` delivery or a bounded
+    /// timeout.
+    Composition,
+    /// Enter is injected; drain everything the commit produced.
+    Commit,
+}
+
+/// Drives a composition the way a real user produces one: roman-letter
+/// keystrokes into a native-mode IME, committed by Enter. This exists
+/// because TSF-based IMEs (MS-IME on Windows 10/11) never surface a
+/// programmatic `ImmSetCompositionStringW` string as a visible
+/// composition session — no `GCS_COMPSTR` `WM_IME_COMPOSITION` ever
+/// reaches an IMM-only window, so the composition phase is only
+/// observable through real key input.
+///
+/// `romaji` must be lowercase ASCII letters (`"ka"` → composition
+/// `か`); the committed text is whatever the IME produces for the
+/// unconverted composition. `pump` runs after the romaji keys and
+/// again after Enter — keystroke input is queued, and the drive
+/// typically executes on the target's own UI thread, so the thread
+/// must pump for the input to be processed at all.
+#[cfg(any(windows, test))]
+fn typed_drive_inner(
+    probe: &dyn ImeProbe,
+    hwnd: u64,
+    romaji: &str,
+    pump: &mut dyn FnMut(TypedPumpPoint),
+) -> OsImeOutcome {
+    if romaji.is_empty() || !romaji.bytes().all(|b| b.is_ascii_lowercase()) {
+        return OsImeOutcome::NotRun {
+            reason: format!(
+                "romaji {romaji:?} is not lowercase ASCII letters — the keystroke \
+                 drive cannot type it"
+            ),
+        };
+    }
+    let prepared = match prepare_context(probe, hwnd) {
+        Ok(prepared) => prepared,
+        Err(outcome) => return outcome,
+    };
+    let ctx = prepared.ctx;
+    let (saved_conversion, saved_sentence) = probe.conversion_status(ctx);
+    let outcome = if probe.set_conversion_status(ctx, NATIVE_ROMAJI_CONVERSION, saved_sentence) {
+        let mut failed_key = None;
+        for byte in romaji.bytes() {
+            let vk = u16::from(byte) - u16::from(b'a') + 0x41;
+            if !probe.press_key(vk) {
+                failed_key = Some(byte as char);
+                break;
+            }
+        }
+        if let Some(key) = failed_key {
+            OsImeOutcome::EnvironmentBlocked {
+                detail: format!(
+                    "SendInput did not accept the {key:?} keystroke — the host \
+                     is not delivering injected input"
+                ),
+            }
+        } else {
+            pump(TypedPumpPoint::Composition);
+            if probe.press_key(VK_RETURN_KEY) {
+                pump(TypedPumpPoint::Commit);
+                OsImeOutcome::Injected {
+                    action: "ime-typed-compose-commit",
+                    detail: format!(
+                        "romaji {romaji:?} typed + Enter accepted on HWND {hwnd:#x} \
+                         — acceptance is not delivery; the WM_IME_* log is the oracle"
+                    ),
+                }
+            } else {
+                OsImeOutcome::EnvironmentBlocked {
+                    detail: "SendInput did not accept the Enter keystroke — the \
+                         composition cannot be committed"
+                        .to_string(),
+                }
+            }
+        }
+    } else {
+        OsImeOutcome::EnvironmentBlocked {
+            detail: "ImmSetConversionStatus refused hiragana/romaji mode — \
+                 keystrokes would not compose"
+                .to_string(),
+        }
+    };
+    probe.set_conversion_status(ctx, saved_conversion, saved_sentence);
+    release_prepared(probe, &prepared);
+    outcome
+}
+
+/// The keystroke-composition counterpart of
+/// [`drive_composition_observed`]: same tap-wrapped drive+oracle
+/// shape, but the composition is produced by real roman-letter
+/// keystrokes committed with Enter — the only way TSF-based IMEs
+/// expose a composition session (with `GCS_COMPSTR` marked-text
+/// updates) to an IMM-only window. See [`typed_drive_inner`].
+///
+/// `romaji` must be lowercase ASCII letters. When the tap cannot be
+/// installed the drive still runs (its keystrokes stay queued in
+/// order and are processed when the UI thread next pumps) while the
+/// delivery honestly reports `observed: false`.
+#[must_use]
+pub fn drive_typed_composition_observed(
+    hwnd: u64,
+    romaji: &str,
+    budget: Duration,
+    limit: usize,
+) -> (OsImeOutcome, ImeDelivery) {
+    if !supported() {
+        return (
+            OsImeOutcome::Unsupported {
+                reason: "OS-level IME composition drive is implemented for \
+                     Windows (IMM32) only"
+                    .to_string(),
+            },
+            ImeDelivery::default(),
+        );
+    }
+    imp::observed_typed_drive(hwnd, romaji, budget, limit)
 }
 
 /// Probes whether an IME is installed/enabled for `hwnd`'s thread —
@@ -553,6 +753,7 @@ pub fn drive_composition_observed(
 
 #[cfg(windows)]
 mod imp {
+    use std::mem::size_of;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -561,20 +762,24 @@ mod imp {
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::Ime::{
-        GCS_COMPSTR, GCS_RESULTSTR, ImmGetCompositionStringW, ImmGetContext, ImmGetDefaultIMEWnd,
-        ImmGetOpenStatus, ImmIsIME, ImmNotifyIME, ImmReleaseContext, ImmSetCompositionStringW,
-        ImmSetOpenStatus, NI_COMPOSITIONSTR, SCS_SETSTR,
+        GCS_COMPSTR, GCS_RESULTSTR, ImmGetCompositionStringW, ImmGetContext,
+        ImmGetConversionStatus, ImmGetDefaultIMEWnd, ImmGetOpenStatus, ImmIsIME, ImmNotifyIME,
+        ImmReleaseContext, ImmSetCompositionStringW, ImmSetConversionStatus, ImmSetOpenStatus,
+        NI_COMPOSITIONSTR, SCS_SETSTR,
     };
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyboardLayout, SetFocus};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetFocus, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        SendInput, SetFocus,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, DefWindowProcW, DispatchMessageW, GWLP_WNDPROC, GetWindowThreadProcessId,
         IsWindow, MSG, PM_REMOVE, PeekMessageW, SetWindowLongPtrW, TranslateMessage, WNDPROC,
     };
 
     use super::{
-        ImeDeliveredMessage, ImeDelivery, ImeProbe, OsImeOutcome, WM_CHAR_ID, WM_IME_CHAR_ID,
-        WM_IME_COMPOSITION_ID, WM_IME_ENDCOMPOSITION_ID, WM_IME_KEYUP_ID, WM_IME_SETCONTEXT_ID,
-        WM_IME_STARTCOMPOSITION_ID, analyze,
+        GCS_COMPSTR_BIT, ImeDeliveredMessage, ImeDelivery, ImeProbe, OsImeOutcome, WM_CHAR_ID,
+        WM_IME_CHAR_ID, WM_IME_COMPOSITION_ID, WM_IME_ENDCOMPOSITION_ID, WM_IME_KEYUP_ID,
+        WM_IME_SETCONTEXT_ID, WM_IME_STARTCOMPOSITION_ID, analyze,
     };
 
     /// The real IMM32/Win32 probe.
@@ -645,6 +850,47 @@ mod imp {
                     core::ptr::null(),
                     0,
                 ) != 0
+            }
+        }
+
+        fn conversion_status(&self, ctx: u64) -> (u32, u32) {
+            // SAFETY: query-only on a live context token.
+            unsafe {
+                let mut conversion = 0u32;
+                let mut sentence = 0u32;
+                ImmGetConversionStatus(ctx as _, &raw mut conversion, &raw mut sentence);
+                (conversion, sentence)
+            }
+        }
+
+        fn set_conversion_status(&self, ctx: u64, conversion: u32, sentence: u32) -> bool {
+            // SAFETY: `ctx` is a live context token.
+            unsafe { ImmSetConversionStatus(ctx as _, conversion, sentence) != 0 }
+        }
+
+        fn press_key(&self, vk: u16) -> bool {
+            // SAFETY: `inputs` is fully initialized and outlives the
+            // call; `SendInput` reads exactly `cinputs * cbSize` bytes
+            // and does not retain the pointer.
+            unsafe {
+                let key = |up: bool| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: vk,
+                            wScan: 0,
+                            dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                            time: 0,
+                            dwExtraInfo: 0,
+                        },
+                    },
+                };
+                let inputs = [key(false), key(true)];
+                SendInput(
+                    2,
+                    inputs.as_ptr(),
+                    i32::try_from(size_of::<INPUT>()).unwrap_or(i32::MAX),
+                ) == 2
             }
         }
 
@@ -856,6 +1102,39 @@ mod imp {
             }
         }
 
+        /// Bounded pump that ends as soon as a composition-carrying
+        /// `WM_IME_COMPOSITION` (`GCS_COMPSTR`) has been dispatched
+        /// through the tap — the mid-drive drain that lets the
+        /// marked-text update reach the application *before*
+        /// `CPS_COMPLETE` retires the composition. Expires at the
+        /// deadline when the IME never posts one.
+        #[expect(unsafe_code)]
+        fn pump_until_composition(&self, budget: Duration) {
+            // SAFETY: `self.target` is the tap-installed HWND; pump is
+            // query-and-dispatch on the caller thread's own queue.
+            unsafe {
+                let deadline = Instant::now() + budget;
+                loop {
+                    let mut msg = MSG::default();
+                    if PeekMessageW(&raw mut msg, self.target, 0, 0, PM_REMOVE) != 0 {
+                        TranslateMessage(&raw const msg);
+                        DispatchMessageW(&raw const msg);
+                        continue;
+                    }
+                    let composition_seen = TAP.lock().is_ok_and(|tap| {
+                        tap.log.iter().any(|entry| {
+                            entry.message == WM_IME_COMPOSITION_ID
+                                && (entry.lparam & GCS_COMPSTR_BIT) != 0
+                        })
+                    });
+                    if composition_seen || Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+
         /// Restores the original `WndProc` (when the window still
         /// lives) and takes the recorded log — the tap never outlives
         /// the observation window.
@@ -890,9 +1169,14 @@ mod imp {
     }
 
     /// Tap-wrapped drive — see [`super::drive_composition_observed`].
-    /// The tap is installed *before* `drive_inner` runs so the
-    /// synchronously-delivered `WM_IME_*` envelope lands in the log;
-    /// the queue drain then picks up whatever `DefWindowProc` posted.
+    /// The tap is installed *before* the drive runs so the
+    /// synchronously-delivered `WM_IME_*` envelope lands in the log.
+    /// Between `ImmSetCompositionStringW` and `CPS_COMPLETE` the lane
+    /// pumps the queue once: the composition-string update is posted,
+    /// not sent, so completing immediately would retire the
+    /// composition before the marked-text update ever reached the
+    /// window — the final drain then picks up the commit and whatever
+    /// `DefWindowProc` posted.
     pub(super) fn observed_drive(
         hwnd: u64,
         text: &str,
@@ -910,6 +1194,37 @@ mod imp {
             );
         };
         let outcome = super::drive_inner(&OsIme, hwnd, text);
+        tap.pump(budget, limit);
+        (outcome, analyze(tap.finish(), true))
+    }
+
+    /// Tap-wrapped keystroke drive — see
+    /// [`super::drive_typed_composition_observed`]. The pump is not
+    /// optional here: the drive runs on the target's own UI thread,
+    /// so the injected keystrokes are only processed when the tap
+    /// pumps the queue mid-drive.
+    pub(super) fn observed_typed_drive(
+        hwnd: u64,
+        romaji: &str,
+        budget: Duration,
+        limit: usize,
+    ) -> (OsImeOutcome, ImeDelivery) {
+        let Some(tap) = Tap::install(hwnd) else {
+            // Oracle machinery cannot run — the drive still runs (the
+            // keystrokes stay queued in order and are processed when
+            // the UI thread next pumps) while the delivery honestly
+            // reports `observed: false`.
+            return (
+                super::typed_drive_inner(&OsIme, hwnd, romaji, &mut |_| {}),
+                ImeDelivery::default(),
+            );
+        };
+        let outcome = super::typed_drive_inner(&OsIme, hwnd, romaji, &mut |point| match point {
+            super::TypedPumpPoint::Composition => {
+                tap.pump_until_composition(Duration::from_millis(1200));
+            }
+            super::TypedPumpPoint::Commit => tap.pump(budget, limit),
+        });
         tap.pump(budget, limit);
         (outcome, analyze(tap.finish(), true))
     }
@@ -949,6 +1264,18 @@ mod imp {
         fn set_composition(&self, _ctx: u64, _text: &str) -> bool {
             false
         }
+        #[cfg(any(windows, test))]
+        fn conversion_status(&self, _ctx: u64) -> (u32, u32) {
+            (0, 0)
+        }
+        #[cfg(any(windows, test))]
+        fn set_conversion_status(&self, _ctx: u64, _conversion: u32, _sentence: u32) -> bool {
+            false
+        }
+        #[cfg(any(windows, test))]
+        fn press_key(&self, _vk: u16) -> bool {
+            false
+        }
         fn notify(&self, _ctx: u64, _op: u32) -> bool {
             false
         }
@@ -984,6 +1311,24 @@ mod imp {
             ImeDelivery::default(),
         )
     }
+
+    /// No IMM32 backend — same honest `Unsupported` shape as
+    /// [`observed_drive`].
+    pub(super) fn observed_typed_drive(
+        _hwnd: u64,
+        _romaji: &str,
+        _budget: Duration,
+        _limit: usize,
+    ) -> (OsImeOutcome, ImeDelivery) {
+        (
+            OsImeOutcome::Unsupported {
+                reason: "OS-level IME composition drive is implemented for \
+                     Windows (IMM32) only"
+                    .to_string(),
+            },
+            ImeDelivery::default(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1006,6 +1351,9 @@ mod tests {
         notify_ok: Cell<bool>,
         layout_ime: Cell<bool>,
         ime_wnd: Cell<bool>,
+        conv: Cell<(u32, u32)>,
+        set_conv_ok: Cell<bool>,
+        press_ok: Cell<bool>,
         calls: RefCell<Vec<&'static str>>,
     }
 
@@ -1021,6 +1369,9 @@ mod tests {
                 notify_ok: Cell::new(true),
                 layout_ime: Cell::new(true),
                 ime_wnd: Cell::new(true),
+                conv: Cell::new((0x19, 0)),
+                set_conv_ok: Cell::new(true),
+                press_ok: Cell::new(true),
                 calls: RefCell::new(Vec::new()),
             }
         }
@@ -1055,6 +1406,20 @@ mod tests {
         fn set_composition(&self, _ctx: u64, _text: &str) -> bool {
             self.calls.borrow_mut().push("set_composition");
             self.set_ok.get()
+        }
+        fn conversion_status(&self, _ctx: u64) -> (u32, u32) {
+            self.conv.get()
+        }
+        fn set_conversion_status(&self, _ctx: u64, conversion: u32, sentence: u32) -> bool {
+            self.calls.borrow_mut().push("set_conversion");
+            if self.set_conv_ok.get() {
+                self.conv.set((conversion, sentence));
+            }
+            self.set_conv_ok.get()
+        }
+        fn press_key(&self, _vk: u16) -> bool {
+            self.calls.borrow_mut().push("press");
+            self.press_ok.get()
         }
         fn notify(&self, _ctx: u64, op: u32) -> bool {
             self.calls.borrow_mut().push("notify");
@@ -1174,6 +1539,106 @@ mod tests {
             2
         );
         assert!(!probe.open.get());
+    }
+
+    #[test]
+    fn typed_drive_injected_when_every_call_is_accepted() {
+        let probe = MockIme::live();
+        let mut pumps = Vec::new();
+        let outcome = typed_drive_inner(&probe, 0xBEEF, "ka", &mut |point| {
+            pumps.push(match point {
+                TypedPumpPoint::Composition => "composition",
+                TypedPumpPoint::Commit => "commit",
+            });
+        });
+        assert!(matches!(
+            outcome,
+            OsImeOutcome::Injected {
+                action: "ime-typed-compose-commit",
+                ..
+            }
+        ));
+        assert_eq!(pumps, vec!["composition", "commit"]);
+        // focus/context/open, conversion force, k + a, Enter, conversion
+        // restore, release — two set_conversion calls (force + restore)
+        // and three presses (k, a, Return).
+        assert_eq!(
+            probe
+                .calls
+                .borrow()
+                .iter()
+                .filter(|c| **c == "press")
+                .count(),
+            3
+        );
+        assert_eq!(
+            probe
+                .calls
+                .borrow()
+                .iter()
+                .filter(|c| **c == "set_conversion")
+                .count(),
+            2
+        );
+        assert!(probe.calls.borrow().contains(&"release"));
+    }
+
+    #[test]
+    fn typed_drive_restores_conversion_mode() {
+        let probe = MockIme::live();
+        probe.conv.set((0x0, 0x8));
+        let outcome = typed_drive_inner(&probe, 0xBEEF, "a", &mut |_| {});
+        assert!(matches!(outcome, OsImeOutcome::Injected { .. }));
+        assert_eq!(probe.conv.get(), (0x0, 0x8));
+    }
+
+    #[test]
+    fn typed_drive_not_run_on_non_ascii_romaji() {
+        let probe = MockIme::live();
+        for bad in ["", "KA", "か", "k1"] {
+            let outcome = typed_drive_inner(&probe, 0xBEEF, bad, &mut |_| {});
+            assert!(matches!(outcome, OsImeOutcome::NotRun { .. }), "{bad:?}");
+        }
+        assert!(probe.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn typed_drive_blocked_when_conversion_refused() {
+        let probe = MockIme::live();
+        probe.set_conv_ok.set(false);
+        let outcome = typed_drive_inner(&probe, 0xBEEF, "ka", &mut |_| {});
+        assert!(matches!(outcome, OsImeOutcome::EnvironmentBlocked { .. }));
+        // No keystrokes typed, context still released.
+        assert!(!probe.calls.borrow().contains(&"press"));
+        assert!(probe.calls.borrow().contains(&"release"));
+    }
+
+    #[test]
+    fn typed_drive_blocked_when_keystroke_refused() {
+        let probe = MockIme::live();
+        probe.press_ok.set(false);
+        let outcome = typed_drive_inner(&probe, 0xBEEF, "ka", &mut |_| {});
+        assert!(matches!(outcome, OsImeOutcome::EnvironmentBlocked { .. }));
+        // Conversion mode still restored, context still released.
+        assert_eq!(
+            probe
+                .calls
+                .borrow()
+                .iter()
+                .filter(|c| **c == "set_conversion")
+                .count(),
+            2
+        );
+        assert!(probe.calls.borrow().contains(&"release"));
+    }
+
+    #[test]
+    fn typed_drive_not_run_on_foreign_thread() {
+        let probe = MockIme::live();
+        probe.owner.set(9);
+        let outcome = typed_drive_inner(&probe, 0xBEEF, "ka", &mut |_| {});
+        assert!(matches!(outcome, OsImeOutcome::NotRun { .. }));
+        assert!(probe.calls.borrow().is_empty());
     }
 
     #[test]
