@@ -126,7 +126,10 @@ impl Desktop {
                     live["arm"].as_str(),
                     Some("floating" | "floating-320x240" | "b0-keys" | "b0-320x240")
                 )
-            } else if live["schema"] == "rf1735-production-callback-v1" {
+            } else if matches!(
+                live["schema"].as_str(),
+                Some("rf1735-production-callback-v1" | "rf1795-production-soak-v1")
+            ) {
                 matches!(live["arm"].as_str(), Some("floating" | "prod-l1-direct"))
             } else {
                 matches!(
@@ -291,6 +294,9 @@ impl Desktop {
             "marker_event":token.event,"marker_kind":token.kind,
             "adapter":self.luid,"observer_pid":std::process::id(),
         });
+        if !live["segment_index"].is_null() {
+            row["segment_index"] = live["segment_index"].clone();
+        }
         if token.event > view.last.map_or(0, |prev| prev.event) {
             row["input_id"] = json!(token.event);
             row["input_kind"] = json!(if token.kind == 3 { "click" } else { "key" });

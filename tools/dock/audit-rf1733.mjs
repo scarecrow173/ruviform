@@ -18,6 +18,14 @@ const SEPARATION_FORWARD = ['closed', 'floating', 'floating-320x240', 'b0-keys',
 const SEPARATION_REVERSE = [...SEPARATION_FORWARD].reverse();
 const PRODUCTION_FORWARD = ['closed', 'floating', 'prod-l1-direct'];
 const PRODUCTION_REVERSE = [...PRODUCTION_FORWARD].reverse();
+const PRODUCTION_ORDERS = {
+  forward:PRODUCTION_FORWARD,
+  reverse:PRODUCTION_REVERSE,
+  'closed-prod-floating':['closed','prod-l1-direct','floating'],
+  'floating-closed-prod':['floating','closed','prod-l1-direct'],
+  'floating-prod-closed':['floating','prod-l1-direct','closed'],
+  'prod-closed-floating':['prod-l1-direct','closed','floating'],
+};
 const CANONICAL_EDITOR_ARMS = ['floating', 'b0-keys'];
 const SEPARATION_EDITOR_ARMS = ['floating', 'floating-320x240', 'b0-keys', 'b0-320x240'];
 const PRODUCTION_EDITOR_ARMS = ['floating', 'prod-l1-direct'];
@@ -67,7 +75,7 @@ function ms(delta, hz) {
 }
 
 function measurementEnd(armRow) {
-  return armRow.start_qpc + 60 * armRow.qpc_hz;
+  return armRow.start_qpc + (armRow.segment_seconds ?? 60) * armRow.qpc_hz;
 }
 
 function mean(values) {
@@ -99,8 +107,7 @@ function schemaInfo(header) {
       order:header.arm_order};
   }
   if (header.schema === RF1735_PRODUCTION_SCHEMA) {
-    const expected = header.arm_order === 'forward' ? PRODUCTION_FORWARD :
-      header.arm_order === 'reverse' ? PRODUCTION_REVERSE : null;
+    const expected = PRODUCTION_ORDERS[header.arm_order] ?? null;
     check(header.suite === 'production' && Array.isArray(expected) &&
       JSON.stringify(header.arm_sequence) === JSON.stringify(expected),
       'not a predeclared RF#1735 production order');
@@ -212,7 +219,7 @@ async function auditAudio(dir, header, armRows, info) {
   };
 }
 
-function validateActivity(activityRows, armRow, hz) {
+export function validateActivity(activityRows, armRow, hz) {
   const arm = armRow.arm;
   check(activityRows[0]?.kind === 'activity-header' && activityRows[0].arm === arm &&
     activityRows[0].schema === 'rf1733-activity-v1', `missing ${arm} activity header`);
@@ -221,7 +228,7 @@ function validateActivity(activityRows, armRow, hz) {
     check(inputs.length === 0, 'closed arm received editor input');
     return {verdict:'Pass', inputs, expected_inputs:0, max_schedule_delay_ms:0};
   }
-  const expected = expectedInputCount(hz, 60);
+  const expected = expectedInputCount(hz, armRow.segment_seconds ?? 60);
   const complete = activityRows.find(row => row.kind === 'activity-complete');
   const f = findings();
   if (!complete || complete.inputs !== expected || inputs.length !== expected)
@@ -243,8 +250,9 @@ function validateActivity(activityRows, armRow, hz) {
   return {...result, inputs, expected_inputs:expected, max_schedule_delay_ms:maxDelay};
 }
 
-function visualRowsFor(displayRows, armRow) {
-  const rowsForArm = displayRows.filter(row => row.arm === armRow.arm);
+export function visualRowsFor(displayRows, armRow) {
+  const rowsForArm = displayRows.filter(row => row.arm === armRow.arm &&
+    (armRow.kind !== 'arm-segment' || row.segment_index === armRow.segment_index));
   rowsForArm.sort((a,b) => a.present_qpc - b.present_qpc);
   for (const row of rowsForArm) {
     check(row.source === 'DXGI_OUTDUPL_FRAME_INFO.LastPresentTime' && row.run_id === armRow.run_id &&
@@ -258,7 +266,7 @@ function visualRowsFor(displayRows, armRow) {
   return rowsForArm;
 }
 
-function matchVisual(armRow, displayRows, inputs, gaps) {
+export function matchVisual(armRow, displayRows, inputs, gaps) {
   const f = findings();
   if (!displayRows.length) {
     f.gap('no attributed desktop rows for arm');
