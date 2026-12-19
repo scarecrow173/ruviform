@@ -1776,10 +1776,12 @@ jobs:
   # Issue #366 (Full CI Stage 1): aggregated fail-closed summary — the
   # single terminal job every lane feeds. `if: always()` keeps it running
   # on skipped/failed needs; the verdict is a pure function of the `needs`
-  # context evaluated by ci/summary/summary.mjs: only explicitly cancelled
-  # or abandoned dedicated macOS jobs are nonblocking NotRun. Other lanes
-  # must end in `success`; a real macOS failure also fails the run. Keep
-  # standalone macOS jobs so their own results reach `needs` directly.
+  # context evaluated by ci/summary/summary.mjs: every lane must end in
+  # `success`, and a failure / cancelled / skipped / not-run / unknown lane
+  # result fails the whole run. Replaces the retired `ci-gate` +
+  # `macos-report`: the `*-macos` jobs stay physically separate in Stage 1
+  # so their per-OS results reach `needs` directly (no API, no extra
+  # permission; matrix consolidation is a deferred Stage-2 simplification).
   # Records head/expected SHA, event, per-job result, per-leg measured
   # checkout SHA, workflow revision, and run URL into the step summary +
   # `ci-summary-report` JSON artifact, and enforces the `expected_sha`
@@ -1827,8 +1829,8 @@ jobs:
       # Fetch every lane's measured `git rev-parse HEAD` file
       # (checkout-sha-<leg>-attempt-<n>.txt from every attempt, merged into
       # one dir). A lane that ran green but did not ship its measured sha
-      # fails closed. A missing artifact for a macOS NotRun lane adds no
-      # evidence; any artifact it did ship is still checked.
+      # is an evidence gap and fails closed in the evaluator — never
+      # silently absent.
       - name: Download checkout SHA evidence
         uses: actions/download-artifact@v4
         with:
