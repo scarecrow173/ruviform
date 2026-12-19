@@ -42,6 +42,7 @@
 
 mod counter_mix;
 
+pub mod adsr;
 pub mod biquad;
 pub mod dynamics;
 pub mod fft;
@@ -57,6 +58,7 @@ pub mod sample_hold;
 pub mod stretch;
 pub mod window;
 
+pub use adsr::{AdsrError, AdsrGate, AdsrV1};
 pub use biquad::{BiquadDesign, BiquadFilter};
 pub use fft::Fft;
 pub use fir::FirFilter;
