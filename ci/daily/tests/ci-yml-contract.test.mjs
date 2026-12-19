@@ -371,9 +371,14 @@ test("contract: every Full CI job uses the same unconditional actual-checkout gu
     assert.ok(start >= 0, id + " checkout guard");
     const guard = job.slice(start).split("\n      - ")[0];
     assert.match(job.slice(0, start), /ref: \$\{\{ github.sha \}\}/);
-    assert.match(guard, /CI_EVENT_SHA: \$\{\{ github.sha \}\}/);
-    assert.match(guard, /CI_EXPECTED_SHA: \$\{\{ inputs.expected_sha \}\}/);
-    assert.match(guard, /run: bash ci\/provenance\/check-full-ci-checkout\.sh/);
+    // Reject drifting refs and any change to case/empty-SHA/working-directory policy.
+    assert.equal(job.split("\n").filter(line => line === "      - name: " + CHECKOUT_STEP).length, 1);
+    assert.deepEqual(guard.trimEnd().split("\n").slice(1), [
+      "        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487",
+      "        with:",
+      "          event-sha: ${{ github.sha }}",
+      "          expected-sha: ${{ inputs.expected_sha }}",
+    ]);
     assert.doesNotMatch(guard, /\n\s+(?:if|continue-on-error):/);
   }
   assert.deepEqual(expanded.sort(), [...FULL_CI_JOBS].sort());
