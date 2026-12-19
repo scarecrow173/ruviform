@@ -6052,7 +6052,7 @@ dependencies = [
  "ruviform-video-core",
  "serde_json",
  "sha2 0.10.9",
- "shared_memory 0.12.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "shared_memory",
  "windows 0.61.3",
  "windows 0.62.2",
  "windows-capture",
@@ -6067,7 +6067,7 @@ dependencies = [
  "ruviform-media-core",
  "ruviform-plugin-core",
  "ruviform-video-core",
- "shared_memory 0.12.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "shared_memory",
  "webview2-com",
  "windows 0.62.2",
  "windows-sys",
@@ -6086,7 +6086,7 @@ dependencies = [
  "ruviform-plugin-core",
  "ruviform-rt",
  "ruviform-video-core",
- "shared_memory 0.12.4",
+ "shared_memory",
  "static_assertions",
  "windows-sys",
 ]
@@ -6567,19 +6567,6 @@ dependencies = [
 [[package]]
 name = "shared_memory"
 version = "0.12.4"
-dependencies = [
- "cfg-if",
- "libc",
- "nix 0.23.2",
- "rand 0.8.8",
- "win-sys",
-]
-
-[[package]]
-name = "shared_memory"
-version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba8593196da75d9dc4f69349682bd4c2099f8cde114257d1ef7ef1b33d1aba54"
 dependencies = [
  "cfg-if",
  "libc",
