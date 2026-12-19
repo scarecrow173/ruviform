@@ -726,6 +726,32 @@ mod held_parent {
 
     #[test]
     #[ignore = "requires Linux openat2 and an admitted filesystem in TMPDIR"]
+    fn held_read_parent_checks_the_selected_child_without_opening_a_leaf() {
+        let root = workdir("approved-child-identity");
+        let _guard = DirGuard::new(root.clone());
+        let selected_path = root.join("media/blobs/sha256");
+        let other_path = root.join("media/blobs/other");
+        fs::create_dir_all(&selected_path).unwrap();
+        fs::create_dir(&other_path).unwrap();
+        let approved = RootedDir::open(&root).unwrap();
+        let selected = RootedDir::open(&selected_path).unwrap();
+        let other = RootedDir::open(&other_path).unwrap();
+        let child = RelativePath::new("media/blobs/sha256").unwrap();
+        let (publish, read) =
+            PublishParent::open_selected_child_with_leaf_read(&root, &approved, &child).unwrap();
+        drop(publish);
+
+        read.verify_expected_directory(&selected).unwrap();
+        assert_eq!(
+            read.verify_expected_directory(&other).unwrap_err().kind(),
+            FileErrorKind::IdentityMismatch
+        );
+        assert_eq!(fs::read_dir(&selected_path).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&other_path).unwrap().count(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires Linux openat2 and an admitted filesystem in TMPDIR"]
     fn approved_child_refuses_wrong_root_and_invalid_existing_components() {
         let dir = workdir("approved-child-refusal");
         let _guard = DirGuard::new(dir.clone());

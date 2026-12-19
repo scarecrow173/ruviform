@@ -190,6 +190,30 @@ impl fmt::Debug for ReadLeafParent {
 }
 
 impl ReadLeafParent {
+    /// Checks that this port and `expected` hold the same directory object.
+    ///
+    /// Does not resolve a path, read a leaf, or create a new capability.
+    /// Success is not a claim about what a path may resolve to now or later.
+    ///
+    /// Non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileErrorKind::IdentityMismatch`] for different directory
+    /// objects, [`FileErrorKind::Unsupported`] outside Linux, or an error
+    /// obtaining the identity of a held object.
+    pub fn verify_expected_directory(&self, expected: &RootedDir) -> Result<(), FileError> {
+        #[cfg(target_os = "linux")]
+        {
+            expected.verify_selected_linux_dir(&self.dir)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = expected;
+            Err(FileError::from_kind(FileErrorKind::Unsupported))
+        }
+    }
+
     /// Opens a single portable regular leaf without following links.
     /// Returns an owned read-only stream and the byte length observed
     /// on that same open file. The stream can outlive both parent ports.
