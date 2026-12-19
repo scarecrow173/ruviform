@@ -163,6 +163,7 @@ const winTree = cargo(graphConsumer, ['tree', '-i', 'win-sys'], 'tree-win-sys.lo
 const legacyWindowsTree = cargo(graphConsumer, ['tree', '-i', 'windows@0.34.0'], 'tree-windows-0-34.log');
 
 console.log('rf1826 consumer dependency graph:');
+console.log(`  platform: ${process.platform}`);
 console.log('  graph dependencies: ruviform-audio-test, ruviform-plugin-export, ruviform-plugin-dock-test/b0-poc');
 console.log(`  shared_memory packages: ${sharedMemory.length} (${summarize(sharedMemory)})`);
 console.log(`  registry shared_memory packages: ${registrySharedMemory.length}`);
@@ -185,9 +186,16 @@ if (winSys.length !== 1 || !isVendored(winSys[0], 'win-sys-0.3.1')) {
 }
 if (legacyWindows.length) fail(`windows 0.34 remains: ${summarize(legacyWindows)}`);
 
-const run = cargo(runtimeConsumer, ['run', '--quiet'], 'cargo-run.log');
-if (run.error || run.status !== 0 || !run.stdout.includes('probe-ok')) {
-  fail(`runtime probe binary exited ${run.status ?? 'without a status'}; expected probe-ok. See target/rf1826-win-sys-consumer/runtime/cargo-run.log`);
-} else if (!process.exitCode) {
-  console.log(`rf1826 consumer probe: Pass (${run.stdout.trim()})`);
+if (process.platform !== 'win32') {
+  console.log('rf1826 consumer runtime probe: NotApplicable (0xc0000005 is a Windows loader failure; runtime probe not run)');
+  if (!process.exitCode) {
+    console.log('rf1826 consumer probe: NotApplicable (graph checks passed; runtime probe requires Windows)');
+  }
+} else {
+  const run = cargo(runtimeConsumer, ['run', '--quiet'], 'cargo-run.log');
+  if (run.error || run.status !== 0 || !run.stdout.includes('probe-ok')) {
+    fail(`Windows runtime probe binary exited ${run.status ?? 'without a status'}; expected probe-ok. See target/rf1826-win-sys-consumer/runtime/cargo-run.log`);
+  } else if (!process.exitCode) {
+    console.log(`rf1826 consumer probe: Pass (Windows runtime probe: ${run.stdout.trim()})`);
+  }
 }
