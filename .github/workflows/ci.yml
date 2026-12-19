@@ -66,11 +66,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Measure disk usage (before build)
         if: matrix.os == 'ubuntu-latest'
@@ -207,11 +206,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -297,11 +295,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -356,11 +353,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -412,11 +408,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -469,11 +464,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -538,11 +532,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -593,11 +586,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -647,11 +639,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -719,11 +710,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -790,11 +780,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -848,11 +837,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -910,11 +898,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -971,11 +958,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -1125,11 +1111,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -1258,11 +1243,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0
@@ -1375,11 +1359,10 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify actual checkout SHA (v1)
-        shell: bash
-        env:
-          CI_EVENT_SHA: ${{ github.sha }}
-          CI_EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: bash ci/provenance/check-full-ci-checkout.sh
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
 
       - name: Set up mise
         uses: jdx/mise-action@v5.2.0

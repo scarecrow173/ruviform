@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Jobs API records whether this unconditional checkout step proved HEAD.
+# Local reference for regression/parity checks. CI uses the pinned shared verify-checkout action.
 set -euo pipefail
 head_sha=$(git rev-parse --verify HEAD)
 [[ ${CI_EVENT_SHA:-} =~ ^[0-9a-f]{40}$ && $head_sha == "$CI_EVENT_SHA" ]] || {
