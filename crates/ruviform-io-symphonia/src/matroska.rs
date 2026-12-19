@@ -25,6 +25,7 @@ pub(super) struct Budget<'a> {
     elements: usize,
     metadata: usize,
     cancel: Option<&'a AtomicBool>,
+    limit_hit: bool,
 }
 pub(super) fn complete_unknown(bytes: &[u8], cancel: &AtomicBool) -> bool {
     prove(bytes, Some(cancel)).is_some()
@@ -32,20 +33,33 @@ pub(super) fn complete_unknown(bytes: &[u8], cancel: &AtomicBool) -> bool {
 
 impl<'a> Budget<'a> {
     pub(super) fn for_observation(cancel: &'a AtomicBool) -> Self {
+        Self::bounded_observation(cancel, 131_072)
+    }
+
+    pub(super) fn bounded_observation(cancel: &'a AtomicBool, max_elements: usize) -> Self {
         Self {
-            elements: 131_072,
+            elements: max_elements.min(131_072),
             metadata: 2 * 1024 * 1024,
             cancel: Some(cancel),
+            limit_hit: false,
         }
     }
 }
 
 impl Budget<'_> {
+    pub(super) const fn limit_hit(&self) -> bool {
+        self.limit_hit
+    }
+
     fn charge(&mut self, n: usize) -> Option<()> {
         if self.cancel.is_some_and(|f| f.load(Ordering::Acquire)) {
             return None;
         }
-        self.metadata = self.metadata.checked_sub(n)?;
+        let Some(remaining) = self.metadata.checked_sub(n) else {
+            self.limit_hit = true;
+            return None;
+        };
+        self.metadata = remaining;
         Some(())
     }
     pub(super) fn vint(&mut self, bytes: &mut &[u8], id: bool) -> Option<(u64, usize)> {
@@ -65,7 +79,11 @@ impl Budget<'_> {
         Some((if id { raw } else { val }, width))
     }
     pub(super) fn header(&mut self, bytes: &mut &[u8]) -> Option<(u32, u64, usize)> {
-        self.elements = self.elements.checked_sub(1)?;
+        let Some(remaining) = self.elements.checked_sub(1) else {
+            self.limit_hit = true;
+            return None;
+        };
+        self.elements = remaining;
         let id = u32::try_from(self.vint(bytes, true)?.0).ok()?;
         let (size, width) = self.vint(bytes, false)?;
         Some((id, size, width))
@@ -265,6 +283,7 @@ fn prove_for_restart(mut bytes: &[u8], cancel: Option<&AtomicBool>) -> Option<Re
         elements: 131_072,
         metadata: 2 * 1024 * 1024,
         cancel,
+        limit_hit: false,
     };
     let len = bytes.len();
     if !bytes.starts_with(&EBML.to_be_bytes()) {

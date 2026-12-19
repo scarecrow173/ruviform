@@ -77,6 +77,7 @@ mod flac;
 mod isobmff;
 mod map;
 mod matroska;
+mod matroska_i420;
 pub mod matroska_opus;
 pub mod ogg_opus;
 mod opus;
@@ -89,6 +90,10 @@ pub use borrowed::with_borrowed_demuxer;
 pub use decoder::SymphoniaDecoder;
 pub use demuxer::SymphoniaDemuxer;
 pub use flac::{FlacBlock, FlacCheckedReader, FlacFacts, FlacIntegrity, FlacLength, FlacReceipt};
+pub use matroska_i420::{
+    MatroskaI420, MatroskaI420Error, MatroskaI420Limits, MatroskaI420Step, MatroskaI420Track,
+    open_matroska_i420,
+};
 pub use opus::{OpusHead, packet_frames_48k, parse_opus_head};
 #[cfg(feature = "opus-decode")]
 pub use opus_decoder::{OpusCanonicalDecoder, UntrimmedOpusDemuxer};
