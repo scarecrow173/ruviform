@@ -4,9 +4,9 @@
 // Successor of the retired ci/impact machinery (Issue #333/#346 selective
 // execution): with every lane running unconditionally there is no expected
 // set to compare against — the verdict is a pure function of the `needs`
-// context. Every declared lane job plus every extra `needs` entry must
-// report `result === "success"`; failure, cancelled, skipped, a missing
-// lane, or an unknown result is a Fail — never a pass.
+// context. Every lane must report success except explicitly cancelled or
+// abandoned dedicated macOS jobs, which are recorded as NotRun. A failure,
+// unexpected skip, missing lane, or unknown result still fails closed.
 //
 // SHA evidence (rev 2026-11-05): three distinct concepts are kept separate —
 //   * workflow revision (`github.workflow_sha`/`workflow_ref`): which ci.yml
@@ -19,9 +19,8 @@
 //     artifacts must not collide or overwrite earlier-attempt evidence),
 //     plus the summary job's own measurement.
 // Every checkout step pins `ref: github.sha` so all of these agree by
-// construction; the evaluator still fails closed when any measured leg is
-// missing/invalid or disagrees, because evidence must prove the run
-// verified a single revision rather than assume it.
+// construction; the evaluator still fails closed when measured evidence is
+// invalid, disagrees, or is missing for any leg other than macOS NotRun.
 // `expected_sha` is the Issue #366/#367 dispatch contract: when non-empty
 // it must equal that measured common checkout sha — never `github.sha`
 // alone — otherwise the run verified a different revision than the caller
@@ -42,7 +41,7 @@ import { pathToFileURL } from "node:url";
 // with `.github/workflows/ci.yml` needs list: a lane removed from `needs`
 // (or renamed without updating this list) shows up as `missing` and fails
 // closed. A job present in `needs` but absent from this list is still
-// evaluated — extra-needs rows use the same success rule.
+// evaluated and is not eligible for the dedicated macOS exception.
 export const REQUIRED_JOBS = [
   "verify",
   "verify-macos",
@@ -93,9 +92,16 @@ export const REQUIRED_CHECKOUT_LEGS = [
   "msrv-verify",
 ];
 
-// `abandoned` is emitted for jobs cancelled while queued (observed: macOS
-// runner-acquisition timeout) — a real result distinct from the documented
-// `cancelled`, and still never a pass.
+// Exact standalone job IDs (each has one checkout leg with the same name).
+// `abandoned` is the needs result seen when a hosted runner was not assigned;
+// the Actions Jobs API reports that case as `cancelled`. Neither is a Mac pass.
+const OPTIONAL_MACOS_JOBS = new Set([
+  "verify-macos",
+  "observability-verify-macos",
+  "ui-verify-macos",
+  "ui-gpui-verify-macos",
+  "l1-real-verify-macos",
+]);
 const HONORED_RESULTS = ["success", "failure", "cancelled", "skipped", "abandoned"];
 const SHA_RE = /^[0-9a-f]{40}$/;
 const CHECKOUT_FILE_RE = /^checkout-sha-(.+)-attempt-(\d+)\.txt$/;
@@ -117,10 +123,18 @@ function rowFor(name, need, declared) {
   if (result === "success") {
     return { name, declared, result, verdict: "Pass", note: declared ? "" : "undeclared-needs-entry" };
   }
+  if (declared && OPTIONAL_MACOS_JOBS.has(name) && (result === "cancelled" || result === "abandoned")) {
+    return { name, declared, result, verdict: "NotRun", note: `optional-macos-${result}` };
+  }
   return { name, declared, result, verdict: "Fail", note: `job-${result}` };
 }
 
-function shaRowFor(name, evidence, declared) {
+function shaRowFor(name, evidence, declared, optionalMacNotRun = false) {
+  // Waive only the absent artifact for this result. A supplied artifact
+  // (including a prior attempt) must still be valid and agree with the run.
+  if (optionalMacNotRun && evidence == null) {
+    return { name, declared, sha: null, attempt: null, verdict: "NotRun", note: "optional-macos-checkout-not-measured" };
+  }
   const sha = evidence?.sha ?? null;
   const attempt = evidence?.attempt ?? null;
   if (sha == null || sha === "") {
@@ -154,24 +168,18 @@ export function evaluate({ needs, expectedSha = null, headSha = null, eventSha =
     if (row.verdict === "Fail") reasons.push(`${name}:${row.note}`);
   }
 
-  // Checkout-sha evidence: every declared leg plus every extra file must be
-  // a valid sha taken from that leg's latest run attempt — `needs.<job>.result`
-  // likewise reflects the latest attempt, so the verdict always describes
-  // what the latest attempt of each leg actually checked out. The lane legs'
-  // values define `laneCommon` — the single revision the run actually
-  // verified. The summary job's own measured checkout (headSha) and the
-  // event sha (github.sha) are corroborating anchors that must agree with
-  // it — they corroborate, they do not define the verified revision,
-  // because `github.sha` is an event property, not a measurement of what
-  // was on disk.
+  // Lane measurements, not event metadata, define the verified revision.
+  // Missing Mac NotRun artifacts contribute no SHA. Any available measurement
+  // still has to agree with the others, including earlier rerun attempts.
+  const macNotRun = new Set(rows.filter((row) => row.verdict === "NotRun").map((row) => row.name));
   const legs = checkoutEvidence?.legs ?? {};
   const shaRows = [];
   const legShas = new Set();
   for (const leg of REQUIRED_CHECKOUT_LEGS) {
-    const row = shaRowFor(leg, legs[leg], true);
+    const row = shaRowFor(leg, legs[leg], true, macNotRun.has(leg));
     shaRows.push(row);
     if (row.verdict === "Fail") reasons.push(`${leg}:${row.note}`);
-    else legShas.add(row.sha);
+    if (row.verdict === "Pass") legShas.add(row.sha);
   }
   for (const [name, evidence] of Object.entries(legs)) {
     if (REQUIRED_CHECKOUT_LEGS.includes(name)) continue;
@@ -228,6 +236,9 @@ function markdownTable(result, meta) {
     `- event: \`${meta.event ?? "?"}\`  checkout: \`${result.commonSha ?? "?"}\`  expected: \`${result.expectedSha ?? "-"}\``,
     `- event-sha: \`${result.eventSha ?? "-"}\`  summary-checkout: \`${result.headSha ?? "-"}\`  workflow: \`${meta.workflowRef ?? "?"}@${meta.workflowSha ?? "?"}\``,
     `- run: ${meta.runUrl ?? "?"}`,
+    ...(result.rows.some((row) => row.verdict === "NotRun")
+      ? ["- Optional macOS jobs marked NotRun were not verified."]
+      : []),
     "",
     "| job | declared | result | verdict | note |",
     "| --- | --- | --- | --- | --- |",
@@ -264,8 +275,8 @@ function parseJsonText(text, what) {
 // leg is selected to match the latest-attempt semantics of `needs` results.
 // A leg whose attempts disagree is flagged `divergent`; a file that does
 // not match the declared naming scheme is listed in `malformed`. A missing
-// or unreadable dir yields empty legs — every declared leg then fails
-// closed as evidence-not-obtained.
+// or unreadable dir yields empty legs and therefore still fails closed
+// because required legs have no evidence.
 function readCheckoutShas(dir) {
   const byLeg = new Map();
   const malformed = [];

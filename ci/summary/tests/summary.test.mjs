@@ -6,7 +6,7 @@
 // can never be silently treated as pass.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,6 +125,82 @@ test("lane failure/cancelled/skipped/abandoned -> fail (never pass)", () => {
     assert.equal(rowOf(r, "ui-verify").verdict, "Fail");
     assert.equal(rowOf(r, "ui-verify").note, `job-${bad}`);
   }
+});
+
+test("explicitly cancelled or abandoned dedicated macOS jobs are NotRun, not Pass", () => {
+  for (const name of [
+    "verify-macos", "observability-verify-macos", "ui-verify-macos",
+    "ui-gpui-verify-macos", "l1-real-verify-macos",
+  ]) {
+    for (const result of ["cancelled", "abandoned"]) {
+      const input = passingInput({ expectedSha: SHA_A });
+      input.needs[name] = { result };
+      delete input.checkoutEvidence.legs[name];
+      const r = evaluate(input);
+      assert.equal(r.verdict, "pass", name + ": " + result);
+      assert.equal(r.commonSha, SHA_A);
+      assert.deepEqual(r.reasons, []);
+      assert.equal(rowOf(r, name).result, result);
+      assert.equal(rowOf(r, name).verdict, "NotRun");
+      assert.equal(shaRowOf(r, name).verdict, "NotRun");
+      assert.equal(shaRowOf(r, name).sha, null);
+    }
+  }
+});
+
+test("macOS deferral does not hide actual failure, an unexpected skip, or required-lane gaps", () => {
+  for (const result of ["failure", "skipped", "unrecognized"]) {
+    const input = passingInput();
+    input.needs["verify-macos"] = { result };
+    const r = evaluate(input);
+    assert.equal(rowOf(r, "verify-macos").verdict, "Fail", result);
+    assert.equal(r.verdict, "fail");
+  }
+
+  for (const result of ["failure", "cancelled", "success"]) {
+    const input = passingInput();
+    input.needs["ui-verify-macos"] = { result: "abandoned" };
+    delete input.checkoutEvidence.legs["ui-verify-macos"];
+    input.needs.verify = { result };
+    delete input.checkoutEvidence.legs["verify-windows-latest"];
+    const r = evaluate(input);
+    assert.equal(rowOf(r, "ui-verify-macos").verdict, "NotRun");
+    assert.equal(r.verdict, "fail");
+    assert.ok(r.reasons.includes("verify-windows-latest:checkout-sha-missing"));
+    if (result !== "success") assert.ok(r.reasons.includes("verify:job-" + result));
+  }
+
+  const missingOnSuccess = passingInput();
+  delete missingOnSuccess.checkoutEvidence.legs["verify-macos"];
+  assert.ok(evaluate(missingOnSuccess).reasons.includes("verify-macos:checkout-sha-missing"));
+
+  const notAllowlisted = passingInput();
+  notAllowlisted.needs["future-macos"] = { result: "cancelled" };
+  assert.equal(rowOf(evaluate(notAllowlisted), "future-macos").verdict, "Fail");
+});
+
+test("a cancelled macOS leg does not waive mismatched or corrupt SHA evidence", () => {
+  for (const [sha, divergent, expectedReason] of [
+    [SHA_B, false, "lane-checkout-mismatch:"],
+    [SHA_A, true, "verify-macos:checkout-sha-attempt-divergence"],
+    ["", false, "verify-macos:checkout-sha-missing"],
+    ["not-a-sha", false, "verify-macos:checkout-sha-invalid"],
+  ]) {
+    const input = passingInput({ expectedSha: SHA_A });
+    input.needs["verify-macos"] = { result: "cancelled" };
+    input.checkoutEvidence.legs["verify-macos"] = { sha, attempt: 1, divergent };
+    const r = evaluate(input);
+    assert.equal(rowOf(r, "verify-macos").verdict, "NotRun");
+    assert.equal(r.verdict, "fail");
+    assert.ok(r.reasons.some((reason) => reason.startsWith(expectedReason)));
+  }
+
+  const input = passingInput({ expectedSha: SHA_B });
+  input.needs["verify-macos"] = { result: "cancelled" };
+  delete input.checkoutEvidence.legs["verify-macos"];
+  const r = evaluate(input);
+  assert.equal(r.verdict, "fail");
+  assert.ok(r.reasons.some((reason) => reason.startsWith("expected-sha-mismatch:")));
 });
 
 test("unknown result string -> fail closed", () => {
@@ -342,6 +418,35 @@ test("CLI end-to-end: pass writes report + summary and exits 0", () => {
   assert.match(summary, new RegExp(SHA_A));
 });
 
+test("CLI: unallocated macOS runner alone records NotRun and exits 0", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ci-summary-macos-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const needsPath = join(dir, "needs.json");
+  const reportPath = join(dir, "report.json");
+  const shaDir = join(dir, "checkout-shas");
+  mkdirSync(shaDir);
+  // Same result/evidence shape as Full CI run 50193686256.
+  const notRun = "ui-verify-macos";
+  for (const leg of REQUIRED_CHECKOUT_LEGS) {
+    if (leg !== notRun) writeFileSync(join(shaDir, `checkout-sha-${leg}-attempt-1.txt`), `${SHA_A}\n`);
+  }
+  const needs = needsWith("success");
+  needs[notRun] = { result: "abandoned" };
+  writeFileSync(needsPath, JSON.stringify(needs));
+  const out = execFileSync(
+    process.execPath,
+    [SCRIPT, "--needs", needsPath, "--checkout-dir", shaDir, "--report", reportPath, "--head", SHA_A, "--event-sha", SHA_A, "--expected-sha", SHA_A],
+    { encoding: "utf8" },
+  );
+  assert.match(out, /ci-summary verdict: PASS/);
+  assert.match(out, /\| ui-verify-macos \| true \| abandoned \| NotRun \|/);
+  const report = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.equal(report.verdict, "pass");
+  assert.equal(report.jobs.find((r) => r.name === notRun).verdict, "NotRun");
+  assert.equal(report.checkoutShas.find((r) => r.name === notRun).verdict, "NotRun");
+  assert.deepEqual(report.reasons, []);
+});
+
 test("CLI end-to-end: failure exits 1 and lists fail reasons", () => {
   const dir = mkdtempSync(join(tmpdir(), "ci-summary-"));
   const needsPath = join(dir, "needs.json");
@@ -352,7 +457,7 @@ test("CLI end-to-end: failure exits 1 and lists fail reasons", () => {
     writeFileSync(join(shaDir, `checkout-sha-${leg}-attempt-1.txt`), `${SHA_A}\n`);
   }
   const needs = needsWith("success");
-  needs["verify-macos"] = { result: "cancelled" };
+  needs["verify-macos"] = { result: "failure" };
   writeFileSync(needsPath, JSON.stringify(needs));
   let code = 0;
   let out = "";
