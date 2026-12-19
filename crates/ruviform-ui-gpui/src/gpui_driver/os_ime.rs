@@ -89,7 +89,10 @@ const WM_IME_KEYUP_ID: u32 = 0x0291;
 const GCS_RESULTSTR_BIT: isize = 0x0800;
 /// `GCS_COMPSTR` bit inside a `WM_IME_COMPOSITION` `lParam` — the OS
 /// signalling an in-progress composition string exists (`imm.h`).
-#[cfg(any(windows, test))]
+/// Only the Windows tap pump consumes it (the tests use no composition
+/// bits), so it is Windows-only — unlike `GCS_RESULTSTR_BIT`, which the
+/// cross-platform analysis folds.
+#[cfg(windows)]
 const GCS_COMPSTR_BIT: isize = 0x0008;
 
 /// Reports whether this platform has an OS-level IME composition
@@ -291,14 +294,19 @@ trait ImeProbe {
     /// accepted or refused.
     fn set_composition(&self, ctx: u64, text: &str) -> bool;
     /// `ImmGetConversionStatus(ctx)` — current conversion/sentence
-    /// modes.
+    /// modes. Only the keystroke drive consumes the conversion/key
+    /// methods — they share its `any(windows, test)` gate so
+    /// non-Windows non-test builds carry no dead surface.
+    #[cfg(any(windows, test))]
     fn conversion_status(&self, ctx: u64) -> (u32, u32);
     /// `ImmSetConversionStatus(ctx, conversion, sentence)` — accepted
     /// or refused.
+    #[cfg(any(windows, test))]
     fn set_conversion_status(&self, ctx: u64, conversion: u32, sentence: u32) -> bool;
     /// One `SendInput` key down+up pair for a virtual-key code —
     /// `true` when the OS accepted both events. Acceptance is not
     /// effectiveness; the delivery oracle is the evidence.
+    #[cfg(any(windows, test))]
     fn press_key(&self, vk: u16) -> bool;
     /// `ImmNotifyIME(ctx, NI_COMPOSITIONSTR, op)` — accepted or
     /// refused. `op` is `CPS_COMPLETE_OP`/`CPS_CANCEL_OP`.
@@ -445,15 +453,19 @@ fn release_prepared(probe: &dyn ImeProbe, prepared: &PreparedContext) {
 /// hiragana + romaji-input conversion mode a Japanese user types in.
 /// Forced for the keystroke drive so roman letters compose into
 /// hiragana regardless of the mode the session was left in, then
-/// restored afterwards.
+/// restored afterwards. Only the Windows delivery path and the
+/// tests consume the keystroke drive — keep it out of non-Windows
+/// non-test builds (dead code).
+#[cfg(any(windows, test))]
 const NATIVE_ROMAJI_CONVERSION: u32 = 0x19;
 /// `VK_RETURN` — the keystroke that commits an active composition.
+#[cfg(any(windows, test))]
 const VK_RETURN_KEY: u16 = 0x0D;
 
 /// Where the typed drive is when it hands control to the caller's
 /// pump — the pump differs per point (composition wait vs. final
 /// drain), and only the Windows oracle knows how.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, test))]
 enum TypedPumpPoint {
     /// Romaji keys are injected; the composition session should
     /// appear — pump until a `GCS_COMPSTR` delivery or a bounded
@@ -477,6 +489,7 @@ enum TypedPumpPoint {
 /// again after Enter — keystroke input is queued, and the drive
 /// typically executes on the target's own UI thread, so the thread
 /// must pump for the input to be processed at all.
+#[cfg(any(windows, test))]
 fn typed_drive_inner(
     probe: &dyn ImeProbe,
     hwnd: u64,
@@ -1251,12 +1264,15 @@ mod imp {
         fn set_composition(&self, _ctx: u64, _text: &str) -> bool {
             false
         }
+        #[cfg(any(windows, test))]
         fn conversion_status(&self, _ctx: u64) -> (u32, u32) {
             (0, 0)
         }
+        #[cfg(any(windows, test))]
         fn set_conversion_status(&self, _ctx: u64, _conversion: u32, _sentence: u32) -> bool {
             false
         }
+        #[cfg(any(windows, test))]
         fn press_key(&self, _vk: u16) -> bool {
             false
         }
