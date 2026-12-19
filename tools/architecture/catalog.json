@@ -335,6 +335,15 @@
       "feature": null
     },
     {
+      "name": "ruviform-plugin-test-input",
+      "layer": "testing",
+      "role": "test",
+      "summary": "Windows入力計測の共有プリミティブ",
+      "entry": null,
+      "source": "crates/ruviform-plugin-test-input/src/lib.rs",
+      "feature": null
+    },
+    {
       "name": "ruviform-plugin-test-vst3",
       "layer": "testing",
       "role": "test",

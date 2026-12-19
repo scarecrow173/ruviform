@@ -65,6 +65,7 @@ b0-poc = [
     "dep:windows",
     "dep:ruviform-media-core",
     "dep:ruviform-video-core",
+    "dep:ruviform-plugin-test-input",
     "dep:shared_memory",
 ]
 real-dock = [
@@ -182,6 +183,9 @@ ruviform-plugin-host = { path = "../ruviform-plugin-host" }
 #   (factory registration), ParentLease/ParentSlotLease boundary
 #   vocabulary.
 ruviform-plugin-core = { path = "../ruviform-plugin-core" }
+# - ruviform-plugin-test-input: the shared test-only TSF measurement
+#   primitives used by the b0 TSF probe and both editor fixtures.
+ruviform-plugin-test-input = { path = "../ruviform-plugin-test-input", optional = true }
 # - ruviform-audio-core: SampleRate for the Activate ProcessConfig.
 ruviform-audio-core = { path = "../ruviform-audio-core" }
 # - ruviform-media-core / ruviform-video-core / shared_memory

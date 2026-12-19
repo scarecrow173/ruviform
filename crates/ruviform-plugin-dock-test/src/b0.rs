@@ -4066,6 +4066,7 @@ fn floating_host_ux_probe(host_root: u64, floating_container: u64, editor: u64) 
 
 #[expect(clippy::too_many_arguments)]
 fn exercise_editor<O: EditorSessionOps>(
+    gui: &RealOsGuiTest,
     sessions: &mut PluginEditorSessions,
     ops: &mut O,
     handle: PluginHandle,
@@ -4140,6 +4141,7 @@ fn exercise_editor<O: EditorSessionOps>(
             "host_process_id": std::process::id(),
             "host_root": host_root,
         });
+        let mut tsf_measurement = None;
         if editor != 0 {
             let facts_pid = win32::window_pid(editor);
             let parent_expectation = direct_parent(editor) == parent;
@@ -4167,6 +4169,12 @@ fn exercise_editor<O: EditorSessionOps>(
                 };
             }
             out["display"] = capture_editor_color_observed(editor, abi);
+            if matches!(arm, Arm::A0 | Arm::Floating | Arm::Production) {
+                let measured =
+                    measure_tsf_contexts(gui, editor, host_root, parent, abi, input_log, arm);
+                out["tsf_context"] = measured.clone();
+                tsf_measurement = Some(measured);
+            }
         }
 
         if let Some(session) = sessions.session_mut(session_id) {
@@ -4316,6 +4324,9 @@ fn exercise_editor<O: EditorSessionOps>(
                 } else {
                     production_accessibility_probe(editor, container_hwnd, host_root)
                 },
+                "tsf": tsf_measurement.clone().unwrap_or_else(|| {
+                    json!({"verdict": "NotRun", "reason": "editor window was not discovered"})
+                }),
             });
             let reattach = ops.reattach(session_id, &lease);
             let packed = SlotLease::new(lease.raw());
@@ -4629,6 +4640,7 @@ fn run_editor_arm(
                 );
                 let mut sessions = PluginEditorSessions::new();
                 exercise_editor(
+                    gui,
                     &mut sessions,
                     &mut ops,
                     instance.handle,
@@ -4648,6 +4660,7 @@ fn run_editor_arm(
                 if arm == Arm::Floating {
                     let mut ops = L1EditorOps::new(host, instance.handle);
                     exercise_editor(
+                        gui,
                         &mut sessions,
                         &mut ops,
                         instance.handle,
@@ -4679,6 +4692,7 @@ fn run_editor_arm(
                         }),
                     );
                     exercise_editor(
+                        gui,
                         &mut sessions,
                         &mut ops,
                         instance.handle,
@@ -5243,6 +5257,10 @@ pub fn run(options: &Options) -> Result<(u32, u32, u32, u32), String> {
                             (
                                 "accessibility",
                                 "accessibility must have a defined projection/ownership contract and an OS oracle before adoption",
+                            ),
+                            (
+                                "tsf",
+                                "TSF text input must have a real application-side document/context on the focused editor before any end-to-end composition path can be adopted",
                             ),
                             (
                                 "multi-instance-ime",
@@ -6730,6 +6748,34 @@ fn ime_result_delivery(msgs: &[RawInputMsg]) -> (bool, Vec<String>) {
     (!signals.is_empty(), signals)
 }
 
+/// Reports candidate-window lifecycle/position notifications that the
+/// bounded journal actually observed. Their absence is evidence only about
+/// this driven composition, not about physical typing in another IME state.
+fn ime_candidate_notifications(msgs: &[RawInputMsg]) -> Vec<String> {
+    const WM_IME_NOTIFY_ID: u32 = 0x0282;
+    const IMN_CHANGECANDIDATE: u32 = 3;
+    const IMN_CLOSECANDIDATE: u32 = 4;
+    const IMN_OPENCANDIDATE: u32 = 5;
+    const IMN_SETCANDIDATEPOS: u32 = 9;
+    let mut signals = Vec::new();
+    for msg in msgs {
+        if msg.msg_id != WM_IME_NOTIFY_ID {
+            continue;
+        }
+        let name = match msg.wp {
+            IMN_CHANGECANDIDATE => Some("IMN_CHANGECANDIDATE"),
+            IMN_CLOSECANDIDATE => Some("IMN_CLOSECANDIDATE"),
+            IMN_OPENCANDIDATE => Some("IMN_OPENCANDIDATE"),
+            IMN_SETCANDIDATEPOS => Some("IMN_SETCANDIDATEPOS"),
+            _ => None,
+        };
+        if let Some(name) = name {
+            signals.push(name.to_string());
+        }
+    }
+    signals
+}
+
 /// Triggers the fixture-side IMM32 composition drive on the plugin
 /// editor's own thread through one posted window message, then judges
 /// only through the fixture's journal: the `ime_drive` marker carries
@@ -6804,9 +6850,11 @@ fn production_imm32_probe(editor: u64, abi: Abi, vst3_input_log: &Path) -> Value
             "open_set": record["open_set"].as_bool(),
             "composition_set": record["composition_set"].as_bool(),
             "complete_notified": record["complete_notified"].as_bool(),
+            "ime_observability": record.get("ime_observability").cloned().unwrap_or(Value::Null),
         })
     });
     let (delivered, signals) = ime_result_delivery(&msgs);
+    let candidate_notifications = ime_candidate_notifications(&msgs);
     let composition_accepted = drive
         .as_ref()
         .is_some_and(|d| d["composition_set"].as_bool() == Some(true));
@@ -6860,11 +6908,370 @@ fn production_imm32_probe(editor: u64, abi: Abi, vst3_input_log: &Path) -> Value
         "composition_accepted": composition_accepted,
         "result_delivery_observed": delivered,
         "result_delivery_signals": signals,
+        "candidate_notification_observed": !candidate_notifications.is_empty(),
+        "candidate_notifications": candidate_notifications,
         "records": raw_input_msgs_json(&msgs),
         "provenance": "orchestrator posted only the capture-test markers and the test-only IME_DRIVE trigger; the fixture itself drove ImmGetContext/ImmSetOpenStatus/ImmSetCompositionStringW/ImmNotifyIME(CPS_COMPLETE) on the editor thread inside the plugin process, so every WM_IME/WM_CHAR record is the real OS composition pipeline observed by the fixture's own subclass journal; no SendInput, no physical input, no foreign-thread IMM32 mutation, no production wire-vocabulary change",
         "editor_owner_pid": pid,
         "editor_owner_tid": tid,
         "caller_tid": win32::current_thread_id(),
+    })
+}
+
+fn tsf_hr(record: &Value, key: &str) -> Option<i32> {
+    let hex = record[key].as_str()?.strip_prefix("0x")?;
+    u32::from_str_radix(hex, 16).ok().map(u32::cast_signed)
+}
+
+fn tsf_nonnegative(record: &Value, key: &str) -> bool {
+    tsf_hr(record, key).is_some_and(|value| value >= 0)
+}
+
+/// Applies the common TSF window verdict lattice to one measured fact
+/// object. TSF may hand out empty document/context objects even for a
+/// plain HWND, so object presence alone is not evidence of a usable text
+/// input path. Only a successful composition start inside the measured
+/// focus context is a Pass; a missing object or a rejected composition is
+/// a real absence (Fail), while inability to initialize COM/TSF, establish
+/// focus, or execute the edit-session measurement is inconclusive
+/// (`NotRun`).
+fn tsf_window_verdict(facts: &Value) -> (&'static str, &'static str) {
+    if !tsf_nonnegative(facts, "com_init_hr")
+        || !tsf_nonnegative(facts, "create_thread_mgr_hr")
+        || !tsf_nonnegative(facts, "activate_hr")
+        || !tsf_nonnegative(facts, "get_focus_hr")
+    {
+        return (
+            "NotRun",
+            "COM or TSF thread-manager initialization/query failed on the owning thread, so the absence or presence of a text-input context cannot be attributed",
+        );
+    }
+    if facts["focus_after"].as_bool() != Some(true) {
+        return (
+            "NotRun",
+            "the probe could not establish same-thread input focus on the target window; an unfocused window is expected to have no focus document",
+        );
+    }
+    if facts["focus_restored"].as_bool() != Some(true) {
+        return (
+            "NotRun",
+            "the probe measured the target but failed to restore the prior input focus, so the harness mutation boundary was not preserved",
+        );
+    }
+    if !tsf_nonnegative(facts, "is_thread_focus_hr") {
+        return (
+            "NotRun",
+            "TSF could not report whether the target-owning thread holds TSF input focus, so the focus document cannot be attributed",
+        );
+    }
+    if facts["is_thread_focus"].as_bool() != Some(true) {
+        return (
+            "Fail",
+            "the target held Win32 input focus, but its owning thread did not hold TSF input focus; the target therefore has no TSF text-input path",
+        );
+    }
+    if facts["focus_document_mgr"].as_bool() != Some(true)
+        || facts["focus_context"].as_bool() != Some(true)
+    {
+        return (
+            "Fail",
+            "the target held input focus and TSF was active on its owning thread, but no focus document manager/context object exists; a plain Win32 window does not automatically provide a TSF text-input context",
+        );
+    }
+    let edit = &facts["focus_context_edit"];
+    if !edit.is_object() {
+        return (
+            "NotRun",
+            "a focus context object exists, but the harness could not execute the synchronous composition probe inside it",
+        );
+    }
+    if edit["composition_started"].as_bool() == Some(true) {
+        (
+            "Pass",
+            "the focused target has a TSF focus document/context whose text store accepted a probe composition start",
+        )
+    } else {
+        (
+            "Fail",
+            "the focused target exposes only a TSF document/context object without a usable composition target: a synchronous edit session was measurable, but composition creation was rejected",
+        )
+    }
+}
+
+fn annotate_tsf_window_facts(mut facts: Value, provenance: &str) -> Value {
+    let (verdict, reason) = tsf_window_verdict(&facts);
+    facts["verdict"] = json!(verdict);
+    facts["reason"] = json!(reason);
+    facts["provenance"] = json!(provenance);
+    facts
+}
+
+/// Runs the fixture-side TSF probe through the same bounded journal
+/// protocol as the IMM32 drive. `target` may differ from `editor` only
+/// when the target belongs to the editor thread (the floating container
+/// case); otherwise the focus fact fails honestly instead of becoming a
+/// foreign-thread mutation.
+fn production_tsf_journal_probe(
+    editor: u64,
+    target: u64,
+    abi: Abi,
+    vst3_input_log: &Path,
+) -> Value {
+    const TSF_PROBE_MSG: u32 = 0x8043;
+    let input_log = production_input_log(vst3_input_log, abi);
+    let pid = win32::window_pid(editor);
+    let tid = win32::window_thread_id(editor);
+    if target != editor && win32::window_thread_id(target) != tid {
+        return json!({
+            "verdict": "NotRun",
+            "reason": "the requested TSF target is not owned by the editor thread used by the bounded journal seam, so probing it would measure foreign-thread state",
+            "target_hwnd": target,
+            "target_owner_tid": win32::window_thread_id(target),
+            "editor_owner_pid": pid,
+            "editor_owner_tid": tid,
+            "caller_tid": win32::current_thread_id(),
+        });
+    }
+    let mark = input_log_mark(&input_log);
+    let Ok(previous) = ATTEMPT_COUNTER.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        n.checked_add(1).filter(|next| u32::try_from(*next).is_ok())
+    }) else {
+        return json!({"verdict":"NotRun","reason":"TSF attempt space exhausted"});
+    };
+    let attempt = u32::try_from(previous + 1).expect("TSF attempt is bounded");
+    let attempt_match = |record: &Value| {
+        record["attempt"].as_u64() == Some(u64::from(attempt))
+            && record["hwnd"].as_u64() == Some(editor)
+    };
+    let start_posted = win32::post_message(editor, CAPTURE_TEST_START_MSG, attempt as usize, 0);
+    let start_confirmed = start_posted
+        && wait_journal_record(&input_log, mark, 3_000, |record| {
+            record["capture_test"].as_str() == Some("start") && attempt_match(record)
+        })
+        .is_some();
+    if !start_posted || !start_confirmed {
+        return json!({
+            "verdict": "NotRun",
+            "reason": if start_posted {
+                "fixture journal did not confirm the start marker on the editor thread"
+            } else {
+                "PostMessageW could not queue the start marker to the editor window"
+            },
+            "attempt": attempt,
+            "input_log": input_log.display().to_string(),
+            "start_posted": start_posted,
+            "start_confirmed": start_confirmed,
+            "editor_owner_pid": pid,
+            "editor_owner_tid": tid,
+        });
+    }
+
+    let probe_posted = win32::post_message(
+        editor,
+        TSF_PROBE_MSG,
+        attempt as usize,
+        (target as usize).cast_signed(),
+    );
+    settle(400);
+    let end_posted = win32::post_message(editor, CAPTURE_TEST_END_MSG, attempt as usize, 0);
+    let end_confirmed = end_posted
+        && wait_journal_record(&input_log, mark, 3_000, |record| {
+            record["capture_test"].as_str() == Some("end") && attempt_match(record)
+        })
+        .is_some();
+    settle(100);
+    let journal = raw_journal_lines(&input_log, editor, mark);
+    let journal_fault = journal
+        .iter()
+        .any(|record| record["journal_fault"].as_bool() == Some(true));
+    let probe_record = journal.iter().find(|record| {
+        record["tsf_probe"].as_str() == Some("complete")
+            && attempt_match(record)
+            && record["target_hwnd"].as_u64() == Some(target)
+    });
+    let mut out = json!({
+        "attempt": attempt,
+        "input_log": input_log.display().to_string(),
+        "start_posted": start_posted,
+        "start_confirmed": start_confirmed,
+        "probe_posted": probe_posted,
+        "end_posted": end_posted,
+        "end_confirmed": end_confirmed,
+        "journal_fault": journal_fault,
+        "editor_owner_pid": pid,
+        "editor_owner_tid": tid,
+        "caller_tid": win32::current_thread_id(),
+        "provenance": "orchestrator posted only the capture-test markers and the test-only TSF probe trigger; the fixture activated TSF and queried GetFocus/GetTop on the editor thread inside the plugin process, without creating/pushing/associating any TSF document; no SendInput, no physical input, no foreign-thread TSF mutation",
+    });
+    if journal_fault || !probe_posted || !end_posted || !end_confirmed {
+        out["verdict"] = json!("NotRun");
+        out["reason"] = json!(
+            "the journal window is not bounded end-to-end, so the TSF measurement is inconclusive"
+        );
+        return out;
+    }
+    let Some(record) = probe_record else {
+        out["verdict"] = json!("NotRun");
+        out["reason"] = json!(
+            "the fixture journaled no complete tsf_probe marker although the end marker was pumped — fixture/harness version mismatch, not a product defect"
+        );
+        return out;
+    };
+    if !record["tsf"].is_object() {
+        out["verdict"] = json!("NotRun");
+        out["reason"] = json!(
+            "the fixture tsf_probe marker lacks the nested TSF fact object — fixture/harness version mismatch, not a product defect"
+        );
+        return out;
+    }
+    let facts = annotate_tsf_window_facts(
+        record["tsf"].clone(),
+        "fixture-reported TSF facts from the target-owning plugin thread",
+    );
+    out["verdict"] = facts["verdict"].clone();
+    out["reason"] = facts["reason"].clone();
+    out["facts"] = facts;
+    out
+}
+
+/// Probes the GPUI host root on the UI thread that owns it. TSF state
+/// is thread-local, so querying it from the orchestrator thread would
+/// measure the wrong thread even though both live in one process.
+fn production_tsf_host_probe(gui: &RealOsGuiTest, host_root: u64) -> Value {
+    let owner_tid = win32::window_thread_id(host_root);
+    match gui
+        .run_os_thread_probe(move || ruviform_plugin_test_input::probe_window_context(host_root))
+    {
+        Ok(facts) => {
+            let mut facts = annotate_tsf_window_facts(
+                facts,
+                "orchestrator TSF query executed inside a GPUI UI-thread job; no GPUI state was captured or mutated by the probe",
+            );
+            facts["owner_tid"] = json!(owner_tid);
+            facts["job_caller_tid"] = json!(win32::current_thread_id());
+            facts
+        }
+        Err(error) => json!({
+            "verdict": "NotRun",
+            "reason": "the GPUI UI thread did not execute the bounded TSF probe",
+            "error": format!("{error:?}"),
+            "owner_tid": owner_tid,
+            "job_caller_tid": win32::current_thread_id(),
+        }),
+    }
+}
+
+/// Chooses the legal owning-thread seam for an editor target. In-process
+/// editors can be queried directly or through the GPUI UI-thread job;
+/// cross-process plugin editors require the fixture journal trigger.
+fn production_tsf_editor_probe(
+    gui: &RealOsGuiTest,
+    editor: u64,
+    host_root: u64,
+    abi: Abi,
+    input_log: &Path,
+) -> Value {
+    let pid = win32::window_pid(editor);
+    let tid = win32::window_thread_id(editor);
+    if pid == std::process::id() && tid == win32::current_thread_id() {
+        let mut facts = annotate_tsf_window_facts(
+            ruviform_plugin_test_input::probe_window_context(editor),
+            "direct TSF query on the orchestrator thread that owns the in-process editor HWND",
+        );
+        facts["owner_pid"] = json!(pid);
+        facts["owner_tid"] = json!(tid);
+        return facts;
+    }
+    if pid == std::process::id() && tid == win32::window_thread_id(host_root) {
+        return match gui
+            .run_os_thread_probe(move || ruviform_plugin_test_input::probe_window_context(editor))
+        {
+            Ok(facts) => {
+                let mut facts = annotate_tsf_window_facts(
+                    facts,
+                    "TSF query for the in-process editor executed inside the GPUI UI-thread job that owns the HWND",
+                );
+                facts["owner_pid"] = json!(pid);
+                facts["owner_tid"] = json!(tid);
+                facts
+            }
+            Err(error) => json!({
+                "verdict": "NotRun",
+                "reason": "the GPUI UI thread did not execute the in-process editor TSF probe",
+                "error": format!("{error:?}"),
+                "owner_pid": pid,
+                "owner_tid": tid,
+            }),
+        };
+    }
+    production_tsf_journal_probe(editor, editor, abi, input_log)
+}
+
+fn measure_tsf_contexts(
+    gui: &RealOsGuiTest,
+    editor: u64,
+    host_root: u64,
+    floating_container: u64,
+    abi: Abi,
+    input_log: &Path,
+    arm: Arm,
+) -> Value {
+    let editor_probe = production_tsf_editor_probe(gui, editor, host_root, abi, input_log);
+    let host_root_probe = production_tsf_host_probe(gui, host_root);
+    let floating_container_probe = if arm == Arm::Floating && floating_container != 0 {
+        let container_tid = win32::window_thread_id(floating_container);
+        if win32::window_pid(floating_container) == std::process::id()
+            && container_tid == win32::current_thread_id()
+        {
+            Some(annotate_tsf_window_facts(
+                ruviform_plugin_test_input::probe_window_context(floating_container),
+                "direct TSF query on the orchestrator thread that owns the floating container HWND",
+            ))
+        } else if container_tid == win32::window_thread_id(editor) {
+            Some(production_tsf_journal_probe(
+                editor,
+                floating_container,
+                abi,
+                input_log,
+            ))
+        } else {
+            Some(json!({
+                "verdict": "NotRun",
+                "reason": "the floating container is not owned by the orchestrator thread or the editor thread used by the bounded journal seam, so no legal thread-affined TSF probe exists",
+                "container_owner_pid": win32::window_pid(floating_container),
+                "container_owner_tid": container_tid,
+                "editor_owner_tid": win32::window_thread_id(editor),
+                "caller_tid": win32::current_thread_id(),
+            }))
+        }
+    } else {
+        None
+    };
+    let editor_verdict = editor_probe["verdict"].as_str().unwrap_or("NotRun");
+    let (verdict, reason) = match editor_verdict {
+        "Pass" => (
+            "Pass",
+            "the plugin-owned editor window exposes a usable TSF text-input context when focused",
+        ),
+        "Fail" => (
+            "Fail",
+            "the plugin-owned editor window does not expose a usable TSF text-input context when focused, so no TSF composition can target it without an application-side text store",
+        ),
+        _ => (
+            "NotRun",
+            "the editor-side TSF context measurement was inconclusive",
+        ),
+    };
+    json!({
+        "schema": "rf1803-tsf-context/v1",
+        "verdict": verdict,
+        "reason": reason,
+        "editor": editor_probe,
+        "host_root": host_root_probe,
+        "floating_container": floating_container_probe,
+        "harness_empty_context_control": ruviform_plugin_test_input::measure_empty_context_boundary(),
+        "automation_boundary": "TSF composition cannot be injected into a foreign window whose focus context has no application text store; empty document/context shells can exist without accepting composition. Creating or associating a document from the harness would measure harness-fabricated state rather than the application, so this lane never does it; a real target must implement a TSF text store/document path before edit sessions or compositions can be driven programmatically.",
+        "physical_input_remainder": "candidate-window interaction, conversion choice, caret following, and real typing through a TSF IME remain physical-input validation even if the context prerequisite exists",
     })
 }
 

@@ -593,6 +593,26 @@ impl RealOsGuiTest {
             })?
     }
 
+    /// Runs one bounded OS-thread observation on the GPUI UI thread
+    /// and returns its value to the orchestrator thread. The probe
+    /// receives no GPUI state: this seam exists only for APIs whose
+    /// truth is thread-affined (for example COM/TSF focus state) and
+    /// must stay observation-only, synchronous, and bounded.
+    ///
+    /// # Errors
+    /// [`ScenarioError::Driver`] when the app thread is gone or does
+    /// not answer within the command timeout.
+    pub fn run_os_thread_probe<V: Send + 'static>(
+        &self,
+        probe: impl FnOnce() -> V + Send + 'static,
+    ) -> Result<V, ScenarioError> {
+        self.call(move |reply| {
+            Box::new(move |_inner, _driver, _cx| {
+                let _ = reply.send(Ok(probe()));
+            })
+        })
+    }
+
     /// Measured metadata of the most recent *successful*
     /// [`capture_frame`](VisualGuiTest::capture_frame) — `None`
     /// before the first capture. Failed captures leave the previous

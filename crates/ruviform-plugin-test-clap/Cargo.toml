@@ -97,6 +97,7 @@ ruviform-plugin-export = { path = "../ruviform-plugin-export", optional = true }
 # stays confined to that module behind `#[expect(unsafe_code)]` +
 # SAFETY comments.
 [target.'cfg(windows)'.dependencies]
+ruviform-plugin-test-input = { path = "../ruviform-plugin-test-input" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
