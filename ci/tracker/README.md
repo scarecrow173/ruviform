@@ -4,25 +4,18 @@
 `workflow_run` 完了を監視し、**この repo の `main` に対する有効な
 実行**だけを対象に、scope（repo × workflow × branch）ごとの未解決
 障害 Issue を原則 1 件に集約する（Issue #365 ルール 5）。
-GITHUB_TOKEN dispatch で event が起きない完了は、別 workflow の
-`.github/workflows/ci-issue-tracker-reconcile.yml` が定期・手動で
-同一判定器を `--reconcile` モードで呼び、権威 run 履歴から回復する
-（後述「reconcile 入口」参照）。
+完了通知を受け取れなかった場合も、同じ workflow を定期・手動で起動して
+`--reconcile` モードで権威 run 履歴から回復できる。
 
 ## 構成
 
-- `ci-issue-tracker.yml` — Full CI の main 完了だけを監視し、`track` が既定の `ci` scope を評価。
-  `contents: read` / `actions: read` / `issues: write`。
-  `concurrency` で repo 単位に直列化（`cancel-in-progress: false`）。
-  event 入口は `schedule`/`workflow_dispatch`/`pull_request`/`push` を
-  **持たない**（ADR-034SraR8CrkZ0SSa7tQEwh の契約）。
-- `ci-issue-tracker-reconcile.yml` — `schedule: "23 */6 * * *"`
-  （UTC・6 時間間隔）+ `workflow_dispatch`（入力なし）で起動する
-  reconcile 入口。job `reconcile` は `if: github.ref_name == 'main'`
-  で非 default ref 起動を skip し、checkout を
-  `github.event.repository.default_branch` に pin する。Full CI の履歴を
-  reconcile する。権限・concurrency group は event 入口と同一（group を共有
-  して workflow 横断で直列化）。**TRACKER_EVENT_PATH は渡さない**。
+- `ci-issue-tracker.yml` は全入口で権限・concurrency group・自己テストを共有し、各起動につき
+  書き込みを行う判定器は 1 回だけ実行する（既定 scope は `ci`、`cancel-in-progress: false`）。
+  - `workflow_run`: main の Full CI 完了で起動し、既定ブランチの `github.sha` に checkout、
+    `TRACKER_EVENT_PATH` を渡す。完了 run の head は checkout しない。
+  - `schedule`（UTC `23 */6 * * *`）または入力なしの `workflow_dispatch`: 既定ブランチを
+    checkout して `--reconcile` を実行し、`TRACKER_EVENT_PATH` は渡さない。手動起動は
+    既定**ブランチ**のみに限り、同名タグを含む他の ref は skip する。
 - `ci/tracker/tracker.mjs` — stdlib-only。`classifyRun`（有効 run +
   conclusion 分類）→ run-history reconciliation（権威ある run 一覧と
   marker 状態の突き合わせ）→ `plan`（action list）→ `apply`（`gh api`
@@ -139,11 +132,9 @@ anti-recursion ルールにより完了時の `workflow_run` event は**発火�
 ない**。したがって bot 失敗・成功は、定期または手動の reconcile が
 権威履歴を読むまで起票・クローズに反映されない（観測: #375）。
 
-`ci-issue-tracker-reconcile.yml` は同一判定器を event 非依存で呼ぶ
-第二の入口:
-
-- `schedule: "23 */6 * * *"`（UTC）— 6 時間ごとに権威履歴を reconcile。
-  `workflow_dispatch` — 手動の即時 reconcile / 診断用。
+- 定期: UTC `23 */6 * * *`。手動: Actions の **ci-issue-tracker → Run workflow → main**、
+  または `gh workflow run ci-issue-tracker.yml --ref main`。旧単独 reconcile workflow を指定する
+  コマンドやブックマークはこの入口に変更する。
 - `tracker.mjs --reconcile` は `TRACKER_EVENT_PATH`/`GITHUB_EVENT_PATH`
   を**一切読まない**（runner が常に設定する ambient path も mode 分離
   のため無視）。`--event` との同時指定は usage error。
@@ -154,10 +145,9 @@ anti-recursion ルールにより完了時の `workflow_run` event は**発火�
   event が同じ権威履歴を見て同じ結論に収束する。
 - **schedule auto-disable（既知の運用制約）**: GitHub は public repo で
   ~60 日間 repository activity が無いと scheduled workflow を自動無効化
-  し、disabled workflow は **全 trigger 不応答** になる。cron を event
-  入口と別ファイルに閉じ込めたのはこの blast radius 分離のため
-  （ADR-vJvyZNtrHi2xnycJxbnSPv）。reconcile が Actions 一覧から消えた
-  場合は `gh workflow enable ci-issue-tracker-reconcile` で再有効化する。
+  し、disabled workflow は **全 trigger 不応答** になる。統合後は完了通知も定期・手動
+  reconcile も一緒に停止する。Actions で **ci-issue-tracker** を再有効化するか、
+  `gh workflow enable ci-issue-tracker.yml` の後、上記の手動 reconcile で履歴を再照合する。
 
 ## Full CI の検証証明
 
@@ -240,7 +230,7 @@ pending/unknown 証跡の残存は**close しない**。close 候補で branch h
 
 - `ci-issue-tracker.yml` の `workflow_run.workflows`（対象 workflow 名）
   と `branches`（対象ブランチ）。
-- `ci-issue-tracker-reconcile.yml` は追跡対象を参照しない（履歴は
+- 同ファイルの reconcile 経路は追跡対象を直接参照しない（履歴は
   scope の `--workflow-file`/`--branch` で絞る）ため、変更点は
   concurrency group と artifact 名の repo 語だけ。スケジュール間隔は
   consumer の bot dispatch 頻度に合わせて調整してよい。
@@ -263,5 +253,4 @@ pending/unknown 証跡の残存は**close しない**。close 候補で branch h
 - `mise run test-ci-tracker`（`node --test ci/tracker/`）— 全判定経路
   を mock client で検証。実 GitHub API・実 Issue・実 dispatch を起こ
   さない。
-- `mise exec -- actionlint .github/workflows/ci-issue-tracker.yml
-  .github/workflows/ci-issue-tracker-reconcile.yml`。
+- `mise exec -- actionlint .github/workflows/ci-issue-tracker.yml`。

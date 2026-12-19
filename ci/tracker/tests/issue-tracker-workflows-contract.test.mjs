@@ -123,45 +123,56 @@ function jobBlock(yamlText, name) {
   return lines.slice(start, end < 0 ? lines.length : end);
 }
 
-const EVENT_YML = readWorkflow("ci-issue-tracker.yml");
-const RECONCILE_YML = readWorkflow("ci-issue-tracker-reconcile.yml");
+const TRACKER = readWorkflow("ci-issue-tracker.yml");
+const JOB = jobBlock(TRACKER, "track").map(stripComment).join("\n");
 
-test("contract: the event tracker watches completed Full CI on main only", () => {
-  const on = onBlock(EVENT_YML);
-  assert.deepEqual(directTriggers(on), ["workflow_run"]);
-  assert.match(on.body.join("\n"), /workflows:\s*\[ci\]/);
-  assert.match(on.body.join("\n"), /types:\s*\[completed\]/);
-  assert.match(on.body.join("\n"), /branches:\s*\[main\]/);
-  assert.deepEqual(jobNames(EVENT_YML), ["track"]);
-  const job = jobBlock(EVENT_YML, "track").join("\n");
-  assert.match(job, /if:\s*github\.event\.workflow_run\.name == 'ci'/);
-  assert.doesNotMatch(job, /--workflow(\s|=)/);
-  assert.match(job, /TRACKER_EVENT_PATH: \$\{\{ github\.event_path \}\}/);
-  assert.match(job, /contents: read/);
-  assert.match(job, /actions: read/);
-  assert.match(job, /issues: write/);
-  const self = job.indexOf("run: mise run test-ci-tracker");
-  const run = job.indexOf("node ci/tracker/tracker.mjs --report");
-  assert.ok(self >= 0 && run > self, "self-test before issue writes");
-  assert.match(job, /ci-issue-tracker-report-attempt-\$\{\{ github\.run_attempt \}\}/);
+test("contract: one workflow accepts only completed Full CI on main, cron and input-free dispatch", () => {
+  const on = onBlock(TRACKER);
+  assert.deepEqual(directTriggers(on), ["workflow_run", "schedule", "workflow_dispatch"]);
+  assert.deepEqual(on.body.map(stripComment).map(l => l.trim()).filter(Boolean), [
+    "workflow_run:", "workflows: [ci]", "types: [completed]", "branches: [main]",
+    "schedule:", '- cron: "23 */6 * * *"', "workflow_dispatch:",
+  ]);
+  assert.deepEqual(jobNames(TRACKER), ["track"]);
+  assert.ok(!readdirSync(WORKFLOWS_DIR).includes("ci-issue-tracker-reconcile.yml"));
 });
 
-test("contract: the reconcile entry resumes only the same Full CI scope", () => {
-  const on = onBlock(RECONCILE_YML);
-  assert.deepEqual(directTriggers(on), ["schedule", "workflow_dispatch"]);
-  assert.match(on.body.join("\n"), /cron: "23 \*\/6 \* \* \*"/);
-  assert.deepEqual(jobNames(RECONCILE_YML), ["reconcile"]);
-  const job = jobBlock(RECONCILE_YML, "reconcile").join("\n");
-  assert.equal([...job.matchAll(/node ci\/tracker\/tracker\.mjs/g)].length, 1);
-  assert.match(job, /--reconcile --report ci-issue-tracker-report\.json/);
-  assert.doesNotMatch(job, /^\s*TRACKER_EVENT_PATH:|--workflow\s|report-consumer-verify/m);
-  assert.match(job, /ref: \$\{\{ github\.event\.repository\.default_branch \|\| 'main' \}\}/);
-  assert.match(job, /path: ci-issue-tracker-report\.json/);
-  assert.match(job, /issues: write/);
-  for (const yaml of [EVENT_YML, RECONCILE_YML]) {
-    assert.match(yaml, /group: ci-issue-tracker-\$\{\{ github\.repository \}\}/);
-    assert.match(yaml, /cancel-in-progress: false/);
+test("contract: only authorized events select the shared writer, never a tag named main", () => {
+  const condition = JOB.match(/^    if: >-\n((?:      [^\n]+\n)+)/m)?.[1];
+  assert.equal(condition?.trim().replace(/\s+/g, " "),
+    "(github.event_name == 'workflow_run' && github.event.workflow_run.name == 'ci') || " +
+    "github.event_name == 'schedule' || " +
+    "(github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))");
+  assert.match(JOB, /ref: \$\{\{ github\.event_name == 'workflow_run' && github\.sha \|\| github\.event\.repository\.default_branch \|\| 'main' \}\}/);
+  assert.doesNotMatch(JOB, /workflow_run\.head_|actions\/download-artifact/);
+  assert.match(JOB, /timeout-minutes: \$\{\{ github\.event_name == 'workflow_run' && 360 \|\| 15 \}\}/);
+  assert.match(JOB, /permissions:\n      contents: read\n      actions: read\n      issues: write\n    steps:/);
+  assert.match(TRACKER, /group: ci-issue-tracker-\$\{\{ github\.repository \}\}/);
+  assert.match(TRACKER, /cancel-in-progress: false/);
+});
+
+test("contract: self-test precedes mutually exclusive native calls; only the event writer gets the payload", () => {
+  const steps = JOB.split(/^      - name: /m).slice(1);
+  const calls = steps.filter(step => /node ci\/tracker\/tracker\.mjs/.test(step));
+  assert.equal(calls.length, 2);
+  const self = steps.findIndex(step => step.includes("run: mise run test-ci-tracker"));
+  assert.ok(self >= 0 && calls.every(call => steps.indexOf(call) > self));
+  const expected = [
+    ["github.event_name == 'workflow_run'", "", true],
+    ["github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", "--reconcile ", false],
+  ];
+  for (const [i, [condition, flags, payload]] of expected.entries()) {
+    const lines = calls[i].trim().split("\n").map(line => line.trim());
+    assert.ok(lines.includes("if: " + condition));
+    assert.ok(lines.includes("GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}"));
+    assert.ok(lines.includes("run: mise exec -- node ci/tracker/tracker.mjs " + flags + "--report ci-issue-tracker-report.json"));
+    assert.equal(lines.includes("TRACKER_EVENT_PATH: ${{ github.event_path }}"), payload);
   }
+  assert.equal((JOB.match(/TRACKER_EVENT_PATH:/g) ?? []).length, 1);
+  assert.equal((JOB.match(/GH_TOKEN:/g) ?? []).length, 2);
+  assert.match(JOB, /name: \$\{\{ github\.event_name == 'workflow_run' && 'ci-issue-tracker-report' \|\| 'ci-issue-tracker-reconcile-report' \}\}-attempt-\$\{\{ github\.run_attempt \}\}/);
+  assert.match(JOB, /if: always\(\)\n        uses: actions\/upload-artifact@/);
+  assert.match(JOB, /path: ci-issue-tracker-report\.json/);
 });
 
 test("contract: tracker conclusion matrix keeps operational ≠ failure", () => {
@@ -182,9 +193,11 @@ test("contract: tracker conclusion matrix keeps operational ≠ failure", () => 
 test("contract: no other workflow file gained a tracker trigger", () => {
   // The tracker entry must stay the ONLY workflow_run consumer of these
   // scopes — a second watcher would double-file issues.
-  for (const file of readdirSync(WORKFLOWS_DIR).filter((f) => f.endsWith(".yml"))) {
+  for (const file of readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f))) {
     if (file === "ci-issue-tracker.yml") continue;
-    const triggers = directTriggers(onBlock(readWorkflow(file))) ?? [];
+    const workflow = readWorkflow(file);
+    assert.doesNotMatch(workflow, /node ci\/tracker\/tracker\.mjs/, file + " contains a second writer");
+    const triggers = directTriggers(onBlock(workflow)) ?? [];
     assert.ok(
       !triggers.includes("workflow_run"),
       `${file} unexpectedly declares workflow_run`,
