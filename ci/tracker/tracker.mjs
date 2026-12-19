@@ -1047,6 +1047,7 @@ export async function run({ payload, client, scope, reconcile = false }) {
     historyRuns.some(
       (r) => r.id === mergedState.latest.runId && (r.attempt ?? 1) >= (mergedState.latest.attempt ?? 1),
     );
+  const fullCiScope = scope.workflowFile === "ci.yml" && scope.workflow === "ci";
   const storedCandidates = [];
   if (mergedState != null) {
     if (!latestIsCovered) {
@@ -1055,7 +1056,7 @@ export async function run({ payload, client, scope, reconcile = false }) {
         run: { ...mergedState.latest, id: mergedState.latest.runId, src: "marker" },
       });
     }
-    if (!realAttempts.has(`${mergedState.failure.runId}:${mergedState.failure.attempt ?? 1}`)) {
+    if (fullCiScope || !realAttempts.has(`${mergedState.failure.runId}:${mergedState.failure.attempt ?? 1}`)) {
       storedCandidates.push({
         kind: "failure",
         run: { ...mergedState.failure, id: mergedState.failure.runId, src: "marker" },
@@ -1063,23 +1064,32 @@ export async function run({ payload, client, scope, reconcile = false }) {
     }
   }
   const evidence = [
-    ...storedCandidates,
     toCand(classified.run, "event"),
     ...historyRuns.map((r) => toCand(r, "history")),
+    ...storedCandidates,
     ...unknownEvidence,
   ].filter(Boolean);
   const fullCiProofs = new Map();
   const proofKey = (r) => r.id + ":" + r.attempt;
-  const fullCiScope = scope.workflowFile === "ci.yml" && scope.workflow === "ci";
-  // Only inspect decisive terminal raw records, not every historic run.
-  // A verified success is needed for both Close and create suppression.
-  // Failure to retrieve any inspected attempt propagates before issue writes.
+  const compared = new Map();
+  const compareCoverage = async (base, head) => {
+    const key = base + ":" + head;
+    if (!compared.has(key)) compared.set(key, await client.compareCommits(base, head));
+    return compared.get(key);
+  };
+  const storedFailure = mergedState?.failure;
+  const needsProof = (c) => c != null && c.run.src !== "marker" &&
+    ["success", "failure"].includes(c.kind) && c.run.conclusion === c.kind &&
+    !fullCiProofs.has(proofKey(c.run)) &&
+    !(c.kind === "failure" && storedFailure?.runId === c.run.id &&
+      (storedFailure.attempt ?? 1) === c.run.attempt && storedFailure.sha === c.run.sha);
+  // Inspect decisive records to a fixed point. A row disappearing after
+  // classification (for example Mac-only) cannot expose an unchecked raw
+  // failure to the planner. On budget exhaustion, write no issue action.
   if (fullCiScope) {
     const inspect = async (candidate) => {
-      if (!candidate || candidate.run.src === "marker" || !["success", "failure"].includes(candidate.run.conclusion)) return;
       const { id, attempt } = candidate.run;
       const key = proofKey(candidate.run);
-      if (fullCiProofs.has(key)) return;
       const verification = assessFullCiRun(candidate.run, await client.getFullCiAttempt(candidate.run));
       fullCiProofs.set(key, verification);
       for (const c of evidence) {
@@ -1094,19 +1104,52 @@ export async function run({ payload, client, scope, reconcile = false }) {
         }
       }
     };
-    await inspect(pickNewest(evidence.filter((c) => c.kind === "success" || c.kind === "failure")));
-    const latestFailure = pickNewest(evidence.filter((c) => c.kind === "failure"));
-    if (latestFailure != null) {
-      await inspect(pickNewest(evidence.filter((c) => c.kind === "success" &&
-        compareRunOrder(c.run, refOf(latestFailure.run)) === "newer")));
+    const maxDecisions = 12;
+    let settled = false;
+    for (let decision = 0; decision < maxDecisions; decision++) {
+      const current = pickNewest(evidence);
+      if (needsProof(current)) {
+        await inspect(current);
+        continue;
+      }
+      const failure = pickNewest(evidence.filter((c) => c.kind === "failure"));
+      if (failure == null) {
+        settled = true;
+        break;
+      }
+      const laterSuccess = pickNewest(evidence.filter((c) => c.kind === "success" &&
+        compareRunOrder(c.run, refOf(failure.run)) === "newer" &&
+        !(current?.kind === "success" && current.ambiguous && c.run.id === current.run.id)));
+      if (needsProof(laterSuccess)) {
+        await inspect(laterSuccess);
+        continue;
+      }
+      if (!needsProof(failure)) {
+        settled = true;
+        break;
+      }
+      if (laterSuccess?.run.fullCiVerification === "verified" && unknownEvidence.length === 0) {
+        const ancestry = await compareCoverage(failure.run.sha, laterSuccess.run.sha);
+        if (ancestry === "identical" || ancestry === "ahead") {
+          // The old planner only acts on the newest failure. Once that raw
+          // failure is covered, older unchecked raw failures at that same
+          // revision also cannot trigger. A different revision needs its
+          // own comparison/proof. Keep the canonical failure for Close.
+          for (const c of evidence) {
+            if (needsProof(c) && c.kind === "failure" && c.run.sha === failure.run.sha &&
+                ["stale", "same"].includes(compareRunOrder(c.run, refOf(failure.run)))) {
+              c.kind = "observed";
+            }
+          }
+          continue;
+        }
+      }
+      await inspect(failure);
     }
-    const pendingFailure = pickNewest(evidence.filter((c) => c.kind === "failure"));
-    // A newer certified recovery can close an already known old failure
-    // without retrieving old job records (which may have expired).
-    if (pendingFailure != null && !evidence.some((c) => c.kind === "success" &&
-        c.run.fullCiVerification === "verified" &&
-        compareRunOrder(c.run, refOf(pendingFailure.run)) === "newer")) {
-      await inspect(pendingFailure);
+    if (!settled) {
+      result.effective = pickNewest(evidence);
+      result.actions = result.applied = [{ type: "noop", reason: "full-ci-proof-budget:held" }];
+      return result;
     }
   }
 
@@ -1149,7 +1192,7 @@ export async function run({ payload, client, scope, reconcile = false }) {
       ),
     );
     if (coveringSuccess != null) {
-      coverage = await client.compareCommits(newestFailure.run.sha, coveringSuccess.run.sha);
+      coverage = await compareCoverage(newestFailure.run.sha, coveringSuccess.run.sha);
     }
   }
   // resolved suppresses a create only when coverage is proven AND the

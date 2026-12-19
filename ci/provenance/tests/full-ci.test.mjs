@@ -127,3 +127,17 @@ test("full pagination is required even when all current jobs look successful", a
   assert.equal(assessFullCiRun(run, await readFullCiAttempt(request(false), "test/repo", run)).outcome, "verified");
   await assert.rejects(readFullCiAttempt(request(true), "test/repo", run), /incomplete page/);
 });
+
+test("no guard anywhere cannot hide actual skips/failures or mint legacy verification", () => {
+  const withoutGuard = jobRows().map((j) => ({ ...j, steps: [] }));
+  const skipped = withoutGuard.map((j) => ({ ...j, conclusion: "skipped" }));
+  const s = assessFullCiRun(RUN, skipped);
+  assert.equal(s.outcome, "failure");
+  assert.ok(s.reasons.includes(required + ": skipped"));
+  assert.deepEqual(assessFullCiRun(RUN, withoutGuard).reasons, ["all Full CI checkout guards are missing"]);
+  byName(withoutGuard, mac).conclusion = "cancelled";
+  withoutGuard.push({ name: "ci-summary", conclusion: "failure", steps: [] });
+  assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, withoutGuard).outcome, "unverified");
+  byName(withoutGuard, mac).conclusion = "failure";
+  assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, withoutGuard).outcome, "failure");
+});

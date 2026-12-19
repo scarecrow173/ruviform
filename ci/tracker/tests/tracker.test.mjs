@@ -144,12 +144,14 @@ function mockClient({
   failOn = null,
 } = {}) {
   const calls = [];
+  const proofCalls = [];
   const maybeFail = (name) => {
     if (failOn === name) throw new Error(`mock ${name} failure`);
     calls.push(name);
   };
   return {
     calls,
+    proofCalls,
     ensureLabel: async (name, color) => maybeFail("ensureLabel"),
     listOpenIssues: async (label) => {
       maybeFail("listOpenIssues");
@@ -160,9 +162,11 @@ function mockClient({
       return history;
     },
     getFullCiAttempt: async (r) => {
-      if (failOn === "getFullCiAttempt") throw new Error("Jobs API unavailable");
+      proofCalls.push(r.id);
+      if (failOn === "getFullCiAttempt") throw new Error("getFullCiAttempt: Jobs API unavailable");
       if (attemptJobs[r.id] === "expired") throw new Error("old attempt expired");
-      return attemptJobs[r.id] ?? (r.conclusion === "success" ? proofJobs() : []);
+      return attemptJobs[r.id] ?? (r.conclusion === "success" ? proofJobs() :
+        [{ name: "rt-verify", conclusion: "failure", steps: [] }]);
     },
     getRunJobs: async (id) => {
       maybeFail("getRunJobs");
@@ -548,13 +552,14 @@ test("run: skip events make zero API calls", async () => {
   assert.deepEqual(client.calls, []);
 });
 
-test("run: first failure creates one issue via ensureLabel→list→history→jobs→create", async () => {
+test("run: first failure creates one issue using exact-attempt Jobs evidence", async () => {
   const client = mockClient({ issues: [], jobs: [{ name: "verify", conclusion: "failure" }] });
   const res = await run({ payload: payload(), client, scope });
   assert.ok(res.applied.some((a) => a.type === "create" && a.issue === 500));
   const order = client.calls.join(",");
   assert.ok(order.startsWith("ensureLabel,listOpenIssues,getRunHistory"));
-  assert.ok(client.calls.includes("getRunJobs"));
+  assert.deepEqual(client.proofCalls, [100]);
+  assert.ok(!client.calls.includes("getRunJobs"), "do not replace exact-attempt evidence with latest-only Jobs");
   assert.ok(!client.calls.includes("compareCommits"), "no compare needed on lone failure");
 });
 
@@ -607,7 +612,7 @@ test("run: API failures propagate instead of being swallowed", async () => {
     "ensureLabel",
     "listOpenIssues",
     "getRunHistory",
-    "getRunJobs",
+    "getFullCiAttempt",
     "updateIssue",
     "compareCommits",
   ]) {
@@ -1289,7 +1294,7 @@ test("reconcile: unresolved bot failure in history creates an issue", async () =
   const res = await run({ payload: null, reconcile: true, client, scope });
   assert.equal(res.classified.kind, "reconcile");
   assert.ok(res.applied.some((a) => a.type === "create" && a.issue === 500));
-  assert.ok(client.calls.includes("getRunJobs"));
+  assert.deepEqual(client.proofCalls, [300]);
 });
 
 test("reconcile: success-only history with no issue is a noop", async () => {
@@ -1681,4 +1686,95 @@ test("run: newest certified success may close an older failure without reading e
   });
   const outcome = await run({ reconcile: true, client, scope });
   assert.ok(outcome.applied.some((a) => a.type === "close-recovered"));
+});
+
+function macOnlyAttempt() {
+  const jobs = proofJobs();
+  Object.assign(jobs.find((j) => j.name === "ui-verify-macos"), { conclusion: "cancelled", steps: [] });
+  return jobs;
+}
+
+test("reconcile: three consecutive raw failures due only to optional Mac never file an issue", async () => {
+  const client = mockClient({
+    history: [histRun(100, SHA_A, "failure", T1), histRun(200, SHA_B, "failure", T2), histRun(300, SHA_C, "failure", T3)],
+    attemptJobs: { 100: macOnlyAttempt(), 200: macOnlyAttempt(), 300: macOnlyAttempt() },
+  });
+  const outcome = await run({ reconcile: true, client, scope });
+  assert.deepEqual(client.proofCalls, [300, 200, 100]);
+  assert.ok(outcome.applied.every((a) => a.type === "noop"));
+});
+
+test("reconcile: repeated Mac-only outcomes cannot mask the older actual failure", async () => {
+  const real = proofJobs();
+  real.find((j) => j.name === "verify (windows-latest)").conclusion = "failure";
+  const client = mockClient({
+    history: [histRun(100, SHA_A, "failure", T1), histRun(200, SHA_B, "failure", T2), histRun(300, SHA_C, "failure", T3)],
+    attemptJobs: { 100: real, 200: macOnlyAttempt(), 300: macOnlyAttempt() },
+  });
+  const outcome = await run({ reconcile: true, client, scope });
+  assert.equal(outcome.actions.find((a) => a.type === "create")?.state.failure.runId, 100);
+});
+
+test("reconcile: newer certified success on an unrelated SHA cannot turn an unchecked old outcome into a failure", async () => {
+  const history = [histRun(100, SHA_A, "failure", T1), histRun(300, SHA_C, "success", T3)];
+  const client = mockClient({
+    history, compareMap: { [`${SHA_A}...${SHA_C}`]: "diverged" },
+    attemptJobs: { 100: macOnlyAttempt(), 300: proofJobs() },
+  });
+  const r = await run({ reconcile: true, client, scope });
+  assert.deepEqual(client.proofCalls, [300, 100]);
+  assert.ok(r.applied.every((a) => a.type === "noop"));
+
+  const real = proofJobs();
+  real.find((j) => j.name === "ui-verify-macos").conclusion = "failure";
+  const actual = mockClient({ history, compareMap: { [`${SHA_A}...${SHA_C}`]: "diverged" }, attemptJobs: { 100: real, 300: proofJobs() } });
+  const actualResult = await run({ reconcile: true, client: actual, scope });
+  assert.equal(actualResult.actions.find((a) => a.type === "create")?.state.failure.runId, 100);
+});
+
+test("reconcile: an exhausted proof scan defers without create, update or close", async () => {
+  const history = Array.from({ length: 14 }, (_, i) => histRun(100 + i, SHA_A, "failure",
+    new Date(Date.parse(T1) + i * 60_000).toISOString()));
+  const attemptJobs = Object.fromEntries(history.map((r) => [r.id, macOnlyAttempt()]));
+  const client = mockClient({ issues: [managedIssue(42, failureState())], history, attemptJobs });
+  const outcome = await run({ reconcile: true, client, scope });
+  assert.equal(client.proofCalls.length, 12);
+  assert.deepEqual(outcome.applied, [{ type: "noop", reason: "full-ci-proof-budget:held" }]);
+  assert.ok(!client.calls.some((name) => /createIssue|updateIssue|closeIssue/.test(name)));
+});
+
+test("reconcile: raw success with every required job skipped becomes a new failure", async () => {
+  const allSkipped = proofJobs().map((j) => ({ ...j, conclusion: "skipped", steps: [] }));
+  const client = mockClient({ history: [histRun(300, SHA_C, "success", T3)], attemptJobs: { 300: allSkipped } });
+  const outcome = await run({ reconcile: true, client, scope });
+  assert.equal(outcome.actions.find((a) => a.type === "create")?.state.failure.runId, 300);
+});
+
+test("reconcile: an unverified old summary failure is not a new issue but a known marker can still close", async () => {
+  const old = macOnlyAttempt().map((j) => ({ ...j, steps: [] }));
+  old.push({ name: "ci-summary", conclusion: "failure", steps: [{ name: "Evaluate ci-summary verdict", conclusion: "failure" }] });
+  const history = [histRun(100, SHA_A, "failure", T1)];
+  const rootless = mockClient({ history, attemptJobs: { 100: old } });
+  const r = await run({ reconcile: true, client: rootless, scope });
+  assert.ok(r.applied.every((a) => a.type === "noop"));
+  const tracked = mockClient({
+    issues: [managedIssue(42, failureState())],
+    history: [...history, histRun(200, SHA_C, "success", T2)],
+    attemptJobs: { 100: "expired", 200: proofJobs() },
+  });
+  const recovered = await run({ reconcile: true, client: tracked, scope });
+  assert.ok(recovered.applied.some((a) => a.type === "close-recovered"));
+  assert.deepEqual(tracked.proofCalls, [200]);
+});
+
+test("reconcile: covering one older revision cannot suppress a proven divergent older failure", async () => {
+  const history = [histRun(100, SHA_A, "failure", T1), histRun(200, SHA_B, "failure", T2), histRun(300, SHA_C, "success", T3)];
+  const real = proofJobs();
+  real.find((j) => j.name === "rt-verify").conclusion = "failure";
+  const client = mockClient({
+    history, compareMap: { [`${SHA_A}...${SHA_C}`]: "diverged", [`${SHA_B}...${SHA_C}`]: "ahead" },
+    attemptJobs: { 100: real, 200: macOnlyAttempt(), 300: proofJobs() },
+  });
+  const result = await run({ reconcile: true, client, scope });
+  assert.equal(result.actions.find((a) => a.type === "create")?.state.failure.runId, 100);
 });

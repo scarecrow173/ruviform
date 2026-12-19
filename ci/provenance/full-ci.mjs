@@ -107,7 +107,18 @@ export function assessFullCiRun(run, rows) {
   }
   const jobs = [...latest.values()];
   if (!jobs.some((j) => j.steps.some((s) => s?.name === CHECKOUT_STEP))) {
-    return { outcome: run.conclusion === "failure" ? "failure" : "unverified", reasons: ["checkout proof unavailable"], jobs };
+    // A raw conclusion (or a red legacy summary) alone is not proof of a
+    // product failure. An explicitly failed/skipped required job is direct
+    // negative evidence even if no checkout step could run anywhere.
+    const reasons = jobs.filter((j) => FULL_CI_JOBS.includes(j.name) &&
+      (actualStepFailure(j) || (!isMacNotRun(j) &&
+        ["failure", "skipped", "cancelled", "abandoned", "timed_out", "startup_failure"].includes(j.conclusion))))
+      .map((j) => j.name + ": " + (actualStepFailure(j) ? "step failure" : j.conclusion));
+    if (reasons.length) return { outcome: "failure", reasons, jobs };
+    if (!latest.has("ci-summary") && FULL_CI_JOBS.every((name) => latest.has(name))) {
+      return { outcome: "failure", reasons: ["all Full CI checkout guards are missing"], jobs };
+    }
+    return { outcome: "unverified", reasons: ["checkout proof unavailable"], jobs };
   }
   const notRun = [];
   const reasons = [];
