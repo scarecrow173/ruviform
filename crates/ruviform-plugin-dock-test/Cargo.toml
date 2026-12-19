@@ -196,7 +196,7 @@ ruviform-audio-core = { path = "../ruviform-audio-core" }
 #   or recompiling the production export crate differently.
 ruviform-media-core = { path = "../ruviform-media-core", optional = true }
 ruviform-video-core = { path = "../ruviform-video-core", optional = true }
-shared_memory = { version = "0.12", optional = true }
+shared_memory = { path = "../../vendor/shared_memory-0.12.4", optional = true }
 # - ruviform-audio-test: EnvironmentKind vocabulary
 #   (test-plugin is claimed only by cases that actually
 #   executed the real binary; real-window only by the real-dock lane).
