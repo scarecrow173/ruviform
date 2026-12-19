@@ -6,18 +6,9 @@
 
 ## testsigned-null/
 
-GitHub-hosted runner（testsigning=Yes 出荷状態）で
-test-signed driver の install 可否を判定するための**最小 WDM null driver**。
-
-- 機能を持たない — `ROOT\RvfTestSigned` hardware id の root-enumerated
-  software device に function driver として結合し、PnP 列挙までを確認する。
-  audio/MIDI endpoint 実装（Slice B 本体）は含まない。
-- ソースのみを保持する。build 済みの `.sys`/`.cat`/`.cer`・`bin/`/`obj/`
-  生成物は commit しない（このディレクトリの `.gitignore` を参照）。
-- build は runner 上の MSBuild + WDK `WindowsKernelModeDriver10.0`
-  platform toolset を前提とし、有無・job 内導入可否は
-  `.github/workflows/virtual-driver-install-probe.yml` が実測する
-  （worker ホストでの build は前提にしない）。
+[#961](https://github.com/scarecrow173/ruviform/issues/961) のインストール可否調査に使った
+最小 WDM null driver のソース。Audio/MIDI endpoint は持たず、現行の検証 Workflow
+からは使わない。実際の仮想 endpoint の検証は下記の `rvf-virtual-audio/` が担当する。
 
 ## rvf-virtual-audio/
 

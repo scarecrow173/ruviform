@@ -38,7 +38,11 @@ ruviform-video-core = { path = "../ruviform-video-core" }
 # `#[expect(unsafe_code)]` call sites live in `l1::shm`, `l1::vshm` (Issue
 # #118 video segment) and the `l1-test-worker` bin (the child-side attach
 # mirrors the same segment protocol), each with SAFETY comments.
-shared_memory = "0.12"
+# rf#1826: path dependency is required. A workspace-root patch of
+# `win-sys` does not propagate to git consumers. The vendored crate is
+# upstream 0.12.4 with only its Windows `win-sys` edge redirected to the
+# sibling compatibility replacement.
+shared_memory = { path = "../../vendor/shared_memory-0.12.4" }
 
 # Issue #121 (T6): the stderr drain's pipe-readiness primitive has no
 # std equivalent — POSIX `poll` via libc, Windows `PeekNamedPipe` via
