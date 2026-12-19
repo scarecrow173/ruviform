@@ -878,6 +878,13 @@ mod win32 {
     /// both the API outcomes and the delivered messages.
     const IME_DRIVE_MSG: u32 = 0x8042;
 
+    /// Test-only TSF focus-context probe trigger (`WM_APP` range),
+    /// posted by the orchestrator (RF#1803). The probe runs on the
+    /// editor thread because TSF activation and focus state are
+    /// thread-affined; it observes whether a focus document manager and
+    /// context already exist and never creates or associates one.
+    const TSF_PROBE_MSG: u32 = 0x8043;
+
     /// Log path resolved once — the env var is set before the runner
     /// spawns this module and never changes afterwards.
     static INPUT_LOG_PATH: OnceLock<Option<String>> = OnceLock::new();
@@ -969,6 +976,10 @@ mod win32 {
         }
         if msg == IME_DRIVE_MSG {
             drive_imm32_composition(hwnd);
+            return 0;
+        }
+        if msg == TSF_PROBE_MSG {
+            probe_tsf_context(hwnd, if lparam == 0 { hwnd } else { lparam as HWND });
             return 0;
         }
         record_input_message(hwnd, msg, wparam, lparam);
@@ -1097,6 +1108,33 @@ mod win32 {
         write_line(&line);
     }
 
+    /// Probes the TSF focus state of this editor window on its owning
+    /// thread. The shared test-input crate owns the unsafe COM details;
+    /// this fixture only writes the facts in journal order. Win32 focus
+    /// is set inside the shared probe only to reproduce the
+    /// physical-input prestate and is restored before the record is
+    /// written.
+    fn probe_tsf_context(hwnd: HWND, target: HWND) {
+        let facts = ruviform_plugin_test_input::probe_window_context(target as u64);
+        let facts_json = facts.to_string();
+        let seq = INPUT_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+        if seq >= INPUT_LOG_MAX {
+            INPUT_LOG_FAULT.store(true, Ordering::Relaxed);
+            return;
+        }
+        let t_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let attempt = INPUT_LOG_ATTEMPT.load(Ordering::Relaxed);
+        let fault = INPUT_LOG_FAULT.load(Ordering::Relaxed);
+        let identity = capture_identity(hwnd, attempt);
+        let line = format!(
+            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"tsf_probe\":\"complete\",\"target_hwnd\":{},\"tsf\":{facts_json},\"t_ms\":{t_ms},\"journal_fault\":{fault}{identity}}}\n",
+            hwnd as usize, target as usize,
+        );
+        write_line(&line);
+    }
+
     /// Drives one bounded IMM32 composition (`かな`) on this editor
     /// thread for `hwnd` — the fixture half of the RF#1794 IME oracle.
     /// Every API outcome is journaled in one `ime_drive` marker record;
@@ -1136,6 +1174,7 @@ mod win32 {
             opened,
             composition,
             notified,
+            observability,
         ) = unsafe {
             let previous_focus = GetFocus();
             let focus_before = previous_focus == hwnd;
@@ -1160,6 +1199,7 @@ mod win32 {
                     false,
                     false,
                     false,
+                    ruviform_plugin_test_input::measure_imm32_observability(hwnd as usize as u64),
                 )
             } else {
                 let opened = ImmSetOpenStatus(himc, 1) != 0;
@@ -1173,6 +1213,8 @@ mod win32 {
                     ptr::null(),
                     0,
                 ) != 0;
+                let observability =
+                    ruviform_plugin_test_input::measure_imm32_observability(hwnd as usize as u64);
                 let notified = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0) != 0;
                 ImmReleaseContext(hwnd, himc);
                 // Posted composition/commit records are already
@@ -1193,9 +1235,11 @@ mod win32 {
                     opened,
                     composition,
                     notified,
+                    observability,
                 )
             }
         };
+        let observability_json = observability.to_string();
         let seq = INPUT_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
         if seq >= INPUT_LOG_MAX {
             INPUT_LOG_FAULT.store(true, Ordering::Relaxed);
@@ -1208,7 +1252,7 @@ mod win32 {
         let fault = INPUT_LOG_FAULT.load(Ordering::Relaxed);
         let identity = capture_identity(hwnd, attempt);
         let line = format!(
-            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"ime_drive\":\"complete\",\"focus_before\":{focus_before},\"focus_after\":{focus_after},\"foreground_hwnd\":{foreground},\"foreground_pid\":{foreground_pid},\"imm_context\":{context},\"open_set\":{opened},\"composition_set\":{composition},\"complete_notified\":{notified},\"t_ms\":{t_ms},\"journal_fault\":{fault}{identity}}}\n",
+            "{{\"seq\":{seq},\"hwnd\":{},\"attempt\":{attempt},\"ime_drive\":\"complete\",\"focus_before\":{focus_before},\"focus_after\":{focus_after},\"foreground_hwnd\":{foreground},\"foreground_pid\":{foreground_pid},\"imm_context\":{context},\"open_set\":{opened},\"composition_set\":{composition},\"complete_notified\":{notified},\"ime_observability\":{observability_json},\"t_ms\":{t_ms},\"journal_fault\":{fault}{identity}}}\n",
             hwnd as usize,
         );
         write_line(&line);

@@ -28,3 +28,5 @@ accessibility の分界は plugin 所有の editor HWND である。
 ## IME 配信境界との関係
 
 IME composition は accessibility ではなく OS の入力平面の問題だが、分界は同じ editor HWND にある。composition 文字列が最終的に届くべきなのは plugin 所有の editor window procedure であり、host-wire の合成キーイベント（SendGuiKey）は composition 状態を表現できない。rf1794 の実測では、in-process では同一の駆動が commit まで届く対照（`real-window-ime`、Pass）があるにもかかわらず、production L1 の cross-process docked 経路では editor に入力平面 focus があり composition が accept されても result string / commit が届かなかった（両 ABI、Fail）。この「配信がプロセス境界で止まる」という事実は採用前に解くべき課題として証跡に残す。
+
+この Fail は rf1794 時点の観測である。hidden input owner が入った後の rf1803 では、同じ programmatic IMM32 drive が production docked の両 ABI で commit まで Pass した。一方、TSF text-input context は引き続き存在せず、candidate/caret の検証は物理入力の範囲に残る。現在の自動化境界は [plugin-text-input-automation-boundary.md](plugin-text-input-automation-boundary.md) に記録する。

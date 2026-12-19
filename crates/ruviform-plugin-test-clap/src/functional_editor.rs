@@ -91,6 +91,13 @@ const CAPTURE_TEST_END_MSG: u32 = 0x8041;
 /// injected window messages.
 const IME_DRIVE_MSG: u32 = 0x8042;
 
+/// Test-only TSF focus-context probe trigger (`WM_APP` range), posted
+/// by the orchestrator (RF#1803). The probe runs on the editor thread
+/// because TSF activation and focus state are thread-affined; it observes
+/// whether a focus document manager and context already exist and never
+/// creates or associates one.
+const TSF_PROBE_MSG: u32 = 0x8043;
+
 fn qpc() -> Option<i64> {
     let mut value = 0;
     // SAFETY: writable local value and no pointer retention.
@@ -298,6 +305,29 @@ fn record_capture_test_marker(hwnd: usize, phase: &str) {
     });
 }
 
+/// Probes the TSF focus state of this editor window on its owning
+/// thread. The shared test-input crate owns the unsafe COM details;
+/// this fixture only writes the facts in journal order. Win32 focus is
+/// set inside the shared probe only to reproduce the physical-input
+/// prestate and is restored before the record is written.
+fn probe_tsf_context(hwnd: HWND, target: HWND) {
+    let facts = ruviform_plugin_test_input::probe_window_context(target as u64);
+    let facts_json = facts.to_string();
+    TRACK.with_borrow_mut(|tracked| {
+        let Some(ed) = tracked.iter_mut().find(|e| e.window == hwnd as usize) else { return; };
+        let Some(stamp) = qpc() else { return; };
+        let Some(seq) = ed.event.checked_add(1) else { return; };
+        ed.event = seq;
+        let pid = std::process::id();
+        let attempt = ed.attempt;
+        let fault = ed.fault;
+        let identity = capture_identity(ed);
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{},\"seq\":{seq},\"attempt\":{attempt},\"tsf_probe\":\"complete\",\"target_hwnd\":{},\"tsf\":{facts_json},\"qpc\":{stamp},\"journal_fault\":{fault}{identity}}}", hwnd as usize, target as usize).is_err() {
+            ed.fault = true;
+        }
+    });
+}
+
 /// Drives one bounded IMM32 composition (`かな`) on this editor thread
 /// for `hwnd` — the fixture half of the RF#1794 IME oracle. Every API
 /// outcome is journaled in one `ime_drive` marker record; the
@@ -332,6 +362,7 @@ fn drive_imm32_composition(hwnd: HWND) {
         opened,
         composition,
         notified,
+        observability,
     ) = unsafe {
         let previous_focus = GetFocus();
         let focus_before = previous_focus == hwnd;
@@ -356,6 +387,7 @@ fn drive_imm32_composition(hwnd: HWND) {
                 false,
                 false,
                 false,
+                ruviform_plugin_test_input::measure_imm32_observability(hwnd as usize as u64),
             )
         } else {
             let opened = ImmSetOpenStatus(himc, 1) != 0;
@@ -369,6 +401,8 @@ fn drive_imm32_composition(hwnd: HWND) {
                 std::ptr::null(),
                 0,
             ) != 0;
+            let observability =
+                ruviform_plugin_test_input::measure_imm32_observability(hwnd as usize as u64);
             let notified = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0) != 0;
             ImmReleaseContext(hwnd, himc);
             // Posted composition/commit records are already addressed
@@ -389,9 +423,11 @@ fn drive_imm32_composition(hwnd: HWND) {
                 opened,
                 composition,
                 notified,
+                observability,
             )
         }
     };
+    let observability_json = observability.to_string();
     TRACK.with_borrow_mut(|tracked| {
         let Some(ed) = tracked.iter_mut().find(|e| e.window == hwnd as usize) else { return; };
         let Some(stamp) = qpc() else { return; };
@@ -401,7 +437,7 @@ fn drive_imm32_composition(hwnd: HWND) {
         let attempt = ed.attempt;
         let fault = ed.fault;
         let identity = capture_identity(ed);
-        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{},\"seq\":{seq},\"attempt\":{attempt},\"ime_drive\":\"complete\",\"focus_before\":{focus_before},\"focus_after\":{focus_after},\"foreground_hwnd\":{foreground},\"foreground_pid\":{foreground_pid},\"imm_context\":{context},\"open_set\":{opened},\"composition_set\":{composition},\"complete_notified\":{notified},\"qpc\":{stamp},\"journal_fault\":{fault}{identity}}}", hwnd as usize).is_err() {
+        if writeln!(ed.log, "{{\"pid\":{pid},\"hwnd\":{},\"seq\":{seq},\"attempt\":{attempt},\"ime_drive\":\"complete\",\"focus_before\":{focus_before},\"focus_after\":{focus_after},\"foreground_hwnd\":{foreground},\"foreground_pid\":{foreground_pid},\"imm_context\":{context},\"open_set\":{opened},\"composition_set\":{composition},\"complete_notified\":{notified},\"ime_observability\":{observability_json},\"qpc\":{stamp},\"journal_fault\":{fault}{identity}}}", hwnd as usize).is_err() {
             ed.fault = true;
         }
     });
@@ -555,6 +591,10 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         IME_DRIVE_MSG => {
             drive_imm32_composition(hwnd);
+            return 0;
+        }
+        TSF_PROBE_MSG => {
+            probe_tsf_context(hwnd, if lp == 0 { hwnd } else { lp as HWND });
             return 0;
         }
         #[cfg(feature = "c5-fixture")]

@@ -70,6 +70,7 @@ ruviform-plugin-export = { path = "../ruviform-plugin-export", optional = true }
 # PoC-only features; off Windows the `win32` module is cfg'd out and
 # this edge is inert.
 [target.'cfg(windows)'.dependencies]
+ruviform-plugin-test-input = { path = "../ruviform-plugin-test-input" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

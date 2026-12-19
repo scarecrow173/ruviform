@@ -6040,6 +6040,7 @@ dependencies = [
  "ruviform-plugin-core",
  "ruviform-plugin-host",
  "ruviform-plugin-test-clap",
+ "ruviform-plugin-test-input",
  "ruviform-plugin-test-vst3",
  "ruviform-plugin-vst3",
  "ruviform-ui",
@@ -6123,9 +6124,18 @@ dependencies = [
  "ruviform-plugin-core",
  "ruviform-plugin-export",
  "ruviform-plugin-host",
+ "ruviform-plugin-test-input",
  "ruviform-rt",
  "webview2-com",
  "windows 0.62.2",
+ "windows-sys",
+]
+
+[[package]]
+name = "ruviform-plugin-test-input"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
  "windows-sys",
 ]
 
@@ -6147,6 +6157,7 @@ dependencies = [
  "ruviform-plugin-core",
  "ruviform-plugin-export",
  "ruviform-plugin-host",
+ "ruviform-plugin-test-input",
  "ruviform-plugin-vst3",
  "ruviform-rt",
  "vst3",
