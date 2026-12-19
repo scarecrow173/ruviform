@@ -1,9 +1,7 @@
-# tools/testsigned-driver/ — test-signed driver install probe の補助スクリプト
+# tools/testsigned-driver/ — 仮想ドライバー検証の共有ヘルパー
 
-Issue #961 専用。`.github/workflows/virtual-driver-install-probe.yml` の
-runner job から呼ばれ、test-signed driver package（`drivers/testsigned-null/`）
-の署名・store 登録・devnode 作成・install・列挙・cleanup を補助する。
-`tools/` 直下への配置を避けてこの subdir に閉じる（rf#962 との共有面の分離）。
+`virtual-audio-driver-probe` と `upstream-sysvad-comparison` が利用する。
+最小 null driver のインストール調査（#961）専用の Workflow は退役済み。
 
 | ファイル | 役割 |
 | --- | --- |
