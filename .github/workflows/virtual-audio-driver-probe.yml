@@ -1221,6 +1221,7 @@ jobs:
           . ./tools/testsigned-driver/probe-stage.ps1
           $json = 'upstream-comparison-windows-2025.json'
           . ./tools/virtual-audio-driver/RvfSysVadHandoff.ps1
+          . ./tools/virtual-audio-driver/RvfSysVadResidue.ps1
           $decision = if ($env:RVF_CONTROL_OUTCOME -cne 'success' -or -not $env:RVF_COMPARISON_RUN_ROOT) {
             @{ ready = $false; contract_error = $false; detail = 'CONTROL_DID_NOT_COMPLETE' }
           } else {
@@ -1228,8 +1229,26 @@ jobs:
               -ExpectedSourceRev $env:GITHUB_SHA -ExpectedOrigin "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
           }
           Add-StageRecord -JsonPath $json -Stage rvf-control-cleanup-gate -Status $(if ($decision.ready) { 'ok' } else { 'not_run' }) -Detail $decision.detail
-          if (-not $decision.ready) {
-            Add-StageRecord -JsonPath $json -Stage upstream-sysvad-comparison -Status not_run -Detail $decision.detail
+          $observation = if ($decision.ready) {
+            Get-RvfSysVadResidue -InstanceId $decision.instance_id -PublishedInf $decision.published_inf
+          } else {
+            @{ status = 'not_run'; detail = 'FULL_CLEANUP_RECEIPT_NOT_CONFIRMED'; driver_store = $null; devnodes = $null }
+          }
+          $proof = [ordered]@{
+            schema = 'rf1118-rvf-residue-observation/v1'
+            repo = $env:GITHUB_REPOSITORY
+            sha = $env:GITHUB_SHA
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            observation = $observation
+          }
+          New-Item -ItemType Directory -Force 'rvf-control-evidence' | Out-Null
+          $proof | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath 'rvf-control-evidence/post-unprovision-residue.json' -Encoding utf8
+          $proofStatus = switch ($observation.status) { 'clear' { 'ok' }; 'residue' { 'error' }; default { 'not_run' } }
+          Add-StageRecord -JsonPath $json -Stage rvf-post-unprovision-residue -Status $proofStatus -Detail $observation.detail
+          if (-not $decision.ready -or $observation.status -cne 'clear') {
+            $reason = if ($decision.ready) { $observation.detail } else { $decision.detail }
+            Add-StageRecord -JsonPath $json -Stage upstream-sysvad-comparison -Status not_run -Detail $reason
             Add-StageRecord -JsonPath $json -Stage upstream-sysvad-cleanup -Status not_run -Detail 'upstream process did not start'
             if ($decision.contract_error) { exit 2 }
             exit 0

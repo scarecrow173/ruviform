@@ -402,5 +402,8 @@ test("Windows virtual driver validation keeps one opt-in entry with exclusive de
   assert.ok(comparison.indexOf("Invoke-RvfCpalControlLeg.ps1") < comparison.indexOf("Get-RvfSysVadHandoff"));
   assert.ok(comparison.indexOf("-Stage upstream-sysvad-comparison -Status not_run") < comparison.indexOf("Invoke-UpstreamSysVadComparison.ps1"));
   assert.match(comparison, /if \(\$decision\.contract_error\) \{ exit 2 \}\n            exit 0/);
+  assert.ok(comparison.indexOf("Get-RvfSysVadResidue") < comparison.indexOf("Invoke-UpstreamSysVadComparison.ps1"));
+  assert.match(comparison, /if \(-not \$decision\.ready -or \$observation\.status -cne 'clear'\)/);
+  assert.match(comparison, /rvf-control-evidence\/post-unprovision-residue\.json/);
   assert.match(comparison, /Get-RvfUpstreamCleanupObservation/);
 });

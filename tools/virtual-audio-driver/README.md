@@ -109,7 +109,9 @@ primitive の責務に含めず、従来どおり consumer/test stage 側で実�
 
 手動入口は同じ Workflow の `mode` で選ぶ。未指定/`device` は通常検証のみ、
 `upstream-comparison` は同一 runner で Ruviform 対照の Full cleanup と残留なしを
-確認してから上流 SysVAD を比較する。cleanup が未確認なら比較は `NotRun`。
+確認してから上流 SysVAD を比較する。撤去記録だけでなく、直後のドライバーストアと
+PnP の読取専用照会を両方成功させ、残留がないことを確かめる。取得不能・残留時は
+比較を `NotRun` とし、照会結果は `rvf-control-evidence/post-unprovision-residue.json` に残す。
 
 ## 使い方
 

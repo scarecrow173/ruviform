@@ -67,7 +67,17 @@ function Get-RvfSysVadHandoff {
 
     $residue = @($receipt.cleanup.stages | Where-Object { Test-RvfSysVadEvidenceText $_.stage 'residue-check' })
     if ($residue.Count -ne 1 -or -not (Test-RvfSysVadEvidenceText $residue[0].status 'ok')) { return $decision }
-    return @{ ready = $true; contract_error = $false; detail = 'FULL_CLEANUP_VERIFIED' }
+    $instanceId = $receipt.os_state.instance_id
+    $publishedInf = $receipt.os_state.inf_published
+    if ($instanceId -isnot [string] -or $instanceId -notmatch '^ROOT\\[^\\]+\\[^\\]+$' -or
+        $publishedInf -isnot [string] -or $publishedInf -notmatch '^oem[0-9]+[.]inf$') {
+        $decision.detail = 'CLEANUP_TARGET_IDENTITY_MISSING'
+        return $decision
+    }
+    return @{
+        ready = $true; contract_error = $false; detail = 'FULL_CLEANUP_RECEIPT_VERIFIED'
+        instance_id = $instanceId; published_inf = $publishedInf
+    }
 }
 
 function Get-RvfUpstreamCleanupObservation {
