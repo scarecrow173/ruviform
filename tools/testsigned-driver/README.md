@@ -1,6 +1,6 @@
 # tools/testsigned-driver/ — 仮想ドライバー検証の共有ヘルパー
 
-`virtual-audio-driver-probe` と `upstream-sysvad-comparison` が利用する。
+`virtual-audio-driver-probe` の通常検証と上流 SysVAD 比較が利用する。
 最小 null driver のインストール調査（#961）専用の Workflow は退役済み。
 
 | ファイル | 役割 |

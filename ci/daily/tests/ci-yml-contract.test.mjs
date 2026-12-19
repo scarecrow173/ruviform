@@ -380,3 +380,30 @@ test("contract: every Full CI job uses the same unconditional actual-checkout gu
   assert.match(ciJob(ci, "verify"), /run: mise run test-ci-static/);
   assert.doesNotMatch(ci, /^  ci-summary:|ci-summary-report/m);
 });
+
+test("Windows virtual driver validation keeps one opt-in entry with exclusive device and comparison modes", () => {
+  const name = "virtual-audio-driver-probe.yml";
+  const y = readWorkflow(name);
+  assert.doesNotMatch(workflowFiles().join("\n"), /^(upstream-sysvad-comparison|virtual-endpoint-probe|virtual-driver-install-probe)\.yml$/m);
+  assert.deepEqual(directTriggers(onBlock(y)), ["workflow_dispatch"]);
+  assert.match(y, /^name: virtual-audio-driver-probe\n/m);
+  assert.match(y, /default: device\n        options:\n          - device\n          - upstream-comparison/);
+  const device = ciJob(y, "probe");
+  const comparison = ciJob(y, "compare");
+  assert.match(device, /^    if: \$\{\{ \(inputs\.mode \|\| 'device'\) == 'device' \}\}$/m);
+  assert.match(comparison, /^    if: \$\{\{ inputs\.mode == 'upstream-comparison' \}\}$/m);
+  assert.doesNotMatch(device, /Invoke-UpstreamSysVadComparison|Invoke-RvfCpalControlLeg/);
+  assert.match(device, /timeout-minutes: 90/);
+  assert.match(comparison, /timeout-minutes: 120/);
+  assert.match(device, /virtual-audio-driver-probe-\$\{\{ matrix\.os \}\}-attempt-/);
+  assert.match(comparison, /upstream-sysvad-comparison-\$\{\{ matrix\.os \}\}-attempt-/);
+  assert.match(comparison, /- name: Upload comparison evidence\n        if: always\(\)/);
+  assert.match(comparison, /rf1118-\$env:GITHUB_RUN_ID-\$env:GITHUB_RUN_ATTEMPT/);
+  assert.ok(comparison.indexOf("Invoke-RvfCpalControlLeg.ps1") < comparison.indexOf("Get-RvfSysVadHandoff"));
+  assert.ok(comparison.indexOf("-Stage upstream-sysvad-comparison -Status not_run") < comparison.indexOf("Invoke-UpstreamSysVadComparison.ps1"));
+  assert.match(comparison, /if \(\$decision\.contract_error\) \{ exit 2 \}\n            exit 0/);
+  assert.ok(comparison.indexOf("Get-RvfSysVadResidue") < comparison.indexOf("Invoke-UpstreamSysVadComparison.ps1"));
+  assert.match(comparison, /if \(-not \$decision\.ready -or \$observation\.status -cne 'clear'\)/);
+  assert.match(comparison, /rvf-control-evidence\/post-unprovision-residue\.json/);
+  assert.match(comparison, /Get-RvfUpstreamCleanupObservation/);
+});
