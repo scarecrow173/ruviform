@@ -9,6 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CHECKOUT_STEP, FULL_CI_JOBS } from "../../provenance/full-ci.mjs";
 import {
   ALLOWED_EVENTS,
   classifyHistoryRecord,
@@ -126,6 +127,11 @@ function cand(kind, { id, attempt = 1, updatedAt = T1, sha = SHA_A, conclusion =
   };
 }
 
+const proofJobs = () => FULL_CI_JOBS.map((name) => ({
+  name, run_attempt: 1, conclusion: "success",
+  steps: [{ name: CHECKOUT_STEP, status: "completed", conclusion: "success" }],
+}));
+
 // Records every call; per-method responses are configurable.
 function mockClient({
   issues = [],
@@ -133,6 +139,7 @@ function mockClient({
   compareMap = {},
   jobs = [],
   history = [],
+  attemptJobs = {},
   branchSha = SHA_C,
   failOn = null,
 } = {}) {
@@ -151,6 +158,11 @@ function mockClient({
     getRunHistory: async ({ workflowFile, branch }) => {
       maybeFail("getRunHistory");
       return history;
+    },
+    getFullCiAttempt: async (r) => {
+      if (failOn === "getFullCiAttempt") throw new Error("Jobs API unavailable");
+      if (attemptJobs[r.id] === "expired") throw new Error("old attempt expired");
+      return attemptJobs[r.id] ?? (r.conclusion === "success" ? proofJobs() : []);
     },
     getRunJobs: async (id) => {
       maybeFail("getRunJobs");
@@ -1618,4 +1630,55 @@ test("run: consumer-verify success newer than failure closes the scoped issue", 
   const close = res.applied.find((a) => a.type === "close-recovered" && a.issue === 42);
   assert.ok(close, "newer covering success must close the consumer-verify issue");
   assert.ok(client.calls.includes("closeIssue:#42"));
+});
+
+test("run: native raw-success with missing mandatory job is recorded as failure, not recovery", async () => {
+  const incomplete = proofJobs().filter((j) => j.name !== "verify (windows-latest)");
+  const client = mockClient({
+    history: [histRun(200, SHA_C, "success", T2)],
+    attemptJobs: { 200: incomplete },
+  });
+  const outcome = await run({ reconcile: true, client, scope });
+  assert.ok(outcome.applied.some((a) => a.type === "create"));
+  assert.ok(outcome.actions.find((a) => a.type === "create").state.failure.jobs.some((j) =>
+    j.name.includes("verify (windows-latest): required lane missing")));
+  assert.ok(!outcome.applied.some((a) => a.type === "close-recovered"));
+});
+
+test("run: only optional Mac cancellation does not file or close; actual Mac failure files", async () => {
+  const optional = proofJobs();
+  const mac = optional.find((j) => j.name === "ui-verify-macos");
+  Object.assign(mac, { conclusion: "cancelled", steps: [] });
+  for (const reconcile of [true, false]) {
+    const client = mockClient({
+      history: [histRun(100, SHA_A, "failure", T1, { event: "workflow_dispatch" })],
+      attemptJobs: { 100: optional },
+    });
+    const outcome = await run({
+      reconcile, ...(reconcile ? {} : { payload: payload({ workflow_run: { event: "workflow_dispatch" } }) }),
+      client, scope,
+    });
+    assert.ok(!outcome.applied.some((a) => a.type === "create" || a.type === "close-recovered"));
+  }
+  mac.conclusion = "failure";
+  const client = mockClient({ history: [histRun(100, SHA_A, "failure", T1)], attemptJobs: { 100: optional } });
+  assert.ok((await run({ reconcile: true, client, scope })).applied.some((a) => a.type === "create"));
+});
+
+test("run: unavailable Full CI attempt API never writes a failure issue or closes one", async () => {
+  const client = mockClient({ history: [histRun(200, SHA_C, "success", T2)], failOn: "getFullCiAttempt" });
+  await assert.rejects(run({ reconcile: true, client, scope }), /Jobs API unavailable/);
+  assert.ok(!client.calls.some((c) => /createIssue|updateIssue|closeIssue/.test(c)));
+});
+
+test("run: newest certified success may close an older failure without reading expired jobs", async () => {
+  const existing = managedIssue(42, failureState());
+  const latest = proofJobs();
+  Object.assign(latest.find((j) => j.name === "ui-verify-macos"), { conclusion: "cancelled", steps: [] });
+  const client = mockClient({
+    issues: [existing], history: [histRun(100, SHA_A, "failure", T1), histRun(200, SHA_C, "success", T2)],
+    branchSha: SHA_C, attemptJobs: { 200: latest, 100: "expired" },
+  });
+  const outcome = await run({ reconcile: true, client, scope });
+  assert.ok(outcome.applied.some((a) => a.type === "close-recovered"));
 });

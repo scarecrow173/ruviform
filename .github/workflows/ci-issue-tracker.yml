@@ -83,7 +83,7 @@ jobs:
           mise trust
           mise install --locked node
 
-      # Same self-test pattern as the ci-summary job: a broken evaluator
+      # A broken evaluator must not write a tracker issue: a stale or partial result
       # must fail this job rather than create/update/close the wrong
       # issue. All tests run against a mock client — no API calls.
       - name: Self-test tracker evaluator (mise run test-ci-tracker)

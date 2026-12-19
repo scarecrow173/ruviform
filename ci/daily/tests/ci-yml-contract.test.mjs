@@ -23,6 +23,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CHECKOUT_STEP, FULL_CI_JOBS } from "../../provenance/full-ci.mjs";
 
 const WORKFLOWS_DIR = fileURLToPath(
   new URL("../../../.github/workflows/", import.meta.url),
@@ -351,4 +352,31 @@ test("CI: MSRV install and all four task sets use the workspace minimum", () => 
     const pins = [...section.matchAll(/"mise exec rust@([^ ]+) -- cargo test /g)];
     assert.deepEqual(pins.map(match => match[1]), Array(count).fill(version), task);
   }
+});
+
+test("contract: every Full CI job uses the same unconditional actual-checkout guard; no aggregate", () => {
+  const ci = readWorkflow("ci.yml");
+  const ids = [...ci.matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1]).slice(ci.split("\njobs:")[0].match(/^  ([\w-]+):$/gm)?.length ?? 0);
+  const expanded = [];
+  for (const id of ids) {
+    const job = ciJob(ci, id);
+    const name = /^    name: (.+)$/m.exec(job)[1];
+    if (name.includes("matrix.os")) {
+      const os = /^        os: \[([^\]]+)\]/m.exec(job)[1].split(",").map((s) => s.trim());
+      expanded.push(...os.map((runner) => id + " (" + runner + ")"));
+    } else {
+      expanded.push(name);
+    }
+    const start = job.indexOf("      - name: " + CHECKOUT_STEP + "\n");
+    assert.ok(start >= 0, id + " checkout guard");
+    const guard = job.slice(start).split("\n      - ")[0];
+    assert.match(job.slice(0, start), /ref: \$\{\{ github.sha \}\}/);
+    assert.match(guard, /CI_EVENT_SHA: \$\{\{ github.sha \}\}/);
+    assert.match(guard, /CI_EXPECTED_SHA: \$\{\{ inputs.expected_sha \}\}/);
+    assert.match(guard, /run: bash ci\/provenance\/check-full-ci-checkout\.sh/);
+    assert.doesNotMatch(guard, /\n\s+(?:if|continue-on-error):/);
+  }
+  assert.deepEqual(expanded.sort(), [...FULL_CI_JOBS].sort());
+  assert.match(ciJob(ci, "verify"), /run: mise run test-ci-static/);
+  assert.doesNotMatch(ci, /^  ci-summary:|ci-summary-report/m);
 });

@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import test from "node:test";
+import { assessFullCiRun, CHECKOUT_STEP, FULL_CI_JOBS, readFullCiAttempt } from "../full-ci.mjs";
+
+const SHA = "a".repeat(40);
+const RUN = { id: 100, attempt: 1, branch: "main", sha: SHA, conclusion: "success" };
+const mac = "ui-verify-macos";
+const required = "verify (windows-latest)";
+const goodSteps = () => [{ name: CHECKOUT_STEP, status: "completed", conclusion: "success" }];
+const jobRows = (run = RUN) => FULL_CI_JOBS.map((name, n) => ({
+  name, id: 1000 * run.attempt + n + 1, run_id: run.id, run_attempt: run.attempt, head_sha: run.sha,
+  status: "completed", conclusion: "success", steps: goodSteps(),
+}));
+const byName = (jobs, name) => jobs.find((job) => job.name === name);
+const apiRun = (r) => ({ id: r.id, run_attempt: r.attempt, head_sha: r.sha, status: "completed", conclusion: r.conclusion, head_branch: r.branch,
+  path: ".github/workflows/ci.yml", head_repository: { full_name: "test/repo" } });
+
+test("the existing local git checkout is compared to event SHA and explicit expected SHA", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "full-ci-sha-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "snapshot");
+  const head = git("rev-parse", "HEAD");
+  const cmd = fileURLToPath(new URL("../check-full-ci-checkout.sh", import.meta.url));
+  const run = (event, expected) => spawnSync("bash", [cmd], {
+    cwd: dir, env: { ...process.env, CI_EVENT_SHA: event, CI_EXPECTED_SHA: expected }, encoding: "utf8",
+  });
+  assert.equal(run(head, "").status, 0);
+  assert.equal(run(head, head).status, 0);
+  assert.match(run(head, head).stdout, new RegExp(head));
+  assert.equal(run(SHA, head).status, 1);
+  assert.equal(run(head, SHA).status, 1);
+  assert.equal(run("", head).status, 1);
+});
+
+test("only a completed success with every required lane and SHA guard proves the run", () => {
+  const jobs = jobRows();
+  assert.equal(assessFullCiRun(RUN, jobs).outcome, "verified");
+  for (const conclusion of ["cancelled", "timed_out", "startup_failure", "failure"]) {
+    assert.notEqual(assessFullCiRun({ ...RUN, conclusion }, jobs).outcome, "verified");
+  }
+  assert.equal(assessFullCiRun(RUN, jobs.filter((j) => j.name !== required)).outcome, "failure");
+  for (const conclusion of ["failure", "skipped", "cancelled"]) {
+    const control = jobRows();
+    byName(control, required).steps[0].conclusion = conclusion;
+    assert.equal(assessFullCiRun(RUN, control).outcome, "failure");
+  }
+  const legacy = jobs.map((j) => ({ ...j, steps: [] }));
+  legacy.push({ name: "ci-summary", conclusion: "success", steps: [] });
+  assert.equal(assessFullCiRun(RUN, legacy).outcome, "unverified");
+});
+
+test("only known Mac cancellations are optional; preserve the actual status and past failed attempt", () => {
+  const jobs = jobRows();
+  Object.assign(byName(jobs, mac), { conclusion: "cancelled", steps: [] });
+  assert.deepEqual(assessFullCiRun(RUN, jobs).notRun, [mac]);
+  assert.equal(assessFullCiRun(RUN, jobs).outcome, "verified");
+  assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, jobs).outcome, "mac-not-run");
+  assert.equal(assessFullCiRun({ ...RUN, conclusion: "cancelled" }, jobs).outcome, "unverified");
+
+  for (const conclusion of ["failure", "skipped"]) {
+    const control = jobRows();
+    byName(control, mac).conclusion = conclusion;
+    assert.equal(assessFullCiRun(RUN, control).outcome, "failure");
+  }
+  const previousFailure = jobRows();
+  byName(previousFailure, mac).conclusion = "failure";
+  const cancelledRerun = { ...byName(jobs, mac), run_attempt: 2 };
+  assert.equal(assessFullCiRun({ ...RUN, attempt: 2 }, [...previousFailure, cancelledRerun]).outcome, "failure");
+
+  byName(jobs, required).conclusion = "failure";
+  assert.equal(assessFullCiRun(RUN, jobs).outcome, "failure");
+  byName(jobs, mac).steps = [{ ...goodSteps()[0], conclusion: "failure" }];
+  assert.match(assessFullCiRun(RUN, jobs).reasons.join("; "), /failure before cancellation/);
+});
+
+test("attempt endpoint and all-attempt view prove a valid partial rerun", async () => {
+  const run = { ...RUN, attempt: 2 };
+  const previous = jobRows();
+  const latest = [jobRows(run)[0]];
+  const calls = [];
+  const result = await readFullCiAttempt(async (path) => {
+    calls.push(path);
+    if (path.endsWith("/100")) return apiRun(run);
+    const jobs = path.includes("filter=all") ? [...previous, ...latest] : latest;
+    return { total_count: jobs.length, jobs };
+  }, "test/repo", run);
+  assert.deepEqual(calls, [
+    "/repos/test/repo/actions/runs/100/attempts/2/jobs?per_page=100&page=1",
+    "/repos/test/repo/actions/runs/100/jobs?filter=all&per_page=100&page=1",
+    "/repos/test/repo/actions/runs/100",
+  ]);
+  assert.equal(assessFullCiRun(run, result).outcome, "verified");
+});
+
+test("partial, wrong-SHA, wrong-attempt and changed-run API evidence never count as verified", async () => {
+  const rows = jobRows();
+  for (const bad of [
+    { total_count: rows.length + 1, jobs: rows },
+    { total_count: rows.length, jobs: rows.map((j, i) => i === 0 ? { ...j, head_sha: "b".repeat(40) } : j) },
+    { total_count: rows.length, jobs: rows.map((j, i) => i === 0 ? { ...j, run_attempt: 2 } : j) },
+    { total_count: rows.length, jobs: [rows[1], ...rows.slice(1)] },
+  ]) {
+    await assert.rejects(readFullCiAttempt(async () => bad, "test/repo", RUN), /Full CI/);
+  }
+  await assert.rejects(readFullCiAttempt(async (p) => p.endsWith("/100")
+    ? apiRun({ ...RUN, attempt: 2 })
+    : { total_count: rows.length, jobs: rows }, "test/repo", RUN), /changed/);
+  await assert.rejects(readFullCiAttempt(async () => { throw new Error("HTTP 429"); }, "test/repo", RUN), /429/);
+});
+
+test("full pagination is required even when all current jobs look successful", async () => {
+  const run = { ...RUN, attempt: 6 };
+  const current = jobRows(run).slice(0, 2);
+  const all = [...Array.from({ length: 5 }, (_, i) => jobRows({ ...RUN, attempt: i + 1 })).flat(), ...current];
+  const first = { total_count: all.length, jobs: all.slice(0, 100) };
+  const second = { total_count: all.length, jobs: all.slice(100) };
+  const request = (missing) => async (path) => path.endsWith("/100") ? apiRun(run)
+    : !path.includes("filter=all") ? { total_count: current.length, jobs: current }
+    : path.endsWith("page=1") ? first : missing ? { ...second, jobs: [] } : second;
+  assert.equal(assessFullCiRun(run, await readFullCiAttempt(request(false), "test/repo", run)).outcome, "verified");
+  await assert.rejects(readFullCiAttempt(request(true), "test/repo", run), /incomplete page/);
+});

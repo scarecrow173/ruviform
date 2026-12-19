@@ -3,11 +3,9 @@
 //
 // Watches `workflow_run` completions of the tracked workflows (`ci` Full CI
 // and, since Issue #294, `consumer-verify`) and keeps at most ONE open
-// failure issue per scope (repo × workflow × branch). It is the
-// Issue-side counterpart of `ci/summary/summary.mjs`: where ci-summary
-// fail-closes the run, the tracker records that a main Full CI failure
-// exists and closes the issue only when a NEWER success covers the failed
-// revision AND the current main tip.
+// failure issue per scope (repo × workflow × branch). For Full CI this
+// reuses the Daily job/checkout proof before accepting a success; recovery
+// must still cover both the failure revision and the current main tip.
 //
 // Trust model (Issue #368 implementation 2): this script runs from the
 // default branch inside a privileged `workflow_run` job. It never checks
@@ -61,6 +59,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { assessFullCiRun, readFullCiAttempt } from "../provenance/full-ci.mjs";
 
 // ---------------------------------------------------------------- scope ---
 
@@ -178,6 +177,7 @@ function normalizeRun(wr, scope) {
     conclusion: typeof wr.conclusion === "string" ? wr.conclusion : null,
     event: wr.event,
     attempt: sanitizeRunId(wr.run_attempt) ?? 1,
+    branch: scope.branch,
     updatedAt: sanitizeIso(wr.updated_at),
     startedAt: sanitizeIso(wr.run_started_at),
     branch: wr.head_branch,
@@ -1068,6 +1068,48 @@ export async function run({ payload, client, scope, reconcile = false }) {
     ...historyRuns.map((r) => toCand(r, "history")),
     ...unknownEvidence,
   ].filter(Boolean);
+  const fullCiProofs = new Map();
+  const proofKey = (r) => r.id + ":" + r.attempt;
+  const fullCiScope = scope.workflowFile === "ci.yml" && scope.workflow === "ci";
+  // Only inspect decisive terminal raw records, not every historic run.
+  // A verified success is needed for both Close and create suppression.
+  // Failure to retrieve any inspected attempt propagates before issue writes.
+  if (fullCiScope) {
+    const inspect = async (candidate) => {
+      if (!candidate || candidate.run.src === "marker" || !["success", "failure"].includes(candidate.run.conclusion)) return;
+      const { id, attempt } = candidate.run;
+      const key = proofKey(candidate.run);
+      if (fullCiProofs.has(key)) return;
+      const verification = assessFullCiRun(candidate.run, await client.getFullCiAttempt(candidate.run));
+      fullCiProofs.set(key, verification);
+      for (const c of evidence) {
+        if (c.run.id !== id || c.run.attempt !== attempt || c.run.src === "marker") continue;
+        c.run.fullCiVerification = verification.outcome;
+        if (verification.outcome === "failure") {
+          c.kind = "failure";
+          c.run.conclusion = "failure";
+        } else if (verification.outcome !== "verified") {
+          c.kind = "operational";
+          c.run.conclusion = verification.outcome === "mac-not-run" ? "cancelled" : null;
+        }
+      }
+    };
+    await inspect(pickNewest(evidence.filter((c) => c.kind === "success" || c.kind === "failure")));
+    const latestFailure = pickNewest(evidence.filter((c) => c.kind === "failure"));
+    if (latestFailure != null) {
+      await inspect(pickNewest(evidence.filter((c) => c.kind === "success" &&
+        compareRunOrder(c.run, refOf(latestFailure.run)) === "newer")));
+    }
+    const pendingFailure = pickNewest(evidence.filter((c) => c.kind === "failure"));
+    // A newer certified recovery can close an already known old failure
+    // without retrieving old job records (which may have expired).
+    if (pendingFailure != null && !evidence.some((c) => c.kind === "success" &&
+        c.run.fullCiVerification === "verified" &&
+        compareRunOrder(c.run, refOf(pendingFailure.run)) === "newer")) {
+      await inspect(pendingFailure);
+    }
+  }
+
   // Evidence is incomplete while any live run (pending — its completion is
   // still in the future) or any unclassifiable record exists: a close
   // requires the evidence to be complete AND to show a verifiable success.
@@ -1101,6 +1143,7 @@ export async function run({ payload, client, scope, reconcile = false }) {
       evidence.filter(
         (c) =>
           c.kind === "success" &&
+          (!fullCiScope || c.run.fullCiVerification === "verified") &&
           compareRunOrder(c.run, refOf(newestFailure.run)) === "newer" &&
           !(newest?.kind === "success" && newest.ambiguous && c.run.id === newest.run.id),
       ),
@@ -1152,12 +1195,16 @@ export async function run({ payload, client, scope, reconcile = false }) {
       : orderForState(newestFailure.run, stored?.failure) === "newer");
   let jobs = null;
   if (willWriteFailure) {
-    jobs = (await client.getRunJobs(newestFailure.run.id)).map((j) => ({
+    const verification = fullCiProofs.get(proofKey(newestFailure.run));
+    jobs = (verification?.jobs?.length ? verification.jobs : await client.getRunJobs(newestFailure.run.id)).map((j) => ({
       // sanitize at the input boundary: these values end up both in the
       // rendered table and inside the marker JSON state.
       name: sanitizeText(j?.name),
       conclusion: sanitizeConclusion(j?.conclusion),
     }));
+    for (const reason of verification?.reasons ?? []) {
+      jobs.push({ name: sanitizeText(reason), conclusion: "failure" });
+    }
   }
 
   result.actions = plan({
@@ -1230,6 +1277,9 @@ export function makeGhClient({ repo, gh = "gh", execFile = execFileSync } = {}) 
         runs.push(...out.workflow_runs);
         if (out.workflow_runs.length < HISTORY_PAGE_SIZE) return runs;
       }
+    },
+    async getFullCiAttempt(run) {
+      return readFullCiAttempt((path) => apiJson([path.slice(1)]), repo, run);
     },
     async getRunJobs(runId) {
       return apiJsonLines([

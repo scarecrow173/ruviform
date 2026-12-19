@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
+import { CHECKOUT_STEP, FULL_CI_JOBS } from "../../provenance/full-ci.mjs";
 import {
   FULL_CI_EVENTS,
   IN_FLIGHT_STATUSES,
@@ -44,6 +45,8 @@ function run(overrides = {}) {
     id: runId,
     event: "workflow_dispatch",
     head_branch: "main",
+    path: ".github/workflows/ci.yml",
+    head_repository: { full_name: "o/r" },
     head_sha: SHA_A,
     status: "completed",
     conclusion: "success",
@@ -1411,4 +1414,42 @@ test("executeTuple: markdownSummary renders tuple section", async () => {
   assert.match(md, /daily-ci-tuple outcome: skip-verified/);
   assert.match(md, /contract `consumer-verify-tuple\/v2`/);
   assert.match(md, /audiolens=pass/);
+});
+
+test("execute: workflow green alone does not skip an incomplete Full CI", async () => {
+  const attempted = run();
+  const proof = FULL_CI_JOBS.filter((name) => name !== "verify (windows-latest)").map((name) => ({
+    name, run_attempt: 1, conclusion: "success",
+    steps: [{ name: CHECKOUT_STEP, status: "completed", conclusion: "success" }],
+  }));
+  const partial = await executeFixture({
+    refReads: [SHA_A], listCalls: [[[attempted]]], fullCiJobs: { [attempted.id]: proof },
+  }, { dryRun: true });
+  assert.equal(partial.outcome, "dry-run");
+  assert.equal(partial.report.latestVerified ?? null, null);
+  assert.equal(partial.calls.dispatches.length, 0);
+
+  const unavailable = await executeFixture({
+    refReads: [SHA_A], listCalls: [[[attempted]]], fullCiJobsError: true,
+  });
+  assert.equal(unavailable.outcome, "error");
+  assert.equal(unavailable.calls.dispatches.length, 0);
+});
+
+test("execute: observed Mac-only cancellation preserves verification of passing required jobs", async () => {
+  const attempted = run();
+  const proof = FULL_CI_JOBS.map((name) => ({
+    name, run_attempt: 1, conclusion: "success",
+    steps: [{ name: CHECKOUT_STEP, status: "completed", conclusion: "success" }],
+  }));
+  Object.assign(proof.find((j) => j.name === "verify-macos"), { conclusion: "cancelled", steps: [] });
+  const fixture = {
+    refReads: [SHA_A], listCalls: [[[attempted]]], fullCiJobs: { [attempted.id]: proof },
+  };
+  assert.equal((await executeFixture(fixture)).outcome, "skip-verified");
+  attempted.conclusion = "failure";
+  const operational = await executeFixture(fixture);
+  assert.equal(operational.outcome, "hold-unknown");
+  assert.match(operational.report.reason, /optional macOS/);
+  assert.equal(operational.report.latestVerified ?? null, null);
 });
