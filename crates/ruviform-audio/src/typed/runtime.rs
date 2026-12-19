@@ -1115,7 +1115,13 @@ fn stale_install_saturation_never_destroys_on_rt() {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
-    let (mut graph, rt) = GraphRuntime::new(&CompilerConfig::default(), 2, 8);
+    // This fixture only retires stale commands against the empty plan:
+    // no delay lines are used. Do not allocate the default 1 GiB pool.
+    let config = CompilerConfig {
+        max_delay_lines: 0,
+        ..CompilerConfig::default()
+    };
+    let (mut graph, rt) = GraphRuntime::new(&config, 2, 8);
     let counters: [Arc<AtomicU64>; 6] = std::array::from_fn(|_| Arc::default());
     for pair in counters.as_chunks::<2>().0 {
         for counter in pair {
