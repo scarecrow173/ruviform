@@ -98,8 +98,15 @@ jobs:
             for (const key of ['HOME', 'PATH', 'TMPDIR', 'LANG', 'RUNNER_TRACKING_ID']) {
               if (process.env[key]) clientEnv[key] = process.env[key];
             }
+            // mise-action authorizes its checked-out config through this
+            // variable. Preserve that trust only for the resolver subprocess.
+            const miseEnv = { ...clientEnv, MISE_ENV: 'ci', MISE_ENABLE_TOOLS: 'rust,sccache' };
+            const trusted = process.env.MISE_TRUSTED_CONFIG_PATHS;
+            if (trusted && trusted === process.env.GITHUB_WORKSPACE) {
+              miseEnv.MISE_TRUSTED_CONFIG_PATHS = trusted;
+            }
             const { stdout: path } = await run('mise', ['which', 'sccache'], {
-              env: { ...clientEnv, MISE_ENV: 'ci', MISE_ENABLE_TOOLS: 'rust,sccache' }, timeout: 10000,
+              env: miseEnv, timeout: 10000,
             });
             const sccache = path.trim();
             if (!require('node:path').isAbsolute(sccache)) throw new Error('Expected an absolute sccache path.');
