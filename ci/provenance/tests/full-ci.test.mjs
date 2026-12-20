@@ -139,6 +139,31 @@ test("attempt endpoint and all-attempt view prove a valid partial rerun", async 
   assert.equal(assessFullCiRun(run, result).outcome, "verified");
 });
 
+test("a complete rerun still checks prior attempts for a conflicting inventory", async () => {
+  const run = { ...RUN, attempt: 2 };
+  const exact = jobRows(run);
+  const request = (older) => async (path) => {
+    if (path.endsWith("/100")) return apiRun(run);
+    const jobs = path.includes("filter=all") ? [...older, ...exact] : exact;
+    return { total_count: jobs.length, jobs };
+  };
+  const mixed = await readFullCiAttempt(request(jobRows(RUN, true)), "test/repo", run);
+  assert.deepEqual(assessFullCiRun(run, mixed).reasons, ["conflicting Full CI checkout generations"]);
+  const complete = await readFullCiAttempt(request(jobRows()), "test/repo", run);
+  assert.equal(assessFullCiRun(run, complete).outcome, "verified");
+  await assert.rejects(readFullCiAttempt(request([]), "test/repo", run), /lacks a prior attempt/);
+});
+
+test("a complete rerun cannot verify when intermediate attempt evidence is omitted", async () => {
+  const run = { ...RUN, attempt: 3 };
+  const exact = jobRows(run);
+  await assert.rejects(readFullCiAttempt(async (path) => {
+    if (path.endsWith("/100")) return apiRun(run);
+    const jobs = path.includes("filter=all") ? [...jobRows(), ...exact] : exact;
+    return { total_count: jobs.length, jobs };
+  }, "test/repo", run), /lacks a prior attempt/);
+});
+
 test("partial, wrong-SHA, wrong-attempt and changed-run API evidence never count as verified", async () => {
   const rows = jobRows();
   for (const bad of [
@@ -157,7 +182,7 @@ test("partial, wrong-SHA, wrong-attempt and changed-run API evidence never count
 
 test("full pagination is required even when all current jobs look successful", async () => {
   const run = { ...RUN, attempt: 7 };
-  const current = jobRows(run).slice(0, 2);
+  const current = jobRows(run);
   const all = [...Array.from({ length: 6 }, (_, i) => jobRows({ ...RUN, attempt: i + 1 })).flat(), ...current];
   const first = { total_count: all.length, jobs: all.slice(0, 100) };
   const second = { total_count: all.length, jobs: all.slice(100) };

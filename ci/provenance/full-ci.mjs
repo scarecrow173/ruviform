@@ -90,14 +90,19 @@ export async function readFullCiAttempt(requestPage, repo, run) {
   verifyScope(exact, run, true);
   if (!exact.length) throw new Error("Full CI attempt has no visible jobs");
   let result = exact;
-  const markers = checkoutMarkers(exact);
-  const expectedJobs = markers.has(CHECKOUT_STEP) ? FULL_CI_JOBS : FULL_CI_JOBS_V1;
-  if (run.attempt > 1 && (exact.some(isMacNotRun) || !expectedJobs.every((name) => exact.some((j) => j.name === name)))) {
+  // A complete rerun can still hide conflicting checkout generations.
+  // Verify the complete attempt history before using any retry as proof.
+  if (run.attempt > 1) {
     const all = await readJobs(requestPage, path + "/jobs?filter=all");
     verifyScope(all, run, false);
     const current = new Map(all.filter((j) => j.run_attempt === run.attempt).map((j) => [j.name, j]));
     if (current.size !== exact.length || exact.some((j) => !sameJob(current.get(j.name), j))) {
       throw new Error("Full CI attempt and all-attempt views disagree");
+    }
+    // Scope checks guarantee positive attempt numbers bounded by the current
+    // attempt; an equal count therefore proves every attempt is represented.
+    if (new Set(all.map((row) => row.run_attempt)).size !== run.attempt) {
+      throw new Error("Full CI inventory lacks a prior attempt");
     }
     result = all;
   }
