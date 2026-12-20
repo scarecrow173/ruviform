@@ -85,7 +85,7 @@ jobs:
         os: [windows-2025]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
 
@@ -100,7 +100,7 @@ jobs:
       # endpoint_probe 実行用の Rust toolchain。driver install 経路とは独立
       # に復元し、endpoint-probe stage がいつでも走れる状態にしておく。
       - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
           install: false
           cache_save: ${{ github.ref == 'refs/heads/main' }}
@@ -111,7 +111,7 @@ jobs:
           mise install --locked rust
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -1103,7 +1103,7 @@ jobs:
 
       - name: Upload probe evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # Unique-per-run names (upload-artifact v4): keep every
           # attempt's evidence instead of overwriting.
@@ -1149,7 +1149,7 @@ jobs:
         os: [windows-2025]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
 
@@ -1164,7 +1164,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "RVF_COMPARISON_RUN_ROOT=$root"
 
       - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
           install: false
           cache_save: ${{ github.ref == 'refs/heads/main' }}
@@ -1175,7 +1175,7 @@ jobs:
           mise install --locked rust
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -1335,7 +1335,7 @@ jobs:
 
       - name: Upload comparison evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: upstream-sysvad-comparison-${{ matrix.os }}-attempt-${{ github.run_attempt }}
           path: |

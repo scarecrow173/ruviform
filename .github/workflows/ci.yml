@@ -89,7 +89,7 @@ jobs:
         run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -198,7 +198,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -270,7 +270,7 @@ jobs:
         run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -325,7 +325,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -382,7 +382,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -440,7 +440,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -510,7 +510,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -566,7 +566,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -619,7 +619,7 @@ jobs:
         run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -673,7 +673,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -736,7 +736,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -807,7 +807,7 @@ jobs:
             libgl1-mesa-dev mesa-vulkan-drivers libvulkan1
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -928,7 +928,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -1050,7 +1050,7 @@ jobs:
             xvfb xauth openbox x11-utils fonts-dejavu-core fontconfig
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -1079,7 +1079,7 @@ jobs:
       # diagnosis needs the driver-lab JSONL).
       - name: Upload offscreen evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: offscreen-evidence-attempt-${{ github.run_attempt }}
           path: evidence/issue-314-offscreen-xvfb/
@@ -1127,7 +1127,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore cargo registry/git index cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/

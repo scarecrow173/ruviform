@@ -42,7 +42,7 @@ jobs:
       - name: Set up locked mise tools
         uses: scarecrow173/actions/actions/setup-ci-toolchain@7843cc16f844cc8e4beed83d1e702df31e5518c3
         with:
-          tools: ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust sccache' || 'rust' }}
+          tools: ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust sccache cargo-nextest' || 'rust cargo-nextest' }}
           cache_save: "false"
 
       - name: Check workspace formatting
@@ -59,20 +59,10 @@ jobs:
             binutils lld libasound2-dev libudev-dev
           cc -fuse-ld=lld -Wl,--version | grep -F 'LLD'
 
-      - name: Install pinned cargo-nextest
+      - name: Check locked GNU cargo-nextest
         shell: bash
         run: |
-          tool_dir="$(mktemp -d)"
-          curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 60 \
-            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz \
-            --output "$tool_dir/nextest.tar.gz"
-          (
-            cd "$tool_dir"
-            printf '%s  nextest.tar.gz\n' d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a | sha256sum --check
-            tar -xzf nextest.tar.gz cargo-nextest
-            ./cargo-nextest nextest --version
-          )
-          printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
+          cargo nextest --version | grep -Fx 'host: x86_64-unknown-linux-gnu'
 
       - name: Start compiler cache
         if: vars.CI_SCCACHE_DISABLE != '1'
