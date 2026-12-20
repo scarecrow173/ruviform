@@ -1,59 +1,14 @@
-# ci/tracker — CI failure Issue Tracker（Issue #368）
+# Full CI の障害 Issue
 
-`.github/workflows/ci-issue-tracker.yml` が `ci`（Full CI）の
-`workflow_run` 完了を監視し、**この repo の `main` に対する有効な
-実行**だけを対象に、scope（repo × workflow × branch）ごとの未解決
-障害 Issue を原則 1 件に集約する（Issue #365 ルール 5）。
-完了通知を受け取れなかった場合も、同じ workflow を定期・手動で起動して
-`--reconcile` モードで権威 run 履歴から回復できる。
+[ci-issue-tracker.yml](../../.github/workflows/ci-issue-tracker.yml) の `track` だけが本番の書き込み担当。固定 SHA の [共通 Action](https://github.com/scarecrow173/actions/tree/a4095aaad315b56347d6843be5e82d00d9d62a8f/actions/track-ci) が、`main` の `ci` 実行を対象に `ci-failure` ラベルと既存の `ci-issue-tracker` マーカー（repo・workflow・branch）で障害を同定する。従来の Issue を作り直す必要はない。
 
-## 構成
+- **完了通知**: `workflow_run` 完了をきっかけに履歴を確認する。監視対象 run のコードや artifact は取得・実行しない。
+- **通知漏れの回復**: UTC `23 */6 * * *` の定時照合、または Actions → **ci-issue-tracker → Run workflow → main**（入力なし）で再照合する。手動で Full CI を起動する必要はない。public repo の非活動でスケジュールが無効になった場合は workflow を再有効化してから照合する。
+- **macOS**: 指定した5ジョブの `cancelled` / `abandoned` は未実行扱いで、回復の証明ではない。実際の失敗やタイムアウトを免除しない。成功と `startup_failure` が矛盾する証跡だけでは Issue を書き換えない。
+- **結果**: 完了通知の artifact は `ci-issue-tracker-report-attempt-N`、定時・手動は `ci-issue-tracker-reconcile-report-attempt-N`。いずれも中の名前は `ci-issue-tracker-report.json` だが、中身は共通版の `actions`（判断）と `applied`（適用結果）を含む。Tracker が成功しても Full CI が合格したとは限らない。共通 Action 自体が失敗してレポートを出せなかった場合は、そのステップのログを調べる。
+- **復旧**: 切替を戻す場合は、切替コミットを revert して旧版のみを本番に戻す。2系統を同時に書き込み可能にしない。手動で障害 Issue を閉じても tracker は reopen しない。新たな失敗で別の Issue が起票され得る。
 
-- `ci-issue-tracker.yml` は全入口で権限・concurrency group・自己テストを共有し、各起動につき
-  書き込みを行う判定器は 1 回だけ実行する（既定 scope は `ci`、`cancel-in-progress: false`）。
-  - `workflow_run`: main の Full CI 完了で起動し、既定ブランチの `github.sha` に checkout、
-    `TRACKER_EVENT_PATH` を渡す。完了 run の head は checkout しない。
-  - `schedule`（UTC `23 */6 * * *`）または入力なしの `workflow_dispatch`: 既定ブランチを
-    checkout して `--reconcile` を実行し、`TRACKER_EVENT_PATH` は渡さない。手動起動は
-    既定**ブランチ**のみに限り、同名タグを含む他の ref は skip する。
-- `ci/tracker/tracker.mjs` — stdlib-only。`classifyRun`（有効 run +
-  conclusion 分類）→ run-history reconciliation（権威ある run 一覧と
-  marker 状態の突き合わせ）→ `plan`（action list）→ `apply`（`gh api`
-  client 注入）。GitHub API は全て client 経由で、テストは mock client。
-  `--reconcile` モードは event payload を一切読まず、履歴+marker のみ
-  で同一の判定を行う。
-- `ci/tracker/tests/tracker.test.mjs` — `node --test` contract tests。
-  実 GitHub API・実 Issue・実 dispatch を一切起こさない。
-
-## 有効 run の定義
-
-event モードの payload は JSON object 必須 — `null`/スカラ/配列に parse
-される event file は破損入力として job を失敗させる（正規 skip と
-区別する。reconcile モードの `payload:null` 正当化に伴い mode 境界を
-強化したもので、object の場合の従来分類は不変）。
-
-`workflow_run` payload が以下を全て満たすこと:
-
-- `action: completed`
-- `head_repository.full_name == この repo`（fork run 除外）
-- `head_branch == "main"`
-- workflow 同一性: `name`/`path` の存在する方が全て scope の
-  `workflow`/`workflowFile` と一致（両方欠落は malformed → skip。
-  payload 側でも scope を再検証する — job の `if` gate と二重の防御）
-- `event ∈ {push, workflow_dispatch}`（PR・merge_group・schedule・未知
-  event は skip — 追跡 workflow に新 trigger が増えても黙って追跡対象
-  にしない）
-
-## conclusion 分類
-
-| conclusion | 扱い |
-| --- | --- |
-| `success` | 成功 — coverage を満たす新しい完全成功なら open Issue を close |
-| `failure` / `timed_out` / `startup_failure` | 失敗 — open Issue 更新、無ければ作成 |
-| `cancelled` / `skipped` / `neutral` / `stale` / `action_required` / null / 未知 | operational — 成功でも失敗起票でもない。open Issue があれば operational note 更新のみ |
-
-失敗原因（コード/依存/Runner 障害）の自動判定は行わない。Consumer 固有
-原因の確定・横断 Consumer Issue の自動作成も行わない。
+`mise run test-ci-tracker` はワークフロー配線・証跡プロファイル・保存している旧判定器をオフライン検証する。旧 `ci/tracker/tracker.mjs` は本番から呼ばない。Daily の判定器はこの切替の対象外。
 
 ## Issue の同定と集約
 
@@ -124,35 +79,6 @@ eventual consistency も同様）。そこで非 skip イベントごとに
   tuple をまるごと採用する — 別 run の値を Math.max で混ぜて実在しない
   順序キーを捏造しない。
 
-## reconcile 入口（GITHUB_TOKEN dispatch の通知 gap 対策）
-
-Daily Scheduler（Issue #367）が `GITHUB_TOKEN` で `workflow_dispatch`
-した bot run は dispatch 自体は実行されるが、GitHub の
-anti-recursion ルールにより完了時の `workflow_run` event は**発火し
-ない**。したがって bot 失敗・成功は、定期または手動の reconcile が
-権威履歴を読むまで起票・クローズに反映されない（観測: #375）。
-
-- 定期: UTC `23 */6 * * *`。手動: Actions の **ci-issue-tracker → Run workflow → main**、
-  または `gh workflow run ci-issue-tracker.yml --ref main`。旧単独 reconcile workflow を指定する
-  コマンドやブックマークはこの入口に変更する。
-- `tracker.mjs --reconcile` は `TRACKER_EVENT_PATH`/`GITHUB_EVENT_PATH`
-  を**一切読まない**（runner が常に設定する ambient path も mode 分離
-  のため無視）。`--event` との同時指定は usage error。
-- reconcile は履歴+marker のみで event 入口と同一の fail-closed guard
-  （上記 close 条件全て）を通る。pending/unknown が残れば close しない。
-- event 入口と同一 concurrency group を共有するため同時書き込みは起き
-  ない。pending 置換で reconcile が落ちても冪等であり、次回 tick または
-  event が同じ権威履歴を見て同じ結論に収束する。
-- **schedule auto-disable（既知の運用制約）**: GitHub は public repo で
-  ~60 日間 repository activity が無いと scheduled workflow を自動無効化
-  し、disabled workflow は **全 trigger 不応答** になる。統合後は完了通知も定期・手動
-  reconcile も一緒に停止する。Actions で **ci-issue-tracker** を再有効化するか、
-  `gh workflow enable ci-issue-tracker.yml` の後、上記の手動 reconcile で履歴を再照合する。
-
-## Full CI の検証証明
-
-`ci.yml` の各レーンは、実際のcheckoutを GitHub event SHA と指定のある `expected_sha` に照合する。Daily と Tracker は同じ Jobs API 判定を用い、指定 Run/attempt のレーンと必要な実checkout検査の成功を確認する。APIが不完全なら確定せず、過去の集約名だけを成功証跡にしない。任意の独立macOSジョブがキャンセルされただけなら未検証とし、観測済みの失敗は無視しない。
-
 ## 自動 close の条件（多重 guard）
 
 以下を **全て** 満たす時のみ close（回復 SHA・Run URL を comment に記録）:
@@ -185,72 +111,3 @@ pending/unknown 証跡の残存は**close しない**。close 候補で branch h
 - **`stale` / `action_required` の継続**: run が queue で滞留・承認待ち
   の場合は operational のまま。scheduler（Issue #367）の retry で次の
   run が完了するのを待つ。
-
-## 制約・障害時の扱い
-
-- **label `ci-failure` 未作成**: tracker が起動時に冪等確保する
-  （`GET` → 404 なら `POST`）。手動作成は不要。
-- **権限不足**（`issues: write` 無効化・org 制限等）: API が 403 を
-  返し tracker job が失敗する。Job Summary の分類行と report
-  artifact で診断可能。権限を復旧するか workflow を無効化するまでは
-  Issue 集約は行われない（失敗自体は ci run の赤い結果として残る）。
-- **GitHub API 障害・Issue 更新失敗**: 例外が伝播して tracker job が
-  失敗する。次の ci 完了で再試行される（action は冪等）。
-- **GitHub Actions 自体の停止**: tracker も起動しない（同基盤のため
-  自力検知不可 — #367 実装 8 と同じ制約）。復旧後に溜まった
-  `workflow_run` 完了が順に処理される。手動確認は
-  `gh run list --workflow ci --branch main` で直近の conclusion を
-  確認し、必要なら `gh workflow run ci` で再検証する。
-- **tracker job 自身の失敗**: Actions UI の `ci-issue-tracker` run が
-  赤くなる。自動通知は持たない — daily 運用での Job Summary 確認を
-  運用手順とする。
-- **同名 workflow の混入（#294 で解消）**:
-  `workflow_run.workflows` は workflow **name** でマッチするため、
-  `name: ci` を持つ**別ファイル**の workflow が存在するとその run でも
-  tracker job は起動し得る。event payload 側は `classifyRun` が
-  `name`/`path` を scope の `workflow`/`workflowFile` と照合して
-  skip し（job の `if` gate と二重防御）、history 側は `path`/`name`
-  で排除する — 別ファイルの同名 workflow は証拠にならない。
-
-## セキュリティ
-
-- 実行されるコードは常に default branch のもの（`workflow_run` の
-  信頼モデル）。失敗 run の head・PR コード・artifact は一切
-  checkout / download / 実行しない。
-- `GH_TOKEN` は `secrets.GITHUB_TOKEN` のみ・env 経由・ログに出さない。
-  Issue 本文・comment・Job Summary に token・内部パス・env を書かない。
-- Issue へ書く外部由来値（SHA・Run URL・job 名・OS・conclusion）は
-  sanitize / allowlist 済み。marker JSON は `<`/`>` をエスケープし
-  comment breakout を防ぐ。
-
-## Consumer 再利用契約（AudioLens / Synvelis）
-
-汎用コードは Ruviform が所有する。Consumer 導入時は scope を差し替える
-だけで同一 script が使える:
-
-- `ci-issue-tracker.yml` の `workflow_run.workflows`（対象 workflow 名）
-  と `branches`（対象ブランチ）。
-- 同ファイルの reconcile 経路は追跡対象を直接参照しない（履歴は
-  scope の `--workflow-file`/`--branch` で絞る）ため、変更点は
-  concurrency group と artifact 名の repo 語だけ。スケジュール間隔は
-  consumer の bot dispatch 頻度に合わせて調整してよい。
-- `tracker.mjs` の `--repo`（`GITHUB_REPOSITORY` 既定）・`--branch`・
-  `--workflow`・`--workflow-file`・`--label`、および `WORKFLOW_TITLES`
-  （`issueTitle(scope)` が参照）/ `ALLOWED_EVENTS` /
-  `FAILURE_CONCLUSIONS` の定数。
-- marker の `scope` が `repo`/`workflow`/`branch` を持ち、Issue title
-  も `issueTitle(scope)` で scope 別に導出されるため、同一 repo で
-  複数 workflow を追跡しても Issue は scope 単位で分離される。旧 Consumer 互換ワークフローの記録は、現行の Full CI scope には流用しない。
-- 依存は GitHub-hosted runner 標準の `gh` CLI + Node のみ。Ruviform の
-  Cargo/frontend artifact への依存は一切ない。
-- Consumer repo 側の Actions 設定（`GITHUB_TOKEN` の default permission が
-  permissive/read-only のどちらか）を確認する — workflow/job の
-  `permissions` は明示済みだが、org/repo の default が `issues: write`
-  を遮断する構成だと tracker job が 403 で失敗する。
-
-## 検証
-
-- `mise run test-ci-tracker`（`node --test ci/tracker/`）— 全判定経路
-  を mock client で検証。実 GitHub API・実 Issue・実 dispatch を起こ
-  さない。
-- `mise exec -- actionlint .github/workflows/ci-issue-tracker.yml`。

@@ -134,7 +134,7 @@ test("contract: one workflow accepts only completed Full CI on main, cron and in
     "workflow_run:", "workflows: [ci]", "types: [completed]", "branches: [main]",
     "schedule:", '- cron: "23 */6 * * *"', "workflow_dispatch:",
   ]);
-  assert.deepEqual(jobNames(TRACKER), ["track", "shared-shadow"]);
+  assert.deepEqual(jobNames(TRACKER), ["track"]);
   assert.ok(!readdirSync(WORKFLOWS_DIR).includes("ci-issue-tracker-reconcile.yml"));
 });
 
@@ -144,36 +144,32 @@ test("contract: only authorized events select the shared writer, never a tag nam
     "(github.event_name == 'workflow_run' && github.event.workflow_run.name == 'ci') || " +
     "github.event_name == 'schedule' || " +
     "(github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))");
-  assert.match(JOB, /ref: \$\{\{ github\.event_name == 'workflow_run' && github\.sha \|\| github\.event\.repository\.default_branch \|\| 'main' \}\}/);
-  assert.doesNotMatch(JOB, /workflow_run\.head_|actions\/download-artifact/);
+  assert.doesNotMatch(JOB, /workflow_run\.head_|actions\/(?:checkout|download-artifact)@/);
   assert.match(JOB, /timeout-minutes: \$\{\{ github\.event_name == 'workflow_run' && 360 \|\| 15 \}\}/);
   assert.match(JOB, /permissions:\n      contents: read\n      actions: read\n      issues: write\n    steps:/);
   assert.match(TRACKER, /group: ci-issue-tracker-\$\{\{ github\.repository \}\}/);
   assert.match(TRACKER, /cancel-in-progress: false/);
 });
 
-test("contract: self-test precedes mutually exclusive native calls; only the event writer gets the payload", () => {
+test("contract: only the pinned shared action handles writes and receives the native scope", () => {
   const steps = JOB.split(/^      - name: /m).slice(1);
-  const calls = steps.filter(step => /node ci\/tracker\/tracker\.mjs/.test(step));
-  assert.equal(calls.length, 2);
-  const self = steps.findIndex(step => step.includes("run: mise run test-ci-tracker"));
-  assert.ok(self >= 0 && calls.every(call => steps.indexOf(call) > self));
-  const expected = [
-    ["github.event_name == 'workflow_run'", "", true],
-    ["github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", "--reconcile ", false],
-  ];
-  for (const [i, [condition, flags, payload]] of expected.entries()) {
-    const lines = calls[i].trim().split("\n").map(line => line.trim());
-    assert.ok(lines.includes("if: " + condition));
-    assert.ok(lines.includes("GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}"));
-    assert.ok(lines.includes("run: mise exec -- node ci/tracker/tracker.mjs " + flags + "--report ci-issue-tracker-report.json"));
-    assert.equal(lines.includes("TRACKER_EVENT_PATH: ${{ github.event_path }}"), payload);
-  }
-  assert.equal((JOB.match(/TRACKER_EVENT_PATH:/g) ?? []).length, 1);
-  assert.equal((JOB.match(/GH_TOKEN:/g) ?? []).length, 2);
-  assert.match(JOB, /name: \$\{\{ github\.event_name == 'workflow_run' && 'ci-issue-tracker-report' \|\| 'ci-issue-tracker-reconcile-report' \}\}-attempt-\$\{\{ github\.run_attempt \}\}/);
-  assert.match(JOB, /if: always\(\)\n        uses: actions\/upload-artifact@/);
-  assert.match(JOB, /path: ci-issue-tracker-report\.json/);
+  assert.equal(steps.length, 3);
+  const [track, copy, upload] = steps;
+  assert.deepEqual([...JOB.matchAll(/^        uses: (.+)$/gm)].map(match => match[1]), [
+    "scarecrow173/actions/actions/track-ci@a4095aaad315b56347d6843be5e82d00d9d62a8f", "actions/upload-artifact@v4",
+  ]);
+  assert.doesNotMatch(track, /^        if:|secrets\.|GH_TOKEN|token:|checkout@|download-artifact/m);
+  assert.match(track, /id: tracker\n/);
+  assert.match(track, /workflow-name: ci\n          issue-subject: Full CI\n          issue-label: ci-failure\n          allowed-events: workflow_dispatch,push\n          dry-run: 'false'/);
+  const cfg = JSON.parse(track.split("          profile: |-\n")[1]);
+  const optional = FULL_CI_JOBS.filter(name => name.endsWith("-macos"));
+  assert.deepEqual(cfg, { workflowFile: "ci.yml", checkoutStep: CHECKOUT_STEP,
+    requiredJobs: FULL_CI_JOBS.filter(name => !optional.includes(name)), optionalJobs: optional,
+    optionalNotRunConclusions: ["cancelled", "abandoned"], legacySummaryJobs: ["ci-summary"], successfulJobStartupFailure: "hold" });
+  assert.match(copy, /SOURCE_REPORT: \$\{\{ steps\.tracker\.outputs\.report-path \}\}/);
+  assert.deepEqual([...JOB.matchAll(/^        run: (.+)$/gm)].map(match => match[1]), ['cp -- "$SOURCE_REPORT" ci-issue-tracker-report.json']);
+  assert.match(upload, /name: \$\{\{ github\.event_name == 'workflow_run' && 'ci-issue-tracker-report' \|\| 'ci-issue-tracker-reconcile-report' \}\}-attempt-\$\{\{ github\.run_attempt \}\}/);
+  assert.match(upload, /path: ci-issue-tracker-report\.json\n          if-no-files-found: error/);
 });
 
 test("contract: tracker conclusion matrix keeps operational ≠ failure", () => {
@@ -197,29 +193,11 @@ test("contract: no other workflow file gained a tracker trigger", () => {
   for (const file of readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f))) {
     if (file === "ci-issue-tracker.yml") continue;
     const workflow = readWorkflow(file);
-    assert.doesNotMatch(workflow, /node ci\/tracker\/tracker\.mjs/, file + " contains a second writer");
+    assert.doesNotMatch(workflow, /node ci\/tracker\/tracker\.mjs|scarecrow173\/actions\/actions\/track-ci@/, file + " contains a second writer");
     const triggers = directTriggers(onBlock(workflow)) ?? [];
     assert.ok(
       !triggers.includes("workflow_run"),
       `${file} unexpectedly declares workflow_run`,
     );
   }
-});
-
-test("shared shadow cannot write, uses the native scope and publishes a separate report", () => {
-  const shadow = jobBlock(TRACKER, "shared-shadow").map(stripComment).join("\n");
-  const condition = text => text.match(/^    if: >-\n((?:      [^\n]+\n)+)/m)?.[1];
-  assert.equal(condition(shadow), condition(JOB));
-  assert.match(shadow, /permissions:\n      contents: read\n      actions: read\n      issues: read\n    steps:/);
-  assert.doesNotMatch(shadow, /secrets\.|GH_TOKEN|token:|run: [^']|checkout@|download-artifact|issues: write/);
-  assert.equal((shadow.match(/uses:/g) || []).length, 2);
-  assert.match(shadow, /id: shadow\n        uses: scarecrow173\/actions\/actions\/track-ci@[0-9a-f]{40}\n/);
-  assert.match(shadow, /workflow-name: ci\n          issue-subject: Full CI\n          issue-label: ci-failure\n          allowed-events: workflow_dispatch,push\n          dry-run: 'true'/);
-  const cfg = JSON.parse(shadow.match(/          profile: \|-\n([\s\S]*?)\n      - name:/)[1]);
-  const optional = FULL_CI_JOBS.filter(name => name.endsWith("-macos"));
-  assert.deepEqual(cfg, { workflowFile: "ci.yml", checkoutStep: CHECKOUT_STEP,
-    requiredJobs: FULL_CI_JOBS.filter(name => !optional.includes(name)), optionalJobs: optional,
-    optionalNotRunConclusions: ["cancelled", "abandoned"], legacySummaryJobs: ["ci-summary"], successfulJobStartupFailure: "hold" });
-  assert.match(shadow, /name: ci-issue-tracker-shared-shadow-\$\{\{ github\.event_name \}\}-attempt-\$\{\{ github\.run_attempt \}\}/);
-  assert.match(shadow, /path: \$\{\{ steps\.shadow\.outputs\.report-path \}\}\n          if-no-files-found: error/);
 });
