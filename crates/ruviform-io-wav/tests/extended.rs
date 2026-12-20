@@ -255,6 +255,49 @@ fn approved_bext_metadata_is_written_inside_exact_geometry() {
 }
 
 #[test]
+fn chained_time_reference_preserves_approved_metadata_fields() {
+    let original = Reference {
+        samples_since_midnight: 4_294_967_313,
+    };
+    let replacement = Reference {
+        samples_since_midnight: 123_456_789,
+    };
+    let umid = [0x42; 64];
+    let metadata = BextMetadata::new(original)
+        .with_description("approved export")
+        .unwrap()
+        .with_originator("synvelis")
+        .unwrap()
+        .with_originator_reference("job-1837")
+        .unwrap()
+        .with_origination_date("2026-12-20")
+        .unwrap()
+        .with_origination_time("23:59:58")
+        .unwrap()
+        .with_umid(umid)
+        .with_coding_history("A=PCM,F=48000\r\n")
+        .unwrap();
+    let opts = Options::rf64()
+        .with_bext_metadata(metadata)
+        .with_bext_time_reference(replacement);
+    let bytes = render(stereo(), opts, &[7; 8]);
+    assert_eq!(bytes.len(), 714);
+    assert_eq!(&bytes[72..80], b"bext\x69\x02\0\0");
+    assert_eq!(&bytes[80..95], b"approved export");
+    assert_eq!(&bytes[336..344], b"synvelis");
+    assert_eq!(&bytes[368..376], b"job-1837");
+    assert_eq!(&bytes[400..410], b"2026-12-20");
+    assert_eq!(&bytes[410..418], b"23:59:58");
+    assert_eq!(num(&bytes, 418), 123_456_789);
+    assert_eq!(&bytes[426..428], &1u16.to_le_bytes());
+    assert_eq!(&bytes[428..492], &[0x42; 64]);
+    assert_eq!(&bytes[682..697], b"A=PCM,F=48000\r\n");
+    assert_eq!(bytes[697], 0);
+    let timing = parse_bext_timing(&bytes[80..682], 617).unwrap();
+    assert_eq!((timing.version, timing.reference), (1, replacement));
+}
+
+#[test]
 fn unapproved_bext_fields_are_rejected_before_writing() {
     let reference = Reference {
         samples_since_midnight: 0,

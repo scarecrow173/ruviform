@@ -44,8 +44,9 @@ pub mod media {
         pub mod wav {
             #[cfg(feature = "codec-wav")]
             pub use ruviform_io_wav::{
-                NativeF64WavWriter, WavContainer, WavEncoder, WavMuxer, WavOutputSpec, WavReceipt,
-                WavSizePlan, WavWriteOptions, capabilities, make_encoder, open_muxer, plan_wav,
+                BextMetadata, BextTimeReference, NativeF64WavWriter, WavContainer, WavEncoder,
+                WavMuxer, WavOutputSpec, WavReceipt, WavSizePlan, WavWriteOptions, capabilities,
+                make_encoder, open_muxer, plan_wav,
             };
             #[cfg(feature = "codec-rf64-read")]
             pub use ruviform_io_wav::{Rf64Facts, Rf64PcmReader};
