@@ -38,7 +38,7 @@ jobs:
       - name: Set up locked CI toolchain
         uses: scarecrow173/actions/actions/setup-ci-toolchain@eef6c516ba96260b43d04e9ddf339a047ac5e86e
         with:
-          tools: ${{ matrix.os == 'ubuntu-latest' && 'rust sccache prek actionlint node' || 'rust sccache' }}
+          tools: ${{ matrix.os == 'ubuntu-latest' && 'rust sccache prek actionlint node cargo-nextest cargo-machete' || 'rust sccache' }}
           cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - name: Measure disk usage (before build)
         if: matrix.os == 'ubuntu-latest'
@@ -74,6 +74,8 @@ jobs:
         run: mise run build-full
       - name: Test workspace (mise run test-full)
         run: mise run test-full
+        env:
+          RVF_CI_CARGO_TIMINGS: ${{ runner.os == 'Linux' && '1' || '0' }}
       - name: Require non-empty RT contract test selection
         shell: bash
         run: |
@@ -132,6 +134,24 @@ jobs:
           df -h
           du -sh target
           du -sh target/ci/deps target/ci/build 2>/dev/null || true
+      - name: Audit unused dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: cargo machete --skip-target-dir --skip crates/ruviform-ui-test/fixtures/driver-lab/boundary/negative
+      - name: Upload Cargo compilation timings (Linux)
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cargo-timings-attempt-${{ github.run_attempt }}
+          path: target/cargo-timings/*.html
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Summarize Cargo timings and test source (Linux)
+        if: always() && runner.os == 'Linux'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: scarecrow173/actions/actions/summarize-build-audit@2125543b9fa3ec854db3d742321b73ee7e6b68a4
+        with:
+          timings_dir: target/cargo-timings
   ui-gpui-verify:
     name: ui-gpui-verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

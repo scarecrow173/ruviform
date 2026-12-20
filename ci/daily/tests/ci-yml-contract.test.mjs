@@ -357,6 +357,11 @@ test("CI: packed required job commands retain their exact approval and OS condit
       }
     }
   }
+  const verify=ciJob(ci,"verify");
+  assert.match(verify, /rust sccache prek actionlint node cargo-nextest cargo-machete/);
+  assert.match(verify, /cargo machete --skip-target-dir --skip crates\/ruviform-ui-test\/fixtures\/driver-lab\/boundary\/negative/);
+  assert.match(verify, /retention-days: 14/);
+  assert.match(verify, /continue-on-error: true\n        timeout-minutes: 1\n        uses: scarecrow173\/actions\/actions\/summarize-build-audit@[0-9a-f]{40}/);
   const mac=ciJob(ci,"verify-macos");
   assert.match(mac, /if: vars\.CI_MACOS_DISABLED != '1'/);
   assert.match(mac, /timeout-minutes: 60/);
