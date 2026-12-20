@@ -40,20 +40,42 @@ jobs:
         with:
           event-sha: ${{ github.sha }}
 
-      - name: Set up mise
+      - name: Install locked Rust and sccache with mise
+        if: vars.CI_SCCACHE_DISABLE != '1'
+        id: pr-primary-mise
+        continue-on-error: true
         uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        env:
+          MISE_ENABLE_TOOLS: rust,sccache
         with:
-          install: false
+          install: true
+          install_args: --locked rust sccache
+          cache: true
+          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
+          cache_key_prefix: ruviform-mise-tools-v1
+          persist_github_token: false
+          cache_save: false
+
+      - name: Install locked PR Rust without sccache
+        if: steps.pr-primary-mise.outcome != 'success'
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        env:
+          MISE_ENABLE_TOOLS: rust
+        with:
+          install: true
+          install_args: --locked rust
           cache: false
+          cache_save: false
+          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
           persist_github_token: false
 
-      - name: Restore the pinned Rust toolchain and job-local sccache
+      - name: Select the job-local sccache executable
+        if: steps.pr-primary-mise.outcome == 'success'
+        shell: bash
         env:
           MISE_ENABLE_TOOLS: rust,sccache
         run: |
-          mise trust
-          mise install --locked rust sccache
-          # mise exec can put shims before GITHUB_PATH under the Rust-only allowlist.
+          # The Rust-only allowlist on later steps can hide the sccache shim.
           sccache_bin="$(mise which sccache)"
           [[ "$sccache_bin" == /* && -x "$sccache_bin" ]]
           printf 'RUSTC_WRAPPER=%s\n' "$sccache_bin" >> "$GITHUB_ENV"
@@ -88,6 +110,72 @@ jobs:
           )
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
 
+      - name: Start the Full CI sccache reader
+        if: steps.pr-primary-mise.outcome == 'success'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const token = process.env.ACTIONS_RUNTIME_TOKEN;
+            const url = process.env.ACTIONS_RESULTS_URL;
+            if (!token || !url) {
+              core.warning('Actions cache credentials unavailable; using job-local sccache.');
+              return;
+            }
+            const { execFile } = require('node:child_process');
+            const { promisify } = require('node:util');
+            const run = promisify(execFile);
+            const sccache = process.env.RUSTC_WRAPPER;
+            // The same-repository PR job can use only GitHub's PR-scoped
+            // cache credential. Give it only to the read-only daemon, not
+            // to subsequent shell steps or Cargo. No repository credentials.
+            const clientEnv = {};
+            for (const key of ['HOME', 'PATH', 'TMPDIR', 'LANG', 'RUNNER_TRACKING_ID']) {
+              if (process.env[key]) clientEnv[key] = process.env[key];
+            }
+            const daemonEnv = { ...clientEnv,
+              ACTIONS_RUNTIME_TOKEN: token,
+              ACTIONS_RESULTS_URL: url,
+              ACTIONS_CACHE_SERVICE_V2: 'on',
+              SCCACHE_GHA_ENABLED: 'on',
+              SCCACHE_GHA_VERSION: 'ruviform-v1-Linux',
+              SCCACHE_GHA_RW_MODE: 'READ_ONLY',
+            };
+            const stats = async () => JSON.parse((await run(sccache,
+              ['--show-adv-stats', '--stats-format', 'json'], { env: clientEnv, timeout: 10000 })).stdout);
+            const stop = async () => {
+              try {
+                await run(sccache, ['--stop-server'], { env: clientEnv, timeout: 10000 });
+              } catch {
+                // A failed startup can leave no server. Prove that below.
+              }
+              if ((await stats()).effective_cache_mode !== null) {
+                throw new Error('A previous sccache daemon is still reachable.');
+              }
+            };
+            try {
+              try {
+                await run(sccache, ['--start-server'], { env: daemonEnv, timeout: 30000 });
+              } catch {
+                await stop();
+                await run(sccache, ['--start-server'], { env: clientEnv, timeout: 30000 });
+                if (!(await stats()).cache_location.startsWith('Local disk:')) {
+                  throw new Error('Could not verify the local sccache fallback.');
+                }
+                core.warning('Remote sccache unavailable; using the verified local cache.');
+                return;
+              }
+              const active = await stats();
+              if (active.effective_cache_mode !== 'ReadOnly' || !active.cache_location.startsWith('ghac,')) {
+                await stop();
+                core.setFailed('sccache is not using a read-only GitHub Actions backend.');
+                return;
+              }
+              core.exportVariable('PR_SCCACHE_REMOTE', '1');
+              core.info('Using the Full CI sccache namespace in read-only mode.');
+            } catch {
+              core.setFailed('Could not start the read-only sccache daemon.');
+            }
+
       - name: Strict Clippy with consumer SDK features
         run: |
           mise exec -- cargo clippy --locked --workspace --all-targets --profile ci --features "$SDK_FEATURES" -- -D warnings
@@ -114,4 +202,11 @@ jobs:
       - name: Report job-local sccache statistics
         if: always()
         run: |
-          if [[ -n "${RUSTC_WRAPPER:-}" ]]; then "$RUSTC_WRAPPER" --show-stats; fi
+          if [[ -z "${RUSTC_WRAPPER:-}" ]]; then exit 0; fi
+          "$RUSTC_WRAPPER" --show-adv-stats
+          if [[ "${PR_SCCACHE_REMOTE:-}" == 1 ]]; then
+            # v0.19 counts locally rejected read-only puts as write errors.
+            # An effective read-only backend must have zero successful writes.
+            "$RUSTC_WRAPPER" --show-adv-stats --stats-format json |
+              jq -e '.effective_cache_mode == "ReadOnly" and .stats.cache_writes == 0 and (.cache_location | startswith("ghac,"))'
+          fi

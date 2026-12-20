@@ -75,12 +75,57 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: df -h
 
+      - name: Install locked Rust and sccache with mise
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        id: linux-primary-mise
+        continue-on-error: true
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        env:
+          MISE_ENABLE_TOOLS: rust,sccache
+        with:
+          install: true
+          install_args: --locked rust sccache
+          cache: true
+          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
+          cache_key_prefix: ruviform-mise-tools-v1
+          persist_github_token: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+
+      - name: Install locked Linux Rust without sccache
+        if: runner.os == 'Linux' && steps.linux-primary-mise.outcome != 'success'
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        env:
+          MISE_ENABLE_TOOLS: rust
+        with:
+          install: true
+          install_args: --locked rust
+          cache: false
+          cache_save: false
+          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
+          persist_github_token: false
+
+      - name: Install the remaining Linux CI tools
+        if: runner.os == 'Linux'
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        env:
+          MISE_ENABLE_TOOLS: prek,actionlint,node
+        with:
+          install: true
+          install_args: --locked prek actionlint node
+          cache: false
+          cache_save: false
+          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
+          persist_github_token: false
+
       - name: Set up mise
+        if: runner.os == 'Windows'
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
+        if: runner.os == 'Windows'
         run: |
           mise trust
           mise install --locked rust prek actionlint node
@@ -107,14 +152,24 @@ jobs:
       # `run` steps — the github-script step re-exports them plus
       # RUSTC_WRAPPER/SCCACHE_* via GITHUB_ENV. Kill switch: repo variable
       # CI_SCCACHE_DISABLE=1 skips every sccache step so cargo runs plain rustc.
+      - name: Select the locked Linux sccache executable
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1' && steps.linux-primary-mise.outcome == 'success'
+        shell: bash
+        env:
+          MISE_ENABLE_TOOLS: rust,sccache
+        run: |
+          sccache_bin="$(mise which sccache)"
+          [[ "$sccache_bin" == /* && -x "$sccache_bin" ]]
+          printf 'RF_LINUX_SCCACHE_BIN=%s\n' "$sccache_bin" >> "$GITHUB_ENV"
+
       - name: Set up sccache
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.19.0"
 
       - name: Export sccache GHA backend env
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1' && (runner.os == 'Windows' || steps.linux-primary-mise.outcome == 'success')
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -123,18 +178,19 @@ jobs:
             const gha = token !== '' && url !== '';
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
             core.exportVariable('ACTIONS_RESULTS_URL', url);
+            if (gha) core.exportVariable('ACTIONS_CACHE_SERVICE_V2', 'on');
             core.exportVariable('SCCACHE_GHA_ENABLED', gha ? 'true' : 'false');
             core.exportVariable('SCCACHE_GHA_VERSION', `ruviform-v1-${process.env.RUNNER_OS || 'unknown'}`);
-            core.exportVariable('RUSTC_WRAPPER', 'sccache');
+            core.exportVariable('RUSTC_WRAPPER', process.env.RF_LINUX_SCCACHE_BIN || 'sccache');
             core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
 
       - name: Verify sccache environment
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1' && (runner.os == 'Windows' || steps.linux-primary-mise.outcome == 'success')
         shell: bash
         run: |
           set -euo pipefail
-          command -v sccache
-          sccache --version
+          command -v "$RUSTC_WRAPPER"
+          "$RUSTC_WRAPPER" --version
           echo "RUSTC_WRAPPER=$RUSTC_WRAPPER"
           echo "SCCACHE_GHA_ENABLED=$SCCACHE_GHA_ENABLED"
           echo "SCCACHE_GHA_VERSION=$SCCACHE_GHA_VERSION"
@@ -175,9 +231,10 @@ jobs:
         run: mise run test-full
 
       - name: sccache statistics
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1' && (runner.os == 'Windows' || steps.linux-primary-mise.outcome == 'success')
         shell: bash
-        run: sccache --show-stats || true
+        run: |
+          "$RUSTC_WRAPPER" --show-stats || true
 
       - name: Measure disk usage (after build)
         if: matrix.os == 'ubuntu-latest'
@@ -215,6 +272,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -232,13 +290,13 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Set up sccache
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.19.0"
 
       - name: Export sccache GHA backend env
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -253,7 +311,7 @@ jobs:
             core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
 
       - name: Verify sccache environment
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -276,7 +334,7 @@ jobs:
         run: mise run test-full
 
       - name: sccache statistics
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
         run: sccache --show-stats || true
 
@@ -304,6 +362,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -362,6 +421,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -417,6 +477,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -473,6 +534,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -541,6 +603,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -595,6 +658,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -642,6 +706,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -699,6 +764,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -760,6 +826,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -820,6 +887,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -864,13 +932,13 @@ jobs:
       # sccache keeps distinct by construction. Kill switch: repo
       # variable CI_SCCACHE_DISABLE=1.
       - name: Set up sccache
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.19.0"
 
       - name: Export sccache GHA backend env
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -885,7 +953,7 @@ jobs:
             core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
 
       - name: Verify sccache environment
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -932,7 +1000,7 @@ jobs:
         run: mise run test-ui-consumer-observation
 
       - name: sccache statistics
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
         run: sccache --show-stats || true
 
@@ -973,6 +1041,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -1001,13 +1070,13 @@ jobs:
       # sccache keeps distinct by construction. Kill switch: repo
       # variable CI_SCCACHE_DISABLE=1.
       - name: Set up sccache
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.19.0"
 
       - name: Export sccache GHA backend env
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -1022,7 +1091,7 @@ jobs:
             core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
 
       - name: Verify sccache environment
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -1066,7 +1135,7 @@ jobs:
         run: mise run test-ui-consumer-observation
 
       - name: sccache statistics
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
         run: sccache --show-stats || true
 
@@ -1105,6 +1174,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
@@ -1142,13 +1212,13 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-ui-gpui-
 
       - name: Set up sccache
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.19.0"
 
       - name: Export sccache GHA backend env
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -1163,7 +1233,7 @@ jobs:
             core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
 
       - name: Verify sccache environment
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -1191,7 +1261,7 @@ jobs:
           retention-days: 30
 
       - name: sccache statistics
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
         run: sccache --show-stats || true
 
@@ -1221,6 +1291,7 @@ jobs:
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
         run: |
