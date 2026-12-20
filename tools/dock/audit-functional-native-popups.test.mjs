@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { auditNativePopups } from './audit-functional-native-popups.mjs';
@@ -109,7 +109,7 @@ for(const [name,damage] of [
 });
 
 test('CLI independently hashes raw child/popup/audio artifacts and refuses substitution',()=>{
-  const dir=mkdtempSync(join(tmpdir(),'rf1242-native-popup-test-'));
+  const dir=mkdtempInTestTmp('rf1242-native-popup-test-');
   try {
     const [m,p,c,a]=artifacts();
     function write(name,data) {

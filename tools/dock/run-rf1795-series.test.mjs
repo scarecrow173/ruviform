@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import test from 'node:test';
 import { SERIES_SCHEDULE, planSeries, writeSeriesPlan } from './run-rf1795-series.mjs';
 
 test('rf1795 series preflight fixes the interleaved full-order/repetition design before launch', () => {
-  const dir = mkdtempSync(join(tmpdir(),'rf1795-plan-'));
+  const dir = mkdtempInTestTmp('rf1795-plan-');
   try {
     const env = {RVF_C4_MACHINE:'Windows x64 lab; CPU; GPU; driver; display'};
     const out = join(dir,'nested','new-series');

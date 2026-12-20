@@ -7,9 +7,9 @@
 
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -204,7 +204,7 @@ function buildManifest(subjectSha, subjectTree, ingestDigests) {
 }
 
 before(() => {
-  TEMPLATE = mkdtempSync(join(tmpdir(), "rf281-template-"));
+  TEMPLATE = mkdtempInTestTmp("rf281-template-");
   git(TEMPLATE, ["init", "-q"]);
   git(TEMPLATE, ["config", "core.autocrlf", "false"]);
   git(TEMPLATE, ["config", "core.eol", "lf"]);
@@ -280,7 +280,7 @@ before(() => {
 });
 
 function freshClone(t) {
-  const dir = mkdtempSync(join(tmpdir(), "rf281-clone-"));
+  const dir = mkdtempInTestTmp("rf281-clone-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   execFileSync("git", ["clone", "--quiet", TEMPLATE.replace(/\\/g, "/"), dir], {
     env: GIT_ENV,
@@ -358,7 +358,7 @@ test("external manifest mode is labelled diagnostic and supports exact-head", (t
   manifest.verificationSubject.treeSha = eTree;
   manifest.verificationEquivalence.recordedClassification = "ExactHeadVerified";
   digests.verificationSubject = { commitSha: SHAS.E, treeSha: eTree };
-  const dir = mkdtempSync(join(tmpdir(), "rf281-external-"));
+  const dir = mkdtempInTestTmp("rf281-external-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const mPath = join(dir, "manifest.json");
   const dPath = join(dir, "digests.json");

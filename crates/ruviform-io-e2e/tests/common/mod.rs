@@ -19,10 +19,10 @@ pub struct TestDir {
 }
 
 impl TestDir {
-    /// Creates a uniquely named empty directory under the system temp dir.
+    /// Creates a uniquely named empty directory under the configured test fixture root.
     #[must_use]
     pub fn new(tag: &str) -> Self {
-        let base = std::env::temp_dir();
+        let base = ruviform_test_support::test_tmp_dir();
         for _ in 0..64 {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now()

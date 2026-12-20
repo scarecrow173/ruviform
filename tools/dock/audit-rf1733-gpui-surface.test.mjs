@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import test from 'node:test';
 import { auditGpuiSurface } from './audit-rf1733-gpui-surface.mjs';
 
@@ -50,7 +50,7 @@ function passRows() {
 }
 
 function fixture(rows,{captures=['d3d11','dxgi'],control={},meta={}}={}) {
-  const dir = mkdtempSync(join(tmpdir(),'rf1733-gpui-surface-'));
+  const dir = mkdtempInTestTmp('rf1733-gpui-surface-');
   const text = jsonl(rows);
   writeFileSync(join(dir,'gpui-surface-events.jsonl'),text);
   writeFileSync(join(dir,'gpui-surface-control.json'),JSON.stringify({
@@ -117,7 +117,7 @@ test('gpui surface oracle is unsupported when no exact-size create event exists'
 
 test('gpui surface oracle is not run when events were lost in capture', () => {
   const rows = passRows();
-  const dir = mkdtempSync(join(tmpdir(),'rf1733-gpui-surface-'));
+  const dir = mkdtempInTestTmp('rf1733-gpui-surface-');
   const text = jsonl(rows);
   writeFileSync(join(dir,'gpui-surface-events.jsonl'),text);
   writeFileSync(join(dir,'gpui-surface-control.json'),JSON.stringify({

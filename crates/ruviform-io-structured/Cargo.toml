@@ -50,6 +50,7 @@ quick-xml = { version = "=0.42.0", default-features = false, optional = true }
 ruviform-io-file = { path = "../ruviform-io-file", optional = true }
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 serde = { version = "1", features = ["derive"] }
 # - proptest: Issue #806 D層 formal verification slice 3 — structured
 #   document parser family（各形式 `from_reader` ・ `InputLimits` /

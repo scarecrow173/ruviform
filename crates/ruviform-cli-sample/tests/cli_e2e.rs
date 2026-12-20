@@ -48,7 +48,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ruviform_test_support::test_tmp_dir().join(format!(
             "ruviform-cli-sample-e2e-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

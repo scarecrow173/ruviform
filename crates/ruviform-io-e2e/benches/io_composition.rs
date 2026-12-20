@@ -17,7 +17,7 @@
 //!   `ruviform-io-file`'s `fault-injection` feature is unified into
 //!   this build via the dev-dep — it adds `#[cfg]`-gated code only
 //!   and does not alter the hot path.
-//! - **FS / OS**: real filesystem under `std::env::temp_dir()`
+//! - **FS / OS**: real filesystem under `ruviform_test_support::test_tmp_dir()`
 //!   (environment-dependent — path printed in the env block and
 //!   recorded in `evidence/rf306/`).
 //! - **Baseline revision**: the git SHA of the measured tree is
@@ -195,7 +195,7 @@ fn checksum_stream<R: Read>(r: &mut R, size: u64) -> u64 {
 // Bench workspace — a unique temp dir per process, removed on exit.
 // ---------------------------------------------------------------------------
 
-/// Unique bench temp dir under the system temp dir; recursive
+/// Unique bench temp dir under the configured test fixture root; recursive
 /// cleanup on drop (mirrors `tests/common::TestDir`'s RAII shape —
 /// bench targets cannot reach `tests/common`).
 struct BenchDir {
@@ -204,7 +204,7 @@ struct BenchDir {
 
 impl BenchDir {
     fn new() -> Self {
-        let base = std::env::temp_dir();
+        let base = ruviform_test_support::test_tmp_dir();
         for _ in 0..64 {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -325,7 +325,10 @@ fn print_env_metadata() {
         println!("rustc: {}", rustc_version());
         println!("criterion: {}", criterion_version());
         println!("ruviform-io-e2e: {}", env!("CARGO_PKG_VERSION"));
-        println!("temp_dir: {}", std::env::temp_dir().display());
+        println!(
+            "temp_dir: {}",
+            ruviform_test_support::test_tmp_dir().display()
+        );
     });
 }
 

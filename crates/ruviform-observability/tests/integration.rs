@@ -348,7 +348,7 @@ mod logging {
 
     #[test]
     fn attach_logging_reports_sink_health_and_closes_on_shutdown() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
         let built = build_logging(&LoggingConfig {
             sinks: vec![file_sink(dir.path(), "obs11")],
         })
@@ -384,7 +384,7 @@ mod logging {
 
     #[test]
     fn attach_logging_rejected_outside_active_states() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
         let built = build_logging(&LoggingConfig {
             sinks: vec![file_sink(dir.path(), "obs11c")],
         })
@@ -409,7 +409,7 @@ mod logging {
 
     #[test]
     fn restart_reattaches_fresh_logging() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
         let mut runner = ObservationRunner::new();
         runner.prepare(&config()).unwrap();
         let built = build_logging(&LoggingConfig {

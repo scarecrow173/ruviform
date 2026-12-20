@@ -41,6 +41,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # The E2E minimal host needs ProcessConfig/TransportInfo value types.
 ruviform-audio-core = { path = "../ruviform-audio-core" }
 

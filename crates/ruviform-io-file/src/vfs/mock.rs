@@ -433,7 +433,7 @@ impl VfsDir for MockVfsDir {
             (n.data.clone(), n.probe())
         };
         // Materialize into a real temp file so `Read`/`Seek` work.
-        let path = std::env::temp_dir().join(format!(
+        let path = ruviform_test_support::test_tmp_dir().join(format!(
             "rvf-mock-{:x}-{}-{counter:x}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -546,7 +546,7 @@ impl VfsDir for MockVfsDir {
             .unwrap()
             .insert(name.to_os_string(), Arc::clone(&node));
         fs.nodes.insert(path, node);
-        let path = std::env::temp_dir().join(format!(
+        let path = ruviform_test_support::test_tmp_dir().join(format!(
             "rvf-mock-create-{:x}-{}",
             std::process::id(),
             fs.nodes.len()

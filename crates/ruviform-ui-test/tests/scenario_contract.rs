@@ -345,7 +345,7 @@ fn golden_key() -> GoldenKey {
 }
 
 fn golden_store() -> (std::path::PathBuf, BaselineStore) {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = ruviform_test_support::test_tmp_dir().join(format!(
         "ruviform-scenario-golden-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()

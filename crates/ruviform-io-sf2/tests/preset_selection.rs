@@ -68,8 +68,8 @@ fn changed_file_with_same_name_and_length_is_not_the_original() {
     use std::fs::{self, File, OpenOptions};
     use std::io::Write;
     // create_new prevents replacing an unrelated or left-over test file.
-    let file =
-        std::env::temp_dir().join(format!("ruviform-sf2-{}-identity.sf2", std::process::id()));
+    let file = ruviform_test_support::test_tmp_dir()
+        .join(format!("ruviform-sf2-{}-identity.sf2", std::process::id()));
     let mut handle = OpenOptions::new()
         .write(true)
         .create_new(true)

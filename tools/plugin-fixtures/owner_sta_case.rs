@@ -215,8 +215,8 @@ fn owner_sta_real_abi() {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("ruviform-owner-sta-{}-{n}.log", std::process::id()));
+        let path = ruviform_test_support::test_tmp_dir()
+            .join(format!("ruviform-owner-sta-{}-{n}.log", std::process::id()));
         let mut child = Command::new(std::env::current_exe().unwrap());
         child
             .args([

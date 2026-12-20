@@ -25,3 +25,6 @@ path = "src/bin/theme_codegen.rs"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }

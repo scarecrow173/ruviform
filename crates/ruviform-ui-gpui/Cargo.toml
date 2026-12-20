@@ -121,6 +121,7 @@ windows-sys = { version = "0.61", optional = true, features = [
 x11rb = { version = "0.13.1", optional = true, features = ["image"] }
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # - ruviform-ui-test: the shared Window/Dock lifecycle fixture
 #   (`lifecycle::run_lifecycle`) that the Fake and GPUI drivers both run
 #   (Issue #386). Test-only; the production graph is untouched, and the

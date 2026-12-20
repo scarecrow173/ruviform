@@ -43,6 +43,8 @@ fn main() {
             },
             SinkConfig {
                 destination: SinkDestination::RollingFile {
+                    // Example runtime log output, not test fixture output; the
+                    // test-only override intentionally does not apply here.
                     directory: std::env::temp_dir().join("ruviform-observability-example-logs"),
                     filename_prefix: "example".to_owned(),
                     // `example.YYYY-MM-DD.log` — the `.{date}.{suffix}`

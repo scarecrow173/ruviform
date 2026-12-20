@@ -442,7 +442,7 @@ fn large_staged_4gib_boundary() {
     // Largest payload + headroom — the preflight probe must cover the
     // worst case, not an average.
     let required = 4 * GIB + 1 + PROBE_MARGIN;
-    let temp_dir = std::env::temp_dir();
+    let temp_dir = ruviform_test_support::test_tmp_dir();
     eprintln!(
         "G01 lane: sizes={SIZES:?} required_probe_bytes={required} temp_dir={}",
         temp_dir.display()

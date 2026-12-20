@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import test from 'node:test';
 import { auditRf1733, RF1733_SCHEMA, RF1733_SEPARATION_SCHEMA, RF1735_PRODUCTION_SCHEMA, RF1733_WORKLOAD_SHA256 } from './audit-rf1733.mjs';
 import { auditSeparationSeries, usable } from './audit-rf1733-separation-series.mjs';
@@ -174,7 +174,7 @@ function writeTextureFixture(dir, arms) {
 }
 
 function fixture({separation = false, production = false, reverse = false, productionOrder = null} = {}) {
-  const dir = mkdtempSync(join(tmpdir(),'rf1733-audit-'));
+  const dir = mkdtempInTestTmp('rf1733-audit-');
   const forward = ['closed','floating','floating-320x240','b0-keys','b0-320x240'];
   const productionForward = ['closed','floating','prod-l1-direct'];
   const productionOrders = {
@@ -354,8 +354,6 @@ test('rf1735 production auditor validates the production suite, order and deltas
     assert.equal(report.production.deltas.mean.prod_minus_floating,100);
   }
 });
-
-
 
 test('rf1735 production auditor accepts every predeclared full-order permutation', async () => {
   for (const order of ['forward','reverse','closed-prod-floating','floating-closed-prod','floating-prod-closed','prod-closed-floating']) {

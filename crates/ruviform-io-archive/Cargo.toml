@@ -35,6 +35,7 @@ unicode-normalization = "0.1"
 ruviform-io-file = { path = "../ruviform-io-file" }
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # tar.gz composition tests: the TAR layer's finish must be separable
 # from the compression layer's trailer verification.
 ruviform-io-compression = { path = "../ruviform-io-compression", features = ["gzip"] }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import test from 'node:test';
 import { auditRf1795Soak, RF1795_SOAK_SCHEMA, soakStabilityNegativeControl } from './audit-rf1795-soak.mjs';
 import { RF1733_WORKLOAD_SHA256 } from './audit-rf1733.mjs';
@@ -9,7 +9,7 @@ import { RF1733_WORKLOAD_SHA256 } from './audit-rf1733.mjs';
 const hex = ch => ch.repeat(64);
 
 function incompleteFixture() {
-  const dir = mkdtempSync(join(tmpdir(),'rf1795-soak-audit-'));
+  const dir = mkdtempInTestTmp('rf1795-soak-audit-');
   const header = {
     kind:'run',schema:RF1795_SOAK_SCHEMA,method:'PROD',workload:'keys',
     workload_sha256:RF1733_WORKLOAD_SHA256,abi:'vst3',suite:'production-soak',

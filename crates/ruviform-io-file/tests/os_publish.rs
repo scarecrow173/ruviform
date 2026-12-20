@@ -2,7 +2,7 @@
 //!
 //! Everything here exercises the real `OsFileOps` path through the
 //! public `StagedFile`/`SealedFile` API on a real filesystem (a unique
-//! workdir under `std::env::temp_dir()`). Inducible failures
+//! workdir under `ruviform_test_support::test_tmp_dir()`). Inducible failures
 //! (existing destination, directory destination, missing parent,
 //! exclusive-share/read-only directory) are exercised for real;
 //! failures that cannot be induced safely in CI (mid-publish
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 /// A unique, real filesystem workdir for one test.
 fn workdir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = ruviform_test_support::test_tmp_dir().join(format!(
         "rvf-ospub-{tag}-{}-{:x}",
         std::process::id(),
         std::time::SystemTime::now()

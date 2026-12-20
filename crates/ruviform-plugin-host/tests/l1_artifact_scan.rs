@@ -16,8 +16,8 @@ struct Fixtures(PathBuf);
 impl Fixtures {
     fn new() -> Self {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root =
-            std::env::temp_dir().join(format!("rf1725-owned-{}-{serial}", std::process::id()));
+        let root = ruviform_test_support::test_tmp_dir()
+            .join(format!("rf1725-owned-{}-{serial}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         Self(root)
     }

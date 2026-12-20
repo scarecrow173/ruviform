@@ -655,6 +655,9 @@ fn pump_until<T>(
 /// Per-generation explicit `WebView2` user-data folder. A generation-
 /// scoped child avoids sharing browser-profile locks across close/reopen
 /// while staying entirely under the test-provided root or `%TEMP%`.
+/// This is plugin runtime profile state rather than test fixture output, and
+/// it already has the dedicated `USER_DATA_ROOT_ENV` override, so the
+/// test-fixture override intentionally does not apply here.
 fn user_data_dir(generation: u32) -> PathBuf {
     let root = std::env::var_os(USER_DATA_ROOT_ENV).map_or_else(
         || std::env::temp_dir().join(format!("rvf-wv2-{}", std::process::id())),

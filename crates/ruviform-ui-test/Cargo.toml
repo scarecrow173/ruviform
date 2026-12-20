@@ -42,6 +42,7 @@ png = "0.18"
 base64 = "0.22"
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # - ruviform-ui-theme: Issue #387 semantic fixtures resolve the two
 #   product-theme DTCG fixtures (synvelis-dark / audiolens-dark) to
 #   prove the semantic machine is theme-independent (T3 2-theme

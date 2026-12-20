@@ -170,7 +170,7 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ruviform_test_support::test_tmp_dir().join(format!(
             "rf-git-tree-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed),

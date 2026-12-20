@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import { checkIndex, classify, inventory, render, Violation } from './workspace.mjs';
 
 const member = name => ({
@@ -13,7 +13,7 @@ const member = name => ({
 const readme = ['a', 'b'].map(n => '| [`' + n + '`](' + n + '/README.md) |').join('\n');
 
 function fixture(t, reversed = false) {
-  const dir = mkdtempSync(join(tmpdir(), 'workspace '));
+  const dir = mkdtempInTestTmp('workspace ');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = (...segments) => join(dir, ...segments);
   const guard = path('tools/architecture/workspace.sha256');

@@ -703,7 +703,7 @@ mod tests {
         // The real OS backend (IO-IMP-02) stages an exclusive temp
         // sibling; `abort` removes it. Full real-FS coverage lives in
         // `tests/os_publish.rs`.
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ruviform_test_support::test_tmp_dir().join(format!(
             "rvf-staged-create-{}-{:x}",
             std::process::id(),
             std::time::SystemTime::now()

@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn records_are_bound_and_partial_runs_never_overwrite() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ruviform_test_support::test_tmp_dir().join(format!(
             "rf1242-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import { fileURLToPath } from 'node:url';
 import { pair, clapPair } from './audit-pair.mjs';
 import { auditClapDual, auditDual } from './audit-pair-device.mjs';
@@ -104,7 +104,7 @@ for (const [name,alter] of Object.entries({
 });
 
 test('CLI binds raw callback digest and rejects truncation',()=>{
-  const out=mkdtempSync(join(tmpdir(),'rf1242-pair-'));
+  const out=mkdtempInTestTmp('rf1242-pair-');
   try {
     const {rows,audio}=fixture();
     const file=join(out,'audio.jsonl');
@@ -162,7 +162,7 @@ for (const [name,change] of Object.entries({
 });
 
 test('CLAP CLI binds B callback digest and PID-specific child receipt files',()=>{
-  const out=mkdtempSync(join(tmpdir(),'rf1242-clap-pair-'));
+  const out=mkdtempInTestTmp('rf1242-clap-pair-');
   try {
     const f=clapFixture();
     writeFileSync(join(out,'clap-pair.jsonl'),jsonl(f.rows));
@@ -201,7 +201,7 @@ test('CLAP dual route uses the same audited pair snapshot and all three child lo
   const b=callbacks(Math.ceil(f.m['B-final'].display.qpc/10)+20,0);
   const hash=rows=>createHash('sha256').update(jsonl(rows)).digest('hex');
   Object.assign(f.m.wasapi,{...clock,session_guid:guid(1),sample_count:b.length,samples_sha256:hash(b)});
-  const out=mkdtempSync(join(tmpdir(),'rf1242-clap-dual-'));
+  const out=mkdtempInTestTmp('rf1242-clap-dual-');
   function archive(){
     writeFileSync(join(out,'clap-pair.jsonl'),jsonl(f.rows));
     writeFileSync(join(out,'audio.jsonl'),jsonl(b));

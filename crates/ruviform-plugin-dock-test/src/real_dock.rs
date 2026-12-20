@@ -20146,7 +20146,7 @@ mod tests {
     /// exact bytes on disk — the AC4 artifact evidence shape.
     #[test]
     fn save_pixel_artifact_records_path_and_sha256() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ruviform_test_support::test_tmp_dir().join(format!(
             "plugin-dock-real-artifact-test-{}",
             std::process::id()
         ));

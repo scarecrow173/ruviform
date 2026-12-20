@@ -223,7 +223,7 @@ fn lab_story_al_waveform_seek_gpui_matrix() {
 // ---------------------------------------------------------------------
 
 fn golden_store() -> (std::path::PathBuf, BaselineStore) {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = ruviform_test_support::test_tmp_dir().join(format!(
         "ruviform-lab-story-golden-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()

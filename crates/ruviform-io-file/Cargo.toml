@@ -41,3 +41,6 @@ windows-sys = { version = "0.61", features = [
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }

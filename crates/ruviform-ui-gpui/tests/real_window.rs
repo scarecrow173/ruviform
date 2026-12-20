@@ -286,7 +286,7 @@ fn capture_backend_note() -> &'static str {
 /// so `baseline_missing` → candidate → promote → `pass` is exercised
 /// every time.
 fn golden_store(tag: &str) -> BaselineStore {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = ruviform_test_support::test_tmp_dir().join(format!(
         "ruviform-real-window-golden-{tag}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -358,7 +358,7 @@ fn dump_png_evidence(
 /// oracle walk → idle/teardown pixel capture → story-keyed
 /// `golden_check` promote→pass loop → driver-lab evidence row.
 fn real_window_cell(fixture: &StoryFixture, theme_name: &str, scale_factor: f64) {
-    let staging_root = std::env::temp_dir().join(format!(
+    let staging_root = ruviform_test_support::test_tmp_dir().join(format!(
         "ruviform-real-window-staging-{}-{}-{}-{}",
         fixture.story_id,
         theme_name,

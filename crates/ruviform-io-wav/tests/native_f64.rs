@@ -145,7 +145,8 @@ fn partial_write_seek_and_flush_are_terminal() {
 }
 #[test]
 fn staged_readback_without_publication_preserves_old_destination() {
-    let base = std::env::temp_dir().join(format!("rf-native-f64-{}", std::process::id()));
+    let base =
+        ruviform_test_support::test_tmp_dir().join(format!("rf-native-f64-{}", std::process::id()));
     std::fs::create_dir(&base).unwrap();
     let path = base.join("out.wav");
     std::fs::write(&path, b"old").unwrap();

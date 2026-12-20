@@ -23,7 +23,7 @@ fn manifest_path() -> PathBuf {
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = ruviform_test_support::test_tmp_dir().join(format!(
         "ruviform-ui-theme-codegen-{}-{tag}",
         std::process::id()
     ));

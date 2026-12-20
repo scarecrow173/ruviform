@@ -407,6 +407,15 @@
       "feature": "audio"
     },
     {
+      "name": "ruviform-test-support",
+      "layer": "testing",
+      "role": "test",
+      "summary": "テストfixture出力先の中央解決",
+      "entry": "ruviform_test_support::test_tmp_dir",
+      "source": "crates/ruviform-test-support/src/lib.rs",
+      "feature": null
+    },
+    {
       "name": "ruviform-ui",
       "layer": "services",
       "role": "library",

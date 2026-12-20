@@ -60,14 +60,13 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   openSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { mkdtempInTestTmp } from "../../tools/test-tmp.mjs";
 import { fileURLToPath } from "node:url";
 import { CLAP_PIN, checkClapPin } from "./clap-pin.mjs";
 
@@ -413,10 +412,10 @@ export const PRESET_CASES = Object.freeze([
 // validator itself exits, so a piped spawnSync blocks until its
 // timeout and records a spurious ETIMEDOUT that masks the completed
 // report. File-backed stdio returns as soon as the validator process
-// exits. Temporary files are left for the OS to reap — orphaned
+// exits. Temporary files are intentionally left in place — orphaned
 // grandchildren may hold them open on Windows.
 export function spawnCapture(exe, args, { timeout } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "rf-abi-validator-"));
+  const dir = mkdtempInTestTmp("rf-abi-validator-");
   const outPath = join(dir, "stdout.txt");
   const errPath = join(dir, "stderr.txt");
   const outFd = openSync(outPath, "w");
@@ -846,7 +845,7 @@ export function run(opts) {
       ),
     );
   } else {
-    const stageRoot = mkdtempSync(join(tmpdir(), "rf630-vst3-"));
+    const stageRoot = mkdtempInTestTmp("rf630-vst3-");
     try {
       const { bundleDir, innerPath } = stageVst3Bundle(vst3Dll, stageRoot, vst3BundleName);
       const leg = runVst3Leg({ validator: tools.vst3, bundle: bundleDir, name: vst3Label });

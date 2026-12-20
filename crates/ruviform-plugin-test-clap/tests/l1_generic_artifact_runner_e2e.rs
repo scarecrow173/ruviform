@@ -95,7 +95,7 @@ impl Drop for StagingDir {
 
 fn stage_artifact(test: &str) -> (StagingDir, PathBuf) {
     let serial = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
+    let dir = ruviform_test_support::test_tmp_dir().join(format!(
         "ruviform-rf1242-clap-{test}-{}-{serial}",
         std::process::id()
     ));
@@ -322,7 +322,7 @@ fn generic_artifact_runner_rejects_missing_artifact_path() {
 #[ignore = "requires the workspace-built generic artifact runner — run through mise run test-l1-real-plugin"]
 fn generic_artifact_runner_rejects_unsupported_artifact() {
     let serial = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
+    let dir = ruviform_test_support::test_tmp_dir().join(format!(
         "ruviform-rf1242-clap-unsupported-{}-{serial}",
         std::process::id()
     ));

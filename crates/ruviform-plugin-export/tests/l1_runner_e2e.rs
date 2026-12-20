@@ -2194,7 +2194,7 @@ fn assert_owner_gui_reopen_lifecycle(rows: &[OwnerAffinityRow], instances: usize
 /// lifecycle log fixtures.
 #[cfg(windows)]
 fn owner_affinity_log_path(tag: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!(
+    let path = ruviform_test_support::test_tmp_dir().join(format!(
         "rvpe-owner-affinity-{}-{tag}.log",
         std::process::id()
     ));
@@ -2589,8 +2589,8 @@ fn e2e_owner_affinity_clap_editor_real_abi() {
 /// Unique temp artifacts for the `WebView2` real-Floating lanes.
 #[cfg(windows)]
 fn webview2_lane_path(tag: &str, extension: &str) -> std::path::PathBuf {
-    let path =
-        std::env::temp_dir().join(format!("rvpe-wv2-{}-{tag}.{extension}", std::process::id()));
+    let path = ruviform_test_support::test_tmp_dir()
+        .join(format!("rvpe-wv2-{}-{tag}.{extension}", std::process::id()));
     if extension == "log" {
         let _ = std::fs::remove_file(&path);
     }
@@ -2827,8 +2827,8 @@ fn e2e_webview2_clap_editor_real_floating_failure_detected() {
     let log_path = owner_affinity_log_path("owner-clap-wv2-fail");
     let detail_path = webview2_lane_path("owner-clap-wv2-fail-detail", "log");
     let user_data_root = webview2_lane_path("owner-clap-wv2-fail-profile", "dir");
-    let missing_browser =
-        std::env::temp_dir().join(format!("rvpe-wv2-missing-browser-{}", std::process::id()));
+    let missing_browser = ruviform_test_support::test_tmp_dir()
+        .join(format!("rvpe-wv2-missing-browser-{}", std::process::id()));
     let key = unique_key("ownerwv2f");
     let _segment = create_segment(&key);
     let log_env = log_path.to_str().expect("owner affinity path is unicode");
@@ -4719,8 +4719,8 @@ fn e2e_gui_destroy_during_wedged_open_defers_reply_until_teardown() {
 /// A unique temp-file path for the lifecycle fixture's hook log —
 /// removed first so a stale file never leaks into the assertion.
 fn lifecycle_log_path(tag: &str) -> std::path::PathBuf {
-    let path =
-        std::env::temp_dir().join(format!("rvpe-lifecycle-{}-{tag}.log", std::process::id()));
+    let path = ruviform_test_support::test_tmp_dir()
+        .join(format!("rvpe-lifecycle-{}-{tag}.log", std::process::id()));
     let _ = std::fs::remove_file(&path);
     path
 }
@@ -4803,7 +4803,8 @@ fn command_control_drop_panic_never_answers_success() {
 /// leaks into the run.
 #[cfg(windows)]
 fn gate_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("rvpe-gate-{}-{tag}", std::process::id()));
+    let dir = ruviform_test_support::test_tmp_dir()
+        .join(format!("rvpe-gate-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create gate dir");
     dir
