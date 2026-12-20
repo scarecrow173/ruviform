@@ -8,9 +8,11 @@
   容量を超えても自動で RF64 に切り替えません。
 - **長尺・開始時刻・制限付きメタデータ**：[`plan_wav`](src/size.rs) でサイズを確認し、
   RF64 には `WavMuxer::with_options` と `WavWriteOptions::rf64()` を使います。
-  `with_bext_time_reference` は v0 の `bext` に
-  [午前 0 時からのサンプルフレーム数](src/bext.rs)だけを記録し、u64 の生値を
-  24 時間の内外にかかわらず保存します。`with_bext_metadata` は検証済みの
+  `with_bext_time_reference` は `bext` に
+  [午前 0 時からのサンプルフレーム数](src/bext.rs)を記録し、u64 の生値を
+  24 時間の内外にかかわらず保存します。すでに承認済み metadata を持つ chain では
+  全 field を保ち、reference だけを更新します。持たない chain では reference 以外を
+  zero-fill した v0 を作ります。`with_bext_metadata` は検証済みの
   [`BextMetadata`](src/bext.rs) を 1 個の `bext` として書きます。未検証の生 chunk、
   loudness、一般の BWF 対応ではありません。
 - **f64 の保持**：[`NativeF64WavWriter`](src/native_f64.rs) はインターリーブした

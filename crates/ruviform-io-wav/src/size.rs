@@ -38,7 +38,9 @@ impl WavWriteOptions {
             bext: None,
         }
     }
-    /// Add only the explicit first-sample reference in a zero-filled v0 bext.
+    /// Set the explicit first-sample reference in the bounded bext metadata.
+    /// Existing caller-approved fields are preserved; only the reference changes.
+    /// Without existing metadata this creates an otherwise zero-filled v0 bext.
     /// The unsigned 64-bit value is preserved even when it is outside one
     /// day at the stream rate. Not a declaration of general BWF compliance.
     #[must_use]

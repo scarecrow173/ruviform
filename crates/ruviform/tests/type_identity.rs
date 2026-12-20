@@ -33,4 +33,14 @@ fn owning_types_survive_export() {
         ruviform::music::transport::EngineFrame,
         ruviform_media_core::EngineFrame
     );
+    #[cfg(feature = "codec-wav")]
+    same!(
+        ruviform::media::codec::wav::BextMetadata,
+        ruviform_io_wav::BextMetadata
+    );
+    #[cfg(feature = "codec-wav")]
+    same!(
+        ruviform::media::codec::wav::BextTimeReference,
+        ruviform_io_wav::BextTimeReference
+    );
 }
