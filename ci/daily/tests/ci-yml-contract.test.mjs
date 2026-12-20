@@ -1,7 +1,6 @@
-// Issue #326 / #365 rule 1 contract test: after the PR/push CI retirement,
-// NO workflow file in .github/workflows/ may declare pull_request,
-// pull_request_target, or push triggers — a PR or main push must never
-// start the heavy Full CI or any PR-auxiliary action again. This guard is
+// Issue #326 / #365 contract: neither a PR nor a main push starts Full CI.
+// Allow only the non-required Linux SDK check to subscribe to pull_request.
+// The guard still forbids push and pull_request_target everywhere. It is
 // deliberately textual (stdlib only, no yaml dep): it extracts each file's
 // `on:` block and inspects ONLY the direct children of `on` — map keys
 // (`  push:`) and sequence items (`  - push`) at the first indented level —
@@ -141,7 +140,8 @@ export function directTriggers(block) {
   return triggers;
 }
 
-const BANNED = ["pull_request", "pull_request_target", "push"];
+const BANNED = ["pull_request_target", "push"];
+const PR_FAST_CHECK = "pr-fast-check.yml";
 
 test("every workflow file declares an `on:` block (no vacuous scan)", () => {
   for (const file of workflowFiles()) {
@@ -164,6 +164,205 @@ for (const trigger of BANNED) {
     }
   });
 }
+
+test("contract: only the dedicated read-only Linux check handles PRs", () => {
+  const pr = readWorkflow(PR_FAST_CHECK);
+  for (const file of workflowFiles()) {
+    const triggers = directTriggers(onBlock(readWorkflow(file))) ?? [];
+    assert.equal(triggers.includes("pull_request"), file === PR_FAST_CHECK, file);
+  }
+  assert.deepEqual(directTriggers(onBlock(pr)), ["pull_request"]);
+  assert.match(pr, /\n  pull_request:\n    branches: \[main\]\n    types: \[opened, reopened, synchronize\]/);
+  assert.match(pr, /\npermissions:\n  contents: read\n(?:\n)*\S/);
+  assert.equal((pr.match(/^ *permissions:/gm) ?? []).length, 1);
+  assert.match(pr, /cancel-in-progress: true/);
+  assert.ok(pr.includes("github.event.pull_request.number"));
+  assert.ok(pr.includes("github.event.pull_request.head.repo.full_name == github.repository"));
+  assert.match(pr, /\n    runs-on: ubuntu-latest\n/);
+  assert.match(pr, /\n          persist-credentials: false\n/);
+  assert.match(pr, /\n          cache: true\n/);
+  assert.match(pr, /\n          cache_save: false\n/);
+  assert.match(pr, /\n          persist_github_token: false\n/);
+  assert.match(pr, /\n          MISE_ENABLE_TOOLS: rust,sccache\n/);
+  assert.match(pr, /install_args: --locked rust sccache/);
+  assert.match(pr, /mise which sccache/);
+  assert.match(pr, /printf 'RUSTC_WRAPPER=%s\\n' "\$sccache_bin" >> "\$GITHUB_ENV"/);
+  assert.doesNotMatch(pr, /RUSTC_WRAPPER: sccache/);
+  assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-gpui-linux-deps@[0-9a-f]{40}\n        with:\n          profile: build/);
+  assert.match(pr, /binutils lld libasound2-dev libudev-dev/);
+  assert.doesNotMatch(pr, /\b(?:SCCACHE_CACHE_SIZE|secrets|track-ci|workflow_dispatch|pull_request_target)\b/);
+  assert.doesNotMatch(pr, /uses: actions\/cache(?:@|\/save@)/);
+  const start = pr.indexOf("      - name: Start the Full CI sccache reader");
+  const end = pr.indexOf("      - name: Strict Clippy", start);
+  assert.ok(start >= 0 && end > start);
+  const daemon = pr.slice(start, end);
+  const credential = /ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|SCCACHE_GHA_RW_MODE/;
+  assert.doesNotMatch(pr.slice(0, start) + pr.slice(end), credential);
+  assert.match(daemon, /SCCACHE_GHA_VERSION: 'ruviform-v1-Linux'/);
+  assert.match(daemon, /SCCACHE_GHA_RW_MODE: 'READ_ONLY'/);
+  assert.match(daemon, /\['--start-server'\], \{ env: daemonEnv,/);
+  assert.doesNotMatch(daemon, /core\.exportVariable\((?!'PR_SCCACHE_REMOTE')/);
+  assert.match(pr, /effective_cache_mode == "ReadOnly" and \.stats\.cache_writes == 0/);
+  assert.match(pr, /cargo clippy --locked --workspace --all-targets --profile ci --features "\$SDK_FEATURES" -- -D warnings/);
+  for (const feature of ["ruviform/plugin-clap", "ruviform/plugin-vst3", "ruviform/codec-aac", "ruviform/codec-rf64-read", "ruviform-ui-gpui/gpui", "ruviform-observability/logging"]) {
+    assert.ok(pr.includes(feature), "missing consumer feature " + feature);
+  }
+  assert.match(pr, /cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail/);
+  assert.match(pr, /cargo test --locked --workspace --doc --profile ci/);
+  assert.match(pr, /cargo build --locked --profile ci --lib -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host/);
+  assert.match(pr, /for suffix in "" "test_"; do/);
+  assert.match(pr, /cargo build --locked --profile ci --lib -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3/);
+  assert.match(pr, /nm -D --defined-only .*clap_entry/);
+  assert.match(pr, /nm -D --defined-only .*GetPluginFactory/);
+});
+
+test("PR sccache bootstrap hands the scoped credential only to the read-only daemon", async () => {
+  const pr = readWorkflow(PR_FAST_CHECK);
+  const code = pr.split(/\n      - name: /).find((b) => b.startsWith("Start the Full CI sccache reader"))
+    .split("            const token")[1];
+  const script = ("const token" + code).replace(/^ {12}/gm, "");
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const execute = new AsyncFunction("core", "process", "require", script);
+  async function simulate(token, mode, { startupFails = false } = {}) {
+    const calls = [], exports = [], failures = [], warnings = [];
+    const core = {
+      exportVariable: (...args) => exports.push(args),
+      setFailed: (reason) => failures.push(reason),
+      warning: (reason) => warnings.push(reason),
+      info() {},
+    };
+    let activeMode = null;
+    let remoteActive = false;
+    const run = async (bin, args, options) => {
+      calls.push({ bin, args, options });
+      assert.ok(options.env, "stats and all launches must be given explicit env");
+      const command = args[0];
+      if (command === "--start-server") {
+        remoteActive = Boolean(options.env.ACTIONS_RUNTIME_TOKEN);
+        activeMode = remoteActive ? mode : "ReadWrite";
+        if (remoteActive && startupFails) throw new Error("simulated partial startup");
+      }
+      if (command === "--stop-server") {
+        activeMode = null;
+        remoteActive = false;
+      }
+      return { stdout: JSON.stringify({
+        effective_cache_mode: activeMode,
+        cache_location: remoteActive ? "ghac, name: fixture" : "Local disk: fixture",
+      }) };
+    };
+    const env = {
+      ACTIONS_RUNTIME_TOKEN: token,
+      ACTIONS_RESULTS_URL: "https://example.invalid/cache/",
+      RUSTC_WRAPPER: "/trusted/mise/sccache",
+      HOME: "/ephemeral/runner",
+      UNRELATED_SECRET: "not-forwarded",
+    };
+    await execute(core, { env }, (name) => {
+      if (name === "node:child_process") return { execFile: run };
+      if (name === "node:util") return { promisify: (f) => f };
+      throw new Error("unexpected import: " + name);
+    });
+    return { calls, exports, failures, warnings };
+  }
+
+  const remote = await simulate("fixture-token", "ReadOnly");
+  assert.deepEqual(remote.failures, []);
+  assert.deepEqual(remote.exports, [["PR_SCCACHE_REMOTE", "1"]]);
+  assert.equal(remote.calls.length, 2);
+  assert.deepEqual(remote.calls[0].args, ["--start-server"]);
+  assert.equal(remote.calls[0].bin, "/trusted/mise/sccache");
+  assert.equal(remote.calls[0].options.env.ACTIONS_RUNTIME_TOKEN, "fixture-token");
+  assert.equal(remote.calls[0].options.env.SCCACHE_GHA_RW_MODE, "READ_ONLY");
+  assert.ok(!Object.hasOwn(remote.calls[0].options.env, "UNRELATED_SECRET"));
+  assert.deepEqual(remote.calls[1].options.env, { HOME: "/ephemeral/runner" });
+
+  const unavailable = await simulate(undefined, "ReadOnly");
+  assert.equal(unavailable.warnings.length, 1);
+  assert.deepEqual(unavailable.calls, []);
+  assert.deepEqual(unavailable.exports, []);
+
+  const badMode = await simulate("fixture-token", "ReadWrite");
+  assert.equal(badMode.failures.length, 1);
+  assert.deepEqual(badMode.exports, []);
+  assert.equal(badMode.calls[2].args[0], "--stop-server");
+  const fallback = await simulate("fixture-token", "ReadOnly", { startupFails: true });
+  assert.deepEqual(fallback.exports, []);
+  assert.deepEqual(fallback.failures, []);
+  assert.equal(fallback.warnings.length, 1);
+  assert.deepEqual(fallback.calls.map((c) => c.args[0]),
+    ["--start-server", "--stop-server", "--show-adv-stats", "--start-server", "--show-adv-stats"]);
+  for (const { options } of fallback.calls.slice(1)) {
+    assert.deepEqual(options.env, { HOME: "/ephemeral/runner" });
+  }
+
+});
+
+test("contract: standard mise cache is seeded only on main and read by PRs", () => {
+  const ci = readWorkflow("ci.yml");
+  const pr = readWorkflow(PR_FAST_CHECK);
+  const trusted = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'";
+  const fullBlocks = ci.split(/\n      - name: /).slice(1);
+  const blockNamed = (workflow, name) => workflow.split(/\n      - name: /)
+    .find((block) => block.startsWith(name + "\n"));
+  const mozilla = fullBlocks.filter((b) => b.includes("uses: mozilla-actions/sccache-action@"));
+  const exporters = fullBlocks.filter((b) => b.startsWith("Export sccache GHA backend env"));
+  assert.equal(mozilla.length, 5);
+  assert.equal(exporters.length, 5);
+  for (const block of [...mozilla, ...exporters]) {
+    assert.ok(block.includes(trusted + " && vars.CI_SCCACHE_DISABLE != '1'"));
+  }
+  const mise = fullBlocks.filter((b) => b.includes("uses: jdx/mise-action@"));
+  assert.ok(mise.length > 0);
+  for (const block of mise) {
+    assert.ok(block.includes("cache_save: ${{ " + trusted + " }}") ||
+      block.includes("cache: false\n          cache_save: false"));
+  }
+  for (const file of ["daily-ci.yml", "virtual-audio-driver-probe.yml"]) {
+    const actions = readWorkflow(file).split(/\n      - name: /).filter((b) => b.includes("uses: jdx/mise-action@"));
+    assert.ok(actions.length > 0);
+    for (const block of actions) {
+      assert.ok(block.includes("cache_save: ${{ github.ref == 'refs/heads/main' }}"));
+    }
+  }
+  const name = "Install locked Rust and sccache with mise";
+  const producer = blockNamed(ci, name);
+  const reader = blockNamed(pr, name);
+  assert.match(producer, /if: runner.os == 'Linux'/);
+  assert.ok(producer.includes("cache_save: ${{ " + trusted + " }}"));
+  assert.match(reader, /cache_save: false/);
+  assert.match(reader, /if: vars\.CI_SCCACHE_DISABLE != '1'/);
+  assert.match(reader, /continue-on-error: true/);
+  const prFallback = blockNamed(pr, "Install locked PR Rust without sccache");
+  assert.match(prFallback, /steps\.pr-primary-mise\.outcome != 'success'/);
+  assert.match(prFallback, /install_args: --locked rust\n/);
+  assert.match(prFallback, /cache: false\n          cache_save: false/);
+  for (const name of ["Select the job-local sccache executable", "Start the Full CI sccache reader"]) {
+    assert.match(blockNamed(pr, name), /steps\.pr-primary-mise\.outcome == 'success'/);
+  }
+  const field = (block, key) => block.match(new RegExp("^ +?" + key + ": (.*)$", "m"))?.[1];
+  for (const key of ["uses", "MISE_ENABLE_TOOLS", "install", "install_args", "cache", "mise_dir", "cache_key_prefix", "persist_github_token"]) {
+    assert.ok(field(reader, key));
+    assert.equal(field(reader, key), field(producer, key));
+  }
+  assert.equal(field(reader, "cache_key_prefix"), "ruviform-mise-tools-v1");
+  assert.doesNotMatch(reader + producer, /\n          cache_key:/);
+  assert.ok(producer.includes(trusted + " && vars.CI_SCCACHE_DISABLE != '1'"));
+  assert.match(producer, /continue-on-error: true/);
+  const fallback = blockNamed(ci, "Install locked Linux Rust without sccache");
+  assert.match(fallback, /steps\.linux-primary-mise\.outcome != 'success'/);
+  assert.match(fallback, /install_args: --locked rust\n/);
+  assert.match(fallback, /cache: false\n          cache_save: false/);
+  assert.match(exporters[0], /exportVariable\('ACTIONS_CACHE_SERVICE_V2', 'on'\)/);
+  assert.match(producer, /install: true/);
+  assert.match(producer, /install_args: --locked rust sccache/);
+  const extra = blockNamed(ci, "Install the remaining Linux CI tools");
+  assert.match(extra, /install_args: --locked prek actionlint node/);
+  assert.match(extra, /cache: false\n          cache_save: false/);
+  assert.equal(field(extra, "mise_dir"), field(producer, "mise_dir"));
+  assert.ok(ci.indexOf(producer) < ci.indexOf(extra));
+  assert.doesNotMatch(ci + pr, /downloads-cas|cache_save_post|uses: actions\/cache\/save@/);
+});
 
 test("contract: ci.yml direct triggers are exactly {workflow_dispatch}", () => {
   const triggers = new Set(directTriggers(onBlock(readWorkflow("ci.yml"))));
