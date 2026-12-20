@@ -75,57 +75,45 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: df -h
 
+      - name: Install locked Rust and sccache with mise
+        if: runner.os == 'Linux'
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        env:
+          MISE_ENABLE_TOOLS: rust,sccache
+        with:
+          install: true
+          install_args: --locked rust sccache
+          cache: true
+          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
+          cache_key: ruviform-mise-tools-v1-${{ runner.os }}-${{ runner.arch }}-rust-sccache-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          persist_github_token: false
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+
+      - name: Install the remaining Linux CI tools
+        if: runner.os == 'Linux'
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        env:
+          MISE_ENABLE_TOOLS: prek,actionlint,node
+        with:
+          install: true
+          install_args: --locked prek actionlint node
+          cache: false
+          cache_save: false
+          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
+          persist_github_token: false
+
       - name: Set up mise
+        if: runner.os == 'Windows'
         uses: jdx/mise-action@v5.2.0
         with:
           install: false
           cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Restore CI-required tools from mise.lock
+        if: runner.os == 'Windows'
         run: |
           mise trust
           mise install --locked rust prek actionlint node
-
-      # Keep this optional and limit it to a single trusted producer. The
-      # PR restores the same content-addressed downloads, never installed tools.
-      - name: Restore the PR mise archive cache
-        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-        id: pr-mise-cas
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/ruviform-pr-mise-cache/downloads-cas
-          key: ruviform-mise-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.lock', 'mise.ci.lock') }}
-
-      - name: Seed the PR mise archive on main
-        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.pr-mise-cas.outputs.cache-hit != 'true'
-        id: pr-mise-seed
-        continue-on-error: true
-        env:
-          MISE_ENABLE_TOOLS: sccache
-          MISE_CACHE_DIR: ${{ runner.temp }}/ruviform-pr-mise-cache
-          MISE_DATA_DIR: ${{ runner.temp }}/ruviform-pr-mise-seed
-          MISE_DOWNLOAD_CACHE: "1"
-        shell: bash
-        run: |
-          if [[ -d "$MISE_CACHE_DIR/downloads-cas" ]]; then
-            move_to="$(mktemp -d "$RUNNER_TEMP/ruviform-mise-prefix.XXXXXX")"
-            mv -- "$MISE_CACHE_DIR/downloads-cas" "$move_to/"
-          fi
-          mise install --locked sccache
-          mise exec -- sccache --version
-          expected="$(sed -n 's/^checksum = "sha256:\([0-9a-f]\{64\}\)"$/\1/p' mise.ci.lock)"
-          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
-          find "$MISE_CACHE_DIR/downloads-cas/blobs" -name artifact -type f -exec sha256sum {} + |
-            grep -F "$expected "
-
-      - name: Save the checked PR mise archive on main
-        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.pr-mise-seed.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/ruviform-pr-mise-cache/downloads-cas
-          key: ruviform-mise-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.lock', 'mise.ci.lock') }}
 
       # cpal's ALSA backend links via alsa-sys, whose build script
       # requires the ALSA development headers (pkg-config).
@@ -149,8 +137,18 @@ jobs:
       # `run` steps — the github-script step re-exports them plus
       # RUSTC_WRAPPER/SCCACHE_* via GITHUB_ENV. Kill switch: repo variable
       # CI_SCCACHE_DISABLE=1 skips every sccache step so cargo runs plain rustc.
+      - name: Select the locked Linux sccache executable
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        shell: bash
+        env:
+          MISE_ENABLE_TOOLS: rust,sccache
+        run: |
+          sccache_bin="$(mise which sccache)"
+          [[ "$sccache_bin" == /* && -x "$sccache_bin" ]]
+          printf 'RF_LINUX_SCCACHE_BIN=%s\n' "$sccache_bin" >> "$GITHUB_ENV"
+
       - name: Set up sccache
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.19.0"
@@ -167,7 +165,7 @@ jobs:
             core.exportVariable('ACTIONS_RESULTS_URL', url);
             core.exportVariable('SCCACHE_GHA_ENABLED', gha ? 'true' : 'false');
             core.exportVariable('SCCACHE_GHA_VERSION', `ruviform-v1-${process.env.RUNNER_OS || 'unknown'}`);
-            core.exportVariable('RUSTC_WRAPPER', 'sccache');
+            core.exportVariable('RUSTC_WRAPPER', process.env.RF_LINUX_SCCACHE_BIN || 'sccache');
             core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
 
       - name: Verify sccache environment
@@ -175,8 +173,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          command -v sccache
-          sccache --version
+          command -v "$RUSTC_WRAPPER"
+          "$RUSTC_WRAPPER" --version
           echo "RUSTC_WRAPPER=$RUSTC_WRAPPER"
           echo "SCCACHE_GHA_ENABLED=$SCCACHE_GHA_ENABLED"
           echo "SCCACHE_GHA_VERSION=$SCCACHE_GHA_VERSION"
@@ -219,7 +217,8 @@ jobs:
       - name: sccache statistics
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
         shell: bash
-        run: sccache --show-stats || true
+        run: |
+          "$RUSTC_WRAPPER" --show-stats || true
 
       - name: Measure disk usage (after build)
         if: matrix.os == 'ubuntu-latest'

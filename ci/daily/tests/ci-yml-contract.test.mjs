@@ -180,10 +180,11 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   assert.ok(pr.includes("github.event.pull_request.head.repo.full_name == github.repository"));
   assert.match(pr, /\n    runs-on: ubuntu-latest\n/);
   assert.match(pr, /\n          persist-credentials: false\n/);
-  assert.match(pr, /\n          cache: false\n/);
+  assert.match(pr, /\n          cache: true\n/);
+  assert.match(pr, /\n          cache_save: false\n/);
   assert.match(pr, /\n          persist_github_token: false\n/);
   assert.match(pr, /\n          MISE_ENABLE_TOOLS: rust,sccache\n/);
-  assert.match(pr, /mise install --locked rust sccache/);
+  assert.match(pr, /install_args: --locked rust sccache/);
   assert.match(pr, /mise which sccache/);
   assert.match(pr, /printf 'RUSTC_WRAPPER=%s\\n' "\$sccache_bin" >> "\$GITHUB_ENV"/);
   assert.doesNotMatch(pr, /RUSTC_WRAPPER: sccache/);
@@ -297,22 +298,25 @@ test("PR sccache bootstrap hands the scoped credential only to the read-only dae
 
 });
 
-test("contract: Full CI publishes caches only on main and the PR restores the same mise archives", () => {
+test("contract: standard mise cache is seeded only on main and read by PRs", () => {
   const ci = readWorkflow("ci.yml");
   const pr = readWorkflow(PR_FAST_CHECK);
   const trusted = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'";
   const fullBlocks = ci.split(/\n      - name: /).slice(1);
+  const blockNamed = (workflow, name) => workflow.split(/\n      - name: /)
+    .find((block) => block.startsWith(name + "\n"));
   const mozilla = fullBlocks.filter((b) => b.includes("uses: mozilla-actions/sccache-action@"));
   const exporters = fullBlocks.filter((b) => b.startsWith("Export sccache GHA backend env"));
   assert.equal(mozilla.length, 5);
   assert.equal(exporters.length, 5);
   for (const block of [...mozilla, ...exporters]) {
-    assert.ok(block.includes("if: " + trusted + " && vars.CI_SCCACHE_DISABLE != '1'"));
+    assert.ok(block.includes(trusted + " && vars.CI_SCCACHE_DISABLE != '1'"));
   }
   const mise = fullBlocks.filter((b) => b.includes("uses: jdx/mise-action@"));
   assert.ok(mise.length > 0);
   for (const block of mise) {
-    assert.ok(block.includes("cache_save: ${{ " + trusted + " }}"));
+    assert.ok(block.includes("cache_save: ${{ " + trusted + " }}") ||
+      block.includes("cache: false\n          cache_save: false"));
   }
   for (const file of ["daily-ci.yml", "virtual-audio-driver-probe.yml"]) {
     const actions = readWorkflow(file).split(/\n      - name: /).filter((b) => b.includes("uses: jdx/mise-action@"));
@@ -321,29 +325,26 @@ test("contract: Full CI publishes caches only on main and the PR restores the sa
       assert.ok(block.includes("cache_save: ${{ github.ref == 'refs/heads/main' }}"));
     }
   }
-  const save = fullBlocks.filter((b) => b.includes("uses: actions/cache/save@"));
-  assert.equal(save.length, 1);
-  assert.ok(save[0].includes("if: runner.os == 'Linux' && " + trusted));
-  assert.match(save[0], /steps\.pr-mise-seed\.outcome == 'success'/);
-  const seed = fullBlocks.find((b) => b.startsWith("Seed the PR mise archive"));
-  assert.ok(seed?.includes("if: runner.os == 'Linux' && " + trusted));
-  assert.match(seed, /mise install --locked sccache/);
-  assert.match(seed, /find "\$MISE_CACHE_DIR\/downloads-cas\/blobs" -name artifact -type f -exec sha256sum/);
-  assert.match(pr, /PR_MISE_ARCHIVE_HIT: \$\{\{ steps\.mise-pr-cas\.outputs\.cache-hit \}\}/);
-  assert.match(pr, /export MISE_CACHE_DIR="\$MISE_CACHE_DIR-miss"/);
-  assert.match(seed, /MISE_DATA_DIR: .*mise-cache-seed|MISE_DATA_DIR: .*mise-seed/);
-  const restore = pr.split(/\n      - name: /).find((b) => b.startsWith("Restore checked mise archives"));
-  assert.match(restore, /uses: actions\/cache\/restore@/);
-  const field = (block, key) => block.match(new RegExp("^ {10}" + key + ": (.*)$", "m"))?.[1];
-  for (const key of ["path", "key"]) {
-    assert.ok(field(restore, key));
-    assert.equal(field(restore, key), field(save[0], key));
+  const name = "Install locked Rust and sccache with mise";
+  const producer = blockNamed(ci, name);
+  const reader = blockNamed(pr, name);
+  assert.match(producer, /if: runner.os == 'Linux'/);
+  assert.ok(producer.includes("cache_save: ${{ " + trusted + " }}"));
+  assert.match(reader, /cache_save: false/);
+  const field = (block, key) => block.match(new RegExp("^ +?" + key + ": (.*)$", "m"))?.[1];
+  for (const key of ["uses", "MISE_ENABLE_TOOLS", "install", "install_args", "cache", "mise_dir", "cache_key", "persist_github_token"]) {
+    assert.ok(field(reader, key));
+    assert.equal(field(reader, key), field(producer, key));
   }
-  assert.match(field(restore, "path"), /\/downloads-cas$/);
-  assert.doesNotMatch(restore, /restore-keys:/);
-  const lock = readFileSync(new URL("../../../mise.ci.lock", import.meta.url), "utf8");
-  assert.match(lock, /\[\[tools\.sccache\]\]/);
-  assert.doesNotMatch(lock, /^checksum_source = "mise-versions"/m);
+  assert.match(field(reader, "cache_key"), /hashFiles\('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock'\)/);
+  assert.match(producer, /install: true/);
+  assert.match(producer, /install_args: --locked rust sccache/);
+  const extra = blockNamed(ci, "Install the remaining Linux CI tools");
+  assert.match(extra, /install_args: --locked prek actionlint node/);
+  assert.match(extra, /cache: false\n          cache_save: false/);
+  assert.equal(field(extra, "mise_dir"), field(producer, "mise_dir"));
+  assert.ok(ci.indexOf(producer) < ci.indexOf(extra));
+  assert.doesNotMatch(ci + pr, /downloads-cas|cache_save_post|uses: actions\/cache\/save@/);
 });
 
 test("contract: ci.yml direct triggers are exactly {workflow_dispatch}", () => {
