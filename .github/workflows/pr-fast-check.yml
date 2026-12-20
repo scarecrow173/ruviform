@@ -47,58 +47,53 @@ jobs:
           cache: false
           persist_github_token: false
 
-      - name: Restore the pinned Rust toolchain
+      - name: Restore the pinned Rust toolchain and job-local sccache
+        env:
+          MISE_ENABLE_TOOLS: rust,sccache
         run: |
           mise trust
-          mise install --locked rust
+          mise install --locked rust sccache
+          # mise exec can put shims before GITHUB_PATH under the Rust-only allowlist.
+          sccache_bin="$(mise which sccache)"
+          [[ "$sccache_bin" == /* && -x "$sccache_bin" ]]
+          printf 'RUSTC_WRAPPER=%s\n' "$sccache_bin" >> "$GITHUB_ENV"
+          "$sccache_bin" --version
 
       - name: Check workspace formatting
         run: mise exec -- cargo fmt --all -- --check
 
-      - name: Install Linux link dependencies
+      - name: Install GPUI Ubuntu build dependencies
+        uses: scarecrow173/actions/actions/setup-gpui-linux-deps@2d589051285ec30b35cc06298bc9b81ea36b7d78
+        with:
+          profile: build
+
+      - name: Install SDK audio and linker dependencies
         run: |
           bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
-            binutils lld libasound2-dev libudev-dev pkg-config \
-            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxi-dev libxtst-dev \
-            libwayland-dev wayland-protocols libfontconfig1-dev libfreetype-dev \
-            libvulkan-dev libegl-dev libgl1-mesa-dev
+            binutils lld libasound2-dev libudev-dev
           cc -fuse-ld=lld -Wl,--version | grep -F 'LLD'
 
-      - name: Install pinned job-local sccache and cargo-nextest
+      - name: Install pinned cargo-nextest
         shell: bash
         run: |
           tool_dir="$(mktemp -d)"
-          cd "$tool_dir"
-
-          fetch() {
-            curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 60 \
-              "$1" --output "$2"
-            printf '%s  %s\n' "$3" "$2" | sha256sum --check
-          }
-
-          sccache_archive=sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz
-          fetch "https://github.com/mozilla/sccache/releases/download/v0.19.0/$sccache_archive" \
-            "$sccache_archive" aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
-          tar --strip-components=1 -xzf "$sccache_archive" sccache-v0.19.0-x86_64-unknown-linux-musl/sccache
-          ./sccache --version
-
-          fetch https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz \
-            nextest.tar.gz d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
-          tar -xzf nextest.tar.gz cargo-nextest
-          ./cargo-nextest nextest --version
-
+          curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 60 \
+            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$tool_dir/nextest.tar.gz"
+          (
+            cd "$tool_dir"
+            printf '%s  nextest.tar.gz\n' d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a | sha256sum --check
+            tar -xzf nextest.tar.gz cargo-nextest
+            ./cargo-nextest nextest --version
+          )
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
 
       - name: Strict Clippy with consumer SDK features
-        env:
-          RUSTC_WRAPPER: sccache
         run: |
           mise exec -- cargo clippy --locked --workspace --all-targets --profile ci --features "$SDK_FEATURES" -- -D warnings
 
       - name: Link the CLAP and VST3 test inputs
         shell: bash
-        env:
-          RUSTC_WRAPPER: sccache
         run: |
           # Match test-full: host unit tests resolve the adapter cdylibs,
           # not only the separate real-plugin fixture crates. Both builds
@@ -111,16 +106,12 @@ jobs:
           done
 
       - name: Run workspace library unit tests
-        env:
-          RUSTC_WRAPPER: sccache
         run: mise exec -- cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail
 
       - name: Run workspace doctests
-        env:
-          RUSTC_WRAPPER: sccache
         run: mise exec -- cargo test --locked --workspace --doc --profile ci
 
       - name: Report job-local sccache statistics
         if: always()
         run: |
-          if command -v sccache >/dev/null 2>&1; then sccache --show-stats; fi
+          if [[ -n "${RUSTC_WRAPPER:-}" ]]; then "$RUSTC_WRAPPER" --show-stats; fi

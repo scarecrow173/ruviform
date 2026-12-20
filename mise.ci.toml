@@ -1,6 +1,4 @@
-# CI 環境（MISE_ENV=ci）用のオーバーレイ。Rust toolchain pin を含む
-# 全 tool の正本は mise.toml [tools] にあり、CI と通常開発で同一
-# toolchain を使う（Issue #1306）。本ファイルは CI 専用 tool を
-# 追加する必要が生じた場合の置き場として残す。
-# MISE_ENV=ci は Cargo Profile(ci)/Incremental 選択のためにも使われ、
-# mise.toml の task template が env.MISE_ENV を参照する。
+# CI-only tools. The Rust pin remains shared with development in mise.toml.
+# The workflow's explicit tool allowlist determines which tools are installed.
+[tools]
+sccache = "0.19.0"
