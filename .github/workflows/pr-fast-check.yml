@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 25
     env:
       MISE_ENV: ci
-      MISE_ENABLE_TOOLS: rust
+      MISE_ENABLE_TOOLS: ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust,sccache' || 'rust' }}
       CARGO_INCREMENTAL: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
       # Synvelis and AudioLens non-default SDK paths. Offscreen, Xvfb,
@@ -40,49 +40,19 @@ jobs:
         with:
           event-sha: ${{ github.sha }}
 
-      - name: Install locked Rust and sccache with mise
-        if: vars.CI_SCCACHE_DISABLE != '1'
-        id: pr-primary-mise
-        continue-on-error: true
+      - name: Set up locked mise tools
         uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        env:
-          MISE_ENABLE_TOOLS: rust,sccache
         with:
           install: true
-          install_args: --locked rust sccache
+          install_args: --locked ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust sccache' || 'rust' }}
           cache: true
-          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
-          cache_key_prefix: ruviform-mise-tools-v1
-          persist_github_token: false
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
           cache_save: false
-
-      - name: Install locked PR Rust without sccache
-        if: steps.pr-primary-mise.outcome != 'success'
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        env:
-          MISE_ENABLE_TOOLS: rust
-        with:
-          install: true
-          install_args: --locked rust
-          cache: false
-          cache_save: false
-          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
           persist_github_token: false
-
-      - name: Select the job-local sccache executable
-        if: steps.pr-primary-mise.outcome == 'success'
-        shell: bash
-        env:
-          MISE_ENABLE_TOOLS: rust,sccache
-        run: |
-          # The Rust-only allowlist on later steps can hide the sccache shim.
-          sccache_bin="$(mise which sccache)"
-          [[ "$sccache_bin" == /* && -x "$sccache_bin" ]]
-          printf 'RUSTC_WRAPPER=%s\n' "$sccache_bin" >> "$GITHUB_ENV"
-          "$sccache_bin" --version
 
       - name: Check workspace formatting
-        run: mise exec -- cargo fmt --all -- --check
+        run: cargo fmt --all -- --check
 
       - name: Install GPUI Ubuntu build dependencies
         uses: scarecrow173/actions/actions/setup-gpui-linux-deps@2d589051285ec30b35cc06298bc9b81ea36b7d78
@@ -110,27 +80,34 @@ jobs:
           )
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
 
-      - name: Start the Full CI sccache reader
-        if: steps.pr-primary-mise.outcome == 'success'
+      - name: Start compiler cache
+        if: vars.CI_SCCACHE_DISABLE != '1'
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const token = process.env.ACTIONS_RUNTIME_TOKEN;
             const url = process.env.ACTIONS_RESULTS_URL;
-            if (!token || !url) {
-              core.warning('Actions cache credentials unavailable; using job-local sccache.');
-              return;
-            }
             const { execFile } = require('node:child_process');
             const { promisify } = require('node:util');
             const run = promisify(execFile);
-            const sccache = process.env.RUSTC_WRAPPER;
             // The same-repository PR job can use only GitHub's PR-scoped
             // cache credential. Give it only to the read-only daemon, not
             // to subsequent shell steps or Cargo. No repository credentials.
             const clientEnv = {};
             for (const key of ['HOME', 'PATH', 'TMPDIR', 'LANG', 'RUNNER_TRACKING_ID']) {
               if (process.env[key]) clientEnv[key] = process.env[key];
+            }
+            const { stdout: path } = await run('mise', ['which', 'sccache'], {
+              env: { ...clientEnv, MISE_ENV: 'ci', MISE_ENABLE_TOOLS: 'rust,sccache' }, timeout: 10000,
+            });
+            const sccache = path.trim();
+            if (!require('node:path').isAbsolute(sccache)) throw new Error('Expected an absolute sccache path.');
+            await run(sccache, ['--version'], { env: clientEnv, timeout: 10000 });
+            if (!token || !url) {
+              core.exportVariable('RUSTC_WRAPPER', sccache);
+              core.warning('Actions cache credentials unavailable; using job-local sccache.');
+              return;
             }
             const daemonEnv = { ...clientEnv,
               ACTIONS_RUNTIME_TOKEN: token,
@@ -161,6 +138,7 @@ jobs:
                 if (!(await stats()).cache_location.startsWith('Local disk:')) {
                   throw new Error('Could not verify the local sccache fallback.');
                 }
+                core.exportVariable('RUSTC_WRAPPER', sccache);
                 core.warning('Remote sccache unavailable; using the verified local cache.');
                 return;
               }
@@ -170,6 +148,7 @@ jobs:
                 core.setFailed('sccache is not using a read-only GitHub Actions backend.');
                 return;
               }
+              core.exportVariable('RUSTC_WRAPPER', sccache);
               core.exportVariable('PR_SCCACHE_REMOTE', '1');
               core.info('Using the Full CI sccache namespace in read-only mode.');
             } catch {
@@ -178,7 +157,7 @@ jobs:
 
       - name: Strict Clippy with consumer SDK features
         run: |
-          mise exec -- cargo clippy --locked --workspace --all-targets --profile ci --features "$SDK_FEATURES" -- -D warnings
+          cargo clippy --locked --workspace --all-targets --profile ci --features "$SDK_FEATURES" -- -D warnings
 
       - name: Link the CLAP and VST3 test inputs
         shell: bash
@@ -186,18 +165,18 @@ jobs:
           # Match test-full: host unit tests resolve the adapter cdylibs,
           # not only the separate real-plugin fixture crates. Both builds
           # must use the same target profile as the nextest executables.
-          mise exec -- cargo build --locked --profile ci --lib -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host
-          mise exec -- cargo build --locked --profile ci --lib -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3
+          cargo build --locked --profile ci --lib -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host
+          cargo build --locked --profile ci --lib -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3
           for suffix in "" "test_"; do
             nm -D --defined-only "target/ci/libruviform_plugin_${suffix}clap.so" | awk '$NF == "clap_entry" { seen=1 } END { exit !seen }'
             nm -D --defined-only "target/ci/libruviform_plugin_${suffix}vst3.so" | awk '$NF == "GetPluginFactory" { seen=1 } END { exit !seen }'
           done
 
       - name: Run workspace library unit tests
-        run: mise exec -- cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail
+        run: cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail
 
       - name: Run workspace doctests
-        run: mise exec -- cargo test --locked --workspace --doc --profile ci
+        run: cargo test --locked --workspace --doc --profile ci
 
       - name: Report job-local sccache statistics
         if: always()

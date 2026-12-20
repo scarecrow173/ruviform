@@ -19,10 +19,8 @@ on:
         required: false
         type: string
 
-# CI only needs the pinned Rust toolchain and prek. Do not activate
-# optional developer tools such as pipx:serena-agent during mise exec/run.
+# Each job allowlists its pinned tools; optional developer tools stay disabled.
 env:
-  MISE_ENABLE_TOOLS: rust,prek
   # Rust toolchain pin は mise.toml [tools] にあり通常開発と共通
   # (Issue #1306)。MISE_ENV=ci は Cargo ci Profile / CARGO_INCREMENTAL=0
   # の選択と CI 専用 tool(mise.ci.toml)の有効化に使う。
@@ -53,12 +51,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
+      MISE_ENABLE_TOOLS: ${{ matrix.os == 'ubuntu-latest' && 'rust,sccache,prek,actionlint,node' || 'rust,sccache' }}
       # actionlint is required by the staged-file hygiene hook in this lane.
-      MISE_ENABLE_TOOLS: rust,prek,actionlint,node
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -71,67 +69,21 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        with:
+          install: true
+          install_args: --locked ${{ matrix.os == 'ubuntu-latest' && 'rust sccache prek actionlint node' || 'rust sccache' }}
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+          persist_github_token: false
+
       - name: Measure disk usage (before build)
         if: matrix.os == 'ubuntu-latest'
         run: df -h
 
-      - name: Install locked Rust and sccache with mise
-        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        id: linux-primary-mise
-        continue-on-error: true
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        env:
-          MISE_ENABLE_TOOLS: rust,sccache
-        with:
-          install: true
-          install_args: --locked rust sccache
-          cache: true
-          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
-          cache_key_prefix: ruviform-mise-tools-v1
-          persist_github_token: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Install locked Linux Rust without sccache
-        if: runner.os == 'Linux' && steps.linux-primary-mise.outcome != 'success'
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        env:
-          MISE_ENABLE_TOOLS: rust
-        with:
-          install: true
-          install_args: --locked rust
-          cache: false
-          cache_save: false
-          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
-          persist_github_token: false
-
-      - name: Install the remaining Linux CI tools
-        if: runner.os == 'Linux'
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        env:
-          MISE_ENABLE_TOOLS: prek,actionlint,node
-        with:
-          install: true
-          install_args: --locked prek actionlint node
-          cache: false
-          cache_save: false
-          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
-          persist_github_token: false
-
-      - name: Set up mise
-        if: runner.os == 'Windows'
-        uses: jdx/mise-action@v5.2.0
-        with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        if: runner.os == 'Windows'
-        run: |
-          mise trust
-          mise install --locked rust prek actionlint node
-
-      # cpal's ALSA backend links via alsa-sys, whose build script
-      # requires the ALSA development headers (pkg-config).
       - name: Install ALSA development headers (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
@@ -150,56 +102,23 @@ jobs:
       # GitHub Actions cache backend. The cache service credentials
       # (ACTIONS_RESULTS_URL/ACTIONS_RUNTIME_TOKEN) reach JS actions only, not
       # `run` steps — the github-script step re-exports them plus
-      # RUSTC_WRAPPER/SCCACHE_* via GITHUB_ENV. Kill switch: repo variable
-      # CI_SCCACHE_DISABLE=1 skips every sccache step so cargo runs plain rustc.
-      - name: Select the locked Linux sccache executable
-        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1' && steps.linux-primary-mise.outcome == 'success'
-        shell: bash
-        env:
-          MISE_ENABLE_TOOLS: rust,sccache
-        run: |
-          sccache_bin="$(mise which sccache)"
-          [[ "$sccache_bin" == /* && -x "$sccache_bin" ]]
-          printf 'RF_LINUX_SCCACHE_BIN=%s\n' "$sccache_bin" >> "$GITHUB_ENV"
-
-      - name: Set up sccache
-        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.19.0"
-
-      - name: Export sccache GHA backend env
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1' && (runner.os == 'Windows' || steps.linux-primary-mise.outcome == 'success')
+      # RUSTC_WRAPPER/SCCACHE_* via GITHUB_ENV. CI_SCCACHE_DISABLE=1 leaves
+      # the installed producer tool idle and runs plain Rust.
+      # Only a trusted main run produces compiler cache entries.
+      - name: Start compiler cache
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const token = process.env.ACTIONS_RUNTIME_TOKEN || '';
-            const url = process.env.ACTIONS_RESULTS_URL || '';
-            const gha = token !== '' && url !== '';
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
-            core.exportVariable('ACTIONS_RESULTS_URL', url);
-            if (gha) core.exportVariable('ACTIONS_CACHE_SERVICE_V2', 'on');
-            core.exportVariable('SCCACHE_GHA_ENABLED', gha ? 'true' : 'false');
-            core.exportVariable('SCCACHE_GHA_VERSION', `ruviform-v1-${process.env.RUNNER_OS || 'unknown'}`);
-            core.exportVariable('RUSTC_WRAPPER', process.env.RF_LINUX_SCCACHE_BIN || 'sccache');
-            core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
-
-      - name: Verify sccache environment
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1' && (runner.os == 'Windows' || steps.linux-primary-mise.outcome == 'success')
-        shell: bash
-        run: |
-          set -euo pipefail
-          command -v "$RUSTC_WRAPPER"
-          "$RUSTC_WRAPPER" --version
-          echo "RUSTC_WRAPPER=$RUSTC_WRAPPER"
-          echo "SCCACHE_GHA_ENABLED=$SCCACHE_GHA_ENABLED"
-          echo "SCCACHE_GHA_VERSION=$SCCACHE_GHA_VERSION"
-          if [ -n "${ACTIONS_RESULTS_URL:-}" ]; then echo "ACTIONS_RESULTS_URL: set"; else echo "::warning::ACTIONS_RESULTS_URL missing — sccache GHA backend disabled (local disk fallback)"; fi
-          if [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then echo "ACTIONS_RUNTIME_TOKEN: set"; else echo "::warning::ACTIONS_RUNTIME_TOKEN missing — sccache GHA backend disabled (local disk fallback)"; fi
+            const { pathToFileURL } = require('node:url');
+            const { startFullCompilerCache } = await import(
+              pathToFileURL(process.env.GITHUB_WORKSPACE + '/ci/compiler-cache.mjs').href);
+            await startFullCompilerCache(core);
 
       - name: Check config files with prek (Linux hygiene)
         if: matrix.os == 'ubuntu-latest'
-        run: mise exec -- prek run --all-files
+        run: prek run --all-files
 
       - name: Check repository instructions, routes and frozen baselines (Linux)
         if: matrix.os == 'ubuntu-latest'
@@ -207,7 +126,7 @@ jobs:
 
       - name: Check Dock callback comparison controls (Linux; no native measurement)
         if: matrix.os == 'ubuntu-latest'
-        run: mise exec -- node --test tools/dock/native-arm-budget.test.mjs
+        run: node --test tools/dock/native-arm-budget.test.mjs
 
       - name: Check formatting (Linux rustfmt)
         if: matrix.os == 'ubuntu-latest'
@@ -231,7 +150,7 @@ jobs:
         run: mise run test-full
 
       - name: sccache statistics
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1' && (runner.os == 'Windows' || steps.linux-primary-mise.outcome == 'success')
+        if: env.RUSTC_WRAPPER != ''
         shell: bash
         run: |
           "$RUSTC_WRAPPER" --show-stats || true
@@ -250,12 +169,11 @@ jobs:
     name: verify-macos
     runs-on: macos-latest
     env:
-      # actionlint is required by the staged-file hygiene hook in this lane.
-      MISE_ENABLE_TOOLS: rust,prek,actionlint
+      MISE_ENABLE_TOOLS: rust,sccache
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -268,16 +186,16 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
+          install: true
+          install_args: --locked rust sccache
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
           cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek actionlint
+          persist_github_token: false
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -289,41 +207,18 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
-      - name: Set up sccache
+      # Only a trusted main run produces compiler cache entries.
+      - name: Start compiler cache
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.19.0"
-
-      - name: Export sccache GHA backend env
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const token = process.env.ACTIONS_RUNTIME_TOKEN || '';
-            const url = process.env.ACTIONS_RESULTS_URL || '';
-            const gha = token !== '' && url !== '';
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
-            core.exportVariable('ACTIONS_RESULTS_URL', url);
-            core.exportVariable('SCCACHE_GHA_ENABLED', gha ? 'true' : 'false');
-            core.exportVariable('SCCACHE_GHA_VERSION', `ruviform-v1-${process.env.RUNNER_OS || 'unknown'}`);
-            core.exportVariable('RUSTC_WRAPPER', 'sccache');
-            core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
+            const { pathToFileURL } = require('node:url');
+            const { startFullCompilerCache } = await import(
+              pathToFileURL(process.env.GITHUB_WORKSPACE + '/ci/compiler-cache.mjs').href);
+            await startFullCompilerCache(core);
 
-      - name: Verify sccache environment
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        shell: bash
-        run: |
-          set -euo pipefail
-          command -v sccache
-          sccache --version
-          echo "RUSTC_WRAPPER=$RUSTC_WRAPPER"
-          echo "SCCACHE_GHA_ENABLED=$SCCACHE_GHA_ENABLED"
-          echo "SCCACHE_GHA_VERSION=$SCCACHE_GHA_VERSION"
-          if [ -n "${ACTIONS_RESULTS_URL:-}" ]; then echo "ACTIONS_RESULTS_URL: set"; else echo "::warning::ACTIONS_RESULTS_URL missing — sccache GHA backend disabled (local disk fallback)"; fi
-          if [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then echo "ACTIONS_RUNTIME_TOKEN: set"; else echo "::warning::ACTIONS_RUNTIME_TOKEN missing — sccache GHA backend disabled (local disk fallback)"; fi
-
-      # Linux verify runs full hygiene/rustfmt/Clippy; macOS keeps its native L1 gate.
       - name: Type-check workspace (macOS; mise run check-full)
         run: mise run check-full
 
@@ -334,18 +229,20 @@ jobs:
         run: mise run test-full
 
       - name: sccache statistics
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        if: env.RUSTC_WRAPPER != ''
         shell: bash
-        run: sccache --show-stats || true
+        run: |
+          "$RUSTC_WRAPPER" --show-stats || true
 
   rt-verify:
     name: rt-verify
     runs-on: ubuntu-latest
     env:
+      MISE_ENABLE_TOOLS: rust
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -358,19 +255,17 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+          install: true
+          install_args: --locked rust
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
-
-      # cpal's ALSA backend links via alsa-sys, whose build script
-      # requires the ALSA development headers (pkg-config).
       - name: Install ALSA development headers (Linux)
         run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
 
@@ -389,7 +284,7 @@ jobs:
       - name: Require non-empty RT contract test selection
         shell: bash
         run: |
-          test_list="$(mise exec -- cargo test --workspace --locked rt_ -- --list)"
+          test_list="$(cargo test --workspace --locked rt_ -- --list)"
           strict_count="$(printf '%s\n' "$test_list" | grep -Ec '(^|::)rt_[^[:space:]]+: test$' || true)"
           echo "Strict rt_ contract tests: $strict_count"
           test "$strict_count" -gt 0
@@ -401,10 +296,11 @@ jobs:
     name: icc-verify
     runs-on: ubuntu-latest
     env:
+      MISE_ENABLE_TOOLS: rust
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -417,16 +313,16 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
+          install: true
+          install_args: --locked rust
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -457,10 +353,11 @@ jobs:
     name: compression-verify
     runs-on: ubuntu-latest
     env:
+      MISE_ENABLE_TOOLS: rust
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -473,16 +370,16 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
+          install: true
+          install_args: --locked rust
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -514,10 +411,11 @@ jobs:
     name: io-structured-verify
     runs-on: ubuntu-latest
     env:
+      MISE_ENABLE_TOOLS: rust
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -530,16 +428,16 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
+          install: true
+          install_args: --locked rust
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -583,10 +481,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
+      MISE_ENABLE_TOOLS: rust
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -599,16 +498,16 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
+          install: true
+          install_args: --locked rust
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -638,10 +537,11 @@ jobs:
     name: observability-verify-macos
     runs-on: macos-latest
     env:
+      MISE_ENABLE_TOOLS: rust
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -654,16 +554,16 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
+          install: true
+          install_args: --locked rust
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -687,9 +587,11 @@ jobs:
   bench:
     name: bench
     runs-on: ubuntu-latest
+    env:
+      MISE_ENABLE_TOOLS: rust
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -702,19 +604,17 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+          install: true
+          install_args: --locked rust
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
-
-      # cpal's ALSA backend links via alsa-sys, whose build script
-      # requires the ALSA development headers (pkg-config).
       - name: Install ALSA development headers (Linux)
         run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
 
@@ -744,10 +644,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
+      MISE_ENABLE_TOOLS: rust
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -760,16 +661,16 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
+          install: true
+          install_args: --locked rust
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -806,10 +707,11 @@ jobs:
     name: l1-real-verify-macos
     runs-on: macos-latest
     env:
+      MISE_ENABLE_TOOLS: rust
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -822,16 +724,16 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
+          install: true
+          install_args: --locked rust
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -867,10 +769,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
+      MISE_ENABLE_TOOLS: rust,sccache
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -883,21 +786,17 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+          install: true
+          install_args: --locked rust sccache
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
-
-      # GPUI's Linux platform links X11/Wayland, fontconfig, Vulkan,
-      # and EGL/GL — the -dev packages its -sys dependencies probe via
-      # pkg-config. lavapipe (mesa-vulkan-drivers) gives the headless
-      # `gpui-test` renders a software Vulkan device.
       - name: Install GPUI Linux build/runtime dependencies
         if: runner.os == 'Linux'
         run: |
@@ -925,45 +824,23 @@ jobs:
       # candidate probe). `cargo fetch --locked` populates the whole
       # lockfile — dev-deps included — before the offline metadata run.
       - name: Fetch locked cargo dependencies
-        run: mise exec -- cargo fetch --locked
+        run: cargo fetch --locked
 
       # Issue #329 (CI-OPT-02): same sccache setup as `verify` — the
       # gpui feature lane compiles a different feature set, which
       # sccache keeps distinct by construction. Kill switch: repo
       # variable CI_SCCACHE_DISABLE=1.
-      - name: Set up sccache
+      # Only a trusted main run produces compiler cache entries.
+      - name: Start compiler cache
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.19.0"
-
-      - name: Export sccache GHA backend env
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const token = process.env.ACTIONS_RUNTIME_TOKEN || '';
-            const url = process.env.ACTIONS_RESULTS_URL || '';
-            const gha = token !== '' && url !== '';
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
-            core.exportVariable('ACTIONS_RESULTS_URL', url);
-            core.exportVariable('SCCACHE_GHA_ENABLED', gha ? 'true' : 'false');
-            core.exportVariable('SCCACHE_GHA_VERSION', `ruviform-v1-${process.env.RUNNER_OS || 'unknown'}`);
-            core.exportVariable('RUSTC_WRAPPER', 'sccache');
-            core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
-
-      - name: Verify sccache environment
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        shell: bash
-        run: |
-          set -euo pipefail
-          command -v sccache
-          sccache --version
-          echo "RUSTC_WRAPPER=$RUSTC_WRAPPER"
-          echo "SCCACHE_GHA_ENABLED=$SCCACHE_GHA_ENABLED"
-          echo "SCCACHE_GHA_VERSION=$SCCACHE_GHA_VERSION"
-          if [ -n "${ACTIONS_RESULTS_URL:-}" ]; then echo "ACTIONS_RESULTS_URL: set"; else echo "::warning::ACTIONS_RESULTS_URL missing — sccache GHA backend disabled (local disk fallback)"; fi
-          if [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then echo "ACTIONS_RUNTIME_TOKEN: set"; else echo "::warning::ACTIONS_RUNTIME_TOKEN missing — sccache GHA backend disabled (local disk fallback)"; fi
+            const { pathToFileURL } = require('node:url');
+            const { startFullCompilerCache } = await import(
+              pathToFileURL(process.env.GITHUB_WORKSPACE + '/ci/compiler-cache.mjs').href);
+            await startFullCompilerCache(core);
 
       - name: Driver boundary guard (mise run check-ui-driver-boundary)
         run: mise run check-ui-driver-boundary
@@ -1000,9 +877,10 @@ jobs:
         run: mise run test-ui-consumer-observation
 
       - name: sccache statistics
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        if: env.RUSTC_WRAPPER != ''
         shell: bash
-        run: sccache --show-stats || true
+        run: |
+          "$RUSTC_WRAPPER" --show-stats || true
 
   # Issue #598 (RF-CI-L1-01): macOS leg of the GPUI lane family. Same
   # verification scope as `ui-gpui-verify` — the driver-neutral contract
@@ -1021,10 +899,11 @@ jobs:
     name: ui-gpui-verify-macos
     runs-on: macos-latest
     env:
+      MISE_ENABLE_TOOLS: rust,sccache
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -1037,16 +916,16 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
+          install: true
+          install_args: --locked rust sccache
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -1063,45 +942,23 @@ jobs:
       # not yet in the local registry — `cargo fetch --locked` populates
       # the whole lockfile (dev-deps included) first.
       - name: Fetch locked cargo dependencies
-        run: mise exec -- cargo fetch --locked
+        run: cargo fetch --locked
 
       # Issue #329 (CI-OPT-02): same sccache setup as `verify` — the
       # gpui feature lane compiles a different feature set, which
       # sccache keeps distinct by construction. Kill switch: repo
       # variable CI_SCCACHE_DISABLE=1.
-      - name: Set up sccache
+      # Only a trusted main run produces compiler cache entries.
+      - name: Start compiler cache
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.19.0"
-
-      - name: Export sccache GHA backend env
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const token = process.env.ACTIONS_RUNTIME_TOKEN || '';
-            const url = process.env.ACTIONS_RESULTS_URL || '';
-            const gha = token !== '' && url !== '';
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
-            core.exportVariable('ACTIONS_RESULTS_URL', url);
-            core.exportVariable('SCCACHE_GHA_ENABLED', gha ? 'true' : 'false');
-            core.exportVariable('SCCACHE_GHA_VERSION', `ruviform-v1-${process.env.RUNNER_OS || 'unknown'}`);
-            core.exportVariable('RUSTC_WRAPPER', 'sccache');
-            core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
-
-      - name: Verify sccache environment
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        shell: bash
-        run: |
-          set -euo pipefail
-          command -v sccache
-          sccache --version
-          echo "RUSTC_WRAPPER=$RUSTC_WRAPPER"
-          echo "SCCACHE_GHA_ENABLED=$SCCACHE_GHA_ENABLED"
-          echo "SCCACHE_GHA_VERSION=$SCCACHE_GHA_VERSION"
-          if [ -n "${ACTIONS_RESULTS_URL:-}" ]; then echo "ACTIONS_RESULTS_URL: set"; else echo "::warning::ACTIONS_RESULTS_URL missing — sccache GHA backend disabled (local disk fallback)"; fi
-          if [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then echo "ACTIONS_RUNTIME_TOKEN: set"; else echo "::warning::ACTIONS_RUNTIME_TOKEN missing — sccache GHA backend disabled (local disk fallback)"; fi
+            const { pathToFileURL } = require('node:url');
+            const { startFullCompilerCache } = await import(
+              pathToFileURL(process.env.GITHUB_WORKSPACE + '/ci/compiler-cache.mjs').href);
+            await startFullCompilerCache(core);
 
       - name: Driver boundary guard (mise run check-ui-driver-boundary)
         run: mise run check-ui-driver-boundary
@@ -1135,9 +992,10 @@ jobs:
         run: mise run test-ui-consumer-observation
 
       - name: sccache statistics
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        if: env.RUSTC_WRAPPER != ''
         shell: bash
-        run: sccache --show-stats || true
+        run: |
+          "$RUSTC_WRAPPER" --show-stats || true
 
   # Issue #314 RF-GT-05 Phase 2: Linux offscreen pixel-golden lane.
   # `xvfb-run` provides a virtual X display — no GPU, no physical
@@ -1157,10 +1015,11 @@ jobs:
     name: ui-gpui-offscreen-verify
     runs-on: ubuntu-latest
     env:
+      MISE_ENABLE_TOOLS: rust,sccache
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
 
@@ -1170,28 +1029,17 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+          install: true
+          install_args: --locked rust sccache
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
-
-      # Same GPUI build deps as `ui-gpui-verify`'s Linux leg, plus the
-      # offscreen runtime: Xvfb virtual display (+xauth for
-      # xvfb-run), openbox as the window manager gpui's present path
-      # requires under Xvfb (bare Xvfb maps the window but no frame
-      # ever presents — verified empirically; see mise.toml
-      # test-ui-offscreen-xvfb), lavapipe software Vulkan (mesa ≥
-      # 24.2 — ubuntu-24.04 ships 24.2.x whose sw X11 WSI uses the
-      # window depth; older mesa hardcodes depth-24 PutImage against
-      # gpui's depth-32 ARGB windows → BadMatch → permanent black),
-      # pinned fonts so text rendering is deterministic across
-      # runner images, and x11-utils for the openbox readiness probe.
       - name: Install GPUI offscreen lane dependencies
         run: |
           bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
@@ -1211,39 +1059,17 @@ jobs:
           key: ${{ runner.os }}-cargo-ui-gpui-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-ui-gpui-
 
-      - name: Set up sccache
+      # Only a trusted main run produces compiler cache entries.
+      - name: Start compiler cache
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.19.0"
-
-      - name: Export sccache GHA backend env
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const token = process.env.ACTIONS_RUNTIME_TOKEN || '';
-            const url = process.env.ACTIONS_RESULTS_URL || '';
-            const gha = token !== '' && url !== '';
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
-            core.exportVariable('ACTIONS_RESULTS_URL', url);
-            core.exportVariable('SCCACHE_GHA_ENABLED', gha ? 'true' : 'false');
-            core.exportVariable('SCCACHE_GHA_VERSION', `ruviform-v1-${process.env.RUNNER_OS || 'unknown'}`);
-            core.exportVariable('RUSTC_WRAPPER', 'sccache');
-            core.info(`sccache GHA backend: ${gha ? 'enabled' : 'disabled (cache credentials absent)'}`);
-
-      - name: Verify sccache environment
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        shell: bash
-        run: |
-          set -euo pipefail
-          command -v sccache
-          sccache --version
-          echo "RUSTC_WRAPPER=$RUSTC_WRAPPER"
-          echo "SCCACHE_GHA_ENABLED=$SCCACHE_GHA_ENABLED"
-          echo "SCCACHE_GHA_VERSION=$SCCACHE_GHA_VERSION"
-          if [ -n "${ACTIONS_RESULTS_URL:-}" ]; then echo "ACTIONS_RESULTS_URL: set"; else echo "::warning::ACTIONS_RESULTS_URL missing — sccache GHA backend disabled (local disk fallback)"; fi
-          if [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then echo "ACTIONS_RUNTIME_TOKEN: set"; else echo "::warning::ACTIONS_RUNTIME_TOKEN missing — sccache GHA backend disabled (local disk fallback)"; fi
+            const { pathToFileURL } = require('node:url');
+            const { startFullCompilerCache } = await import(
+              pathToFileURL(process.env.GITHUB_WORKSPACE + '/ci/compiler-cache.mjs').href);
+            await startFullCompilerCache(core);
 
       - name: Run offscreen golden lane (mise run test-ui-offscreen-xvfb)
         run: mise run test-ui-offscreen-xvfb
@@ -1261,9 +1087,10 @@ jobs:
           retention-days: 30
 
       - name: sccache statistics
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
+        if: env.RUSTC_WRAPPER != ''
         shell: bash
-        run: sccache --show-stats || true
+        run: |
+          "$RUSTC_WRAPPER" --show-stats || true
 
   # Keep the four independent MSRV test sets and their own summaries
   # even when the development pin happens to equal the minimum.
@@ -1271,10 +1098,11 @@ jobs:
     name: msrv-verify
     runs-on: ubuntu-latest
     env:
+      MISE_ENABLE_TOOLS: rust
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Issue #366 sha evidence: pin every lane to the trigger snapshot —
           # lane jobs start at different times and could otherwise float to a
@@ -1287,16 +1115,16 @@ jobs:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
+      - name: Set up locked mise tools
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         with:
-          install: false
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked rust prek
+          install: true
+          install_args: --locked rust@1.100.0
+          cache: true
+          cache_key: >-
+            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_save: false
+          persist_github_token: false
 
       - name: Restore cargo registry/git index cache
         uses: actions/cache@v6.1.0
@@ -1308,13 +1136,6 @@ jobs:
           key: ${{ runner.os }}-cargo-msrv-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-msrv-
 
-      - name: Install declared MSRV for the four test tasks
-        run: mise install rust@1.100.0
-
-      # `!cancelled()` keeps every task running after a sibling failure so
-      # one MSRV breakage cannot hide independent breakage in the other
-      # three crate sets until it is fixed (same fail-fast:false intent as
-      # the matrix lanes); a cancelled run still stops the lane.
       - name: Test plugin-core/OFX on MSRV (mise run test-ofx-msrv)
         id: msrv-ofx
         if: ${{ !cancelled() }}
