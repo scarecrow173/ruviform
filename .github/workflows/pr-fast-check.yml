@@ -47,9 +47,18 @@ jobs:
           cache: false
           persist_github_token: false
 
+      - name: Restore checked mise archives from main
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/ruviform-pr-mise-cache/downloads-cas
+          key: ruviform-mise-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.lock', 'mise.ci.lock') }}
+
       - name: Restore the pinned Rust toolchain and job-local sccache
         env:
           MISE_ENABLE_TOOLS: rust,sccache
+          MISE_CACHE_DIR: ${{ runner.temp }}/ruviform-pr-mise-cache
+          MISE_DOWNLOAD_CACHE: "1"
         run: |
           mise trust
           mise install --locked rust sccache
@@ -88,6 +97,49 @@ jobs:
           )
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
 
+      - name: Start the Full CI sccache reader
+        if: vars.CI_SCCACHE_DISABLE != '1'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const token = process.env.ACTIONS_RUNTIME_TOKEN;
+            const url = process.env.ACTIONS_RESULTS_URL;
+            if (!token || !url) {
+              core.warning('Actions cache credentials unavailable; using job-local sccache.');
+              return;
+            }
+            const { execFile } = require('node:child_process');
+            const { promisify } = require('node:util');
+            const run = promisify(execFile);
+            const sccache = process.env.RUSTC_WRAPPER;
+            // The same-repository PR job can use only GitHub's PR-scoped
+            // cache credential. Give it only to the read-only daemon, not
+            // to subsequent shell steps or Cargo. No repository credentials.
+            const daemonEnv = {};
+            for (const key of ['HOME', 'PATH', 'TMPDIR', 'LANG', 'RUNNER_TRACKING_ID']) {
+              if (process.env[key]) daemonEnv[key] = process.env[key];
+            }
+            Object.assign(daemonEnv, {
+              ACTIONS_RUNTIME_TOKEN: token,
+              ACTIONS_RESULTS_URL: url,
+              ACTIONS_CACHE_SERVICE_V2: 'on',
+              SCCACHE_GHA_ENABLED: 'on',
+              SCCACHE_GHA_VERSION: 'ruviform-v1-Linux',
+              SCCACHE_GHA_RW_MODE: 'READ_ONLY',
+            });
+            try {
+              await run(sccache, ['--start-server'], { env: daemonEnv, timeout: 30000 });
+              const { stdout } = await run(sccache, ['--show-adv-stats', '--stats-format', 'json'], { timeout: 10000 });
+              if (JSON.parse(stdout).effective_cache_mode !== 'ReadOnly') {
+                core.setFailed('sccache is not using its read-only backend.');
+                return;
+              }
+              core.exportVariable('PR_SCCACHE_REMOTE', '1');
+              core.info('Using the Full CI sccache namespace in read-only mode.');
+            } catch {
+              core.setFailed('Could not start the read-only sccache daemon.');
+            }
+
       - name: Strict Clippy with consumer SDK features
         run: |
           mise exec -- cargo clippy --locked --workspace --all-targets --profile ci --features "$SDK_FEATURES" -- -D warnings
@@ -114,4 +166,9 @@ jobs:
       - name: Report job-local sccache statistics
         if: always()
         run: |
-          if [[ -n "${RUSTC_WRAPPER:-}" ]]; then "$RUSTC_WRAPPER" --show-stats; fi
+          if [[ -z "${RUSTC_WRAPPER:-}" ]]; then exit 0; fi
+          "$RUSTC_WRAPPER" --show-adv-stats
+          if [[ "${PR_SCCACHE_REMOTE:-}" == 1 ]]; then
+            "$RUSTC_WRAPPER" --show-adv-stats --stats-format json |
+              jq -e '.effective_cache_mode == "ReadOnly" and .stats.cache_writes == 0 and .stats.cache_write_errors == 0'
+          fi
