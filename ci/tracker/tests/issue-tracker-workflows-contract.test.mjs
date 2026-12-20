@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CHECKOUT_STEP, FULL_CI_JOBS } from "../../provenance/full-ci.mjs";
 import { FAILURE_CONCLUSIONS, kindOfConclusion } from "../tracker.mjs";
 
 const WORKFLOWS_DIR = fileURLToPath(
@@ -133,7 +134,7 @@ test("contract: one workflow accepts only completed Full CI on main, cron and in
     "workflow_run:", "workflows: [ci]", "types: [completed]", "branches: [main]",
     "schedule:", '- cron: "23 */6 * * *"', "workflow_dispatch:",
   ]);
-  assert.deepEqual(jobNames(TRACKER), ["track"]);
+  assert.deepEqual(jobNames(TRACKER), ["track", "shared-shadow"]);
   assert.ok(!readdirSync(WORKFLOWS_DIR).includes("ci-issue-tracker-reconcile.yml"));
 });
 
@@ -203,4 +204,22 @@ test("contract: no other workflow file gained a tracker trigger", () => {
       `${file} unexpectedly declares workflow_run`,
     );
   }
+});
+
+test("shared shadow cannot write, uses the native scope and publishes a separate report", () => {
+  const shadow = jobBlock(TRACKER, "shared-shadow").map(stripComment).join("\n");
+  const condition = text => text.match(/^    if: >-\n((?:      [^\n]+\n)+)/m)?.[1];
+  assert.equal(condition(shadow), condition(JOB));
+  assert.match(shadow, /permissions:\n      contents: read\n      actions: read\n      issues: read\n    steps:/);
+  assert.doesNotMatch(shadow, /secrets\.|GH_TOKEN|token:|run: [^']|checkout@|download-artifact|issues: write/);
+  assert.equal((shadow.match(/uses:/g) || []).length, 2);
+  assert.match(shadow, /id: shadow\n        uses: scarecrow173\/actions\/actions\/track-ci@[0-9a-f]{40}\n/);
+  assert.match(shadow, /workflow-name: ci\n          issue-subject: Full CI\n          issue-label: ci-failure\n          allowed-events: workflow_dispatch,push\n          dry-run: 'true'/);
+  const cfg = JSON.parse(shadow.match(/          profile: \|-\n([\s\S]*?)\n      - name:/)[1]);
+  const optional = FULL_CI_JOBS.filter(name => name.endsWith("-macos"));
+  assert.deepEqual(cfg, { workflowFile: "ci.yml", checkoutStep: CHECKOUT_STEP,
+    requiredJobs: FULL_CI_JOBS.filter(name => !optional.includes(name)), optionalJobs: optional,
+    optionalNotRunConclusions: ["cancelled", "abandoned"], legacySummaryJobs: ["ci-summary"], successfulJobStartupFailure: "hold" });
+  assert.match(shadow, /name: ci-issue-tracker-shared-shadow-\$\{\{ github\.event_name \}\}-attempt-\$\{\{ github\.run_attempt \}\}/);
+  assert.match(shadow, /path: \$\{\{ steps\.shadow\.outputs\.report-path \}\}\n          if-no-files-found: error/);
 });
