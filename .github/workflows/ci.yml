@@ -106,9 +106,18 @@ jobs:
           MISE_CACHE_DIR: ${{ runner.temp }}/ruviform-pr-mise-cache
           MISE_DATA_DIR: ${{ runner.temp }}/ruviform-pr-mise-seed
           MISE_DOWNLOAD_CACHE: "1"
+        shell: bash
         run: |
+          if [[ -d "$MISE_CACHE_DIR/downloads-cas" ]]; then
+            move_to="$(mktemp -d "$RUNNER_TEMP/ruviform-mise-prefix.XXXXXX")"
+            mv -- "$MISE_CACHE_DIR/downloads-cas" "$move_to/"
+          fi
           mise install --locked sccache
           mise exec -- sccache --version
+          expected="$(sed -n 's/^checksum = "sha256:\([0-9a-f]\{64\}\)"$/\1/p' mise.ci.lock)"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          find "$MISE_CACHE_DIR/downloads-cas/blobs" -name artifact -type f -exec sha256sum {} + |
+            grep -F "$expected "
 
       - name: Save the checked PR mise archive on main
         if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.pr-mise-seed.outcome == 'success'

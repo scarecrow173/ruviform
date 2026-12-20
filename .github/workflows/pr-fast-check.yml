@@ -48,6 +48,7 @@ jobs:
           persist_github_token: false
 
       - name: Restore checked mise archives from main
+        id: mise-pr-cas
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -59,8 +60,13 @@ jobs:
           MISE_ENABLE_TOOLS: rust,sccache
           MISE_CACHE_DIR: ${{ runner.temp }}/ruviform-pr-mise-cache
           MISE_DOWNLOAD_CACHE: "1"
+          PR_MISE_ARCHIVE_HIT: ${{ steps.mise-pr-cas.outputs.cache-hit }}
         run: |
           mise trust
+          if [[ "$PR_MISE_ARCHIVE_HIT" != true ]]; then
+            # Ignore any partial/prefix match; locked installation can still download.
+            export MISE_CACHE_DIR="$MISE_CACHE_DIR-miss"
+          fi
           mise install --locked rust sccache
           # mise exec can put shims before GITHUB_PATH under the Rust-only allowlist.
           sccache_bin="$(mise which sccache)"
@@ -115,23 +121,46 @@ jobs:
             // The same-repository PR job can use only GitHub's PR-scoped
             // cache credential. Give it only to the read-only daemon, not
             // to subsequent shell steps or Cargo. No repository credentials.
-            const daemonEnv = {};
+            const clientEnv = {};
             for (const key of ['HOME', 'PATH', 'TMPDIR', 'LANG', 'RUNNER_TRACKING_ID']) {
-              if (process.env[key]) daemonEnv[key] = process.env[key];
+              if (process.env[key]) clientEnv[key] = process.env[key];
             }
-            Object.assign(daemonEnv, {
+            const daemonEnv = { ...clientEnv,
               ACTIONS_RUNTIME_TOKEN: token,
               ACTIONS_RESULTS_URL: url,
               ACTIONS_CACHE_SERVICE_V2: 'on',
               SCCACHE_GHA_ENABLED: 'on',
               SCCACHE_GHA_VERSION: 'ruviform-v1-Linux',
               SCCACHE_GHA_RW_MODE: 'READ_ONLY',
-            });
+            };
+            const stats = async () => JSON.parse((await run(sccache,
+              ['--show-adv-stats', '--stats-format', 'json'], { env: clientEnv, timeout: 10000 })).stdout);
+            const stop = async () => {
+              try {
+                await run(sccache, ['--stop-server'], { env: clientEnv, timeout: 10000 });
+              } catch {
+                // A failed startup can leave no server. Prove that below.
+              }
+              if ((await stats()).effective_cache_mode !== null) {
+                throw new Error('A previous sccache daemon is still reachable.');
+              }
+            };
             try {
-              await run(sccache, ['--start-server'], { env: daemonEnv, timeout: 30000 });
-              const { stdout } = await run(sccache, ['--show-adv-stats', '--stats-format', 'json'], { timeout: 10000 });
-              if (JSON.parse(stdout).effective_cache_mode !== 'ReadOnly') {
-                core.setFailed('sccache is not using its read-only backend.');
+              try {
+                await run(sccache, ['--start-server'], { env: daemonEnv, timeout: 30000 });
+              } catch {
+                await stop();
+                await run(sccache, ['--start-server'], { env: clientEnv, timeout: 30000 });
+                if (!(await stats()).cache_location.startsWith('Local disk:')) {
+                  throw new Error('Could not verify the local sccache fallback.');
+                }
+                core.warning('Remote sccache unavailable; using the verified local cache.');
+                return;
+              }
+              const active = await stats();
+              if (active.effective_cache_mode !== 'ReadOnly' || !active.cache_location.startsWith('ghac,')) {
+                await stop();
+                core.setFailed('sccache is not using a read-only GitHub Actions backend.');
                 return;
               }
               core.exportVariable('PR_SCCACHE_REMOTE', '1');
@@ -170,5 +199,5 @@ jobs:
           "$RUSTC_WRAPPER" --show-adv-stats
           if [[ "${PR_SCCACHE_REMOTE:-}" == 1 ]]; then
             "$RUSTC_WRAPPER" --show-adv-stats --stats-format json |
-              jq -e '.effective_cache_mode == "ReadOnly" and .stats.cache_writes == 0 and .stats.cache_write_errors == 0'
+              jq -e '.effective_cache_mode == "ReadOnly" and .stats.cache_writes == 0 and .stats.cache_write_errors == 0 and (.cache_location | startswith("ghac,"))'
           fi

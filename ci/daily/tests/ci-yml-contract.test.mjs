@@ -222,7 +222,7 @@ test("PR sccache bootstrap hands the scoped credential only to the read-only dae
   const script = ("const token" + code).replace(/^ {12}/gm, "");
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const execute = new AsyncFunction("core", "process", "require", script);
-  async function simulate(token, mode) {
+  async function simulate(token, mode, { startupFails = false } = {}) {
     const calls = [], exports = [], failures = [], warnings = [];
     const core = {
       exportVariable: (...args) => exports.push(args),
@@ -230,9 +230,25 @@ test("PR sccache bootstrap hands the scoped credential only to the read-only dae
       warning: (reason) => warnings.push(reason),
       info() {},
     };
+    let activeMode = null;
+    let remoteActive = false;
     const run = async (bin, args, options) => {
       calls.push({ bin, args, options });
-      return { stdout: JSON.stringify({ effective_cache_mode: mode }) };
+      assert.ok(options.env, "stats and all launches must be given explicit env");
+      const command = args[0];
+      if (command === "--start-server") {
+        remoteActive = Boolean(options.env.ACTIONS_RUNTIME_TOKEN);
+        activeMode = remoteActive ? mode : "ReadWrite";
+        if (remoteActive && startupFails) throw new Error("simulated partial startup");
+      }
+      if (command === "--stop-server") {
+        activeMode = null;
+        remoteActive = false;
+      }
+      return { stdout: JSON.stringify({
+        effective_cache_mode: activeMode,
+        cache_location: remoteActive ? "ghac, name: fixture" : "Local disk: fixture",
+      }) };
     };
     const env = {
       ACTIONS_RUNTIME_TOKEN: token,
@@ -258,7 +274,7 @@ test("PR sccache bootstrap hands the scoped credential only to the read-only dae
   assert.equal(remote.calls[0].options.env.ACTIONS_RUNTIME_TOKEN, "fixture-token");
   assert.equal(remote.calls[0].options.env.SCCACHE_GHA_RW_MODE, "READ_ONLY");
   assert.ok(!Object.hasOwn(remote.calls[0].options.env, "UNRELATED_SECRET"));
-  assert.ok(!Object.hasOwn(remote.calls[1].options, "env"));
+  assert.deepEqual(remote.calls[1].options.env, { HOME: "/ephemeral/runner" });
 
   const unavailable = await simulate(undefined, "ReadOnly");
   assert.equal(unavailable.warnings.length, 1);
@@ -268,6 +284,17 @@ test("PR sccache bootstrap hands the scoped credential only to the read-only dae
   const badMode = await simulate("fixture-token", "ReadWrite");
   assert.equal(badMode.failures.length, 1);
   assert.deepEqual(badMode.exports, []);
+  assert.equal(badMode.calls[2].args[0], "--stop-server");
+  const fallback = await simulate("fixture-token", "ReadOnly", { startupFails: true });
+  assert.deepEqual(fallback.exports, []);
+  assert.deepEqual(fallback.failures, []);
+  assert.equal(fallback.warnings.length, 1);
+  assert.deepEqual(fallback.calls.map((c) => c.args[0]),
+    ["--start-server", "--stop-server", "--show-adv-stats", "--start-server", "--show-adv-stats"]);
+  for (const { options } of fallback.calls.slice(1)) {
+    assert.deepEqual(options.env, { HOME: "/ephemeral/runner" });
+  }
+
 });
 
 test("contract: Full CI publishes caches only on main and the PR restores the same mise archives", () => {
@@ -287,6 +314,13 @@ test("contract: Full CI publishes caches only on main and the PR restores the sa
   for (const block of mise) {
     assert.ok(block.includes("cache_save: ${{ " + trusted + " }}"));
   }
+  for (const file of ["daily-ci.yml", "virtual-audio-driver-probe.yml"]) {
+    const actions = readWorkflow(file).split(/\n      - name: /).filter((b) => b.includes("uses: jdx/mise-action@"));
+    assert.ok(actions.length > 0);
+    for (const block of actions) {
+      assert.ok(block.includes("cache_save: ${{ github.ref == 'refs/heads/main' }}"));
+    }
+  }
   const save = fullBlocks.filter((b) => b.includes("uses: actions/cache/save@"));
   assert.equal(save.length, 1);
   assert.ok(save[0].includes("if: runner.os == 'Linux' && " + trusted));
@@ -294,6 +328,9 @@ test("contract: Full CI publishes caches only on main and the PR restores the sa
   const seed = fullBlocks.find((b) => b.startsWith("Seed the PR mise archive"));
   assert.ok(seed?.includes("if: runner.os == 'Linux' && " + trusted));
   assert.match(seed, /mise install --locked sccache/);
+  assert.match(seed, /find "\$MISE_CACHE_DIR\/downloads-cas\/blobs" -name artifact -type f -exec sha256sum/);
+  assert.match(pr, /PR_MISE_ARCHIVE_HIT: \$\{\{ steps\.mise-pr-cas\.outputs\.cache-hit \}\}/);
+  assert.match(pr, /export MISE_CACHE_DIR="\$MISE_CACHE_DIR-miss"/);
   assert.match(seed, /MISE_DATA_DIR: .*mise-cache-seed|MISE_DATA_DIR: .*mise-seed/);
   const restore = pr.split(/\n      - name: /).find((b) => b.startsWith("Restore checked mise archives"));
   assert.match(restore, /uses: actions\/cache\/restore@/);
