@@ -193,7 +193,7 @@ fn check_readback(bytes: &[u8], facts: &OutputFacts) {
 }
 
 fn run(blocks: &[usize], case: Case) -> Vec<u8> {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = ruviform_test_support::test_tmp_dir().join(format!(
         "rvf-frames-{}-{case:?}-{}",
         std::process::id(),
         blocks.len()

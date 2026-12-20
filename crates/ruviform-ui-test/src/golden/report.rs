@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn evidence_append_and_parse() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ruviform_test_support::test_tmp_dir().join(format!(
             "ruviform-golden-ev-{}-{}",
             std::process::id(),
             SystemTime::now()
@@ -464,7 +464,7 @@ mod tests {
 
     #[test]
     fn evidence_for_non_pass_omits_stats() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ruviform_test_support::test_tmp_dir().join(format!(
             "ruviform-golden-ev2-{}-{}",
             std::process::id(),
             SystemTime::now()

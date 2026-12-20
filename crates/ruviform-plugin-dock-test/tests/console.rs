@@ -373,7 +373,7 @@ fn cli_misuse_refused() {
 /// `--out <path>` writes the same JSONL to a file instead of stdout.
 #[test]
 fn run_out_writes_file() {
-    let path = std::env::temp_dir().join(format!(
+    let path = ruviform_test_support::test_tmp_dir().join(format!(
         "plugin-dock-console-test-{}-{}.jsonl",
         std::process::id(),
         "out"

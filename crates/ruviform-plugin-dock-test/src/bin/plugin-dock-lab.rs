@@ -1149,7 +1149,8 @@ mod tests {
     fn emit_blocked_appends_instead_of_truncating() {
         // A blocked session must accumulate evidence like a live one —
         // two blocked writes to the same `--out` keep both run blocks.
-        let dir = env::temp_dir().join(format!("plugin-dock-lab-test-{}", std::process::id()));
+        let dir = ruviform_test_support::test_tmp_dir()
+            .join(format!("plugin-dock-lab-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("blocked.jsonl");
         let env = LaneEnvironment::default();

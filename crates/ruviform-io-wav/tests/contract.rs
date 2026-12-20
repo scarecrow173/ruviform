@@ -338,7 +338,7 @@ fn sink_error_at_finalize_is_io_not_completion() {
 
 fn scratch_dir() -> PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
+    let dir = ruviform_test_support::test_tmp_dir().join(format!(
         "wav-staged-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)

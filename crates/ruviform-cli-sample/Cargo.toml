@@ -39,6 +39,7 @@ ctrlc = "3.4"
 workspace = true
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 ruviform-numeric = { path = "../ruviform-numeric" }
 ruviform-audio-analysis = { path = "../ruviform-audio-analysis" }
 ruviform-dsp = { path = "../ruviform-dsp" }

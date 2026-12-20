@@ -37,6 +37,10 @@ mise run fmt-check
 mise run check ruviform-rt
 mise run lint ruviform-rt
 mise run test ruviform-rt
+
+# テスト fixture の出力先を変える場合（引数は環境変数より優先）:
+mise run test ruviform-io-wav --test-tmp /path/to/test-tmp
+RUVIFORM_TEST_TMP=/path/to/test-tmp mise run test ruviform-io-wav
 ```
 
 ## Repository layout

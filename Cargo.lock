@@ -5684,6 +5684,7 @@ dependencies = [
  "ruviform-media-io",
  "ruviform-observability",
  "ruviform-rt",
+ "ruviform-test-support",
  "static_assertions",
 ]
 
@@ -5752,6 +5753,7 @@ dependencies = [
  "ruviform-numeric",
  "ruviform-plugin-core",
  "ruviform-rt",
+ "ruviform-test-support",
  "serde",
  "serde_json",
  "windows 0.62.2",
@@ -5773,6 +5775,7 @@ dependencies = [
  "ruviform-media-io",
  "ruviform-numeric",
  "ruviform-rt",
+ "ruviform-test-support",
  "serde_json",
 ]
 
@@ -5827,6 +5830,7 @@ dependencies = [
  "proptest",
  "ruviform-io-compression",
  "ruviform-io-file",
+ "ruviform-test-support",
  "unicode-normalization",
 ]
 
@@ -5863,6 +5867,7 @@ dependencies = [
  "ruviform-io-wav",
  "ruviform-media-core",
  "ruviform-media-io",
+ "ruviform-test-support",
  "ruviform-video-core",
  "ruviform-video-proc",
  "serde",
@@ -5873,6 +5878,7 @@ name = "ruviform-io-file"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "ruviform-test-support",
  "windows-sys",
 ]
 
@@ -5881,6 +5887,7 @@ name = "ruviform-io-sf2"
 version = "0.1.0"
 dependencies = [
  "rustysynth",
+ "ruviform-test-support",
  "sha2 0.10.9",
 ]
 
@@ -5900,6 +5907,7 @@ dependencies = [
  "proptest",
  "quick-xml 0.42.0",
  "ruviform-io-file",
+ "ruviform-test-support",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -5929,6 +5937,7 @@ dependencies = [
  "ruviform-io-symphonia",
  "ruviform-media-core",
  "ruviform-media-io",
+ "ruviform-test-support",
 ]
 
 [[package]]
@@ -6047,6 +6056,7 @@ dependencies = [
  "ruviform-plugin-test-input",
  "ruviform-plugin-test-vst3",
  "ruviform-plugin-vst3",
+ "ruviform-test-support",
  "ruviform-ui",
  "ruviform-ui-gpui",
  "ruviform-ui-test",
@@ -6067,6 +6077,7 @@ dependencies = [
  "ruviform-audio-core",
  "ruviform-media-core",
  "ruviform-plugin-core",
+ "ruviform-test-support",
  "ruviform-video-core",
  "shared_memory",
  "webview2-com",
@@ -6086,6 +6097,7 @@ dependencies = [
  "ruviform-observability",
  "ruviform-plugin-core",
  "ruviform-rt",
+ "ruviform-test-support",
  "ruviform-video-core",
  "shared_memory",
  "static_assertions",
@@ -6130,6 +6142,7 @@ dependencies = [
  "ruviform-plugin-host",
  "ruviform-plugin-test-input",
  "ruviform-rt",
+ "ruviform-test-support",
  "webview2-com",
  "windows 0.62.2",
  "windows-sys",
@@ -6164,6 +6177,7 @@ dependencies = [
  "ruviform-plugin-test-input",
  "ruviform-plugin-vst3",
  "ruviform-rt",
+ "ruviform-test-support",
  "vst3",
  "windows-sys",
 ]
@@ -6233,6 +6247,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruviform-test-support"
+version = "0.1.0"
+
+[[package]]
 name = "ruviform-ui"
 version = "0.1.0"
 dependencies = [
@@ -6253,6 +6271,7 @@ dependencies = [
  "gpui_platform",
  "objc2 0.6.5",
  "raw-window-handle",
+ "ruviform-test-support",
  "ruviform-ui",
  "ruviform-ui-test",
  "ruviform-ui-theme",
@@ -6270,6 +6289,7 @@ dependencies = [
  "png",
  "proc-macro2",
  "proptest",
+ "ruviform-test-support",
  "ruviform-ui",
  "ruviform-ui-theme",
  "serde",
@@ -6281,6 +6301,7 @@ dependencies = [
 name = "ruviform-ui-theme"
 version = "0.1.0"
 dependencies = [
+ "ruviform-test-support",
  "serde",
  "serde_json",
 ]
@@ -6288,6 +6309,9 @@ dependencies = [
 [[package]]
 name = "ruviform-vcs"
 version = "0.1.0"
+dependencies = [
+ "ruviform-test-support",
+]
 
 [[package]]
 name = "ruviform-video"

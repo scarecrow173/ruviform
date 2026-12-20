@@ -50,6 +50,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # - assert_no_alloc: `rt_` prefix RT contract テストで clock-read /
 #   generator-fill / trace-capture 経路の allocation-free を検証する
 #   （先例: crates/ruviform-audio-device/tests/mock_input_backend.rs）。

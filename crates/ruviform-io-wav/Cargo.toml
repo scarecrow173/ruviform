@@ -19,6 +19,7 @@ ruviform-media-core = { path = "../ruviform-media-core" }
 ruviform-audio-core = { path = "../ruviform-audio-core" }
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # Round-trip verification only: the backend itself contains no
 # Symphonia code — WAV decode is exercised through the existing
 # demux/decode backend.

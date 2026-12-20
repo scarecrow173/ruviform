@@ -17,6 +17,7 @@ exclude = ["vendor/cpal-0.18.2", "vendor/win-sys-0.3.1", "vendor/shared_memory-0
 members = [
     "crates/ruviform",
     "crates/ruviform-test",
+    "crates/ruviform-test-support",
     "crates/ruviform-plugin-ofx",
     "crates/ruviform-math",
     # f64 高精度オフライン数値・DSP プリミティブ（Issue #150 新設 — Primitives 最下位・std のみ）

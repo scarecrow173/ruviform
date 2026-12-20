@@ -563,7 +563,7 @@ mod tests {
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ruviform_test_support::test_tmp_dir().join(format!(
             "ruviform-golden-store-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

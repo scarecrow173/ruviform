@@ -127,6 +127,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # RT non-allocation proof for the process path (Issue #22 lane
 # precedent: `ruviform-plugin-clap` uses the same dev-dep).
 assert_no_alloc = "1.1"

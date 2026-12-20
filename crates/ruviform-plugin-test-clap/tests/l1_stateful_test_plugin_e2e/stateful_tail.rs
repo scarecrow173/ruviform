@@ -52,7 +52,8 @@ fn stage_first_party_fixture() -> (FixtureDirectory, PathBuf, L1ArtifactLaunch) 
         .expect("build the opted-in first-party CLAP fixture before testing");
     // A new, exclusively created location, not a search directory or a
     // runner-sibling fallback. The child checks the original build SHA.
-    let dir = std::env::temp_dir().join(format!("rf-clap-stateful-tail-{}", std::process::id()));
+    let dir = ruviform_test_support::test_tmp_dir()
+        .join(format!("rf-clap-stateful-tail-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let stage = FixtureDirectory(dir);
     let artifact = stage.0.join(source.file_name().unwrap());

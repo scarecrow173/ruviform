@@ -28,6 +28,7 @@ publish.workspace = true
 # - serde (derive): test-only document structs for the structured
 #   boundary.
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # `fault-injection` enables io-file's `#[doc(hidden)]` mock facade used
 # by `tests/fault_seam.rs` (Issue #306 G07 contract tests). Test-only:
 # the feature is additive, non-default, and never reaches the public

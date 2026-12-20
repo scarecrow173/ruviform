@@ -1358,7 +1358,7 @@ mod tests {
     use super::*;
 
     fn temp_case_dir() -> PathBuf {
-        std::env::temp_dir().join(format!(
+        ruviform_test_support::test_tmp_dir().join(format!(
             "rf1242-functional-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

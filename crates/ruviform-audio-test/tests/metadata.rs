@@ -94,7 +94,7 @@ fn json_string_round_trip_preserves_all_fields() {
 #[test]
 fn json_file_save_load_round_trip() {
     let m = full_metadata();
-    let path = std::env::temp_dir().join(format!(
+    let path = ruviform_test_support::test_tmp_dir().join(format!(
         "rf628-metadata-{}-save-load.json",
         std::process::id()
     ));
@@ -272,7 +272,7 @@ fn json_rejects_unknown_vocabulary_and_malformed_input() {
 
 #[test]
 fn load_json_reports_io_error_for_missing_file() {
-    let path = std::env::temp_dir().join(format!(
+    let path = ruviform_test_support::test_tmp_dir().join(format!(
         "rf628-metadata-{}-missing.json",
         std::process::id()
     ));

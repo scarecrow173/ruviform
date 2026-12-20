@@ -33,6 +33,7 @@ ruviform-io-file = { path = "../ruviform-io-file" }
 ruviform-exec = { path = "../ruviform-exec" }
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 assert_no_alloc = "1.1"
 # Issue #293 (OBS-11): `ObservationRunner` lives behind observability's
 # `integration` feature. Enabling it here is test-only — the library

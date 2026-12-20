@@ -326,7 +326,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> (Self, PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ruviform_test_support::test_tmp_dir().join(format!(
             "rvf-render-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

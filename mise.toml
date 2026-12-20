@@ -68,9 +68,62 @@ description = "Cross type-check + lint io-file/io-archive for x86_64-unknown-lin
 run = "cargo check --target x86_64-unknown-linux-gnu -p ruviform-io-file -p ruviform-io-archive --all-targets && cargo clippy --target x86_64-unknown-linux-gnu -p ruviform-io-file -p ruviform-io-archive --all-targets -- -D warnings"
 
 [tasks.test]
-description = "Verify one Cargo package: mise run test <package> [cargo flags] (required package)"
+description = "Verify one Cargo package: mise run test <package> [cargo flags] [--test-tmp <dir>] (required package)"
 raw_args = true
-run = "cargo test --locked -p"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$#" -lt 1 ]; then
+  echo "usage: mise run test <package> [cargo flags] [--test-tmp <dir>]" >&2
+  exit 2
+fi
+test_tmp=""
+test_tmp_set=0
+args=()
+after_double_dash=0
+while [ "$#" -gt 0 ]; do
+  if [ "$after_double_dash" -eq 1 ]; then
+    args+=("$1")
+    shift
+    continue
+  fi
+  case "$1" in
+    --)
+      after_double_dash=1
+      args+=("$1")
+      ;;
+    --test-tmp)
+      shift
+      if [ "$#" -eq 0 ]; then
+        echo "missing value for --test-tmp" >&2
+        exit 2
+      fi
+      test_tmp="$1"
+      test_tmp_set=1
+      ;;
+    --test-tmp=*)
+      test_tmp="${1:11}"
+      test_tmp_set=1
+      ;;
+    *)
+      args+=("$1")
+      ;;
+  esac
+  shift
+done
+if [ -z "${args[0]+set}" ]; then
+  echo "usage: mise run test <package> [cargo flags] [--test-tmp <dir>]" >&2
+  exit 2
+fi
+if [ "$test_tmp_set" -eq 1 ]; then
+  if [ -z "$test_tmp" ]; then
+    echo "empty value for --test-tmp" >&2
+    exit 2
+  fi
+  export RUVIFORM_TEST_TMP="$test_tmp"
+fi
+cargo test --locked -p "${args[@]}"
+'''
 
 [tasks.check-workspace-index]
 description = "Check the workspace catalog, README links and generated index digest"

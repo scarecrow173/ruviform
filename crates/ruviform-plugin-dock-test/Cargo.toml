@@ -302,6 +302,7 @@ windows-sys = { version = "0.61", optional = true, features = [
 windows-capture = { version = "1.5", optional = true }
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # Builds the test_gain cdylib into deps/ when this crate's tests run
 # (dev-dep edge only — the fixture crate never enters this crate's
 # production dependency graph; precedent: ruviform-plugin-test-vst3's

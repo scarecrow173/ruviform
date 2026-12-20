@@ -84,6 +84,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # RT non-allocation proof for the process path (Issue #22 lane
 # precedent: `ruviform-plugin-vst3` uses the same dev-dep).
 assert_no_alloc = "1.1"

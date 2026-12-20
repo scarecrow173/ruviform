@@ -342,7 +342,7 @@ fn run_capture_e2e(
     theme: Option<ResolvedTheme>,
     build_key_env: SharedKeyEnvBuilder,
 ) {
-    let work = std::env::temp_dir().join(format!(
+    let work = ruviform_test_support::test_tmp_dir().join(format!(
         "ruviform-golden-capture-{name}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()

@@ -695,7 +695,7 @@ mod tests {
     use std::fs;
 
     fn workdir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ruviform_test_support::test_tmp_dir().join(format!(
             "rvf-os-ops-{tag}-{}-{:x}",
             std::process::id(),
             std::time::SystemTime::now()

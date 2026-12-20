@@ -4,7 +4,8 @@ Issue #314 slice 1 の baseline store 規約。実 baseline PNG は
 consumer 側（各製品 repo / `target/` 配下の staging）が生成し、
 本ディレクトリは **layout・承認手順・監査規約の正本**として
 README のみを置く（合成画像は unit/integration test が
-`temp_dir` 上で生成し、repo には commit しない）。
+`ruviform-test-support` の解決する test tmp root 上で生成し、
+repo には commit しない）。
 
 ## layout
 

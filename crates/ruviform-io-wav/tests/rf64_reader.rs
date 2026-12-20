@@ -401,8 +401,8 @@ fn sealed_readback_needs_no_send_or_path_reopen() {
     fn still_send<T: Send>() {}
     still_send::<Reader<Cursor<Vec<u8>>>>();
 
-    let destination =
-        std::env::temp_dir().join(format!("rf64-borrow-{}-test.wav", std::process::id()));
+    let destination = ruviform_test_support::test_tmp_dir()
+        .join(format!("rf64-borrow-{}-test.wav", std::process::id()));
     assert!(!destination.exists());
     let mut stage = StagedFile::create(&destination).unwrap();
     stage.write_all(&fixture(true, true)).unwrap();

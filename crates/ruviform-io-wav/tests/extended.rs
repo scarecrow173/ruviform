@@ -448,7 +448,8 @@ fn no_receipt_after_transient_io_failure() {
 // header updates become extra trailing bytes instead of replacing sizes.
 #[test]
 fn append_only_files_never_receive_completion_receipts() {
-    let path = std::env::temp_dir().join(format!("rf-wav-append-{}.wav", std::process::id()));
+    let path = ruviform_test_support::test_tmp_dir()
+        .join(format!("rf-wav-append-{}.wav", std::process::id()));
     let open = || {
         std::fs::OpenOptions::new()
             .read(true)
