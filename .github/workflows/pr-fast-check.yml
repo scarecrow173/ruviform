@@ -1,0 +1,126 @@
+name: pr-fast-check
+
+# Non-required Linux pre-merge feedback; never a Full CI proof.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-fast-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  sdk:
+    name: Linux SDK fast check
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      MISE_ENV: ci
+      MISE_ENABLE_TOOLS: rust
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+      # Synvelis and AudioLens non-default SDK paths. Offscreen, Xvfb,
+      # physical devices and diagnostic fixtures remain Full CI/manual work.
+      SDK_FEATURES: >-
+        ruviform/plugin-clap,ruviform/plugin-vst3,ruviform/codec-aac,ruviform/codec-rf64-read,ruviform-ui-gpui/gpui,ruviform-observability/logging
+    steps:
+      - name: Check out the PR merge snapshot without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify actual checkout SHA
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+
+      - name: Set up mise
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        with:
+          install: false
+          cache: false
+          persist_github_token: false
+
+      - name: Restore the pinned Rust toolchain
+        run: |
+          mise trust
+          mise install --locked rust
+
+      - name: Check workspace formatting
+        run: mise exec -- cargo fmt --all -- --check
+
+      - name: Install Linux link dependencies
+        run: |
+          bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
+            binutils lld libasound2-dev libudev-dev pkg-config \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxi-dev libxtst-dev \
+            libwayland-dev wayland-protocols libfontconfig1-dev libfreetype-dev \
+            libvulkan-dev libegl-dev libgl1-mesa-dev
+          cc -fuse-ld=lld -Wl,--version | grep -F 'LLD'
+
+      - name: Install pinned job-local sccache and cargo-nextest
+        shell: bash
+        run: |
+          tool_dir="$(mktemp -d)"
+          cd "$tool_dir"
+
+          fetch() {
+            curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 60 \
+              "$1" --output "$2"
+            printf '%s  %s\n' "$3" "$2" | sha256sum --check
+          }
+
+          sccache_archive=sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz
+          fetch "https://github.com/mozilla/sccache/releases/download/v0.19.0/$sccache_archive" \
+            "$sccache_archive" aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
+          tar --strip-components=1 -xzf "$sccache_archive" sccache-v0.19.0-x86_64-unknown-linux-musl/sccache
+          ./sccache --version
+
+          fetch https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz \
+            nextest.tar.gz d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+          tar -xzf nextest.tar.gz cargo-nextest
+          ./cargo-nextest nextest --version
+
+          printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
+
+      - name: Strict Clippy with consumer SDK features
+        env:
+          RUSTC_WRAPPER: sccache
+        run: |
+          mise exec -- cargo clippy --locked --workspace --all-targets --profile ci --features "$SDK_FEATURES" -- -D warnings
+
+      - name: Link the CLAP and VST3 test inputs
+        shell: bash
+        env:
+          RUSTC_WRAPPER: sccache
+        run: |
+          # Match test-full: host unit tests resolve the adapter cdylibs,
+          # not only the separate real-plugin fixture crates. Both builds
+          # must use the same target profile as the nextest executables.
+          mise exec -- cargo build --locked --profile ci --lib -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host
+          mise exec -- cargo build --locked --profile ci --lib -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3
+          for suffix in "" "test_"; do
+            nm -D --defined-only "target/ci/libruviform_plugin_${suffix}clap.so" | awk '$NF == "clap_entry" { seen=1 } END { exit !seen }'
+            nm -D --defined-only "target/ci/libruviform_plugin_${suffix}vst3.so" | awk '$NF == "GetPluginFactory" { seen=1 } END { exit !seen }'
+          done
+
+      - name: Run workspace library unit tests
+        env:
+          RUSTC_WRAPPER: sccache
+        run: mise exec -- cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail
+
+      - name: Run workspace doctests
+        env:
+          RUSTC_WRAPPER: sccache
+        run: mise exec -- cargo test --locked --workspace --doc --profile ci
+
+      - name: Report job-local sccache statistics
+        if: always()
+        run: |
+          if command -v sccache >/dev/null 2>&1; then sccache --show-stats; fi
