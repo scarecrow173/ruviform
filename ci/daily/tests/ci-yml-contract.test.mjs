@@ -190,6 +190,8 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   }
   assert.match(pr, /cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail/);
   assert.match(pr, /cargo test --locked --workspace --doc --profile ci/);
+  assert.match(pr, /cargo build --locked --profile ci --lib -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host/);
+  assert.match(pr, /for suffix in "" "test_"; do/);
   assert.match(pr, /cargo build --locked --profile ci --lib -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3/);
   assert.match(pr, /nm -D --defined-only .*clap_entry/);
   assert.match(pr, /nm -D --defined-only .*GetPluginFactory/);

@@ -97,14 +97,20 @@ jobs:
         run: |
           mise exec -- cargo clippy --locked --workspace --all-targets --profile ci --features "$SDK_FEATURES" -- -D warnings
 
-      - name: Link the CLAP and VST3 test cdylibs
+      - name: Link the CLAP and VST3 test inputs
         shell: bash
         env:
           RUSTC_WRAPPER: sccache
         run: |
+          # Match test-full: host unit tests resolve the adapter cdylibs,
+          # not only the separate real-plugin fixture crates. Both builds
+          # must use the same target profile as the nextest executables.
+          mise exec -- cargo build --locked --profile ci --lib -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host
           mise exec -- cargo build --locked --profile ci --lib -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3
-          nm -D --defined-only target/ci/libruviform_plugin_test_clap.so | awk '$NF == "clap_entry" { seen=1 } END { exit !seen }'
-          nm -D --defined-only target/ci/libruviform_plugin_test_vst3.so | awk '$NF == "GetPluginFactory" { seen=1 } END { exit !seen }'
+          for suffix in "" "test_"; do
+            nm -D --defined-only "target/ci/libruviform_plugin_${suffix}clap.so" | awk '$NF == "clap_entry" { seen=1 } END { exit !seen }'
+            nm -D --defined-only "target/ci/libruviform_plugin_${suffix}vst3.so" | awk '$NF == "GetPluginFactory" { seen=1 } END { exit !seen }'
+          done
 
       - name: Run workspace library unit tests
         env:
