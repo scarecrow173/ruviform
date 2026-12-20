@@ -41,6 +41,9 @@ jobs:
           event-sha: ${{ github.sha }}
 
       - name: Install locked Rust and sccache with mise
+        if: vars.CI_SCCACHE_DISABLE != '1'
+        id: pr-primary-mise
+        continue-on-error: true
         uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
         env:
           MISE_ENABLE_TOOLS: rust,sccache
@@ -53,7 +56,21 @@ jobs:
           persist_github_token: false
           cache_save: false
 
+      - name: Install locked PR Rust without sccache
+        if: steps.pr-primary-mise.outcome != 'success'
+        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        env:
+          MISE_ENABLE_TOOLS: rust
+        with:
+          install: true
+          install_args: --locked rust
+          cache: false
+          cache_save: false
+          mise_dir: ${{ runner.temp }}/ruviform-pr-mise
+          persist_github_token: false
+
       - name: Select the job-local sccache executable
+        if: steps.pr-primary-mise.outcome == 'success'
         shell: bash
         env:
           MISE_ENABLE_TOOLS: rust,sccache
@@ -94,7 +111,7 @@ jobs:
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
 
       - name: Start the Full CI sccache reader
-        if: vars.CI_SCCACHE_DISABLE != '1'
+        if: steps.pr-primary-mise.outcome == 'success'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |

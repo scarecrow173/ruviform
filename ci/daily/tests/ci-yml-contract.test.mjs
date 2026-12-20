@@ -331,6 +331,15 @@ test("contract: standard mise cache is seeded only on main and read by PRs", () 
   assert.match(producer, /if: runner.os == 'Linux'/);
   assert.ok(producer.includes("cache_save: ${{ " + trusted + " }}"));
   assert.match(reader, /cache_save: false/);
+  assert.match(reader, /if: vars\.CI_SCCACHE_DISABLE != '1'/);
+  assert.match(reader, /continue-on-error: true/);
+  const prFallback = blockNamed(pr, "Install locked PR Rust without sccache");
+  assert.match(prFallback, /steps\.pr-primary-mise\.outcome != 'success'/);
+  assert.match(prFallback, /install_args: --locked rust\n/);
+  assert.match(prFallback, /cache: false\n          cache_save: false/);
+  for (const name of ["Select the job-local sccache executable", "Start the Full CI sccache reader"]) {
+    assert.match(blockNamed(pr, name), /steps\.pr-primary-mise\.outcome == 'success'/);
+  }
   const field = (block, key) => block.match(new RegExp("^ +?" + key + ": (.*)$", "m"))?.[1];
   for (const key of ["uses", "MISE_ENABLE_TOOLS", "install", "install_args", "cache", "mise_dir", "cache_key_prefix", "persist_github_token"]) {
     assert.ok(field(reader, key));
