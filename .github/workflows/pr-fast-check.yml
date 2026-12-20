@@ -24,8 +24,6 @@ jobs:
       MISE_ENABLE_TOOLS: rust
       CARGO_INCREMENTAL: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-      SCCACHE_GHA_ENABLED: "false"
-      SCCACHE_CACHE_SIZE: 400M
       # Synvelis and AudioLens non-default SDK paths. Offscreen, Xvfb,
       # physical devices and diagnostic fixtures remain Full CI/manual work.
       SDK_FEATURES: >-

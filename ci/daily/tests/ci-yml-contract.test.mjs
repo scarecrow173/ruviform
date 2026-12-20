@@ -182,8 +182,7 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   assert.match(pr, /\n          persist-credentials: false\n/);
   assert.match(pr, /\n          cache: false\n/);
   assert.match(pr, /\n          persist_github_token: false\n/);
-  assert.match(pr, /\n      SCCACHE_GHA_ENABLED: "false"\n/);
-  assert.doesNotMatch(pr, /\b(?:ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|secrets|track-ci|workflow_dispatch|pull_request_target|actions\/cache)\b/);
+  assert.doesNotMatch(pr, /\b(?:ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|SCCACHE_GHA_[A-Z_]+|SCCACHE_CACHE_SIZE|secrets|track-ci|workflow_dispatch|pull_request_target|actions\/cache)\b/);
   assert.match(pr, /cargo clippy --locked --workspace --all-targets --profile ci --features "\$SDK_FEATURES" -- -D warnings/);
   for (const feature of ["ruviform/plugin-clap", "ruviform/plugin-vst3", "ruviform/codec-aac", "ruviform/codec-rf64-read", "ruviform-ui-gpui/gpui", "ruviform-observability/logging"]) {
     assert.ok(pr.includes(feature), "missing consumer feature " + feature);
