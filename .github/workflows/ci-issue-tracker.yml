@@ -19,9 +19,6 @@ concurrency:
   group: ci-issue-tracker-${{ github.repository }}
   cancel-in-progress: false
 
-env:
-  MISE_ENABLE_TOOLS: node
-
 jobs:
   track:
     # A schedule already runs on the default branch; its payload may omit repository.
@@ -38,69 +35,15 @@ jobs:
       actions: read
       issues: write
     steps:
-      - name: Checkout repository (default branch tracker code)
-        uses: actions/checkout@v7.0.1
-        with:
-          # Event: default-branch SHA from workflow_run context (not workflow_run.head_sha).
-          # Reconcile: explicit default branch, falling back to main for a sparse cron payload.
-          ref: ${{ github.event_name == 'workflow_run' && github.sha || github.event.repository.default_branch || 'main' }}
-
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
-        with:
-          install: false
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install --locked node
-
-      - name: Self-test tracker evaluator (mise run test-ci-tracker)
-        run: mise run test-ci-tracker
-
-      - name: Evaluate completed run and update failure issue
-        if: github.event_name == 'workflow_run'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TRACKER_EVENT_PATH: ${{ github.event_path }}
-        run: mise exec -- node ci/tracker/tracker.mjs --report ci-issue-tracker-report.json
-
-      - name: Reconcile authoritative run history and update failure issues
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: mise exec -- node ci/tracker/tracker.mjs --reconcile --report ci-issue-tracker-report.json
-
-      - name: Upload tracker report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ github.event_name == 'workflow_run' && 'ci-issue-tracker-report' || 'ci-issue-tracker-reconcile-report' }}-attempt-${{ github.run_attempt }}
-          path: ci-issue-tracker-report.json
-          if-no-files-found: warn
-
-  shared-shadow:
-    # The unchanged track job is the sole writer during the migration.
-    if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'ci') ||
-      github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-      issues: read
-    steps:
-      - name: Evaluate the shared tracker without writing issues
-        id: shadow
+      - name: Track Full CI failures with the shared tracker
+        id: tracker
         uses: scarecrow173/actions/actions/track-ci@a4095aaad315b56347d6843be5e82d00d9d62a8f
         with:
           workflow-name: ci
           issue-subject: Full CI
           issue-label: ci-failure
           allowed-events: workflow_dispatch,push
-          dry-run: 'true'
+          dry-run: 'false'
           profile: |-
             {
               "workflowFile": "ci.yml",
@@ -112,9 +55,14 @@ jobs:
               "successfulJobStartupFailure": "hold"
             }
 
-      - name: Upload separate read-only report
+      - name: Preserve the tracker report filename
+        env:
+          SOURCE_REPORT: ${{ steps.tracker.outputs.report-path }}
+        run: cp -- "$SOURCE_REPORT" ci-issue-tracker-report.json
+
+      - name: Upload tracker report
         uses: actions/upload-artifact@v4
         with:
-          name: ci-issue-tracker-shared-shadow-${{ github.event_name }}-attempt-${{ github.run_attempt }}
-          path: ${{ steps.shadow.outputs.report-path }}
+          name: ${{ github.event_name == 'workflow_run' && 'ci-issue-tracker-report' || 'ci-issue-tracker-reconcile-report' }}-attempt-${{ github.run_attempt }}
+          path: ci-issue-tracker-report.json
           if-no-files-found: error
