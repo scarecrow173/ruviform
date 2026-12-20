@@ -1,7 +1,6 @@
-// Issue #326 / #365 rule 1 contract test: after the PR/push CI retirement,
-// NO workflow file in .github/workflows/ may declare pull_request,
-// pull_request_target, or push triggers — a PR or main push must never
-// start the heavy Full CI or any PR-auxiliary action again. This guard is
+// Issue #326 / #365 contract: neither a PR nor a main push starts Full CI.
+// Allow only the non-required Linux SDK check to subscribe to pull_request.
+// The guard still forbids push and pull_request_target everywhere. It is
 // deliberately textual (stdlib only, no yaml dep): it extracts each file's
 // `on:` block and inspects ONLY the direct children of `on` — map keys
 // (`  push:`) and sequence items (`  - push`) at the first indented level —
@@ -141,7 +140,8 @@ export function directTriggers(block) {
   return triggers;
 }
 
-const BANNED = ["pull_request", "pull_request_target", "push"];
+const BANNED = ["pull_request_target", "push"];
+const PR_FAST_CHECK = "pr-fast-check.yml";
 
 test("every workflow file declares an `on:` block (no vacuous scan)", () => {
   for (const file of workflowFiles()) {
@@ -164,6 +164,36 @@ for (const trigger of BANNED) {
     }
   });
 }
+
+test("contract: only the dedicated read-only Linux check handles PRs", () => {
+  const pr = readWorkflow(PR_FAST_CHECK);
+  for (const file of workflowFiles()) {
+    const triggers = directTriggers(onBlock(readWorkflow(file))) ?? [];
+    assert.equal(triggers.includes("pull_request"), file === PR_FAST_CHECK, file);
+  }
+  assert.deepEqual(directTriggers(onBlock(pr)), ["pull_request"]);
+  assert.match(pr, /\n  pull_request:\n    branches: \[main\]\n    types: \[opened, reopened, synchronize\]/);
+  assert.match(pr, /\npermissions:\n  contents: read\n(?:\n)*\S/);
+  assert.equal((pr.match(/^ *permissions:/gm) ?? []).length, 1);
+  assert.match(pr, /cancel-in-progress: true/);
+  assert.ok(pr.includes("github.event.pull_request.number"));
+  assert.ok(pr.includes("github.event.pull_request.head.repo.full_name == github.repository"));
+  assert.match(pr, /\n    runs-on: ubuntu-latest\n/);
+  assert.match(pr, /\n          persist-credentials: false\n/);
+  assert.match(pr, /\n          cache: false\n/);
+  assert.match(pr, /\n          persist_github_token: false\n/);
+  assert.match(pr, /\n      SCCACHE_GHA_ENABLED: "false"\n/);
+  assert.doesNotMatch(pr, /\b(?:ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|secrets|track-ci|workflow_dispatch|pull_request_target|actions\/cache)\b/);
+  assert.match(pr, /cargo clippy --locked --workspace --all-targets --profile ci --features "\$SDK_FEATURES" -- -D warnings/);
+  for (const feature of ["ruviform/plugin-clap", "ruviform/plugin-vst3", "ruviform/codec-aac", "ruviform/codec-rf64-read", "ruviform-ui-gpui/gpui", "ruviform-observability/logging"]) {
+    assert.ok(pr.includes(feature), "missing consumer feature " + feature);
+  }
+  assert.match(pr, /cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail/);
+  assert.match(pr, /cargo test --locked --workspace --doc --profile ci/);
+  assert.match(pr, /cargo build --locked --profile ci --lib -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3/);
+  assert.match(pr, /nm -D --defined-only .*clap_entry/);
+  assert.match(pr, /nm -D --defined-only .*GetPluginFactory/);
+});
 
 test("contract: ci.yml direct triggers are exactly {workflow_dispatch}", () => {
   const triggers = new Set(directTriggers(onBlock(readWorkflow("ci.yml"))));
