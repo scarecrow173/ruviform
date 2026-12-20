@@ -7,7 +7,7 @@ import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
 import test from "node:test";
 import {
   assessFullCiRun, assessObservedLeg, CHECKOUT_STEP, CHECKOUT_STEP_V1, CHECKOUT_STEP_V3,
-  FULL_CI_JOBS, FULL_CI_JOBS_V1, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, readFullCiAttempt,
+  FULL_CI_JOBS, FULL_CI_JOBS_V1, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS, readFullCiAttempt,
 } from "../full-ci.mjs";
 
 const SHA = "a".repeat(40);
@@ -213,7 +213,8 @@ test("no guard anywhere cannot hide actual skips/failures or mint legacy verific
 
 const packedRows = (run = RUN) => [...PACKED_REQUIRED_JOBS, MACOS_OBSERVED_JOB].map((name, n) => ({
   name, id: 1000 * run.attempt + n + 1, run_id: run.id, run_attempt: run.attempt, head_sha: run.sha,
-  status: "completed", conclusion: "success", steps: goodSteps(CHECKOUT_STEP_V3),
+  status: "completed", conclusion: "success",
+  steps: [CHECKOUT_STEP_V3, ...(PACKED_REQUIRED_STEPS[name] ?? [])].flatMap(goodSteps),
 }));
 
 test("packed CI has five exact required runners and records an independently observed Mac", () => {
@@ -253,7 +254,7 @@ test("an observed soft failure stays visible, but a green Mac needs its own proo
   assert.deepEqual(assessObservedLeg(rows, options), {
     name: MACOS_OBSERVED_JOB, conclusion: "failure", reportedConclusion: "success", runAttempt: 1,
   });
-  assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, rows).outcome, "verified");
+  assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, rows).outcome, "unverified");
 });
 
 test("macOS cannot compensate for missing, skipped, false-green, stale or mixed required proof", async () => {
@@ -297,4 +298,29 @@ test("a stale observation cannot explain a later inconclusive red attempt", () =
   assert.equal(red.outcome, "unverified");
   assert.equal(red.observedLeg.runAttempt, 1);
   assert.equal(assessFullCiRun({ ...second, conclusion: "success" }, rows).outcome, "verified");
+});
+
+test("packed verification never accepts skipped, missing or duplicated product checks", () => {
+  const controls = [
+    ["verify (ubuntu-latest)", /non-empty RT/],
+    ["verify (ubuntu-latest)", /video-proc icc feature/],
+    ["verify (ubuntu-latest)", /io-compression feature/],
+    ["verify (ubuntu-latest)", /io-structured feature/],
+    ["verify (windows-latest)", /Build\/link workspace/],
+    ["verify (windows-latest)", /Run real-plugin/],
+    ["verify (windows-latest)", /observability feature/],
+    ["ui-gpui-verify (ubuntu-latest)", /Run offscreen golden/],
+    ["ui-gpui-verify (windows-latest)", /Driver parity/],
+    ["msrv-verify", /Test IO crates on MSRV/],
+  ];
+  for (const [jobName, stepPattern] of controls) {
+    const rows = packedRows();
+    const job = byName(rows, jobName);
+    const target = job.steps.find(s => stepPattern.test(s.name));
+    assert.ok(target, String(stepPattern));
+    const assessment = (steps) => assessFullCiRun(RUN, rows.map(j => j === job ? { ...job, steps } : j));
+    assert.equal(assessment(job.steps.filter(s => s !== target)).outcome, "failure");
+    assert.equal(assessment(job.steps.map(s => s === target ? { ...s, conclusion: "skipped" } : s)).outcome, "failure");
+    assert.equal(assessment([...job.steps, target]).outcome, "failure");
+  }
 });

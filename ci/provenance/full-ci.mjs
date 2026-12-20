@@ -4,10 +4,72 @@
 export const CHECKOUT_STEP_V1 = "Verify actual checkout SHA (v1)";
 export const CHECKOUT_STEP = "Verify actual checkout SHA (v2)";
 export const CHECKOUT_STEP_V3 = "Verify actual checkout SHA (v3)";
-export const PACKED_REQUIRED_JOBS = Object.freeze([
-  "verify (ubuntu-latest)", "verify (windows-latest)",
-  "ui-gpui-verify (ubuntu-latest)", "ui-gpui-verify (windows-latest)", "msrv-verify",
-]);
+const COMMON_VERIFY_STEPS = [
+  "Test workspace (mise run test-full)",
+  "Check observability feature matrix (mise run check-observability)",
+  "Test observability feature matrix (mise run test-observability)",
+  "Lint observability feature matrix (mise run lint-observability)",
+  "Run real-plugin L1 lane (mise run test-l1-real-plugin)",
+];
+const COMMON_GPUI_STEPS = [
+  "Fetch locked cargo dependencies",
+  "Driver boundary guard (mise run check-ui-driver-boundary)",
+  "Driver contract fixtures (mise run test-ui-driver-contract)",
+  "Driver parity fixtures (mise run test-ui-parity)",
+  "Native slot contract (mise run test-ui-native-slot)",
+  "Component/view fixtures (mise run test-ui-component-view)",
+  "Golden core (mise run test-ui-golden)",
+  "Scenario contract (mise run test-ui-scenario-contract)",
+  "Check GPUI feature (mise run check-ui-gpui)",
+  "Test GPUI feature (mise run test-ui-gpui)",
+  "Consumer observation seam (mise run test-ui-consumer-observation)",
+];
+// Packed lanes must attest the actual old validations, not a synthetic
+// summary or an unconditional marker. Keep these public Jobs API names
+// when moving the producer steps, including their OS-specific conditions.
+export const PACKED_REQUIRED_STEPS = Object.freeze({
+  "verify (ubuntu-latest)": Object.freeze([
+    ...COMMON_VERIFY_STEPS,
+    "Check config files with prek (Linux hygiene)",
+    "Check repository instructions, routes and frozen baselines (Linux)",
+    "Check Dock callback comparison controls (Linux; no native measurement)",
+    "Check formatting (Linux rustfmt)",
+    "Lint workspace (Linux; mise run lint-full)",
+    "Require non-empty RT contract test selection",
+    "Run RT contract tests (mise run test-rt)",
+    "Test video-proc icc feature (mise run test-video-proc-icc)",
+    "Lint video-proc icc feature (mise run lint-video-proc-icc)",
+    "Check io-compression feature matrix (mise run check-io-compression)",
+    "Test io-compression feature matrix (mise run test-io-compression)",
+    "Lint io-compression feature matrix (mise run lint-io-compression)",
+    "Check io-structured feature matrix (mise run check-io-structured)",
+    "Test io-structured feature matrix (mise run test-io-structured)",
+    "Lint io-structured feature matrix (mise run lint-io-structured)",
+    "Lint host feature (mise run lint-l1-real-plugin)",
+    "Smoke-test benchmarks (mise run bench-smoke)",
+  ]),
+  "verify (windows-latest)": Object.freeze([
+    ...COMMON_VERIFY_STEPS,
+    "Type-check workspace (Windows; mise run check-full)",
+    "Build/link workspace (Windows; mise run build-full)",
+    "Type-check host feature (Windows; all targets)",
+  ]),
+  "ui-gpui-verify (ubuntu-latest)": Object.freeze([
+    ...COMMON_GPUI_STEPS,
+    "Lint GPUI feature (mise run lint-ui-gpui)",
+    "Run offscreen golden lane (mise run test-ui-offscreen-xvfb)",
+    "Upload offscreen evidence",
+  ]),
+  "ui-gpui-verify (windows-latest)": Object.freeze([...COMMON_GPUI_STEPS]),
+  "msrv-verify": Object.freeze([
+    "Test plugin-core/OFX on MSRV (mise run test-ofx-msrv)",
+    "Test ruviform-ui-test on MSRV (mise run test-ui-test-msrv)",
+    "Test ruviform-observability on MSRV (mise run test-observability-msrv)",
+    "Test IO crates on MSRV (mise run test-io-msrv)",
+    "Record lane evidence",
+  ]),
+});
+export const PACKED_REQUIRED_JOBS = Object.freeze(Object.keys(PACKED_REQUIRED_STEPS));
 export const MACOS_OBSERVED_JOB = "verify-macos";
 const MATRIX_LANES = ["verify", "observability-verify", "ui-gpui-verify", "l1-real-verify"];
 const MATRIX_LANES_V1 = ["verify", "observability-verify", "ui-verify", "ui-gpui-verify", "l1-real-verify"];
@@ -125,8 +187,8 @@ export async function readFullCiAttempt(requestPage, repo, run) {
 const isMacNotRun = (job) => OPTIONAL_MAC.has(job.name) && ["cancelled", "abandoned"].includes(job.conclusion);
 const actualStepFailure = (job) => job.steps.some((s) => ["failure", "timed_out"].includes(s?.conclusion));
 
-function checkoutPassed(job, checkoutStep) {
-  const proof = job.steps.filter((step) => step?.name === checkoutStep);
+function stepPassed(job, name) {
+  const proof = job.steps.filter((step) => step?.name === name);
   return proof.length === 1 && proof[0].status === "completed" && proof[0].conclusion === "success";
 }
 
@@ -147,7 +209,7 @@ export function assessObservedLeg(rows, { name, checkoutStep }) {
       // A continue-on-error job can expose a red underlying step.
       if (latest.steps.some((s) => s?.conclusion === "failure")) conclusion = "failure";
       else if (latest.steps.some((s) => s?.conclusion === "timed_out")) conclusion = "timed_out";
-      else if (!latest.steps.some((s) => s?.conclusion === "startup_failure") && checkoutPassed(latest, checkoutStep)) {
+      else if (!latest.steps.some((s) => s?.conclusion === "startup_failure") && stepPassed(latest, checkoutStep)) {
         conclusion = "success";
       }
     } else if (["failure", "timed_out", "cancelled", "skipped", "abandoned"].includes(reportedConclusion)) {
@@ -162,7 +224,7 @@ export function observedLegExplainsWorkflowFailure(leg, currentAttempt) {
   // A previous observer failure, missing result, skip or cancellation
   // does not establish why this attempt as a whole failed.
   return validId(currentAttempt) && leg?.runAttempt === currentAttempt &&
-    ["failure", "timed_out"].includes(leg.conclusion);
+    leg.conclusion === leg.reportedConclusion && ["failure", "timed_out"].includes(leg.conclusion);
 }
 
 function assessPackedRun(run, latest, jobs) {
@@ -175,8 +237,12 @@ function assessPackedRun(run, latest, jobs) {
       reasons.push(name + ": " + job.conclusion);
     } else if (actualStepFailure(job) || job.steps.some((s) => s?.conclusion === "startup_failure")) {
       reasons.push(name + ": step failure");
-    } else if (!checkoutPassed(job, CHECKOUT_STEP_V3)) {
+    } else if (!stepPassed(job, CHECKOUT_STEP_V3)) {
       reasons.push(name + ": successful checkout proof missing");
+    } else {
+      for (const step of PACKED_REQUIRED_STEPS[name]) {
+        if (!stepPassed(job, step)) reasons.push(name + ": required step not successful: " + step);
+      }
     }
   }
   for (const job of jobs) {

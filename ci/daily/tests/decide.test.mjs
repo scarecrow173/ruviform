@@ -11,7 +11,7 @@ import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHECKOUT_STEP, CHECKOUT_STEP_V3, FULL_CI_JOBS, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS } from "../../provenance/full-ci.mjs";
+import { CHECKOUT_STEP, CHECKOUT_STEP_V3, FULL_CI_JOBS, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS } from "../../provenance/full-ci.mjs";
 import {
   FULL_CI_EVENTS,
   IN_FLIGHT_STATUSES,
@@ -818,7 +818,8 @@ test("packed Daily keeps observation diagnostics but does not retry verified req
   const attempted = run({ conclusion: "failure" });
   const requiredJobs = PACKED_REQUIRED_JOBS.map(name => ({
     name, run_attempt: 1, status: "completed", conclusion: "success",
-    steps: [{ name: CHECKOUT_STEP_V3, status: "completed", conclusion: "success" }],
+    steps: [CHECKOUT_STEP_V3, ...PACKED_REQUIRED_STEPS[name]]
+      .map(step => ({ name: step, status: "completed", conclusion: "success" })),
   }));
   const mac = { name: MACOS_OBSERVED_JOB, run_attempt: 1, status: "completed", conclusion: "timed_out", steps: [] };
   const fixture = (jobs) => ({ refReads: [SHA_A, SHA_A], listCalls: [[[attempted]]], fullCiJobs: { [attempted.id]: jobs } });
@@ -838,7 +839,8 @@ test("packed Daily neither accepts a missing required lane nor retries an unexpl
   const attempted = run({ conclusion: "failure" });
   const requiredJobs = PACKED_REQUIRED_JOBS.map(name => ({
     name, run_attempt: 1, status: "completed", conclusion: "success",
-    steps: [{ name: CHECKOUT_STEP_V3, status: "completed", conclusion: "success" }],
+    steps: [CHECKOUT_STEP_V3, ...PACKED_REQUIRED_STEPS[name]]
+      .map(step => ({ name: step, status: "completed", conclusion: "success" })),
   }));
   const mac = { name: MACOS_OBSERVED_JOB, run_attempt: 1, status: "completed", conclusion: "skipped", steps: [] };
   const fixture = (jobs) => ({ refReads: [SHA_A, SHA_A], listCalls: [[[attempted]]], fullCiJobs: { [attempted.id]: jobs } });
