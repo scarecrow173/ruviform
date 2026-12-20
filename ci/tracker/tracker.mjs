@@ -944,7 +944,12 @@ async function applyActions(actions, scope, client) {
 // the tracker job must fail and stay diagnosable rather than swallow a
 // permission or outage problem, and incomplete evidence must never produce
 // a close or a silent success.
-export async function run({ payload, client, scope, reconcile = false }) {
+export async function run({ payload, client, scope, reconcile = false, proofSource = "native" }) {
+  // Internal adapters may supply history they have already validated against
+  // a different repository's inventory. The CLI always uses native proof.
+  if (proofSource !== "native" && proofSource !== "validated-client") {
+    throw new Error("invalid programmatic tracker proof source");
+  }
   // Mode separation is explicit: reconcile mode never interprets an event
   // payload — evidence comes solely from authoritative run history plus
   // stored marker state, so a GITHUB_TOKEN-dispatched completion that fired
@@ -1047,7 +1052,7 @@ export async function run({ payload, client, scope, reconcile = false }) {
     historyRuns.some(
       (r) => r.id === mergedState.latest.runId && (r.attempt ?? 1) >= (mergedState.latest.attempt ?? 1),
     );
-  const fullCiScope = scope.workflowFile === "ci.yml" && scope.workflow === "ci";
+  const fullCiScope = proofSource === "native" && scope.workflowFile === "ci.yml" && scope.workflow === "ci";
   const storedCandidates = [];
   if (mergedState != null) {
     if (!latestIsCovered) {
@@ -1091,6 +1096,9 @@ export async function run({ payload, client, scope, reconcile = false }) {
       const { id, attempt } = candidate.run;
       const key = proofKey(candidate.run);
       const verification = assessFullCiRun(candidate.run, await client.getFullCiAttempt(candidate.run));
+      if (verification.generation === 3) {
+        throw new Error("packed Full CI requires the shared Tracker action");
+      }
       fullCiProofs.set(key, verification);
       for (const c of evidence) {
         if (c.run.id !== id || c.run.attempt !== attempt || c.run.src === "marker") continue;

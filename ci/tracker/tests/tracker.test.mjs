@@ -9,7 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHECKOUT_STEP, FULL_CI_JOBS } from "../../provenance/full-ci.mjs";
+import { CHECKOUT_STEP, CHECKOUT_STEP_V3, FULL_CI_JOBS, MACOS_OBSERVED_JOB, PACKED_REQUIRED_STEPS } from "../../provenance/full-ci.mjs";
 import {
   ALLOWED_EVENTS,
   classifyHistoryRecord,
@@ -1777,4 +1777,33 @@ test("reconcile: covering one older revision cannot suppress a proven divergent 
   });
   const result = await run({ reconcile: true, client, scope });
   assert.equal(result.actions.find((a) => a.type === "create")?.state.failure.runId, 100);
+});
+
+test("a validated downstream client does not re-prove its successful history against the RF job inventory", async () => {
+  const client = mockClient({ history: [histRun(200, SHA_C, "success", T2)], failOn: "getFullCiAttempt" });
+  const provided = await run({ reconcile: true, client, scope, proofSource: "validated-client" });
+  assert.equal(provided.effective.kind, "success");
+  assert.ok(!client.calls.some((c) => /getFullCiAttempt|createIssue|updateIssue|closeIssue/.test(c)));
+
+  const native = mockClient({ history: [histRun(200, SHA_C, "success", T2)], failOn: "getFullCiAttempt" });
+  await assert.rejects(() => run({ reconcile: true, client: native, scope }), /Jobs API unavailable/);
+  await assert.rejects(() => run({ reconcile: true, client, scope, proofSource: "unknown" }), /invalid programmatic/);
+});
+
+
+test("native legacy Tracker refuses packed v3 before any Issue mutation", async () => {
+  const step = (name, conclusion = "success") => ({ name, status: "completed", conclusion });
+  const packed = Object.entries(PACKED_REQUIRED_STEPS).map(([name, steps]) => ({
+    name, run_attempt: 1, conclusion: "success", steps: [step(CHECKOUT_STEP_V3), ...steps.map((name) => step(name))],
+  }));
+  packed.push({
+    name: MACOS_OBSERVED_JOB, run_attempt: 1, conclusion: "failure",
+    steps: [step(CHECKOUT_STEP_V3), step("macOS observation", "failure")],
+  });
+  const client = mockClient({
+    history: [histRun(300, SHA_C, "failure", T3)], attemptJobs: { 300: packed },
+  });
+  await assert.rejects(() => run({ reconcile: true, client, scope }), /packed Full CI requires the shared Tracker action/);
+  assert.deepEqual(client.proofCalls, [300]);
+  assert.ok(!client.calls.some((call) => /createIssue|updateIssue|closeIssue|addComment/.test(call)));
 });
