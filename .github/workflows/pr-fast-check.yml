@@ -60,13 +60,15 @@ jobs:
       - name: Check workspace formatting
         run: mise exec -- cargo fmt --all -- --check
 
-      - name: Install Linux link dependencies
+      - name: Install GPUI Ubuntu build dependencies
+        uses: scarecrow173/actions/actions/setup-gpui-linux-deps@2d589051285ec30b35cc06298bc9b81ea36b7d78
+        with:
+          profile: build
+
+      - name: Install SDK audio and linker dependencies
         run: |
           bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
-            binutils lld libasound2-dev libudev-dev pkg-config \
-            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxi-dev libxtst-dev \
-            libwayland-dev wayland-protocols libfontconfig1-dev libfreetype-dev \
-            libvulkan-dev libegl-dev libgl1-mesa-dev
+            binutils lld libasound2-dev libudev-dev
           cc -fuse-ld=lld -Wl,--version | grep -F 'LLD'
 
       - name: Install pinned cargo-nextest

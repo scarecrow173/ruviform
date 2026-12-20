@@ -185,6 +185,8 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   assert.match(pr, /\n          MISE_ENABLE_TOOLS: rust,sccache\n/);
   assert.match(pr, /mise install --locked rust sccache/);
   assert.match(pr, /mise which sccache/);
+  assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-gpui-linux-deps@[0-9a-f]{40}\n        with:\n          profile: build/);
+  assert.match(pr, /binutils lld libasound2-dev libudev-dev/);
   assert.doesNotMatch(pr, /\b(?:ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|SCCACHE_GHA_[A-Z_]+|SCCACHE_CACHE_SIZE|secrets|track-ci|workflow_dispatch|pull_request_target|actions\/cache)\b/);
   assert.match(pr, /cargo clippy --locked --workspace --all-targets --profile ci --features "\$SDK_FEATURES" -- -D warnings/);
   for (const feature of ["ruviform/plugin-clap", "ruviform/plugin-vst3", "ruviform/codec-aac", "ruviform/codec-rf64-read", "ruviform-ui-gpui/gpui", "ruviform-observability/logging"]) {
