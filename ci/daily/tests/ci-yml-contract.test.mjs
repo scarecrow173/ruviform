@@ -332,11 +332,19 @@ test("contract: standard mise cache is seeded only on main and read by PRs", () 
   assert.ok(producer.includes("cache_save: ${{ " + trusted + " }}"));
   assert.match(reader, /cache_save: false/);
   const field = (block, key) => block.match(new RegExp("^ +?" + key + ": (.*)$", "m"))?.[1];
-  for (const key of ["uses", "MISE_ENABLE_TOOLS", "install", "install_args", "cache", "mise_dir", "cache_key", "persist_github_token"]) {
+  for (const key of ["uses", "MISE_ENABLE_TOOLS", "install", "install_args", "cache", "mise_dir", "cache_key_prefix", "persist_github_token"]) {
     assert.ok(field(reader, key));
     assert.equal(field(reader, key), field(producer, key));
   }
-  assert.match(field(reader, "cache_key"), /hashFiles\('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock'\)/);
+  assert.equal(field(reader, "cache_key_prefix"), "ruviform-mise-tools-v1");
+  assert.doesNotMatch(reader + producer, /\n          cache_key:/);
+  assert.ok(producer.includes(trusted + " && vars.CI_SCCACHE_DISABLE != '1'"));
+  assert.match(producer, /continue-on-error: true/);
+  const fallback = blockNamed(ci, "Install locked Linux Rust without sccache");
+  assert.match(fallback, /steps\.linux-primary-mise\.outcome != 'success'/);
+  assert.match(fallback, /install_args: --locked rust\n/);
+  assert.match(fallback, /cache: false\n          cache_save: false/);
+  assert.match(exporters[0], /exportVariable\('ACTIONS_CACHE_SERVICE_V2', 'on'\)/);
   assert.match(producer, /install: true/);
   assert.match(producer, /install_args: --locked rust sccache/);
   const extra = blockNamed(ci, "Install the remaining Linux CI tools");

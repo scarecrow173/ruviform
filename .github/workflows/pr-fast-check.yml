@@ -49,7 +49,7 @@ jobs:
           install_args: --locked rust sccache
           cache: true
           mise_dir: ${{ runner.temp }}/ruviform-pr-mise
-          cache_key: ruviform-mise-tools-v1-${{ runner.os }}-${{ runner.arch }}-rust-sccache-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          cache_key_prefix: ruviform-mise-tools-v1
           persist_github_token: false
           cache_save: false
 
