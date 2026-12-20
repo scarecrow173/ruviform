@@ -426,7 +426,7 @@ mod sparse_boundary {
             }
             .stream_info();
             let id = info.stream.id;
-            let mut m = WavMuxer::with_options(Counter::default(), &[info], opts).unwrap();
+            let mut m = WavMuxer::with_options(Counter::default(), &[info], opts.clone()).unwrap();
             // Model a completed prefix; no multi-gigabyte allocation or file creation.
             let init = 4_294_967_256;
             m.data_bytes = init;

@@ -1,6 +1,6 @@
 //! Shared preflight, header and append geometry.
 use crate::{
-    BextTimeReference,
+    BextMetadata, BextTimeReference,
     encoder::validate_stream,
     wav::{self, Wire},
 };
@@ -16,10 +16,10 @@ pub enum WavContainer {
     Rf64,
 }
 /// Opt-in WAV output profile. Does not alter the legacy capability report.
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct WavWriteOptions {
     pub(crate) container: WavContainer,
-    reference: Option<BextTimeReference>,
+    bext: Option<BextMetadata>,
 }
 impl WavWriteOptions {
     /// Unadorned classic RIFF.
@@ -27,7 +27,7 @@ impl WavWriteOptions {
     pub const fn classic() -> Self {
         Self {
             container: WavContainer::Classic,
-            reference: None,
+            bext: None,
         }
     }
     /// Always emit RF64, even for an empty input.
@@ -35,17 +35,29 @@ impl WavWriteOptions {
     pub const fn rf64() -> Self {
         Self {
             container: WavContainer::Rf64,
-            reference: None,
+            bext: None,
         }
     }
     /// Add only the explicit first-sample reference in a zero-filled v0 bext.
-    /// Not a declaration of general BWF compliance.
+    /// The unsigned 64-bit value is preserved even when it is outside one
+    /// day at the stream rate. Not a declaration of general BWF compliance.
     #[must_use]
-    pub const fn with_bext_time_reference(mut self, reference: BextTimeReference) -> Self {
-        self.reference = Some(reference);
+    pub fn with_bext_time_reference(mut self, reference: BextTimeReference) -> Self {
+        let metadata = self.bext.take().map_or_else(
+            || BextMetadata::new(reference),
+            |metadata| metadata.with_reference(reference),
+        );
+        self.bext = Some(metadata);
         self
     }
-    pub(crate) fn header(self, wire: &Wire) -> (Vec<u8>, u64) {
+    /// Add one validated bext chunk carrying caller-approved fields.
+    /// Arbitrary unvalidated chunk bytes are not accepted.
+    #[must_use]
+    pub fn with_bext_metadata(mut self, metadata: BextMetadata) -> Self {
+        self.bext = Some(metadata);
+        self
+    }
+    pub(crate) fn header(&self, wire: &Wire) -> (Vec<u8>, u64) {
         let (mut header, _) = wav::header(wire);
         header.truncate(header.len() - 8);
         let extended = self.container == WavContainer::Rf64;
@@ -55,35 +67,36 @@ impl WavWriteOptions {
             ds[..8].copy_from_slice(b"ds64\x1c\0\0\0");
             header.splice(12..12, ds);
         }
-        if let Some(reference) = self.reference {
-            header.extend_from_slice(b"bext\x5a\x02\0\0");
-            let mut payload = [0; 602];
-            payload[338..346].copy_from_slice(&reference.samples_since_midnight.to_le_bytes());
+        if let Some(metadata) = &self.bext {
+            let payload = metadata.payload();
+            let len = u32::try_from(payload.len()).expect("approved bext length is validated");
+            header.extend_from_slice(b"bext");
+            header.extend_from_slice(&len.to_le_bytes());
             header.extend_from_slice(&payload);
+            if payload.len() & 1 == 1 {
+                header.push(0);
+            }
         }
         header.extend_from_slice(b"data");
         let offset = header.len() as u64;
         header.extend_from_slice(&if extended { u32::MAX } else { 0 }.to_le_bytes());
         (header, offset)
     }
-    pub(crate) fn plan(self, wire: &Wire, frames: u64) -> Result<WavSizePlan> {
-        if self
-            .reference
-            .is_some_and(|r| r.samples_since_midnight >= 86_400 * u64::from(wire.rate))
-        {
-            return Err(Error::from_kind(ErrorKind::InvalidValue));
-        }
+    pub(crate) fn plan(&self, wire: &Wire, frames: u64) -> Result<WavSizePlan> {
         let header_bytes = 44_u64
             + 24 * u64::from(wire.extensible)
             + 36 * u64::from(self.container == WavContainer::Rf64)
-            + 610 * u64::from(self.reference.is_some());
+            + self.bext.as_ref().map_or(0, BextMetadata::chunk_len);
         let align = u64::from(wire.block_align);
         let ceiling = match self.container {
             WavContainer::Classic => u64::from(u32::MAX) + 8,
             WavContainer::Rf64 => u64::MAX,
         };
         // Header starts on an even boundary; reserve a pad for every odd payload.
-        let even_capacity = (ceiling - header_bytes) & !1;
+        let even_capacity = ceiling
+            .checked_sub(header_bytes)
+            .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?
+            & !1;
         let max_frames = (even_capacity / align).min(i64::MAX as u64);
         if frames > max_frames {
             return Err(Error::from_kind(ErrorKind::InvalidData));
@@ -136,7 +149,7 @@ pub struct WavSizePlan {
 /// declarations as the PCM encoder.
 ///
 /// # Errors
-/// Invalid stream, time outside the source day or unrepresentable size.
+/// Invalid stream or unrepresentable size.
 pub fn plan_wav(stream: &StreamInfo, frames: u64, opts: &WavWriteOptions) -> Result<WavSizePlan> {
     let (_, _, wire) = validate_stream(stream)?;
     opts.plan(&wire, frames)

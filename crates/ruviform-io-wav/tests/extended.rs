@@ -1,8 +1,8 @@
 //! Independent integer and wire oracles for opt-in RIFF profiles.
 use ruviform_audio_core::{ChannelLayout, SampleFormat, SampleRate};
 use ruviform_io_wav::{
-    BextTimeReference as Reference, WavMuxer, WavOutputSpec, WavWriteOptions as Options,
-    observe_bext_timing, parse_bext_timing, plan_wav,
+    BextMetadata, BextTimeReference as Reference, WavMuxer, WavOutputSpec,
+    WavWriteOptions as Options, observe_bext_timing, parse_bext_timing, plan_wav,
 };
 use ruviform_media_core::{Fact, StreamId};
 use ruviform_media_io::{ErrorKind, Muxer, Packet, PacketFlags, StreamInfo};
@@ -95,7 +95,7 @@ fn rf64_wire_and_padding() {
         ),
     ] {
         let p = plan_wav(&info, 3, &rf).unwrap();
-        let b = render(info, rf, &bytes);
+        let b = render(info, rf.clone(), &bytes);
         assert_eq!(b.len(), total);
         assert_eq!(&b[..20], b"RF64\xff\xff\xff\xffWAVEds64\x1c\0\0\0");
         assert_eq!(
@@ -125,7 +125,7 @@ fn metadata_changes_only_container_geometry() {
     assert!(reference.within_day(SampleRate::new(96000).unwrap()));
     for (opt, expected) in [(Options::classic(), 678), (Options::rf64(), 714)] {
         let bytes = vec![0x55; 24];
-        let plain = render(stereo(), opt, &bytes);
+        let plain = render(stereo(), opt.clone(), &bytes);
         let opts = opt.with_bext_time_reference(reference);
         let b = render(stereo(), opts, &bytes);
         assert_eq!(b.len(), expected);
@@ -155,18 +155,155 @@ fn metadata_changes_only_container_geometry() {
         );
         assert_eq!(source.position(), 3);
     }
-    let mut sink = Cursor::new(Vec::new());
-    let bad = Options::classic().with_bext_time_reference(Reference {
+    let boundary = Options::classic().with_bext_time_reference(Reference {
         samples_since_midnight: 86400 * 96000,
     });
+    assert!(plan_wav(&stereo(), 0, &boundary).is_ok());
+}
+#[test]
+fn rf64_48k_s16_accepts_large_unsigned_time_reference() {
+    let info = WavOutputSpec {
+        sample_rate: SampleRate::new(48000).unwrap(),
+        layout: ChannelLayout::Stereo,
+        sample_format: SampleFormat::S16,
+    }
+    .stream_info();
+    let reference = Reference {
+        samples_since_midnight: 4_294_967_313,
+    };
+    let opts = Options::rf64().with_bext_time_reference(reference);
+    let data = vec![0; 480 * 4];
+    let plan = plan_wav(&info, 480, &opts).unwrap();
     assert_eq!(
-        WavMuxer::with_options(&mut sink, &[stereo()], bad)
+        (plan.header_bytes, plan.data_bytes, plan.frames),
+        (690, 1920, 480)
+    );
+    let bytes = render(info, opts, &data);
+    assert_eq!(bytes.len(), 2610);
+    let body = usize::try_from(plan.header_bytes).unwrap() - 8 - 602;
+    assert_eq!(&bytes[body - 8..body], b"bext\x5a\x02\0\0");
+    assert_eq!(num(&bytes, body + 338), 4_294_967_313);
+    assert_eq!(&bytes[body + 338..body + 346], &[17, 0, 0, 0, 1, 0, 0, 0]);
+    let mut source = Cursor::new(bytes);
+    let observed = observe_bext_timing(&mut source, [(body as u64, 602)]).unwrap();
+    assert_eq!(observed.get().unwrap().reference, reference);
+}
+
+#[test]
+fn approved_bext_metadata_is_written_inside_exact_geometry() {
+    let reference = Reference {
+        samples_since_midnight: 4_294_967_313,
+    };
+    let umid = [0x42; 64];
+    let metadata = BextMetadata::new(reference)
+        .with_description("approved export")
+        .unwrap()
+        .with_originator("synvelis")
+        .unwrap()
+        .with_originator_reference("job-1837")
+        .unwrap()
+        .with_origination_date("2026-12-20")
+        .unwrap()
+        .with_origination_time("23:59:58")
+        .unwrap()
+        .with_umid(umid)
+        .with_coding_history("A=PCM,F=48000\r\n")
+        .unwrap();
+    assert_eq!(
+        (
+            metadata.description(),
+            metadata.originator(),
+            metadata.originator_reference(),
+            metadata.origination_date(),
+            metadata.origination_time(),
+            metadata.umid(),
+            metadata.coding_history()
+        ),
+        (
+            Some("approved export"),
+            Some("synvelis"),
+            Some("job-1837"),
+            Some("2026-12-20"),
+            Some("23:59:58"),
+            Some(&umid),
+            Some("A=PCM,F=48000\r\n")
+        )
+    );
+    let opts = Options::rf64().with_bext_metadata(metadata);
+    let plan = plan_wav(&stereo(), 1, &opts).unwrap();
+    assert_eq!(
+        (plan.header_bytes, plan.data_bytes, plan.file_len),
+        (706, 8, 714)
+    );
+    let bytes = render(stereo(), opts, &[7; 8]);
+    assert_eq!(bytes.len(), 714);
+    assert_eq!(&bytes[72..80], b"bext\x69\x02\0\0");
+    assert_eq!(&bytes[80..95], b"approved export");
+    assert_eq!(&bytes[336..344], b"synvelis");
+    assert_eq!(&bytes[368..376], b"job-1837");
+    assert_eq!(&bytes[400..410], b"2026-12-20");
+    assert_eq!(&bytes[410..418], b"23:59:58");
+    assert_eq!(num(&bytes, 418), 4_294_967_313);
+    assert_eq!(&bytes[426..428], &1u16.to_le_bytes());
+    assert_eq!(&bytes[428..492], &[0x42; 64]);
+    assert_eq!(&bytes[682..697], b"A=PCM,F=48000\r\n");
+    assert_eq!(bytes[697], 0);
+    assert_eq!(&bytes[698..702], b"data");
+    assert_eq!(&bytes[706..714], &[7; 8]);
+    let timing = parse_bext_timing(&bytes[80..682], 617).unwrap();
+    assert_eq!((timing.version, timing.reference), (1, reference));
+}
+
+#[test]
+fn unapproved_bext_fields_are_rejected_before_writing() {
+    let reference = Reference {
+        samples_since_midnight: 0,
+    };
+    let base = || BextMetadata::new(reference);
+    for text in [
+        "x".repeat(257),
+        "control\n".to_owned(),
+        "non-ascii-é".to_owned(),
+    ] {
+        assert_eq!(
+            base().with_description(&text).unwrap_err().kind(),
+            ErrorKind::InvalidValue
+        );
+    }
+    assert_eq!(
+        base().with_originator(&"x".repeat(33)).unwrap_err().kind(),
+        ErrorKind::InvalidValue
+    );
+    assert_eq!(
+        base()
+            .with_originator_reference("bad\0id")
             .unwrap_err()
             .kind(),
         ErrorKind::InvalidValue
     );
-    assert_eq!(sink.into_inner(), [] as [u8; 0]);
+    for date in ["2026-02-29", "2026-13-01", "2026-01-00", "20-01-01"] {
+        assert_eq!(
+            base().with_origination_date(date).unwrap_err().kind(),
+            ErrorKind::InvalidValue,
+            "{date}"
+        );
+    }
+    assert!(base().with_origination_date("2028-02-29").is_ok());
+    for time in ["24:00:00", "12:60:00", "12:00:60", "120000"] {
+        assert_eq!(
+            base().with_origination_time(time).unwrap_err().kind(),
+            ErrorKind::InvalidValue,
+            "{time}"
+        );
+    }
+    for history in ["bad\0history", "non-ascii-é"] {
+        assert_eq!(
+            base().with_coding_history(history).unwrap_err().kind(),
+            ErrorKind::InvalidValue
+        );
+    }
 }
+
 #[test]
 fn prefix_has_unsigned_semantics() {
     for raw in [0, 1, (1 << 32) - 1, 1 << 32, u64::MAX] {

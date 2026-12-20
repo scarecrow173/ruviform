@@ -1,8 +1,11 @@
-//! Independent RF64 fixtures; no writer under test participates.
+//! Independent RF64 fixtures and writer/readback interoperability.
 #![cfg(feature = "rf64-read")]
-use ruviform_io_wav::Rf64PcmReader as Reader;
+use ruviform_audio_core::{ChannelLayout, SampleFormat, SampleRate};
+use ruviform_io_wav::{
+    BextTimeReference, Rf64PcmReader as Reader, WavMuxer, WavOutputSpec, WavWriteOptions,
+};
 use ruviform_media_core::{Fact, StreamId, TickTimestamp};
-use ruviform_media_io::ErrorKind;
+use ruviform_media_io::{ErrorKind, Muxer, Packet, PacketFlags};
 use std::io::{Cursor, Error, Read, Result, Seek, SeekFrom};
 use std::sync::{
     Arc,
@@ -39,6 +42,63 @@ fn fixture(float: bool, meta: bool) -> Vec<u8> {
         b.extend_from_slice(&[10, 20, 30, 0]);
     }
     b
+}
+#[test]
+fn rf64_stereo_s16_large_time_reference_roundtrips_through_reader() {
+    let info = WavOutputSpec {
+        sample_rate: SampleRate::new(48_000).unwrap(),
+        layout: ChannelLayout::Stereo,
+        sample_format: SampleFormat::S16,
+    }
+    .stream_info();
+    let reference = BextTimeReference {
+        samples_since_midnight: 4_294_967_313,
+    };
+    let options = WavWriteOptions::rf64().with_bext_time_reference(reference);
+    let data = vec![0x11; 480 * 4];
+    let mut muxer = WavMuxer::with_options(Cursor::new(Vec::new()), &[info], options).unwrap();
+    muxer
+        .write_packet(Packet {
+            stream: StreamId(0),
+            index: 0,
+            pts: None,
+            dts: None,
+            duration: None,
+            trim_start: 0,
+            trim_end: 0,
+            flags: PacketFlags::KEYFRAME,
+            data: data.clone(),
+        })
+        .unwrap();
+    let receipt = muxer.finalize().unwrap();
+    assert_eq!(
+        (receipt.total_frames, receipt.total_bytes),
+        (480, data.len() as u64)
+    );
+    let bytes = muxer.into_sink().into_inner();
+    let mut reader = Reader::open(Cursor::new(bytes), data.len()).unwrap();
+    let facts = reader.facts();
+    assert_eq!(
+        (
+            facts.data_size,
+            facts.sample_count,
+            facts.frames,
+            facts.format.sample_rate.get(),
+            facts.format.layout,
+            facts.format.sample_format
+        ),
+        (
+            data.len() as u64,
+            480,
+            480,
+            48_000,
+            ChannelLayout::Stereo,
+            SampleFormat::S16
+        )
+    );
+    assert_eq!(facts.bext.get().unwrap().reference, reference);
+    assert_eq!(reader.read_packet().unwrap().unwrap().data, data);
+    assert!(reader.read_packet().unwrap().is_none());
 }
 #[test]
 fn raw_pcm_and_timing_do_not_depend_on_a_decoder() {
