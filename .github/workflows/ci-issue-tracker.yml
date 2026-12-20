@@ -78,3 +78,43 @@ jobs:
           name: ${{ github.event_name == 'workflow_run' && 'ci-issue-tracker-report' || 'ci-issue-tracker-reconcile-report' }}-attempt-${{ github.run_attempt }}
           path: ci-issue-tracker-report.json
           if-no-files-found: warn
+
+  shared-shadow:
+    # The unchanged track job is the sole writer during the migration.
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'ci') ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    steps:
+      - name: Evaluate the shared tracker without writing issues
+        id: shadow
+        uses: scarecrow173/actions/actions/track-ci@0445b1727efa5d71bca9b8f05d1a4a3f56d85137
+        with:
+          workflow-name: ci
+          issue-subject: Full CI
+          issue-label: ci-failure
+          allowed-events: workflow_dispatch,push
+          dry-run: 'true'
+          profile: |-
+            {
+              "workflowFile": "ci.yml",
+              "checkoutStep": "Verify actual checkout SHA (v1)",
+              "requiredJobs": ["verify (ubuntu-latest)", "verify (windows-latest)", "observability-verify (ubuntu-latest)", "observability-verify (windows-latest)", "ui-verify (ubuntu-latest)", "ui-verify (windows-latest)", "ui-gpui-verify (ubuntu-latest)", "ui-gpui-verify (windows-latest)", "l1-real-verify (ubuntu-latest)", "l1-real-verify (windows-latest)", "rt-verify", "icc-verify", "compression-verify", "io-structured-verify", "ui-gpui-offscreen-verify", "bench", "msrv-verify"],
+              "optionalJobs": ["verify-macos", "observability-verify-macos", "ui-verify-macos", "ui-gpui-verify-macos", "l1-real-verify-macos"],
+              "optionalNotRunConclusions": ["cancelled", "abandoned"],
+              "legacySummaryJobs": ["ci-summary"],
+              "successfulJobStartupFailure": "hold"
+            }
+
+      - name: Upload separate read-only report
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-issue-tracker-shared-shadow-${{ github.event_name }}-attempt-${{ github.run_attempt }}
+          path: ${{ steps.shadow.outputs.report-path }}
+          if-no-files-found: error
