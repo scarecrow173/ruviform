@@ -5,9 +5,9 @@
 // resolution rules, the per-plugin CLAP scoping, and the guarantee
 // that missing prerequisites can never produce a pass.
 
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { mkdtempInTestTmp, testTmpPath } from "../../../tools/test-tmp.mjs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { CLAP_PIN, checkClapPin } from "../clap-pin.mjs";
@@ -92,14 +92,14 @@ test("parseArgs rejects unknown arguments", () => {
 // -- resolveValidators -----------------------------------------------------
 
 test("resolveValidators returns null for absent tools — never guesses", () => {
-  const dir = mkdtempSync(join(tmpdir(), "rf630-noval-"));
+  const dir = mkdtempInTestTmp("rf630-noval-");
   const resolved = resolveValidators({ validatorDir: dir });
   assert.equal(resolved.clap, null);
   assert.equal(resolved.vst3, null);
 });
 
 test("resolveValidators honors the conventional validator-dir layout", () => {
-  const dir = mkdtempSync(join(tmpdir(), "rf630-val-"));
+  const dir = mkdtempInTestTmp("rf630-val-");
   const clapPath = join(dir, process.platform === "win32" ? "clap-validator.exe" : "clap-validator");
   const vst3Path = join(dir, process.platform === "win32" ? "vst3-validator.exe" : "vst3-validator");
   writeFileSync(clapPath, "fake");
@@ -110,7 +110,7 @@ test("resolveValidators honors the conventional validator-dir layout", () => {
 });
 
 test("resolveValidators prefers explicit paths over validator-dir", () => {
-  const dir = mkdtempSync(join(tmpdir(), "rf630-val-"));
+  const dir = mkdtempInTestTmp("rf630-val-");
   const explicit = join(dir, "explicit.exe");
   writeFileSync(explicit, "fake");
   const resolved = resolveValidators({
@@ -212,7 +212,7 @@ test("spawnCapture returns at child exit despite stdio-inheriting grandchildren"
 });
 
 test("spawnCapture still reports spawn failures and timeouts fail-closed", () => {
-  const missing = spawnCapture(join(tmpdir(), "rf630-no-such-exe.exe"), ["x"], { timeout: 5_000 });
+  const missing = spawnCapture(testTmpPath("rf630-no-such-exe.exe"), ["x"], { timeout: 5_000 });
   assert.ok(missing.error);
   const hung = spawnCapture(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { timeout: 500 });
   assert.equal(hung.error && hung.error.code, "ETIMEDOUT");
@@ -250,7 +250,7 @@ test("normalizeVst3Leg: result summary drives the verdict", () => {
 // -- stageVst3Bundle -------------------------------------------------------
 
 test("stageVst3Bundle produces the spec layout with matching inner name", () => {
-  const dir = mkdtempSync(join(tmpdir(), "rf630-stage-"));
+  const dir = mkdtempInTestTmp("rf630-stage-");
   const dll = join(dir, "src.dll");
   writeFileSync(dll, "dll-bytes");
   const { bundleDir, innerPath } = stageVst3Bundle(dll, dir);
@@ -300,7 +300,7 @@ test("evaluate: informational legs never affect the verdict", () => {
 // -- run() fail-closed integration ------------------------------------------
 
 test("run() with no tools and no artifacts records NotRun and exits nonzero", () => {
-  const evidenceDir = mkdtempSync(join(tmpdir(), "rf630-ev-"));
+  const evidenceDir = mkdtempInTestTmp("rf630-ev-");
   const report = run({
     clapValidator: null,
     vst3Validator: null,
@@ -320,7 +320,7 @@ test("run() with no tools and no artifacts records NotRun and exits nonzero", ()
 });
 
 test("run() records tool + artifact digests when present", () => {
-  const dir = mkdtempSync(join(tmpdir(), "rf630-digest-"));
+  const dir = mkdtempInTestTmp("rf630-digest-");
   const clap = join(dir, "clap-validator.exe");
   const vst3 = join(dir, "vst3-validator.exe");
   const dll = join(dir, "clap.dll");
@@ -357,7 +357,7 @@ test("run() records tool + artifact digests when present", () => {
 // -- production CLAP leg (Issue #732) -------------------------------------
 
 test("run() without --clap-production never emits a production leg", () => {
-  const dir = mkdtempSync(join(tmpdir(), "rf732-noprod-"));
+  const dir = mkdtempInTestTmp("rf732-noprod-");
   const report = run({
     clapValidator: null,
     vst3Validator: null,
@@ -372,7 +372,7 @@ test("run() without --clap-production never emits a production leg", () => {
 });
 
 test("run() --clap-production records an honest NotRun leg for a missing artifact", () => {
-  const dir = mkdtempSync(join(tmpdir(), "rf732-prod-"));
+  const dir = mkdtempInTestTmp("rf732-prod-");
   const clap = join(dir, "clap-validator.exe");
   writeFileSync(clap, "fake");
   const report = run({
@@ -604,7 +604,7 @@ test("VST3_DECLARED_UNCREATABLE covers the fixture suite's spawn-fail class", ()
 });
 
 test("clap pin: bind the exact source, lock and local executable, not the version string", () => {
-  const binary = join(mkdtempSync(join(tmpdir(), "rf867-pin-")), "validator");
+  const binary = join(mkdtempInTestTmp("rf867-pin-"), "validator");
   writeFileSync(binary, "local build");
   const receipt = { ...CLAP_PIN, sha256: sha256File(binary) };
   const save = value => writeFileSync(binary + ".pin.json", JSON.stringify(value));
@@ -622,7 +622,7 @@ test("clap pin: bind the exact source, lock and local executable, not the versio
 });
 
 test("run: pre-fix CLAP receipt cannot qualify even with a matching local binary digest", () => {
-  const dir = mkdtempSync(join(tmpdir(), "rf867-old-"));
+  const dir = mkdtempInTestTmp("rf867-old-");
   const clap = join(dir, "clap-validator");
   const dll = join(dir, "fixture");
   writeFileSync(clap, "same version");

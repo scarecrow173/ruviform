@@ -195,7 +195,7 @@ fn checksum_stream<R: Read>(r: &mut R, size: u64) -> u64 {
 // Bench workspace — a unique temp dir per process, removed on exit.
 // ---------------------------------------------------------------------------
 
-/// Unique bench temp dir under the system temp dir; recursive
+/// Unique bench temp dir under the configured test fixture root; recursive
 /// cleanup on drop (mirrors `tests/common::TestDir`'s RAII shape —
 /// bench targets cannot reach `tests/common`).
 struct BenchDir {

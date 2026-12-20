@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import test from 'node:test';
 import { auditAudioEtw } from './audit-rf1733-audio-etw.mjs';
 
@@ -11,7 +11,7 @@ const sha256 = text => createHash('sha256').update(text).digest('hex');
 const jsonl = rows => rows.map(row => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : '');
 
 function fixture(rows) {
-  const dir = mkdtempSync(join(tmpdir(),'rf1733-audio-etw-'));
+  const dir = mkdtempInTestTmp('rf1733-audio-etw-');
   const text = jsonl(rows);
   writeFileSync(join(dir,'audio-glitch-events.jsonl'),text);
   writeFileSync(join(dir,'audio-glitch-control.json'),JSON.stringify({

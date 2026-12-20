@@ -4,15 +4,15 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import { auditSource } from './audit-functional-source.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const encode = rows => rows.map(r => JSON.stringify(r)+'\n').join('');
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(),'rf1242-unit-'));
+  const dir = mkdtempInTestTmp('rf1242-unit-');
   t.after(() => rmSync(dir,{recursive:true,force:true}));
   const audio = Array.from({length:12},(_,i)=>({seq:i,frames:480,submitted:480*i,
     start_qpc:400+12*i,end_qpc:405+12*i,legs:[{status:'Observed',stimulus:'primary',

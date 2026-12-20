@@ -74,12 +74,12 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse "$@"
+ruviform_test_tmp_parse ${1+"$@"}
 if [ "$(ruviform_test_tmp_arg_count)" -lt 1 ]; then
   echo "usage: mise run test <package> [cargo flags] [--test-tmp <dir>]" >&2
   exit 2
 fi
-cargo test --locked -p "${TEST_TMP_ARGS[@]}"
+cargo test --locked -p ${TEST_TMP_ARGS[@]+"${TEST_TMP_ARGS[@]}"}
 '''
 
 [tasks.check-workspace-index]
@@ -109,17 +109,22 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse "$@"
-node tools/architecture/sdk-ports.mjs "${TEST_TMP_ARGS[@]}"
+ruviform_test_tmp_parse ${1+"$@"}
+node tools/architecture/sdk-ports.mjs ${TEST_TMP_ARGS[@]+"${TEST_TMP_ARGS[@]}"}
 '''
 
 [tasks.check-architecture]
 description = "Check manifest, catalog and layer changes (declarations, not resolved features)"
-run = [
-  "node --test tools/architecture/",
-  "mise run check-workspace-index",
-  "mise run check-architecture-layers",
-]
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed ${1+"$@"}
+node --test tools/architecture/
+mise run check-workspace-index
+mise run check-architecture-layers
+'''
 
 [tasks.verify-sdk]
 description = "Check SDK architecture and resolved features; add --ports to run the host port matrix"
@@ -128,7 +133,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse "$@"
+ruviform_test_tmp_parse ${1+"$@"}
 test_tmp_arg_count=$(ruviform_test_tmp_arg_count)
 if (( test_tmp_arg_count > 1 )) || { (( test_tmp_arg_count == 1 )) && [[ "${TEST_TMP_ARGS[0]}" != --ports ]]; }; then
   echo "usage: mise run verify-sdk [--ports] [--test-tmp <dir>]" >&2
@@ -154,7 +159,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-test --test driver_contract
 '''
 
@@ -165,7 +170,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-test --test driver_parity
 '''
 
@@ -176,7 +181,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-test --test native_slot_contract
 '''
 
@@ -187,7 +192,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-test --test component_view
 '''
 
@@ -198,7 +203,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-test --test golden
 '''
 
@@ -217,7 +222,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 mise run test-ui-scenario-contract-fake &
 fake_pid=$!
 mise run test-ui-scenario-contract-gpui &
@@ -239,7 +244,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-test --test scenario_contract
 '''
 hide = true
@@ -251,7 +256,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-gpui --features gpui-test --test scenario_contract
 '''
 hide = true
@@ -263,7 +268,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build --locked -p ruviform-plugin-test-vst3
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --bin plugin-dock-scenario -- --out evidence/rf631/plugin-dock-scenario.jsonl
@@ -289,7 +294,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build --locked -p ruviform-plugin-test-vst3
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --bin plugin-dock-console -- --list
@@ -341,7 +346,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build --locked -p ruviform-plugin-test-vst3 --features l1-runner
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --out evidence/rf631/plugin-dock-real-scenario.jsonl
@@ -365,7 +370,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --blocked-probe --out evidence/rf631/plugin-dock-real-headless.jsonl
 '''
@@ -382,7 +387,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build --locked -p ruviform-plugin-test-vst3 --features l1-runner
 mkdir -p evidence/rf1729
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --case real-host-popup --out evidence/rf1729/host-popup-vst3.jsonl
@@ -426,7 +431,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build --locked -p ruviform-plugin-test-clap --features l1-runner
 mkdir -p evidence/rf630
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --format clap --out evidence/rf630/plugin-dock-real-clap.jsonl
@@ -447,7 +452,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 mkdir -p evidence/rf630
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --format clap --blocked-probe --out evidence/rf630/plugin-dock-real-clap-headless.jsonl
 '''
@@ -462,7 +467,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build --locked -p ruviform-plugin-test-clap --features l1-runner
 mkdir -p evidence/rf1729
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --format clap --case real-clap-host-popup --out evidence/rf1729/host-popup-clap.jsonl
@@ -491,7 +496,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build --locked -p ruviform-plugin-test-vst3
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --features lab-gui --bin plugin-dock-lab -- --out evidence/rf631/plugin-dock-lab.jsonl
@@ -517,7 +522,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build --locked -p ruviform-ui-test --bin dummy_app --bin rvf-ctl
 mkdir -p evidence/rf805
 cargo run --locked -p ruviform-ui-test --bin rvf-ctl -- doctor --out evidence/rf805/rvf-ctl-doctor.json
@@ -542,7 +547,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build --locked -p ruviform-ui-test --bin dummy_app --bin rvf-ctl
 mkdir -p evidence/rf805
 cargo run --locked -p ruviform-ui-test --bin rvf-ctl -- drive --out evidence/rf805/rvf-ctl-drive.json \
@@ -589,7 +594,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test --locked -p ruviform-ui --test formal_ipc
 cargo test --locked -p ruviform-ui-test --test formal_transport
 cargo test --locked -p ruviform-io-archive --test formal_archive
@@ -835,7 +840,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host
 cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3
 cargo test --workspace rt_
@@ -848,7 +853,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo bench --workspace
 '''
 
@@ -859,7 +864,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo bench -p ruviform-math -p ruviform-rt -p ruviform-viz -p ruviform-numeric -p ruviform-io-e2e -- --test
 '''
 
@@ -876,12 +881,12 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse "$@"
-bench_args=("${TEST_TMP_ARGS[@]}")
-if [ "${bench_args[0]:-}" = "--" ]; then
-  bench_args=("${bench_args[@]:1}")
+ruviform_test_tmp_parse ${1+"$@"}
+set -- ${TEST_TMP_ARGS[@]+"${TEST_TMP_ARGS[@]}"}
+if [ "${1:-}" = "--" ]; then
+  shift
 fi
-cargo bench --locked -p ruviform-math --bench dsp_frozen -- "${bench_args[@]}"
+cargo bench --locked -p ruviform-math --bench dsp_frozen -- ${1+"$@"}
 '''
 
 # bench-frozen-e2e is a manual/opt-in lane (Issue #807 slice 2): the same
@@ -904,12 +909,12 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse "$@"
-bench_args=("${TEST_TMP_ARGS[@]}")
-if [ "${bench_args[0]:-}" = "--" ]; then
-  bench_args=("${bench_args[@]:1}")
+ruviform_test_tmp_parse ${1+"$@"}
+set -- ${TEST_TMP_ARGS[@]+"${TEST_TMP_ARGS[@]}"}
+if [ "${1:-}" = "--" ]; then
+  shift
 fi
-cargo bench --locked -p ruviform-audio-test --bench pipeline_frozen -- "${bench_args[@]}"
+cargo bench --locked -p ruviform-audio-test --bench pipeline_frozen -- ${1+"$@"}
 '''
 
 # Workspace scope (-full) is independent of execution profile. MISE_ENV=ci
@@ -937,7 +942,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
 cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
 cargo test --workspace{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
@@ -956,7 +961,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 mise run check-architecture
 mise run fmt-check
 mise run lint-full
@@ -965,20 +970,43 @@ mise run test-full
 
 # Non-aggregate repository static checks, run in the existing Linux lane.
 [tasks.test-ci-static]
-description = "Check tracked doc paths, instruction routes, verification recipes and frozen baselines"
-run = "node --test ci/summary/"
+description = "Check tracked doc paths, instruction routes, verification recipes, frozen baselines and test-tmp shell/Node regressions"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed ${1+"$@"}
+bash tools/test-tmp.test.sh
+node --test ci/summary/
+node --test tools/test-tmp.test.mjs
+'''
 
 # Tracker workflow wiring, proof and retained legacy evaluator tests (offline).
 [tasks.test-ci-tracker]
 description = "Run ci/tracker contract tests via `node --test ci/tracker/` (valid-run filter and conclusion matrices, plan action matrix incl. run-id/attempt + updated_at ordering and compare close-guard, marker roundtrip, sanitize, API failure propagation; mock client only, no network; requires node from the pinned toolchain)"
-run = "node --test ci/tracker/ ci/provenance/tests/full-ci.test.mjs"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed ${1+"$@"}
+node --test ci/tracker/ ci/provenance/tests/full-ci.test.mjs
+'''
 
 # Issue #367 (daily scheduler): contract tests for the ci/daily decision
 # evaluator. The `daily-ci` job runs this before the real dispatch path so
 # a broken evaluator fails the job instead of deciding wrongly.
 [tasks.test-ci-daily]
 description = "Run ci/daily scheduler decision contract tests via `node --test ci/daily/` (decision matrix, in-flight/unknown hold, bounded retry budget, dispatch confirm + landed-sha, report JSON shape, workflow trigger contract ci-yml-contract.test.mjs; requires node from the pinned toolchain)"
-run = "node --test ci/daily/ ci/provenance/tests/full-ci.test.mjs"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed ${1+"$@"}
+node --test ci/daily/ ci/provenance/tests/full-ci.test.mjs
+'''
 
 # Issue #281 provenance verifier hardening: contract tests for
 # ci/provenance/verify-provenance.mjs. Each test builds a temporary git
@@ -987,7 +1015,14 @@ run = "node --test ci/daily/ ci/provenance/tests/full-ci.test.mjs"
 # negative controls.
 [tasks.test-rf281-provenance]
 description = "Run OBS-06 provenance verifier contract tests via `node --test ci/provenance/tests/` (positive + negative controls over fixture git repos; repository-bound and --external modes; requires node + git from the pinned toolchain)"
-run = "node --test ci/provenance/tests/"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed ${1+"$@"}
+node --test ci/provenance/tests/
+'''
 
 # Issue #1826: external-consumer regression probe. The generated consumers
 # live only under target/ so the dependency workspace's [patch.crates-io]
@@ -1005,7 +1040,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-plugin-core
 '''
 [tasks.lint-plugin-core]
@@ -1023,8 +1058,8 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse "$@"
-node ci/plugin-abi-validator/run.mjs "${TEST_TMP_ARGS[@]}"
+ruviform_test_tmp_parse ${1+"$@"}
+node ci/plugin-abi-validator/run.mjs ${TEST_TMP_ARGS[@]+"${TEST_TMP_ARGS[@]}"}
 '''
 
 # Feature lanes: `cargo test --workspace` only covers default features, so
@@ -1036,7 +1071,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-video-proc --features icc
 '''
 [tasks.lint-video-proc-icc]
@@ -1063,7 +1098,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-io-compression && cargo test -p ruviform-io-compression --features gzip && cargo test -p ruviform-io-compression --features deflate && cargo test -p ruviform-io-compression --features zstd && cargo test -p ruviform-io-compression --features gzip,deflate,zstd
 '''
 
@@ -1088,7 +1123,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-io-structured && cargo test -p ruviform-io-structured --features xml && cargo test -p ruviform-io-structured --features xml,file && cargo test -p ruviform-io-structured --all-features
 '''
 
@@ -1111,7 +1146,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-io-e2e
 '''
 # G08 opt-in lane (Issue #306): bounded, seed-fixed corpus replay —
@@ -1127,7 +1162,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-io-e2e --test corpus_replay -- --ignored --nocapture
 '''
 
@@ -1155,7 +1190,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-observability && cargo test -p ruviform-observability --features logging && cargo test -p ruviform-observability --features tracing-export && cargo test -p ruviform-observability --features allocation-probe && cargo test -p ruviform-observability --features integration && cargo test -p ruviform-observability --all-features
 '''
 
@@ -1177,7 +1212,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-io-file -p ruviform-io-archive
 '''
 
@@ -1202,7 +1237,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-gpui --features "gpui-test uitest"
 '''
 [tasks.test-ui-consumer-observation]
@@ -1212,7 +1247,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-gpui --features gpui-test --test consumer_observation
 '''
 # Canonical manual-verification entry for the minimal native Window
@@ -1283,7 +1318,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-gpui --features real-scenario --test real_window
 '''
 # Issue #314 RF-GT-05 Linux offscreen lane (CI): the same
@@ -1319,7 +1354,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox >/dev/null 2>&1 & i=0; while [ $i -lt 50 ]; do xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break; sleep 0.1; i=$((i+1)); done; exec cargo test -p ruviform-ui-gpui --features real-scenario --test real_window -- --test-threads=1'
 '''
 
@@ -1340,7 +1375,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-gpui --features real-scenario --test real_window real_os_input -- --test-threads=1
 '''
 
@@ -1361,7 +1396,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-ui-gpui --features uitest --test windowed_uitest -- --ignored --test-threads=1
 '''
 
@@ -1438,7 +1473,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-plugin-ofx
 '''
 [tasks.test-ofx-bridge]
@@ -1448,7 +1483,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-plugin-ofx --test bridge_native
 '''
 [tasks.lint-ofx]
@@ -1461,7 +1496,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 mise exec rust@1.100.0 -- cargo test -p ruviform-plugin-core -p ruviform-plugin-ofx
 '''
 env = { CARGO_TARGET_DIR = "target/msrv-ofx" }
@@ -1476,7 +1511,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 mise exec rust@1.100.0 -- cargo test -p ruviform-ui-test
 '''
 env = { CARGO_TARGET_DIR = "target/msrv-ui-test" }
@@ -1492,7 +1527,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 mise exec rust@1.100.0 -- cargo test -p ruviform-observability --all-features
 '''
 env = { CARGO_TARGET_DIR = "target/msrv-observability" }
@@ -1513,7 +1548,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 mise exec rust@1.100.0 -- cargo test -p ruviform-io-file -p ruviform-io-archive -p ruviform-io-structured -p ruviform-io-compression -p ruviform-io-wav -p ruviform-io-e2e
 mise exec rust@1.100.0 -- cargo test -p ruviform-io-compression --features deflate
 '''
@@ -1548,7 +1583,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host
 cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --lib --bins
 cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e -- --ignored --test-threads=1
@@ -1587,7 +1622,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-audio-device --features real-device --test real_input_e2e -- --ignored --test-threads=1
 '''
 
@@ -1616,7 +1651,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-audio-device --features real-device --test virtual_endpoint -- --ignored --test-threads=1
 '''
 
@@ -1676,7 +1711,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-midi-device -p ruviform-audio-plugin-bridge -- --ignored --test-threads=1
 '''
 
@@ -1708,7 +1743,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-midi-device --test loopback -- --ignored --test-threads=1
 '''
 
@@ -1748,7 +1783,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo test -p ruviform-audio-test --test os_endpoint -- --ignored --test-threads=1
 '''
 
@@ -1790,7 +1825,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 source tools/test-tmp.sh
-ruviform_test_tmp_parse_fixed "$@"
+ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build -p ruviform-plugin-test-vst3 --features l1-runner
 cargo test -p ruviform-plugin-test-vst3 --features l1-runner --test os_endpoint_midi_e2e -- --ignored --test-threads=1
 '''

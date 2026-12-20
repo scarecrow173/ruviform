@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmdirSync } from 'node:fs';
+import { rmdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import { observe, plan } from './run-native.mjs';
 
 test('preflight isolates outputs, duration, fixtures and platform before any child launch', () => {
-  const dir = mkdtempSync(join(tmpdir(),'rf1242-'));
+  const dir = mkdtempInTestTmp('rf1242-');
   try {
     const env = {RVF_C4_MACHINE:'lab'};
     const arg = [join(dir,'new')];

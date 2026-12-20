@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
 import test from "node:test";
 
 const guard = ["-c", "alias.guard-docs=!bash ci/check-doc-paths.sh", "guard-docs"];
 
 function fixture(t) {
-  const cwd = mkdtempSync(join(tmpdir(), "rf-doc-paths-"));
+  const cwd = mkdtempInTestTmp("rf-doc-paths-");
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = { ...process.env };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) {

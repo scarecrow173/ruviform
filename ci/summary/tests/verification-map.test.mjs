@@ -59,12 +59,14 @@ function verifyRoutes(config, docs) {
     "test-ui-driver-contract": "driver_contract", "test-ui-component-view": "component_view",
     "test-ui-parity": "driver_parity", "test-ui-native-slot": "native_slot_contract",
   })) {
-    assert.ok(tasks.get(lane)?.includes('run = "cargo test -p ruviform-ui-test --test ' + target + '"'), lane);
+    const command = "cargo test -p ruviform-ui-test --test " + target;
+    assert.ok(tasks.get(lane)?.some((line) => line.trim() === command || line.trim() === 'run = "' + command + '"'), lane);
     assert.ok(read("../../../../crates/ruviform-ui-test/tests/" + target + ".rs").length, target);
   }
   const windowed = tasks.get("test-ui-windowed-uitest");
   assert.ok(windowed?.includes('env = { RVF_WINDOWED_UITEST = "1" }'), "explicit opt-in required");
-  assert.ok(windowed.includes('run = "cargo test -p ruviform-ui-gpui --features uitest --test windowed_uitest -- --ignored --test-threads=1"'),
+  const windowedCommand = "cargo test -p ruviform-ui-gpui --features uitest --test windowed_uitest -- --ignored --test-threads=1";
+  assert.ok(windowed.some((line) => line.trim() === windowedCommand || line.trim() === 'run = "' + windowedCommand + '"'),
     "windowed selector must actually run ignored tests serially");
   const dock = docs.get("plugin-dock-real.md");
   assert.match(dock, /real_catalog\.rs\)/);
@@ -83,7 +85,7 @@ test("verification recipes name real tasks; driver-lab and windowed selectors st
     ["--test windowed_uitest -- --ignored", "--test windowed_uitest --"],
     ["--ignored --test-threads=1", "--ignored --test-threads=2"],
     ['env = { RVF_WINDOWED_UITEST = "1" }', 'env = { RVF_WINDOWED_UITEST = "0" }'],
-    ["--test driver_contract\"", "--test driver_parity\""],
+    ["cargo test -p ruviform-ui-test --test driver_contract", "cargo test -p ruviform-ui-test --test driver_parity"],
     ["[tasks.test-ui-plugin-dock-real-headless]", "[tasks.unrelated]"],
   ]) {
     assert.throws(() => verifyRoutes(mise.replaceAll(from, to), docs), from);

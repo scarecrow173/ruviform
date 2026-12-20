@@ -340,7 +340,7 @@ test("CI: MSRV install and all four task sets use the workspace minimum", () => 
     const task = "test-" + name + "-msrv";
     assert.ok(job.includes("run: mise run " + task + "\n"), task);
     const section = mise.split("[tasks." + task + "]\n")[1]?.split("\n[")[0] ?? "";
-    const pins = [...section.matchAll(/"mise exec rust@([^ ]+) -- cargo test /g)];
+    const pins = [...section.matchAll(/^mise exec rust@([^ ]+) -- cargo test /gm)];
     assert.deepEqual(pins.map(match => match[1]), Array(count).fill(version), task);
   }
 });

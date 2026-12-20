@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmdirSync } from 'node:fs';
+import { rmdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import { observe, plan } from './run-rf1733.mjs';
 
 test('rf1733 preflight isolates ABI, artifacts, machine identity and output before launch', () => {
-  const dir = mkdtempSync(join(tmpdir(),'rf1733-plan-'));
+  const dir = mkdtempInTestTmp('rf1733-plan-');
   try {
     const env = {RVF_C4_MACHINE:'Windows x64 lab; CPU; GPU; driver; display'};
     const fresh = join(dir,'new');

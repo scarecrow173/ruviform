@@ -5,9 +5,9 @@
 // no real GitHub Actions calls, no real dispatches.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -698,7 +698,7 @@ test("markdownSummary renders outcome, dispatch line, attempts table, warnings",
 // --- CLI end-to-end (fixture mode, offline) ---------------------------------
 
 function cliRun(fixture, extra = []) {
-  const dir = mkdtempSync(join(tmpdir(), "daily-ci-"));
+  const dir = mkdtempInTestTmp("daily-ci-");
   const fixturePath = join(dir, "fixture.json");
   const reportPath = join(dir, "report.json");
   const summaryPath = join(dir, "summary.md");

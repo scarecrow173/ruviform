@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import test from 'node:test';
 import { discoverEvidenceDirs, summarizeRuns } from './analyze-rf1733-triage.mjs';
 import { parse } from './triage-rf1733-runs.mjs';
@@ -40,7 +40,7 @@ test('rf1733 triage distribution keeps intermittent noise distinct from stable e
 });
 
 test('rf1733 triage evidence discovery accepts only complete run roots', () => {
-  const dir = mkdtempSync(join(tmpdir(),'rf1733-triage-test-'));
+  const dir = mkdtempInTestTmp('rf1733-triage-test-');
   try {
     const complete = join(dir,'outer','run');
     mkdirSync(join(complete,'vst3'),{recursive:true});

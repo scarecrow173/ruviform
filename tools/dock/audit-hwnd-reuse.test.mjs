@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import { auditHwReuse, verifyHwReuse } from './audit-hwnd-reuse.mjs';
 
 const base = () => ({
@@ -44,7 +44,7 @@ test('budget exhausts as NotRun, not success', () => {
   assert.throws(() => verifyHwReuse({...r,new:base().new}));
 });
 test('empty and duplicate JSONL not accepted', async () => {
-  const dir = await mkdtemp(join(tmpdir(),'rf1242-hwnd-'));
+  const dir = mkdtempInTestTmp('rf1242-hwnd-');
   const out = join(dir, 'result.jsonl');
   try {
     const good = JSON.stringify(base())+'\n';

@@ -3,9 +3,9 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import { fileURLToPath } from 'node:url';
 import { audit, clapControls } from './audit-native.mjs';
 import { actual, arms, findings, two } from './native-common.mjs';
@@ -13,7 +13,7 @@ import { attachEtw, compareAudio, measureAudio, playbackDeadline } from './nativ
 import { boundaries, displays, resources } from './native-observer.mjs';
 
 function temporary(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'rf1242-controls-'));
+  const dir = mkdtempInTestTmp('rf1242-controls-');
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   return dir;
 }

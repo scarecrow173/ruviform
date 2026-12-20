@@ -43,9 +43,9 @@ mise run test ruviform-io-wav --test-tmp /path/to/test-tmp
 RUVIFORM_TEST_TMP=/path/to/test-tmp mise run test ruviform-io-wav
 ```
 
-`--test-tmp` は Rust の test/bench fixture を実行するローカル lane（`test-full`、`test-formal`、`test-io-*`、MSRV lane、`test-l1-real-plugin`、UI golden/scenario lane など）で共通に使えます。lane は値をリポジトリ root 基準の絶対パスに正規化して `RUVIFORM_TEST_TMP` に export し、指定した root が無ければ test-support が再帰的に作成します。直接 `cargo test` を実行するときは test binary のカレントディレクトリが package root になるため、環境変数には絶対パスを指定してください。
+`--test-tmp` は fixture を生成するローカル test/bench lane（`test-full`、`test-formal`、`test-io-*`、MSRV lane、`test-l1-real-plugin`、UI golden/scenario lane、architecture/CI Node contract lane など）で共通に使えます。lane は値をリポジトリ root 基準の絶対パスに正規化して `RUVIFORM_TEST_TMP` に export し、指定した root が無ければ Rust では ruviform-test-support、Node では `tools/test-tmp.mjs` が再帰的に作成します。直接 `cargo test` や `node --test` を実行するときは process ごとのカレントディレクトリに依存しないよう、環境変数には絶対パスを指定してください。
 
-例外は次のとおりです。`test-formal-kani` は fixture を実行しない Kani proof lane で、WSL 側へのパス変換も適用できません。`poc-script-coexist-test` は独立 workspace で ruviform-test-support を使いません。`test-ci-*` / `test-rf281-provenance` / `test-rf1826-win-sys-consumer` などの Node-only infrastructure lane は Rust test fixture を生成しないため対象外です。`verify-docker` は引数をコンテナ内 lane にそのまま渡すため、`--test-tmp` にはホスト側ではなくコンテナ内のパスを指定してください。
+例外は次のとおりです。`test-formal-kani` は fixture を実行しない Kani proof lane で、WSL 側へのパス変換も適用できません。`poc-script-coexist-test` は独立 workspace で ruviform-test-support を使いません。`test-rf1826-win-sys-consumer` は workspace patch context を外すため生成 consumer を `target/` に置く contract で、OS 一時ディレクトリ相当の fixture root を使いません。`verify-docker` は引数をコンテナ内 lane にそのまま渡すため、`--test-tmp` にはホスト側ではなくコンテナ内のパスを指定してください。
 
 ## Repository layout
 

@@ -1,9 +1,9 @@
 // Simulated audit inputs only. These do not exercise Windows.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { monitor } from './audit-monitor.mjs';
@@ -114,7 +114,7 @@ for (const [name,mutate] of Object.entries({
 }
 
 test('CLI requires both complete files, refuses an unparseable log without echoing paths', t => {
-  const dir = mkdtempSync(join(tmpdir(),'monitor-audit-'));
+  const dir = mkdtempInTestTmp('monitor-audit-');
   t.after(() => rmSync(dir,{recursive:true,force:true}));
   const cli = fileURLToPath(new URL('./audit-monitor.mjs',import.meta.url));
   const run = () => spawnSync(process.execPath,[cli,dir],{encoding:'utf8'});

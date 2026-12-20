@@ -6008,6 +6008,7 @@ dependencies = [
  "assert_no_alloc",
  "ruviform-media-core",
  "ruviform-rt",
+ "ruviform-test-support",
  "serde_json",
  "tempfile",
  "tracing",

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import test from 'node:test';
 import { inspect, parseTree, profiles } from './check-sdk-features.mjs';
 
@@ -65,7 +65,7 @@ test('missing required names fail; the audio fixture may include the host', () =
 
 for (const optional of [false, true]) {
   test(optional ? 'real tree: disabled optional and enabled leak' : 'real tree: dev-only dependency', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'sdk fixture '));
+    const dir = mkdtempInTestTmp('sdk fixture ');
     try {
       writeFileSync(join(dir, 'Cargo.toml'), '[workspace]\nresolver="2"\nmembers=["ruviform","ruviform-test"]\n');
       for (const pkg of ['ruviform', 'ruviform-test']) {
@@ -117,12 +117,13 @@ test('require demux, decoder and owner flags separately', () => {
 });
 
 test('real tree: unification adds a forbidden feature without adding another package', () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'sdk flag fixture '));
+  const cwd = mkdtempInTestTmp('sdk flag fixture ');
   try {
     mkdirSync(join(cwd, 'src'));
     writeFileSync(join(cwd, 'src/lib.rs'), '');
     writeFileSync(join(cwd, 'Cargo.toml'), [
       '[package]', 'name="fixture"', 'version="0.1.0"', 'edition="2021"',
+      '[workspace]',
       '[features]', 'neutral=[]', 'leak=["neutral","test-support"]', 'test-support=[]',
     ].join('\n'));
     execFileSync('cargo', ['generate-lockfile', '--offline'], { cwd });

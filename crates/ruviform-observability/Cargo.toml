@@ -60,6 +60,7 @@ tracing-subscriber = { version = "0.3", optional = true, features = [
 tracing-appender = { version = "0.2.3", optional = true }
 
 [dev-dependencies]
+ruviform-test-support = { path = "../ruviform-test-support" }
 # Contract tests for the `logging` feature (`tests/logging.rs`): parse JSONL
 # output (serde_json) and create throwaway log dirs (tempfile). `tracing` /
 # `tracing-subscriber` need no dev-dep duplication — the optional deps under

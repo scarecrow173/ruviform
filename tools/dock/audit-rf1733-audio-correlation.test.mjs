@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempInTestTmp } from '../test-tmp.mjs';
 import test from 'node:test';
 import { auditAudioCorrelation } from './audit-rf1733-audio-correlation.mjs';
 
@@ -51,7 +51,7 @@ function chain({glitches=1,sessionGuid=SESSION,activity=ACTIVITY,stream=STREAM}=
 }
 
 function fixture(rows,{captures=['glitch','client','service','crossprocess'],control={}}={}) {
-  const dir = mkdtempSync(join(tmpdir(),'rf1733-audio-correlation-'));
+  const dir = mkdtempInTestTmp('rf1733-audio-correlation-');
   const text = jsonl(rows);
   writeFileSync(join(dir,'audio-correlation-events.jsonl'),text);
   writeFileSync(join(dir,'audio-correlation-control.json'),JSON.stringify({

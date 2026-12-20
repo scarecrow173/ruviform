@@ -12,13 +12,71 @@ ruviform_test_tmp_normalize() {
 
   local normalized=""
   if command -v cygpath >/dev/null 2>&1; then
+    case "$input" in
+      /*)
+        input=$(ruviform_test_tmp_normalize_posix "$input")
+        ;;
+    esac
     if normalized=$(cygpath -w -- "$input" 2>/dev/null); then
       input="$normalized"
     fi
-  elif normalized=$(realpath -m -- "$input" 2>/dev/null); then
-    input="$normalized"
+  else
+    input=$(ruviform_test_tmp_normalize_posix "$input")
   fi
   printf '%s\n' "$input"
+}
+
+# Portable lexical normalization for absolute POSIX paths. This intentionally
+# does not resolve symlinks and does not depend on GNU realpath.
+ruviform_test_tmp_normalize_posix() {
+  local input="$1"
+  local prefix="/"
+  local rest="${input#/}"
+  if [[ $input == //* && $input != ///* ]]; then
+    prefix="//"
+    rest="${input#//}"
+  fi
+  local part=""
+  local output="$prefix"
+  local -a parts=()
+  local count=0
+  local index=0
+
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      */*)
+        part="${rest%%/*}"
+        rest="${rest#*/}"
+        ;;
+      *)
+        part="$rest"
+        rest=""
+        ;;
+    esac
+    case "$part" in
+      ""|.)
+        ;;
+      ..)
+        if [ "$count" -gt 0 ]; then
+          count=$((count - 1))
+        fi
+        ;;
+      *)
+        parts[$count]="$part"
+        count=$((count + 1))
+        ;;
+    esac
+  done
+
+  while [ "$index" -lt "$count" ]; do
+    if [ "$index" -eq 0 ]; then
+      output="$prefix${parts[$index]}"
+    else
+      output="$output/${parts[$index]}"
+    fi
+    index=$((index + 1))
+  done
+  printf '%s\n' "$output"
 }
 
 # Parse --test-tmp <dir> and --test-tmp=<dir> out of "$@".
@@ -26,6 +84,7 @@ ruviform_test_tmp_normalize() {
 # belong to the wrapped test/bench command and are never consumed here.
 ruviform_test_tmp_parse() {
   TEST_TMP_ARGS=()
+  TEST_TMP_ARG_COUNT=0
   TEST_TMP_VALUE=""
   TEST_TMP_VALUE_SET=0
   local after_double_dash=0
@@ -33,6 +92,7 @@ ruviform_test_tmp_parse() {
   while [ "$#" -gt 0 ]; do
     if [ "$after_double_dash" -eq 1 ]; then
       TEST_TMP_ARGS+=("$1")
+      TEST_TMP_ARG_COUNT=$((TEST_TMP_ARG_COUNT + 1))
       shift
       continue
     fi
@@ -40,6 +100,7 @@ ruviform_test_tmp_parse() {
       --)
         after_double_dash=1
         TEST_TMP_ARGS+=("$1")
+        TEST_TMP_ARG_COUNT=$((TEST_TMP_ARG_COUNT + 1))
         ;;
       --test-tmp)
         shift
@@ -56,6 +117,7 @@ ruviform_test_tmp_parse() {
         ;;
       *)
         TEST_TMP_ARGS+=("$1")
+        TEST_TMP_ARG_COUNT=$((TEST_TMP_ARG_COUNT + 1))
         ;;
     esac
     shift
@@ -75,16 +137,17 @@ ruviform_test_tmp_parse() {
 }
 
 
-# Print the remaining argument count. mise renders task scripts as Tera, so
-# task bodies cannot contain Bash's `${#array[@]}` spelling directly.
+# Print the remaining argument count. The count is maintained while parsing
+# because empty-array length expansion is unsafe on stock macOS Bash 3.2
+# under `set -u`.
 ruviform_test_tmp_arg_count() {
-  printf '%s\n' "${#TEST_TMP_ARGS[@]}"
+  printf '%s\n' "$TEST_TMP_ARG_COUNT"
 }
 
 # Parse a fixed lane that accepts no arguments other than --test-tmp.
 ruviform_test_tmp_parse_fixed() {
-  ruviform_test_tmp_parse "$@"
-  if [ "${#TEST_TMP_ARGS[@]}" -ne 0 ]; then
+  ruviform_test_tmp_parse ${1+"$@"}
+  if [ "$TEST_TMP_ARG_COUNT" -ne 0 ]; then
     printf 'unexpected lane argument: %s\n' "${TEST_TMP_ARGS[0]}" >&2
     exit 2
   fi

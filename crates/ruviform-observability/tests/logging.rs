@@ -130,7 +130,7 @@ fn assert_daily_date_shape(part: &str, full_name: &str) {
 // E1: sink 別 filter — 同一イベントが独立にルーティングされる。
 #[test]
 fn dual_sinks_have_independent_filters() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![
             file_sink(dir.path(), "all", "info", LogFormat::Text),
@@ -159,7 +159,7 @@ fn dual_sinks_have_independent_filters() {
 // E1b: target 別 filter — 指定 target のみ通る。
 #[test]
 fn sink_filter_can_select_by_target() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![file_sink(
             dir.path(),
@@ -184,7 +184,7 @@ fn sink_filter_can_select_by_target() {
 // E2: JsonLines — 1 event = 1 JSON object、level/target/fields を含む。
 #[test]
 fn jsonl_sink_emits_one_object_per_event_with_metadata() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![file_sink(dir.path(), "json", "info", LogFormat::JsonLines)],
     })
@@ -209,7 +209,7 @@ fn jsonl_sink_emits_one_object_per_event_with_metadata() {
 // R2: Text format は level・target・message を含む人間可読行。
 #[test]
 fn text_sink_writes_human_readable_line() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![file_sink(dir.path(), "text", "info", LogFormat::Text)],
     })
@@ -239,7 +239,7 @@ const SEED_FILE_BIRTH_GAP: std::time::Duration = std::time::Duration::from_milli
 // E3 / R5: retention — 構築時に max_files を超えた古いファイルを削除する。
 #[test]
 fn rolling_file_retention_deletes_oldest_at_build() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     for day in 1..=5 {
         fs::write(
             dir.path().join(format!("app.2026-01-0{day}")),
@@ -289,7 +289,7 @@ fn rolling_file_retention_deletes_oldest_at_build() {
 // `al.YYYY-MM-DD.log` が生成される。
 #[test]
 fn rolling_file_with_suffix_produces_dated_suffixed_name() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![SinkConfig {
             destination: SinkDestination::RollingFile {
@@ -329,7 +329,7 @@ fn rolling_file_with_suffix_produces_dated_suffixed_name() {
 // ファイル群だけが max_files の対象になり、suffix 不一致は残る。
 #[test]
 fn rolling_file_retention_matches_prefixed_and_suffixed_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     for day in 1..=5 {
         fs::write(
             dir.path().join(format!("app.2026-01-0{day}.log")),
@@ -384,7 +384,7 @@ fn rolling_file_retention_matches_prefixed_and_suffixed_files() {
 // を維持する。
 #[test]
 fn rolling_file_without_suffix_keeps_plain_dated_name() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![SinkConfig {
             destination: SinkDestination::RollingFile {
@@ -419,7 +419,7 @@ fn rolling_file_without_suffix_keeps_plain_dated_name() {
 // RotationPeriod::Never + suffix — date 成分なしで `{prefix}.{suffix}`。
 #[test]
 fn rolling_file_suffix_with_never_rotation_is_prefix_dot_suffix() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![SinkConfig {
             destination: SinkDestination::RollingFile {
@@ -450,7 +450,7 @@ fn rolling_file_suffix_with_never_rotation_is_prefix_dot_suffix() {
 // E4: Required sink の初期化失敗は型付き error。
 #[test]
 fn required_file_sink_bad_dir_fails_build() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let not_a_dir = dir.path().join("occupied");
     fs::write(&not_a_dir, b"i am a file").unwrap();
 
@@ -471,7 +471,7 @@ fn required_file_sink_bad_dir_fails_build() {
 // E4b: 同じ失敗が BestEffort では degraded として記録され、残 sink が動く。
 #[test]
 fn best_effort_sink_failure_is_degraded_and_rest_works() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let not_a_dir = dir.path().join("occupied");
     fs::write(&not_a_dir, b"i am a file").unwrap();
 
@@ -507,7 +507,7 @@ fn best_effort_sink_failure_is_degraded_and_rest_works() {
 // として複製保持できる(借用経路の workaround 不要)。
 #[test]
 fn sink_degraded_record_is_cloneable() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let not_a_dir = dir.path().join("occupied");
     fs::write(&not_a_dir, b"i am a file").unwrap();
 
@@ -535,7 +535,7 @@ fn sink_degraded_record_is_cloneable() {
 // E5: 全 sink BestEffort 全滅 → AllSinksFailed(黙って成功扱いしない)。
 #[test]
 fn all_best_effort_failures_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let not_a_dir = dir.path().join("occupied");
     fs::write(&not_a_dir, b"i am a file").unwrap();
 
@@ -577,7 +577,7 @@ fn empty_sink_list_is_typed_error() {
 // E6: 不正 filter は型付き error(failure_mode に関係なく)。
 #[test]
 fn invalid_filter_is_typed_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let error = build_logging(&LoggingConfig {
         sinks: vec![file_sink(dir.path(), "app", "!!bogus!!", LogFormat::Text)],
     })
@@ -596,7 +596,7 @@ fn invalid_filter_is_typed_error() {
 // R4 補足: Required の後の sink があっても Required 失敗で即終了する。
 #[test]
 fn required_failure_aborts_before_later_sinks() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let not_a_dir = dir.path().join("occupied");
     fs::write(&not_a_dir, b"i am a file").unwrap();
 
@@ -618,7 +618,7 @@ fn required_failure_aborts_before_later_sinks() {
 // E11: guard drop で drain → flush → join され、全 event が書かれる。
 #[test]
 fn guard_drop_drains_flushes_and_joins() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![file_sink(dir.path(), "drain", "info", LogFormat::Text)],
     })
@@ -649,7 +649,7 @@ fn guard_drop_drains_flushes_and_joins() {
 // global subscriber を一切設定しない。
 #[test]
 fn library_never_installs_a_global_subscriber() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![file_sink(dir.path(), "unglobal", "info", LogFormat::Text)],
     })
@@ -694,7 +694,7 @@ fn stderr_sink_works_through_bounded_writer() {
 // guard drop 後の event は channel_disconnected に計測される。
 #[test]
 fn events_after_sink_shutdown_are_counted_disconnected() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let mut result = build_logging(&LoggingConfig {
         sinks: vec![file_sink(dir.path(), "gone", "info", LogFormat::Text)],
     })
@@ -715,7 +715,7 @@ fn events_after_sink_shutdown_are_counted_disconnected() {
 // E12 / R7: snapshot は event を発行しない(非再帰計測)。
 #[test]
 fn health_snapshot_is_non_recursive() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![file_sink(dir.path(), "quiet", "info", LogFormat::Text)],
     })
@@ -746,7 +746,7 @@ fn health_snapshot_is_non_recursive() {
 fn layers_compose_into_host_registry() {
     use tracing_subscriber::layer::SubscriberExt;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let ruviform_observability::logging::LoggingLayersResult { layers, guards, .. } =
         build_logging_layers(&LoggingConfig {
             sinks: vec![file_sink(dir.path(), "composed", "info", LogFormat::Text)],
@@ -766,7 +766,7 @@ fn layers_compose_into_host_registry() {
 // 複数スレッドからの emit が同じ sink に届く。
 #[test]
 fn events_from_multiple_threads_reach_the_sink() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![file_sink(dir.path(), "multi", "info", LogFormat::Text)],
     })
@@ -796,7 +796,7 @@ fn events_from_multiple_threads_reach_the_sink() {
 // shutdown 後も片方だけ Failed)。
 #[test]
 fn one_sink_shutdown_does_not_stop_the_other() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let mut result = build_logging(&LoggingConfig {
         sinks: vec![
             file_sink(dir.path(), "dying", "info", LogFormat::Text),
@@ -820,7 +820,7 @@ fn one_sink_shutdown_does_not_stop_the_other() {
 // span 観測が要求する契約。
 #[test]
 fn close_span_events_record_leaf_spans_in_text_sink() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![file_sink_with_span_events(
             dir.path(),
@@ -855,7 +855,7 @@ fn close_span_events_record_leaf_spans_in_text_sink() {
 // time.busy/time.idle を保持する 1 JSON object。
 #[test]
 fn close_span_events_record_leaf_spans_in_jsonl_sink() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![file_sink_with_span_events(
             dir.path(),
@@ -893,7 +893,7 @@ fn close_span_events_record_leaf_spans_in_jsonl_sink() {
 // record を持ち、既定 sink は出さない。
 #[test]
 fn span_events_are_configured_per_sink() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![
             file_sink_with_span_events(
@@ -935,7 +935,7 @@ fn default_span_events_emit_no_lifecycle_records() {
     // The declared default is the pre-#335 behaviour.
     assert_eq!(SpanEvents::default(), SpanEvents::NONE);
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
     let result = build_logging(&LoggingConfig {
         sinks: vec![file_sink(dir.path(), "quiet", "info", LogFormat::Text)],
     })

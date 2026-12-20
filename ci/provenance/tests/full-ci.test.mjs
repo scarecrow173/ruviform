@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
 import test from "node:test";
 import { assessFullCiRun, CHECKOUT_STEP, CHECKOUT_STEP_V1, FULL_CI_JOBS, FULL_CI_JOBS_V1, readFullCiAttempt } from "../full-ci.mjs";
 
@@ -21,13 +21,13 @@ const apiRun = (r) => ({ id: r.id, run_attempt: r.attempt, head_sha: r.sha, stat
   path: ".github/workflows/ci.yml", head_repository: { full_name: "test/repo" } });
 
 test("the existing local git checkout is compared to event SHA and explicit expected SHA", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "full-ci-sha-"));
+  const dir = mkdtempInTestTmp("full-ci-sha-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "snapshot");
   const head = git("rev-parse", "HEAD");
-  const cmd = fileURLToPath(new URL("../check-full-ci-checkout.sh", import.meta.url));
+  const cmd = fileURLToPath(new URL("../check-full-ci-checkout.sh", import.meta.url)).replaceAll("\\", "/");
   const run = (event, expected) => spawnSync("bash", [cmd], {
     cwd: dir, env: { ...process.env, CI_EVENT_SHA: event, CI_EXPECTED_SHA: expected }, encoding: "utf8",
   });
