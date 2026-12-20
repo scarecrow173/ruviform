@@ -1,8 +1,8 @@
 # guitest fixtures — format v1
 
-Issue #311 の単一 versioned fixture 集合。Rust(`crates/ruviform-ui` テスト)と
-TypeScript(`ui/guitest`)の**両側が同じファイルを読み**、同じ version・同じ意味で処理する。
-ここが fixture 形式の正本。新形式は `v` を上げて追加し、両側の読み手を同時に更新する。
+IPC と host scenario の正本は `crates/ruviform-ui/tests/fixtures`。
+単独で配布する旧 TS テスト用に、このパッケージにも同一バイト列を同梱する。
+binding とその scenario はこのパッケージ固有。
 
 ## 共通構造
 

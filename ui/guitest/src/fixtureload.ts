@@ -1,9 +1,8 @@
 /**
  * Issue #311 — versioned fixture loader (TS half).
  *
- * Loads the single fixture corpus shared with the Rust conformance
- * tests (`crates/ruviform-ui/tests/ipc_conformance.rs` reads the same
- * files). Loading is fail-closed: an unrecognized `v`, `suite`, or a
+ * Loads the standalone package fixtures, including copies of the Rust-owned
+ * IPC and host vectors. Loading is fail-closed: an unrecognized `v`, `suite`, or a
  * case field outside the suite vocabulary rejects the whole file —
  * fixture drift must fail loudly, never pass silently.
  *
