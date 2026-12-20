@@ -11,7 +11,7 @@ import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHECKOUT_STEP, FULL_CI_JOBS } from "../../provenance/full-ci.mjs";
+import { CHECKOUT_STEP, CHECKOUT_STEP_V3, FULL_CI_JOBS, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS } from "../../provenance/full-ci.mjs";
 import {
   FULL_CI_EVENTS,
   IN_FLIGHT_STATUSES,
@@ -811,4 +811,55 @@ test("retired tuple mode cannot silently dispatch Full CI", () => {
   assert.throws(() => resolveConfig(["node", "decide", "--mode", "tuple"], {}), /unsupported scheduler mode/);
   assert.throws(() => resolveConfig(["node", "decide"], { DAILY_MODE: "tuple" }), /unsupported scheduler mode/);
   assert.equal(resolveConfig(["node", "decide", "--mode", "single"], {}).workflow, "ci.yml");
+});
+
+
+test("packed Daily keeps observation diagnostics but does not retry verified required jobs", () => {
+  const attempted = run({ conclusion: "failure" });
+  const requiredJobs = PACKED_REQUIRED_JOBS.map(name => ({
+    name, run_attempt: 1, status: "completed", conclusion: "success",
+    steps: [CHECKOUT_STEP_V3, ...PACKED_REQUIRED_STEPS[name]]
+      .map(step => ({ name: step, status: "completed", conclusion: "success" })),
+  }));
+  const mac = { name: MACOS_OBSERVED_JOB, run_attempt: 1, status: "completed", conclusion: "timed_out", steps: [] };
+  const fixture = (jobs) => ({ refReads: [SHA_A, SHA_A], listCalls: [[[attempted]]], fullCiJobs: { [attempted.id]: jobs } });
+  const { code, stdout, reportPath, summaryPath } = cliRun(fixture([...requiredJobs, mac]), ["--dry-run"]);
+  assert.equal(code, 0);
+  const report = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.equal(report.outcome, "skip-verified");
+  assert.equal(report.latestVerified.headSha, SHA_A);
+  assert.equal(report.attemptsOnDecisionSha[0].conclusion, "failure");
+  assert.deepEqual(report.observedLeg, { name: MACOS_OBSERVED_JOB, conclusion: "timed_out", reportedConclusion: "timed_out", runAttempt: 1 });
+  assert.equal(report.dispatch, null);
+  assert.match(stdout, /::warning::macOS observed leg .*timed_out/);
+  assert.match(readFileSync(summaryPath, "utf8"), /macOS observed leg:.*timed_out/);
+});
+
+test("packed Daily neither accepts a missing required lane nor retries an unexplained red", async () => {
+  const attempted = run({ conclusion: "failure" });
+  const requiredJobs = PACKED_REQUIRED_JOBS.map(name => ({
+    name, run_attempt: 1, status: "completed", conclusion: "success",
+    steps: [CHECKOUT_STEP_V3, ...PACKED_REQUIRED_STEPS[name]]
+      .map(step => ({ name: step, status: "completed", conclusion: "success" })),
+  }));
+  const mac = { name: MACOS_OBSERVED_JOB, run_attempt: 1, status: "completed", conclusion: "skipped", steps: [] };
+  const fixture = (jobs) => ({ refReads: [SHA_A, SHA_A], listCalls: [[[attempted]]], fullCiJobs: { [attempted.id]: jobs } });
+  const observed = await executeFixture(fixture([...requiredJobs, mac]), { dryRun: true });
+  assert.equal(observed.outcome, "hold-unknown");
+  assert.equal(observed.report.observedLeg.conclusion, "skipped");
+  assert.equal(observed.calls.dispatches.length, 0);
+  const incomplete = await executeFixture(fixture([...requiredJobs.slice(1), mac]), { dryRun: true });
+  assert.equal(incomplete.outcome, "dry-run");
+  assert.equal(incomplete.report.latestVerified, null);
+});
+
+test("an explicit product adapter may supply validated history; the CLI refuses that opt-in", async () => {
+  const fixture = { refReads: [SHA_A], listCalls: [[[run()]]], fullCiJobsError: true };
+  const ordinary = await executeFixture(fixture);
+  assert.equal(ordinary.outcome, "error");
+  const validated = await executeFixture(fixture, { proofSource: "validated-client" });
+  assert.equal(validated.outcome, "skip-verified");
+  assert.equal(validated.report.latestVerified.headSha, SHA_A);
+  assert.equal(resolveConfig(["node", "decide"], { DAILY_PROOF_SOURCE: "validated-client" }).proofSource, undefined);
+  assert.throws(() => resolveConfig(["node", "decide", "--proof-source", "validated-client"], {}), /unknown argument/);
 });

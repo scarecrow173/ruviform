@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
 import test from "node:test";
-import { assessFullCiRun, CHECKOUT_STEP, CHECKOUT_STEP_V1, FULL_CI_JOBS, FULL_CI_JOBS_V1, readFullCiAttempt } from "../full-ci.mjs";
+import {
+  assessFullCiRun, assessObservedLeg, CHECKOUT_STEP, CHECKOUT_STEP_V1, CHECKOUT_STEP_V3,
+  FULL_CI_JOBS, FULL_CI_JOBS_V1, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS, readFullCiAttempt,
+} from "../full-ci.mjs";
 
 const SHA = "a".repeat(40);
 const RUN = { id: 100, attempt: 1, branch: "main", sha: SHA, conclusion: "success" };
@@ -205,4 +208,119 @@ test("no guard anywhere cannot hide actual skips/failures or mint legacy verific
   assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, withoutGuard).outcome, "unverified");
   byName(withoutGuard, mac).conclusion = "failure";
   assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, withoutGuard).outcome, "failure");
+});
+
+
+const packedRows = (run = RUN) => [...PACKED_REQUIRED_JOBS, MACOS_OBSERVED_JOB].map((name, n) => ({
+  name, id: 1000 * run.attempt + n + 1, run_id: run.id, run_attempt: run.attempt, head_sha: run.sha,
+  status: "completed", conclusion: "success",
+  steps: [CHECKOUT_STEP_V3, ...(PACKED_REQUIRED_STEPS[name] ?? [])].flatMap(goodSteps),
+}));
+
+test("packed CI has five exact required runners and records an independently observed Mac", () => {
+  assert.deepEqual(PACKED_REQUIRED_JOBS, [
+    "verify (ubuntu-latest)", "verify (windows-latest)", "ui-gpui-verify (ubuntu-latest)",
+    "ui-gpui-verify (windows-latest)", "msrv-verify",
+  ]);
+  const options = { name: MACOS_OBSERVED_JOB, checkoutStep: CHECKOUT_STEP_V3 };
+  const rows = packedRows();
+  const observer = byName(rows, MACOS_OBSERVED_JOB);
+  assert.deepEqual(assessObservedLeg(rows, options), {
+    name: MACOS_OBSERVED_JOB, conclusion: "success", reportedConclusion: "success", runAttempt: 1,
+  });
+  for (const variant of ["failure", "timed_out", "cancelled", "skipped", "abandoned"]) {
+    Object.assign(observer, { conclusion: variant, steps: [] });
+    const pass = assessFullCiRun(RUN, rows);
+    assert.equal(pass.outcome, "verified", variant);
+    assert.equal(pass.observedLeg.conclusion, variant);
+    assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, rows).outcome,
+      ["failure", "timed_out"].includes(variant) ? "verified" : "unverified", variant);
+  }
+  const noObserver = rows.filter(j => j !== observer);
+  assert.equal(assessFullCiRun(RUN, noObserver).observedLeg.conclusion, "missing");
+  assert.equal(assessFullCiRun(RUN, noObserver).outcome, "verified");
+  assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, noObserver).outcome, "unverified");
+  assert.equal(assessFullCiRun({ ...RUN, conclusion: "cancelled" }, rows).outcome, "unverified");
+});
+
+test("an observed soft failure stays visible, but a green Mac needs its own proof", () => {
+  const options = { name: MACOS_OBSERVED_JOB, checkoutStep: CHECKOUT_STEP_V3 };
+  const rows = packedRows();
+  const observer = byName(rows, MACOS_OBSERVED_JOB);
+  observer.steps = [];
+  assert.equal(assessObservedLeg(rows, options).conclusion, "unverified");
+  assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, rows).outcome, "unverified");
+  observer.steps = [...goodSteps(CHECKOUT_STEP_V3), { name: "macOS tests", conclusion: "failure" }];
+  assert.deepEqual(assessObservedLeg(rows, options), {
+    name: MACOS_OBSERVED_JOB, conclusion: "failure", reportedConclusion: "success", runAttempt: 1,
+  });
+  assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, rows).outcome, "unverified");
+});
+
+test("macOS cannot compensate for missing, skipped, false-green, stale or mixed required proof", async () => {
+  const rows = packedRows();
+  const windows = byName(rows, required);
+  for (const conclusion of ["failure", "cancelled", "timed_out", "skipped"]) {
+    assert.equal(assessFullCiRun(RUN, rows.map(j => j === windows ? { ...j, conclusion } : j)).outcome, "failure");
+  }
+  for (const conclusion of ["failure", "timed_out", "startup_failure"]) {
+    assert.equal(assessFullCiRun(RUN, rows.map(j => j === windows
+      ? { ...j, steps: [...j.steps, { name: "required test", conclusion }] } : j)).outcome, "failure");
+  }
+  const missing = assessFullCiRun(RUN, rows.filter(j => j !== windows));
+  assert.deepEqual(missing.reasons, [required + ": required lane missing"]);
+  assert.equal(assessFullCiRun(RUN, rows.map(j => j === windows ? { ...j, steps: [] } : j)).outcome, "failure");
+  assert.notEqual(assessFullCiRun(RUN, rows.map(j => ({ ...j, steps: [] }))).outcome, "verified");
+  assert.match(assessFullCiRun(RUN, [...rows, { ...windows, name: "unknown-job" }]).reasons.join(), /unexpected/);
+
+  const run = { ...RUN, attempt: 2 };
+  const exact = packedRows(run);
+  const request = (prev) => async (path) => {
+    if (path.endsWith("/100")) return apiRun(run);
+    const jobs = path.includes("filter=all") ? [...prev, ...exact] : exact;
+    return { total_count: jobs.length, jobs };
+  };
+  for (const old of [jobRows(RUN, true), jobRows()]) {
+    const mixed = assessFullCiRun(run, await readFullCiAttempt(request(old), "test/repo", run));
+    assert.equal(mixed.outcome, "unverified");
+    assert.deepEqual(mixed.reasons, ["conflicting Full CI checkout generations"]);
+  }
+  assert.equal(assessFullCiRun(run, await readFullCiAttempt(request(rows), "test/repo", run)).outcome, "verified");
+});
+
+test("a stale observation cannot explain a later inconclusive red attempt", () => {
+  const first = packedRows();
+  byName(first, MACOS_OBSERVED_JOB).conclusion = "failure";
+  const second = { ...RUN, attempt: 2, conclusion: "failure" };
+  const onlyRequiredRerun = packedRows(second).filter(j => j.name !== MACOS_OBSERVED_JOB);
+  const rows = [...first, ...onlyRequiredRerun];
+  const red = assessFullCiRun(second, rows);
+  assert.equal(red.outcome, "unverified");
+  assert.equal(red.observedLeg.runAttempt, 1);
+  assert.equal(assessFullCiRun({ ...second, conclusion: "success" }, rows).outcome, "verified");
+});
+
+test("packed verification never accepts skipped, missing or duplicated product checks", () => {
+  const controls = [
+    ["verify (ubuntu-latest)", /non-empty RT/],
+    ["verify (ubuntu-latest)", /video-proc icc feature/],
+    ["verify (ubuntu-latest)", /io-compression feature/],
+    ["verify (ubuntu-latest)", /io-structured feature/],
+    ["verify (windows-latest)", /Build\/link workspace/],
+    ["verify (windows-latest)", /Run real-plugin/],
+    ["verify (windows-latest)", /observability feature/],
+    ["ui-gpui-verify (ubuntu-latest)", /Run offscreen golden/],
+    ["ui-gpui-verify (windows-latest)", /Driver parity/],
+    ["msrv-verify", /Test IO crates on MSRV/],
+  ];
+  for (const [jobName, stepPattern] of controls) {
+    const rows = packedRows();
+    const job = byName(rows, jobName);
+    const target = job.steps.find(s => stepPattern.test(s.name));
+    assert.ok(target, String(stepPattern));
+    const assessment = (steps) => assessFullCiRun(RUN, rows.map(j => j === job ? { ...job, steps } : j));
+    assert.equal(assessment(job.steps.filter(s => s !== target)).outcome, "failure");
+    assert.equal(assessment(job.steps.map(s => s === target ? { ...s, conclusion: "skipped" } : s)).outcome, "failure");
+    assert.equal(assessment([...job.steps, target]).outcome, "failure");
+  }
 });
