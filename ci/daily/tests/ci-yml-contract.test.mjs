@@ -520,3 +520,11 @@ test("Windows virtual driver validation keeps one opt-in entry with exclusive de
   assert.match(comparison, /rvf-control-evidence\/post-unprovision-residue\.json/);
   assert.match(comparison, /Get-RvfUpstreamCleanupObservation/);
 });
+
+test("all external workflow actions are pinned to full commit IDs", () => {
+  for (const file of workflowFiles()) {
+    for (const [, action] of readWorkflow(file).matchAll(/^\s*(?:-\s+)?uses:\s*([^\s#]+)(?:\s|$)/gm)) {
+      if (!action.startsWith("./")) assert.match(action, /@[0-9a-f]{40}$/, file + ": " + action);
+    }
+  }
+});

@@ -97,7 +97,7 @@ jobs:
 
       - name: Upload daily-ci report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # Unique-per-run names (upload-artifact v4): keep every
           # attempt's report instead of conflicting on rerun.
