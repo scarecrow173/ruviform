@@ -221,7 +221,7 @@ test("PR sccache passes credentials only to a verified read-only daemon", async 
     .split("          script: |\n")[1].replace(/^ {12}/gm, "");
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const execute = new AsyncFunction("core", "process", "require", script);
-  async function simulate(token, mode, { startupFails = false } = {}) {
+  async function simulate(token, mode, { startupFails = false, trustPath = "/verified/checkout" } = {}) {
     const calls = [], exports = [], failures = [], warnings = [];
     const core = {
       exportVariable: (...args) => exports.push(args),
@@ -233,7 +233,11 @@ test("PR sccache passes credentials only to a verified read-only daemon", async 
     const run = async (bin, args, options) => {
       calls.push({ bin, args, options });
       assert.ok(options.env, "all subprocesses require explicit env");
-      if (bin === "mise") return { stdout: "/trusted/mise/sccache\n" };
+      if (bin === "mise") {
+        if (options.env.MISE_TRUSTED_CONFIG_PATHS !== "/verified/checkout") throw new Error("mise config not trusted");
+        return { stdout: "/trusted/mise/sccache\n" };
+      }
+      assert.ok(!("MISE_TRUSTED_CONFIG_PATHS" in options.env));
       if (args[0] === "--start-server") {
         remoteActive = Boolean(options.env.ACTIONS_RUNTIME_TOKEN);
         activeMode = remoteActive ? mode : "ReadWrite";
@@ -252,6 +256,8 @@ test("PR sccache passes credentials only to a verified read-only daemon", async 
       ACTIONS_RUNTIME_TOKEN: token,
       ACTIONS_RESULTS_URL: "https://example.invalid/cache/",
       HOME: "/ephemeral/runner",
+      GITHUB_WORKSPACE: "/verified/checkout",
+      MISE_TRUSTED_CONFIG_PATHS: trustPath,
       UNRELATED_SECRET: "not-forwarded",
     };
     await execute(core, { env }, (name) => {
@@ -267,6 +273,7 @@ test("PR sccache passes credentials only to a verified read-only daemon", async 
     return { calls, exports, failures, warnings };
   }
 
+  await assert.rejects(simulate("fixture-token", "ReadOnly", { trustPath: "/unrelated/config" }), /mise config not trusted/);
   const wrapper = ["RUSTC_WRAPPER", "/trusted/mise/sccache"];
   const remote = await simulate("fixture-token", "ReadOnly");
   assert.deepEqual(remote.failures, []);
