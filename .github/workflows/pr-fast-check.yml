@@ -21,7 +21,6 @@ jobs:
     timeout-minutes: 25
     env:
       MISE_ENV: ci
-      MISE_ENABLE_TOOLS: ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust,sccache' || 'rust' }}
       CARGO_INCREMENTAL: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
       # Synvelis and AudioLens non-default SDK paths. Offscreen, Xvfb,
@@ -41,15 +40,10 @@ jobs:
           event-sha: ${{ github.sha }}
 
       - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@7843cc16f844cc8e4beed83d1e702df31e5518c3
         with:
-          install: true
-          install_args: --locked ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust sccache' || 'rust' }}
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
+          tools: ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust sccache' || 'rust' }}
+          cache_save: "false"
 
       - name: Check workspace formatting
         run: cargo fmt --all -- --check
@@ -82,85 +76,9 @@ jobs:
 
       - name: Start compiler cache
         if: vars.CI_SCCACHE_DISABLE != '1'
-        continue-on-error: true
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        uses: scarecrow173/actions/actions/compiler-cache@7843cc16f844cc8e4beed83d1e702df31e5518c3
         with:
-          script: |
-            const token = process.env.ACTIONS_RUNTIME_TOKEN;
-            const url = process.env.ACTIONS_RESULTS_URL;
-            const { execFile } = require('node:child_process');
-            const { promisify } = require('node:util');
-            const run = promisify(execFile);
-            // The same-repository PR job can use only GitHub's PR-scoped
-            // cache credential. Give it only to the read-only daemon, not
-            // to subsequent shell steps or Cargo. No repository credentials.
-            const clientEnv = {};
-            for (const key of ['HOME', 'PATH', 'TMPDIR', 'LANG', 'RUNNER_TRACKING_ID']) {
-              if (process.env[key]) clientEnv[key] = process.env[key];
-            }
-            // mise-action authorizes its checked-out config through this
-            // variable. Preserve that trust only for the resolver subprocess.
-            const miseEnv = { ...clientEnv, MISE_ENV: 'ci', MISE_ENABLE_TOOLS: 'rust,sccache' };
-            const trusted = process.env.MISE_TRUSTED_CONFIG_PATHS;
-            if (trusted && trusted === process.env.GITHUB_WORKSPACE) {
-              miseEnv.MISE_TRUSTED_CONFIG_PATHS = trusted;
-            }
-            const { stdout: path } = await run('mise', ['which', 'sccache'], {
-              env: miseEnv, timeout: 10000,
-            });
-            const sccache = path.trim();
-            if (!require('node:path').isAbsolute(sccache)) throw new Error('Expected an absolute sccache path.');
-            await run(sccache, ['--version'], { env: clientEnv, timeout: 10000 });
-            if (!token || !url) {
-              core.exportVariable('RUSTC_WRAPPER', sccache);
-              core.warning('Actions cache credentials unavailable; using job-local sccache.');
-              return;
-            }
-            const daemonEnv = { ...clientEnv,
-              ACTIONS_RUNTIME_TOKEN: token,
-              ACTIONS_RESULTS_URL: url,
-              ACTIONS_CACHE_SERVICE_V2: 'on',
-              SCCACHE_GHA_ENABLED: 'on',
-              SCCACHE_GHA_VERSION: 'ruviform-v1-Linux',
-              SCCACHE_GHA_RW_MODE: 'READ_ONLY',
-            };
-            const stats = async () => JSON.parse((await run(sccache,
-              ['--show-adv-stats', '--stats-format', 'json'], { env: clientEnv, timeout: 10000 })).stdout);
-            const stop = async () => {
-              try {
-                await run(sccache, ['--stop-server'], { env: clientEnv, timeout: 10000 });
-              } catch {
-                // A failed startup can leave no server. Prove that below.
-              }
-              if ((await stats()).effective_cache_mode !== null) {
-                throw new Error('A previous sccache daemon is still reachable.');
-              }
-            };
-            try {
-              try {
-                await run(sccache, ['--start-server'], { env: daemonEnv, timeout: 30000 });
-              } catch {
-                await stop();
-                await run(sccache, ['--start-server'], { env: clientEnv, timeout: 30000 });
-                if (!(await stats()).cache_location.startsWith('Local disk:')) {
-                  throw new Error('Could not verify the local sccache fallback.');
-                }
-                core.exportVariable('RUSTC_WRAPPER', sccache);
-                core.warning('Remote sccache unavailable; using the verified local cache.');
-                return;
-              }
-              const active = await stats();
-              if (active.effective_cache_mode !== 'ReadOnly' || !active.cache_location.startsWith('ghac,')) {
-                await stop();
-                core.setFailed('sccache is not using a read-only GitHub Actions backend.');
-                return;
-              }
-              core.exportVariable('RUSTC_WRAPPER', sccache);
-              core.exportVariable('PR_SCCACHE_REMOTE', '1');
-              core.info('Using the Full CI sccache namespace in read-only mode.');
-            } catch {
-              core.setFailed('Could not start the read-only sccache daemon.');
-            }
+          mode: read-only
 
       - name: Strict Clippy with consumer SDK features
         run: |
@@ -184,15 +102,3 @@ jobs:
 
       - name: Run workspace doctests
         run: cargo test --locked --workspace --doc --profile ci
-
-      - name: Report job-local sccache statistics
-        if: always()
-        run: |
-          if [[ -z "${RUSTC_WRAPPER:-}" ]]; then exit 0; fi
-          "$RUSTC_WRAPPER" --show-adv-stats
-          if [[ "${PR_SCCACHE_REMOTE:-}" == 1 ]]; then
-            # v0.19 counts locally rejected read-only puts as write errors.
-            # An effective read-only backend must have zero successful writes.
-            "$RUSTC_WRAPPER" --show-adv-stats --stats-format json |
-              jq -e '.effective_cache_mode == "ReadOnly" and .stats.cache_writes == 0 and (.cache_location | startswith("ghac,"))'
-          fi

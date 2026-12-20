@@ -181,27 +181,18 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   assert.ok(pr.includes("github.event.pull_request.head.repo.full_name == github.repository"));
   assert.match(pr, /\n    runs-on: ubuntu-latest\n/);
   assert.match(pr, /\n          persist-credentials: false\n/);
-  assert.match(pr, /\n          cache: true\n/);
-  assert.match(pr, /\n          cache_save: false\n/);
-  assert.match(pr, /\n          persist_github_token: false\n/);
-  assert.match(pr, /MISE_ENABLE_TOOLS: .*rust,sccache.*rust/);
-  assert.match(pr, /install_args: --locked .*rust sccache.*rust/);
+  assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-ci-toolchain@[0-9a-f]{40}/);
+  assert.match(pr, /cache_save: "false"/);
+  assert.match(pr, /tools: .*CI_SCCACHE_DISABLE.*'rust sccache'.*'rust'/);
+  assert.doesNotMatch(pr, /MISE_ENABLE_TOOLS:|mise_version:|jdx\/mise-action@/);
   assert.doesNotMatch(pr, /RUSTC_WRAPPER: sccache/);
   assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-gpui-linux-deps@[0-9a-f]{40}\n        with:\n          profile: build/);
   assert.match(pr, /binutils lld libasound2-dev libudev-dev/);
   assert.doesNotMatch(pr, /\b(?:SCCACHE_CACHE_SIZE|secrets|track-ci|workflow_dispatch|pull_request_target)\b/);
   assert.doesNotMatch(pr, /uses: actions\/cache(?:@|\/save@)/);
-  const start = pr.indexOf("      - name: Start compiler cache");
-  const end = pr.indexOf("      - name: Strict Clippy", start);
-  assert.ok(start >= 0 && end > start);
-  const daemon = pr.slice(start, end);
-  const credential = /ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|SCCACHE_GHA_RW_MODE/;
-  assert.doesNotMatch(pr.slice(0, start) + pr.slice(end), credential);
-  assert.match(daemon, /SCCACHE_GHA_VERSION: 'ruviform-v1-Linux'/);
-  assert.match(daemon, /SCCACHE_GHA_RW_MODE: 'READ_ONLY'/);
-  assert.match(daemon, /\['--start-server'\], \{ env: daemonEnv,/);
-  assert.doesNotMatch(daemon, /core\.exportVariable\((?!'(?:PR_SCCACHE_REMOTE|RUSTC_WRAPPER)')/);
-  assert.match(pr, /effective_cache_mode == "ReadOnly" and \.stats\.cache_writes == 0/);
+  // Authentication, isolated read-only startup and zero-write post-checks
+  // are exercised in the pinned shared compiler-cache distribution tests.
+  assert.doesNotMatch(pr, /ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|SCCACHE_GHA_RW_MODE|core\.exportVariable|Report job-local sccache statistics/);
   assert.match(pr, /cargo clippy --locked --workspace --all-targets --profile ci --features "\$SDK_FEATURES" -- -D warnings/);
   for (const feature of ["ruviform/plugin-clap", "ruviform/plugin-vst3", "ruviform/codec-aac", "ruviform/codec-rf64-read", "ruviform-ui-gpui/gpui", "ruviform-observability/logging"]) {
     assert.ok(pr.includes(feature), "missing consumer feature " + feature);
@@ -213,91 +204,6 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   assert.match(pr, /cargo build --locked --profile ci --lib -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3/);
   assert.match(pr, /nm -D --defined-only .*clap_entry/);
   assert.match(pr, /nm -D --defined-only .*GetPluginFactory/);
-});
-
-test("PR sccache passes credentials only to a verified read-only daemon", async () => {
-  const pr = readWorkflow(PR_FAST_CHECK);
-  const script = pr.split(/\n      - name: /).find((b) => b.startsWith("Start compiler cache\n"))
-    .split("          script: |\n")[1].replace(/^ {12}/gm, "");
-  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const execute = new AsyncFunction("core", "process", "require", script);
-  async function simulate(token, mode, { startupFails = false, trustPath = "/verified/checkout" } = {}) {
-    const calls = [], exports = [], failures = [], warnings = [];
-    const core = {
-      exportVariable: (...args) => exports.push(args),
-      setFailed: (reason) => failures.push(reason),
-      warning: (reason) => warnings.push(reason),
-      info() {},
-    };
-    let activeMode = null, remoteActive = false;
-    const run = async (bin, args, options) => {
-      calls.push({ bin, args, options });
-      assert.ok(options.env, "all subprocesses require explicit env");
-      if (bin === "mise") {
-        if (options.env.MISE_TRUSTED_CONFIG_PATHS !== "/verified/checkout") throw new Error("mise config not trusted");
-        return { stdout: "/trusted/mise/sccache\n" };
-      }
-      assert.ok(!("MISE_TRUSTED_CONFIG_PATHS" in options.env));
-      if (args[0] === "--start-server") {
-        remoteActive = Boolean(options.env.ACTIONS_RUNTIME_TOKEN);
-        activeMode = remoteActive ? mode : "ReadWrite";
-        if (remoteActive && startupFails) throw new Error("simulated partial startup");
-      }
-      if (args[0] === "--stop-server") {
-        activeMode = null;
-        remoteActive = false;
-      }
-      return { stdout: JSON.stringify({
-        effective_cache_mode: activeMode,
-        cache_location: remoteActive ? "ghac, name: fixture" : "Local disk: fixture",
-      }) };
-    };
-    const env = {
-      ACTIONS_RUNTIME_TOKEN: token,
-      ACTIONS_RESULTS_URL: "https://example.invalid/cache/",
-      HOME: "/ephemeral/runner",
-      GITHUB_WORKSPACE: "/verified/checkout",
-      MISE_TRUSTED_CONFIG_PATHS: trustPath,
-      UNRELATED_SECRET: "not-forwarded",
-    };
-    await execute(core, { env }, (name) => {
-      if (name === "node:child_process") return { execFile: run };
-      if (name === "node:util") return { promisify: (f) => f };
-      if (name === "node:path") return { isAbsolute: (path) => path.startsWith("/") };
-      throw new Error("unexpected import: " + name);
-    });
-    for (const { args, options } of calls) {
-      if (args[0] !== "--start-server") assert.ok(!("ACTIONS_RUNTIME_TOKEN" in options.env));
-      assert.ok(!("UNRELATED_SECRET" in options.env));
-    }
-    return { calls, exports, failures, warnings };
-  }
-
-  await assert.rejects(simulate("fixture-token", "ReadOnly", { trustPath: "/unrelated/config" }), /mise config not trusted/);
-  const wrapper = ["RUSTC_WRAPPER", "/trusted/mise/sccache"];
-  const remote = await simulate("fixture-token", "ReadOnly");
-  assert.deepEqual(remote.failures, []);
-  assert.deepEqual(remote.exports, [wrapper, ["PR_SCCACHE_REMOTE", "1"]]);
-  const start = remote.calls.find((call) => call.args[0] === "--start-server");
-  assert.equal(start.bin, wrapper[1]);
-  assert.equal(start.options.env.ACTIONS_RUNTIME_TOKEN, "fixture-token");
-  assert.equal(start.options.env.SCCACHE_GHA_RW_MODE, "READ_ONLY");
-
-  const unavailable = await simulate(undefined, "ReadOnly");
-  assert.equal(unavailable.warnings.length, 1);
-  assert.ok(!unavailable.calls.some((call) => call.args[0] === "--start-server"));
-  assert.deepEqual(unavailable.exports, [wrapper]);
-
-  const badMode = await simulate("fixture-token", "ReadWrite");
-  assert.equal(badMode.failures.length, 1);
-  assert.deepEqual(badMode.exports, []);
-  assert.ok(badMode.calls.some((call) => call.args[0] === "--stop-server"));
-
-  const fallback = await simulate("fixture-token", "ReadOnly", { startupFails: true });
-  assert.deepEqual(fallback.exports, [wrapper]);
-  assert.deepEqual(fallback.failures, []);
-  assert.equal(fallback.warnings.length, 1);
-  assert.deepEqual(fallback.calls.filter((c) => c.args[0] === "--start-server").map((c) => Boolean(c.options.env.ACTIONS_RUNTIME_TOKEN)), [true, false]);
 });
 
 test("Full cache selects only trusted dispatch/main and preserves V2", async () => {
@@ -340,16 +246,22 @@ test("one standard locked mise setup per job, with cache producers only in main 
     assert.doesNotMatch(workflow, /mozilla-actions\/sccache-action|mise_dir:|cache_key_prefix:|cache_save_post:|add_shims_to_path:|mise trust|run: mise install/);
     for (const job of workflow.split("\njobs:\n")[1].split(/(?=\n  [\w-]+:\n)/).filter((j) => j.includes("\n    steps:\n"))) {
       const steps = job.split(/\n      - name: /).slice(1);
-      const setup = steps.filter((b) => b.includes("uses: jdx/mise-action@"));
+      const setup = steps.filter((b) => b.includes("uses: jdx/mise-action@") || b.includes("uses: scarecrow173/actions/actions/setup-ci-toolchain@"));
       const guard = steps.findIndex((b) => b.includes("actions/verify-checkout@"));
       assert.equal(setup.length, 1);
       assert.ok(guard >= 0);
       assert.equal(steps[guard + 1], setup[0], "locked action must immediately follow checkout proof");
-      assert.match(setup[0], /jdx\/mise-action@[0-9a-f]{40}/);
-      assert.match(setup[0], /install: true\n          install_args: --locked /);
-      assert.ok(setup[0].includes(key), "same root/CI lock inputs and runner-aware key");
-      const write = filename === "ci.yml" && /^\s*(?:verify|verify-macos):/.test(job);
-      assert.ok(setup[0].includes("cache_save: " + (write ? "$" + "{{ " + main + " }}" : "false")));
+      if (filename === PR_FAST_CHECK) {
+        assert.match(setup[0], /uses: scarecrow173\/actions\/actions\/setup-ci-toolchain@[0-9a-f]{40}/);
+        assert.match(setup[0], /cache_save: "false"/);
+        assert.doesNotMatch(setup[0], /mise_version:/, "the default is the same platform-aware key as Full CI");
+      } else {
+        assert.match(setup[0], /jdx\/mise-action@[0-9a-f]{40}/);
+        assert.match(setup[0], /install: true\n          install_args: --locked /);
+        assert.ok(setup[0].includes(key), "same root/CI lock inputs and runner-aware key");
+        const write = filename === "ci.yml" && /^\s*(?:verify|verify-macos):/.test(job);
+        assert.ok(setup[0].includes("cache_save: " + (write ? "$" + "{{ " + main + " }}" : "false")));
+      }
       assert.doesNotMatch(setup[0], /continue-on-error:/);
     }
   }
@@ -363,7 +275,11 @@ test("one standard locked mise setup per job, with cache producers only in main 
   }
   const reader = readWorkflow(PR_FAST_CHECK).split(/\n      - name: /).find((b) => b.startsWith("Start compiler cache\n"));
   assert.match(reader, /if: vars\.CI_SCCACHE_DISABLE != '1'/);
-  assert.match(reader, /continue-on-error: true/);
+  assert.match(reader, /uses: scarecrow173\/actions\/actions\/compiler-cache@[0-9a-f]{40}/);
+  assert.match(reader, /mode: read-only/);
+  // Remote unavailability falls back inside the shared action; a proven
+  // violation of read-only mode or zero writes must not be masked here.
+  assert.doesNotMatch(reader, /continue-on-error:|mode: (?:auto|read-write)|namespace:/);
 });
 
 test("contract: ci.yml direct triggers are exactly {workflow_dispatch}", () => {
