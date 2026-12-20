@@ -5692,6 +5692,7 @@ name = "ruviform-audio-analysis"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "proptest",
  "ruviform-audio-core",
  "ruviform-dsp",
  "ruviform-media-core",

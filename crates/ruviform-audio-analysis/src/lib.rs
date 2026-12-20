@@ -36,7 +36,10 @@ pub mod level;
 pub mod loudness;
 pub mod loudness_range;
 pub use loudness::{LoudnessMeter, LoudnessReport, LoudnessState};
-pub use loudness_range::{LoudnessRangeMeter, LoudnessRangeReport};
+pub use loudness_range::{
+    LoudnessRangeDistribution, LoudnessRangeDistributionReport, LoudnessRangeMeter,
+    LoudnessRangeReport,
+};
 pub mod peaks;
 pub mod silence;
 pub mod true_peak;
