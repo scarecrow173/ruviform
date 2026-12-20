@@ -2,6 +2,71 @@
 
 lockfile_version = 4
 
+[[tools.cargo-machete]]
+version = "0.10.1"
+backend = "aqua:bnjbvr/cargo-machete"
+specifiers = ["0.10.1"]
+
+[tools.cargo-machete."platforms.linux-x64"]
+checksum = "sha256:785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5"
+url = "https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/bnjbvr/cargo-machete/releases/assets/752025688"
+
+[tools.cargo-machete."platforms.macos-arm64"]
+checksum = "sha256:0659860970e26179d730d1a2e99fc6513e41fea122ad5451d7ae43234fc1ebab"
+url = "https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/bnjbvr/cargo-machete/releases/assets/752038849"
+
+[tools.cargo-machete."platforms.windows-x64"]
+checksum = "sha256:64bd4ceae7680af1d1468cc1edbe09c9bea6221f4f525231c8213666eb01fa5a"
+url = "https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-x86_64-pc-windows-msvc.tar.gz"
+url_api = "https://api.github.com/repos/bnjbvr/cargo-machete/releases/assets/752026034"
+
+[[tools.cargo-nextest]]
+version = "0.9.152"
+backend = "github:nextest-rs/nextest"
+specifiers = ["0.9.152"]
+
+[tools.cargo-nextest.options]
+asset_pattern = "cargo-nextest-{{ version }}-x86_64-unknown-linux-gnu.tar.gz"
+version_prefix = "cargo-nextest-"
+
+[tools.cargo-nextest."platforms.linux-x64"]
+checksum = "sha256:d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/nextest-rs/nextest/releases/assets/745393873"
+provenance = "github-attestations"
+
+[[tools.cargo-nextest]]
+version = "0.9.152"
+backend = "github:nextest-rs/nextest"
+specifiers = ["0.9.152"]
+
+[tools.cargo-nextest.options]
+asset_pattern = "cargo-nextest-{{ version }}-universal-apple-darwin.tar.gz"
+version_prefix = "cargo-nextest-"
+
+[tools.cargo-nextest."platforms.macos-arm64"]
+checksum = "sha256:2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76"
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-universal-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/nextest-rs/nextest/releases/assets/745423352"
+provenance = "github-attestations"
+
+[[tools.cargo-nextest]]
+version = "0.9.152"
+backend = "github:nextest-rs/nextest"
+specifiers = ["0.9.152"]
+
+[tools.cargo-nextest.options]
+asset_pattern = "cargo-nextest-{{ version }}-x86_64-pc-windows-msvc.tar.gz"
+version_prefix = "cargo-nextest-"
+
+[tools.cargo-nextest."platforms.windows-x64"]
+checksum = "sha256:0384fc89a5a547d4fd5e183fcc101d31dba2837feafd8e64d5ea003a0ddb1941"
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-pc-windows-msvc.tar.gz"
+url_api = "https://api.github.com/repos/nextest-rs/nextest/releases/assets/745407479"
+provenance = "github-attestations"
+
 [[tools.sccache]]
 version = "0.19.0"
 backend = "aqua:mozilla/sccache"

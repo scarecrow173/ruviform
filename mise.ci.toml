@@ -2,3 +2,22 @@
 # The workflow's explicit tool allowlist determines which tools are installed.
 [tools]
 sccache = "0.19.0"
+
+cargo-machete = "0.10.1"
+
+[tool_alias]
+cargo-machete = "aqua:bnjbvr/cargo-machete"
+cargo-nextest = "github:nextest-rs/nextest"
+
+[tools.cargo-nextest]
+version = "0.9.152"
+version_prefix = "cargo-nextest-"
+
+[tools.cargo-nextest.platforms.linux-x64]
+asset_pattern = "cargo-nextest-{{ version }}-x86_64-unknown-linux-gnu.tar.gz"
+
+[tools.cargo-nextest.platforms.windows-x64]
+asset_pattern = "cargo-nextest-{{ version }}-x86_64-pc-windows-msvc.tar.gz"
+
+[tools.cargo-nextest.platforms.macos-arm64]
+asset_pattern = "cargo-nextest-{{ version }}-universal-apple-darwin.tar.gz"

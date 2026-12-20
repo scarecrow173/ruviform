@@ -183,7 +183,12 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   assert.match(pr, /\n          persist-credentials: false\n/);
   assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-ci-toolchain@[0-9a-f]{40}/);
   assert.match(pr, /cache_save: "false"/);
-  assert.match(pr, /tools: .*CI_SCCACHE_DISABLE.*'rust sccache'.*'rust'/);
+  assert.match(pr, /tools: .*CI_SCCACHE_DISABLE.*'rust sccache cargo-nextest'.*'rust cargo-nextest'/);
+  assert.match(pr, /cargo nextest --version .*'host: x86_64-unknown-linux-gnu'/);
+  assert.doesNotMatch(pr, /\b(?:curl|mise install)\b|cargo-nextest-0\.9\.152-x86_64-unknown-linux-gnu.tar.gz/);
+  const nextestLock = readFileSync(new URL("../../../mise.ci.lock", import.meta.url), "utf8");
+  assert.match(nextestLock, /cargo-nextest-0\.9\.152-x86_64-unknown-linux-gnu\.tar\.gz/);
+  assert.match(nextestLock, /sha256:d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a/);
   assert.doesNotMatch(pr, /MISE_ENABLE_TOOLS:|mise_version:|jdx\/mise-action@/);
   assert.doesNotMatch(pr, /RUSTC_WRAPPER: sccache/);
   assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-gpui-linux-deps@[0-9a-f]{40}\n        with:\n          profile: build/);
