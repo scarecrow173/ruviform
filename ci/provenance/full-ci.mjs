@@ -3,6 +3,12 @@
 // The marker identifies the workflow inventory, not the shared Action version.
 export const CHECKOUT_STEP_V1 = "Verify actual checkout SHA (v1)";
 export const CHECKOUT_STEP = "Verify actual checkout SHA (v2)";
+export const CHECKOUT_STEP_V3 = "Verify actual checkout SHA (v3)";
+export const PACKED_REQUIRED_JOBS = Object.freeze([
+  "verify (ubuntu-latest)", "verify (windows-latest)",
+  "ui-gpui-verify (ubuntu-latest)", "ui-gpui-verify (windows-latest)", "msrv-verify",
+]);
+export const MACOS_OBSERVED_JOB = "verify-macos";
 const MATRIX_LANES = ["verify", "observability-verify", "ui-gpui-verify", "l1-real-verify"];
 const MATRIX_LANES_V1 = ["verify", "observability-verify", "ui-verify", "ui-gpui-verify", "l1-real-verify"];
 const OPTIONAL_MAC = new Set(MATRIX_LANES_V1.map((name) => name + "-macos"));
@@ -18,7 +24,7 @@ function checkoutMarkers(rows) {
   const markers = new Set();
   for (const job of rows) {
     for (const step of job.steps) {
-      if (step?.name === CHECKOUT_STEP || step?.name === CHECKOUT_STEP_V1) markers.add(step.name);
+      if ([CHECKOUT_STEP_V3, CHECKOUT_STEP, CHECKOUT_STEP_V1].includes(step?.name)) markers.add(step.name);
     }
   }
   return markers;
@@ -119,6 +125,74 @@ export async function readFullCiAttempt(requestPage, repo, run) {
 const isMacNotRun = (job) => OPTIONAL_MAC.has(job.name) && ["cancelled", "abandoned"].includes(job.conclusion);
 const actualStepFailure = (job) => job.steps.some((s) => ["failure", "timed_out"].includes(s?.conclusion));
 
+function checkoutPassed(job, checkoutStep) {
+  const proof = job.steps.filter((step) => step?.name === checkoutStep);
+  return proof.length === 1 && proof[0].status === "completed" && proof[0].conclusion === "success";
+}
+
+// Input is the complete, scope-checked Jobs view for a single run. Do not
+// use this to infer which inventory applies. The caller must select its own
+// generation using trusted checkout markers first.
+export function assessObservedLeg(rows, { name, checkoutStep }) {
+  let latest;
+  for (const row of rows) {
+    if (row.name === name && (latest == null || row.run_attempt > latest.run_attempt)) latest = row;
+  }
+  const reportedConclusion = latest?.conclusion ?? null;
+  let conclusion = "unverified";
+  if (latest == null) {
+    conclusion = "missing";
+  } else if (latest.status === "completed") {
+    if (reportedConclusion === "success") {
+      // A continue-on-error job can expose a red underlying step.
+      if (latest.steps.some((s) => s?.conclusion === "failure")) conclusion = "failure";
+      else if (latest.steps.some((s) => s?.conclusion === "timed_out")) conclusion = "timed_out";
+      else if (!latest.steps.some((s) => s?.conclusion === "startup_failure") && checkoutPassed(latest, checkoutStep)) {
+        conclusion = "success";
+      }
+    } else if (["failure", "timed_out", "cancelled", "skipped", "abandoned"].includes(reportedConclusion)) {
+      conclusion = reportedConclusion;
+    }
+  }
+  return { name, conclusion, reportedConclusion, runAttempt: latest?.run_attempt ?? null };
+}
+
+export function observedLegExplainsWorkflowFailure(leg, currentAttempt) {
+  // Only a concrete failure in this attempt explains a red aggregate.
+  // A previous observer failure, missing result, skip or cancellation
+  // does not establish why this attempt as a whole failed.
+  return validId(currentAttempt) && leg?.runAttempt === currentAttempt &&
+    ["failure", "timed_out"].includes(leg.conclusion);
+}
+
+function assessPackedRun(run, latest, jobs) {
+  const reasons = [];
+  for (const name of PACKED_REQUIRED_JOBS) {
+    const job = latest.get(name);
+    if (job == null) {
+      reasons.push(name + ": required lane missing");
+    } else if (job.conclusion !== "success") {
+      reasons.push(name + ": " + job.conclusion);
+    } else if (actualStepFailure(job) || job.steps.some((s) => s?.conclusion === "startup_failure")) {
+      reasons.push(name + ": step failure");
+    } else if (!checkoutPassed(job, CHECKOUT_STEP_V3)) {
+      reasons.push(name + ": successful checkout proof missing");
+    }
+  }
+  for (const job of jobs) {
+    if (!PACKED_REQUIRED_JOBS.includes(job.name) && job.name !== MACOS_OBSERVED_JOB) {
+      reasons.push(job.name + ": unexpected Full CI lane");
+    }
+  }
+  const observedLeg = assessObservedLeg(jobs, { name: MACOS_OBSERVED_JOB, checkoutStep: CHECKOUT_STEP_V3 });
+  const result = (outcome) => ({ outcome, reasons, jobs, generation: 3, observedLeg });
+  if (reasons.length) return result("failure");
+  if (run.conclusion === "success" ||
+      (run.conclusion === "failure" && observedLegExplainsWorkflowFailure(observedLeg, run.attempt))) return result("verified");
+  reasons.push("workflow conclusion is not explained by the observed leg: " + run.conclusion);
+  return result("unverified");
+}
+
 export function assessFullCiRun(run, rows) {
   // Do not infer success from a legacy or missing proof, including the name
   // of the removed summary job. An unverified old run cannot close an issue.
@@ -130,8 +204,10 @@ export function assessFullCiRun(run, rows) {
   const jobs = [...latest.values()];
   const markers = checkoutMarkers(rows);
   if (markers.size > 1) {
-    return { outcome: "unverified", reasons: ["conflicting Full CI checkout generations"], jobs };
+    return { outcome: "unverified", reasons: ["conflicting Full CI checkout generations"], jobs,
+      ...(markers.has(CHECKOUT_STEP_V3) ? { generation: 3 } : {}) };
   }
+  if (markers.has(CHECKOUT_STEP_V3)) return assessPackedRun(run, latest, jobs);
   const checkoutStep = markers.has(CHECKOUT_STEP) ? CHECKOUT_STEP : CHECKOUT_STEP_V1;
   const expectedJobs = checkoutStep === CHECKOUT_STEP ? FULL_CI_JOBS : FULL_CI_JOBS_V1;
   if (!markers.size) {

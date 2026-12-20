@@ -14,7 +14,8 @@
 // consistency, retention expiry, reruns, dispatch/landing races) is
 // absorbed by strict matching plus fail-closed classification — a result
 // may only be recorded as verified when the API reports a completed
-// `success` run whose head_sha/head_branch/event all match.
+// run whose head_sha/head_branch/event all match, with required Jobs proof
+// even if the explicitly observed macOS leg made a packed run report failure.
 //
 // Strict matching (spec R2): an attempt "on" SHA S is a `ci.yml` run with
 // head_sha === S AND head_branch === mainRef AND event ∈ FULL_CI_EVENTS
@@ -186,7 +187,13 @@ function isAutoDispatch(run, autoActors) {
 export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-actions[bot]"], maxAutoDispatches = 2, proofs = null }) {
   // Without proofs this pure ordering routine accepts prevalidated fixture
   // inputs. The live execution supplies a map even when nothing was proven.
-  const verified = (run) => isSuccess(run) && (proofs == null || proofs.get(run.id)?.outcome === "verified");
+  const proofOf = (run) => proofs?.get(run?.id);
+  const verified = (run) => {
+    const proof = proofOf(run);
+    return isSuccess(run) ? (proofs == null || proof?.outcome === "verified") :
+      run?.status === TERMINAL_STATUS && run.conclusion === "failure" &&
+      proof?.generation === 3 && proof.outcome === "verified";
+  };
   const all = runs ?? [];
   const attempts = all
     .filter((r) => isFullCiRun(r, mainRef) && r.head_sha === mainSha)
@@ -225,6 +232,9 @@ export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-
   } else if (latest != null && proofs?.get(latest.id)?.outcome === "mac-not-run") {
     decision = "hold-unknown";
     reason = `run ${latest.id} has only optional macOS cancellations but its workflow did not report success`;
+  } else if (proofOf(latest)?.generation === 3 && proofOf(latest).outcome === "unverified") {
+    decision = "hold-unknown";
+    reason = `run ${latest.id} has inconclusive packed Full CI proof: ${proofOf(latest).reasons.join("; ")}`;
   } else if (latest != null && verified(latest)) {
     // A success claim is only sound if `latest` is provably the newest
     // effective attempt on the SHA. A tied or unorderable non-success
@@ -245,7 +255,8 @@ export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-
       reason = `latest-attempt ordering ambiguous: run ${contender.id} contests success run ${latest.id}`;
     } else {
       decision = "skip-verified";
-      reason = `run ${latest.id} completed success on ${mainSha.slice(0, 12)}`;
+      reason = isSuccess(latest) ? `run ${latest.id} completed success on ${mainSha.slice(0, 12)}` :
+        `run ${latest.id} verified required jobs on ${mainSha.slice(0, 12)}; macOS observation: ${proofOf(latest).observedLeg.conclusion}`;
     }
   } else {
     const base = latest == null ? "no-history" : `latest:${latest.status}/${latest.conclusion ?? "null"}${isSuccess(latest) ? " (Full CI jobs unverified)" : ""}`;
@@ -258,7 +269,8 @@ export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-
     }
   }
 
-  return { decision, reason, attempts, latest, inFlight, autoDispatches, latestVerified, unidentifiable };
+  return { decision, reason, attempts, latest, inFlight, autoDispatches, latestVerified, unidentifiable,
+    ...(proofOf(latest)?.observedLeg ? { observedLeg: proofOf(latest).observedLeg } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -448,9 +460,14 @@ export async function execute(cfg) {
   };
 
   const decideObserved = async (sha, listed) => {
+    const input = { mainSha: sha, runs: listed.runs, mainRef: cfg.mainRef, autoActors: cfg.autoActors, maxAutoDispatches: cfg.maxAutoDispatches };
+    // Downstream adapters already evaluate their own trusted Jobs APIs and
+    // normalize that history through this client boundary. This opt-in
+    // is programmatic only; the Ruviform CLI always checks native proof.
+    if (cfg.proofSource === "validated-client") return decide(input);
     const proofs = new Map();
-    const input = { mainSha: sha, runs: listed.runs, mainRef: cfg.mainRef, autoActors: cfg.autoActors, maxAutoDispatches: cfg.maxAutoDispatches, proofs };
-    const d = decide(input);
+    const nativeInput = { ...input, proofs };
+    const d = decide(nativeInput);
     const latest = d.latest;
     if (cfg.workflow === "ci.yml" && !listed.truncated && d.inFlight.length === 0 && d.unidentifiable.length === 0 &&
         latest?.status === "completed" && ["success", "failure"].includes(latest.conclusion)) {
@@ -459,7 +476,7 @@ export async function execute(cfg) {
         throw new ApiError("latest Full CI run has no trusted repository/workflow identity");
       }
       proofs.set(run.id, assessFullCiRun(run, await cfg.client.getFullCiAttempt(run)));
-      return decide(input);
+      return decide(nativeInput);
     }
     return d;
   };
@@ -482,6 +499,12 @@ export async function execute(cfg) {
       report.attemptsOnDecisionSha = (d.attempts ?? []).slice(0, MAX_ATTEMPTS_IN_REPORT).map(attemptRow);
       report.autoDispatchCount = d.autoDispatches.length;
       report.unidentifiableCount = (d.unidentifiable ?? []).length;
+      if (d.observedLeg != null) {
+        report.observedLeg = d.observedLeg;
+        if (d.observedLeg.conclusion !== "success") {
+          warnings.push(`macOS observed leg (${d.observedLeg.name}): ${d.observedLeg.conclusion}`);
+        }
+      }
     };
     // Truncated history is fail-closed on BOTH sides: unseen older pages
     // could hide auto dispatches (retry-budget undercount) or a rerun on
@@ -592,6 +615,10 @@ export function markdownSummary(report) {
     `- latest verified: ${fmtSha(report.latestVerified?.headSha)} @ ${report.latestVerified?.updatedAt ?? "-"}${report.latestVerified?.url ? `  (${report.latestVerified.url})` : ""}`,
     `- auto dispatches on decision sha: ${report.autoDispatchCount ?? "-"} / ${report.maxAutoDispatches}`,
   );
+  if (report.observedLeg != null) {
+    const leg = report.observedLeg;
+    lines.push(`- macOS observed leg: \`${leg.name}\` — \`${leg.conclusion}\` (Jobs API: \`${leg.reportedConclusion ?? "-"}\`, attempt: ${leg.runAttempt ?? "-"})`);
+  }
   lines.push(`- history truncated: ${report.historyTruncated}`);
   if (report.dispatch != null) {
     const c = report.dispatch.confirmedRun;
