@@ -73,56 +73,13 @@ raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "$#" -lt 1 ]; then
+source tools/test-tmp.sh
+ruviform_test_tmp_parse "$@"
+if [ "$(ruviform_test_tmp_arg_count)" -lt 1 ]; then
   echo "usage: mise run test <package> [cargo flags] [--test-tmp <dir>]" >&2
   exit 2
 fi
-test_tmp=""
-test_tmp_set=0
-args=()
-after_double_dash=0
-while [ "$#" -gt 0 ]; do
-  if [ "$after_double_dash" -eq 1 ]; then
-    args+=("$1")
-    shift
-    continue
-  fi
-  case "$1" in
-    --)
-      after_double_dash=1
-      args+=("$1")
-      ;;
-    --test-tmp)
-      shift
-      if [ "$#" -eq 0 ]; then
-        echo "missing value for --test-tmp" >&2
-        exit 2
-      fi
-      test_tmp="$1"
-      test_tmp_set=1
-      ;;
-    --test-tmp=*)
-      test_tmp="${1:11}"
-      test_tmp_set=1
-      ;;
-    *)
-      args+=("$1")
-      ;;
-  esac
-  shift
-done
-if [ -z "${args[0]+set}" ]; then
-  echo "usage: mise run test <package> [cargo flags] [--test-tmp <dir>]" >&2
-  exit 2
-fi
-if [ "$test_tmp_set" -eq 1 ]; then
-  if [ -z "$test_tmp" ]; then
-    echo "empty value for --test-tmp" >&2
-    exit 2
-  fi
-  export RUVIFORM_TEST_TMP="$test_tmp"
-fi
-cargo test --locked -p "${args[@]}"
+cargo test --locked -p "${TEST_TMP_ARGS[@]}"
 '''
 
 [tasks.check-workspace-index]
@@ -148,7 +105,13 @@ run = "node tools/architecture/check-sdk-features.mjs"
 [tasks.test-sdk-ports]
 description = "Check, lint and count the actual named SDK port tests in 11 isolated host profiles; --windows requires a Windows host"
 raw_args = true
-run = "node tools/architecture/sdk-ports.mjs"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse "$@"
+node tools/architecture/sdk-ports.mjs "${TEST_TMP_ARGS[@]}"
+'''
 
 [tasks.check-architecture]
 description = "Check manifest, catalog and layer changes (declarations, not resolved features)"
@@ -164,13 +127,16 @@ raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-if (( $# > 1 )) || { (( $# == 1 )) && [[ "$1" != --ports ]]; }; then
-  echo "usage: mise run verify-sdk [--ports]" >&2
+source tools/test-tmp.sh
+ruviform_test_tmp_parse "$@"
+test_tmp_arg_count=$(ruviform_test_tmp_arg_count)
+if (( test_tmp_arg_count > 1 )) || { (( test_tmp_arg_count == 1 )) && [[ "${TEST_TMP_ARGS[0]}" != --ports ]]; }; then
+  echo "usage: mise run verify-sdk [--ports] [--test-tmp <dir>]" >&2
   exit 2
 fi
 mise run check-architecture
 mise run check-sdk-features
-if (( $# == 1 )); then
+if (( test_tmp_arg_count == 1 )); then
   mise run test-sdk-ports
 else
   echo "NotRun: host port matrix (add --ports)"
@@ -183,23 +149,58 @@ run = "cargo run -p ruviform-ui-test --bin gui-boundary-guard -- --offline"
 
 [tasks.test-ui-driver-contract]
 description = "Issue #390 DriverContractFixture: cases.json/stories.json manifest consistency (incl. cargo-test/mise-task mechanism existence) + executable UI-DVR-01/04/05/06/07/08 fake-layer fixtures (evidence via RUVIFORM_DRIVER_LAB_EVIDENCE; writes only target/)"
-run = "cargo test -p ruviform-ui-test --test driver_contract"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-test --test driver_contract
+'''
 
 [tasks.test-ui-parity]
 description = "Issue #421/#434 Fake/GPUI parity fixture (fake side): shared driver-lab/parity/new-kinds.json for Knob/Toggle/Meter/TimeAxis/Spectrogram mount/reconcile (UI-DVR-02), gesture intents (UI-DVR-03) and payload retention. The GPUI side of the same fixture runs under test-ui-gpui (writes only target/)"
-run = "cargo test -p ruviform-ui-test --test driver_parity"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-test --test driver_parity
+'''
 
 [tasks.test-ui-native-slot]
 description = "Issue #388 NativeSurfaceSlot contract fixtures: FakeNativeSlot port semantics (attach/hide/resize/clip/z/focus, attach-fault rollback, stale/forged leases, teardown) + DockWorkspace 2-phase move rollback link. Fake layer only — never a Dock PASS (writes only target/)"
-run = "cargo test -p ruviform-ui-test --test native_slot_contract"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-test --test native_slot_contract
+'''
 
 [tasks.test-ui-component-view]
 description = "Issue #387 Component/View semantic fixtures: UI-DVR-02/03 + LAB-SV-FADER-DOCK/LAB-AL-WAVEFORM-SEEK fake layer + 2-theme equivalence (writes only target/)"
-run = "cargo test -p ruviform-ui-test --test component_view"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-test --test component_view
+'''
 
 [tasks.test-ui-golden]
 description = "Issue #314 slice 1 Pixel Golden core: headless RGBA8 normalization, per-channel tolerance diff + masks, candidate→promote baseline store, verdict vocabulary and evidence (writes only target/ + temp dirs; capture paths are slice 3, NotRun/Unsupported by design)"
-run = "cargo test -p ruviform-ui-test --test golden"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-test --test golden
+'''
 
 [tasks.codegen-theme]
 description = "Issue #418: regenerate crates/ruviform-ui-theme/src/generated.rs from codegen/themes.json via theme-codegen (ThemeResolver::resolve → typed Rust literals; writes only src/generated.rs)"
@@ -211,23 +212,58 @@ run = "cargo run -p ruviform-ui-theme --bin theme-codegen -- --manifest crates/r
 
 [tasks.test-ui-scenario-contract]
 description = "Issue #464 consumer-neutral Scenario Contract: shared SemanticGuiTest/VisualGuiTest surface — Fake adapter contract tests (ruviform-ui-test/tests/scenario_contract.rs) + GPUI adapter contract tests (ruviform-ui-gpui/tests/scenario_contract.rs, gpui-test). Issue #314 slice 2: VisualCapture capability + golden check/report path, honestly Unsupported until slice 3 capture. Writes only target/"
-depends = ["test-ui-scenario-contract-fake", "test-ui-scenario-contract-gpui"]
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+mise run test-ui-scenario-contract-fake &
+fake_pid=$!
+mise run test-ui-scenario-contract-gpui &
+gpui_pid=$!
+fake_status=0
+gpui_status=0
+wait "$fake_pid" || fake_status=$?
+wait "$gpui_pid" || gpui_status=$?
+if [ "$fake_status" -ne 0 ] || [ "$gpui_status" -ne 0 ]; then
+  echo "scenario contract leaf failed: fake=$fake_status gpui=$gpui_status" >&2
+  exit 1
+fi
+'''
 
 [tasks.test-ui-scenario-contract-fake]
 description = "Issue #464 scenario contract + #314 slice 2 visual/golden path, Fake side: target resolution, stale epoch/generation errors, capability pre-flight (VisualCapture not claimed), golden_check Unsupported verdict, record_golden_step evidence, intent drain, receipt/projection via deliver_event (writes only target/)"
-run = "cargo test -p ruviform-ui-test --test scenario_contract"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-test --test scenario_contract
+'''
 hide = true
 
 [tasks.test-ui-scenario-contract-gpui]
 description = "Issue #464 scenario contract + #314 slice 2 visual/golden path, GPUI side: same parity scenario through GpuiGuiTest/GpuiObserver (gpui-test); VisualCapture not claimed, golden_check Unsupported — GpuiObserver::drawn() is a draw plan, not pixels (writes only target/)"
-run = "cargo test -p ruviform-ui-gpui --features gpui-test --test scenario_contract"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-gpui --features gpui-test --test scenario_contract
+'''
 hide = true
 
 [tasks.test-ui-plugin-dock]
 description = "Issue #631 plugin-dock scenario lane (manual/opt-in — NOT a CI-required gate): builds the real test_gain VST3 cdylib, runs crates/ruviform-plugin-dock-test's rf631.plugin-dock cases through the driver-neutral scenario contract, and writes JSONL evidence to evidence/rf631/plugin-dock-scenario.jsonl. Honest verdicts only — editor attach/dock/pixels stay Unsupported/NotRun until a real editor fixture exists (writes only target/ + evidence/rf631/)"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 cargo build --locked -p ruviform-plugin-test-vst3
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --bin plugin-dock-scenario -- --out evidence/rf631/plugin-dock-scenario.jsonl
@@ -248,9 +284,12 @@ cargo run --locked -p ruviform-plugin-dock-test --bin plugin-dock-scenario -- --
 # failures (writes only target/ + evidence/rf631/).
 [tasks.test-ui-plugin-dock-console]
 description = "Issue #631 headless scenario console lane (manual/opt-in — NOT a CI-required gate): canonical plugin-dock-console entry — --list prints the HEADLESS_MATRIX capability projection (not evidence), --run executes selectors through run_selected/render_jsonl with lane=plugin-dock-console; exit 0 = no Fail verdict, 1 = Fail verdict or write failure, 2 = CLI misuse/empty selector; writes only target/ + evidence/rf631/"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 cargo build --locked -p ruviform-plugin-test-vst3
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --bin plugin-dock-console -- --list
@@ -297,9 +336,12 @@ cargo run --locked -p ruviform-plugin-dock-test --bin plugin-dock-console -- --r
 # evidence/rf631/).
 [tasks.test-ui-plugin-dock-real]
 description = "Issue #631 real-window plugin-dock lane (manual/opt-in — NOT a CI-required gate): real plugin-test-vst3 cdylib + l1-runner bin (test_editor real IPlugView for real-editor-attach; runner is the Issue #886 Dedicated L1 child for real-session-crash/hang — OutOfProcessPluginHost is session-probed, capability-gated Unsupported otherwise) + RealOsGuiTest real OS windows drive NativeSlot → container-HWND lease → ParentSlotLease → InProcessEditorOps redeem → session.open(Docked) plus the AC1 remainder rows (2-window focus, real OS input, command receipt, live-geometry DPI verdict, armed-lifecycle close verdict, IMM32-driven IME composition verdict) and AC3 non-pixel editor op rows (resize/re-dock/visibility/input/focus/popup); JSONL to evidence/rf631/plugin-dock-real-scenario.jsonl; headless hosts record NotRun + environment_blocked (writes only target/ + evidence/rf631/)"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 cargo build --locked -p ruviform-plugin-test-vst3 --features l1-runner
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --out evidence/rf631/plugin-dock-real-scenario.jsonl
@@ -318,9 +360,12 @@ cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugi
 # (writes only target/ + evidence/rf631/).
 [tasks.test-ui-plugin-dock-real-headless]
 description = "Issue #631 real-window headless fail-closed proof lane (manual/opt-in — NOT a CI-required gate): plugin-dock-real-scenario --blocked-probe generates the session-start-failure reports without opening a window, asserts every catalog row is NotRun + observed.environment_blocked with no real-window claim (exit 1 on violation); JSONL to evidence/rf631/plugin-dock-real-headless.jsonl (writes only target/ + evidence/rf631/)"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --blocked-probe --out evidence/rf631/plugin-dock-real-headless.jsonl
 '''
@@ -332,9 +377,12 @@ cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugi
 # sessions. JSONL to evidence/rf1729/host-popup-vst3.jsonl.
 [tasks.test-ui-plugin-dock-real-host-popup]
 description = "Issue #1729 real-window host-popup VST3 lane (manual/opt-in): real plugin-test-vst3 editor + RealOsGuiTest Native Surface, popup pixels/hit-test/placement/Escape/outside-click through window-message input only; JSONL to evidence/rf1729/host-popup-vst3.jsonl"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 cargo build --locked -p ruviform-plugin-test-vst3 --features l1-runner
 mkdir -p evidence/rf1729
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --case real-host-popup --out evidence/rf1729/host-popup-vst3.jsonl
@@ -373,9 +421,12 @@ cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugi
 # evidence/rf630/).
 [tasks.test-ui-plugin-dock-real-clap]
 description = "Issue #630 real-window plugin-dock CLAP lane (manual/opt-in — NOT a CI-required gate): real plugin-test-clap cdylib + l1-runner bin (test_editor for the attach chain; runner is the Dedicated L1 child for real-clap-session-crash/hang — OutOfProcessPluginHost is session-probed, capability-gated Unsupported otherwise) + RealOsGuiTest real OS windows drive the same attach chain as the VST3 lane (blue pixel oracle, live-child hide/show, single-embed re-dock refusal + close/recover generation, effect-verified input/focus/popup through the ruviform.editor-ops seam — title event log + caller-queue GetFocus + both popup-kind HWND oracles under the CLAP class); JSONL to evidence/rf630/plugin-dock-real-clap.jsonl; headless hosts record NotRun + environment_blocked (writes only target/ + evidence/rf630/)"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 cargo build --locked -p ruviform-plugin-test-clap --features l1-runner
 mkdir -p evidence/rf630
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --format clap --out evidence/rf630/plugin-dock-real-clap.jsonl
@@ -391,9 +442,12 @@ cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugi
 # target/ + evidence/rf630/).
 [tasks.test-ui-plugin-dock-real-clap-headless]
 description = "Issue #630 real-window CLAP headless fail-closed proof lane (manual/opt-in — NOT a CI-required gate): plugin-dock-real-scenario --format clap --blocked-probe generates the session-start-failure reports without opening a window, asserts every CLAP catalog row is NotRun + observed.environment_blocked with no real-window claim (exit 1 on violation); JSONL to evidence/rf630/plugin-dock-real-clap-headless.jsonl (writes only target/ + evidence/rf630/)"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 mkdir -p evidence/rf630
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --format clap --blocked-probe --out evidence/rf630/plugin-dock-real-clap-headless.jsonl
 '''
@@ -403,9 +457,12 @@ cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugi
 # JSONL to evidence/rf1729/host-popup-clap.jsonl.
 [tasks.test-ui-plugin-dock-real-clap-host-popup]
 description = "Issue #1729 real-window host-popup CLAP lane (manual/opt-in): real plugin-test-clap editor + RealOsGuiTest Native Surface, popup pixels/hit-test/placement/Escape/outside-click through window-message input only; JSONL to evidence/rf1729/host-popup-clap.jsonl"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 cargo build --locked -p ruviform-plugin-test-clap --features l1-runner
 mkdir -p evidence/rf1729
 cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugin-dock-real-scenario -- --format clap --case real-clap-host-popup --out evidence/rf1729/host-popup-clap.jsonl
@@ -429,9 +486,12 @@ cargo run --locked -p ruviform-plugin-dock-test --features real-dock --bin plugi
 # target/ + evidence/rf631/).
 [tasks.test-ui-plugin-dock-lab]
 description = "Issue #631 GPUI Test Lab / Scenario Console lane (manual/opt-in — NOT a CI-required gate, interactive session required): plugin-dock-lab (lab-gui) real GPUI window over the merged HEADLESS_MATRIX + real_catalog projection — headless cells run via run_selected, real rows delegate to test-ui-plugin-dock-real; JSONL appends to evidence/rf631/plugin-dock-lab.jsonl; headless/non-interactive hosts record all rows NotRun + environment_blocked, exit 0 (writes only target/ + evidence/rf631/)"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 cargo build --locked -p ruviform-plugin-test-vst3
 mkdir -p evidence/rf631
 cargo run --locked -p ruviform-plugin-dock-test --features lab-gui --bin plugin-dock-lab -- --out evidence/rf631/plugin-dock-lab.jsonl
@@ -452,9 +512,12 @@ cargo run --locked -p ruviform-plugin-dock-test --features lab-gui --bin plugin-
 # evidence/rf805/).
 [tasks.test-ui-rvf-ctl]
 description = "Issue #805 verify-ruviform control CLI lane (manual/opt-in — NOT a CI-required gate): canonical rvf-ctl entry — `doctor` spawns headless dummy_app over rvf.uitest.v1 stdio, runs test.hello + test.capabilities + graceful test.shutdown + child-exit check, JSON report to evidence/rf805/rvf-ctl-doctor.json; exit 0 pass / 1 fail-or-not_run / 2 misuse (writes only target/ + evidence/rf805/)"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 cargo build --locked -p ruviform-ui-test --bin dummy_app --bin rvf-ctl
 mkdir -p evidence/rf805
 cargo run --locked -p ruviform-ui-test --bin rvf-ctl -- doctor --out evidence/rf805/rvf-ctl-doctor.json
@@ -474,9 +537,12 @@ cargo run --locked -p ruviform-ui-test --bin rvf-ctl -- doctor --out evidence/rf
 # target/ + evidence/rf805/).
 [tasks.test-ui-rvf-ctl-drive]
 description = "Issue #805 slice 2 rvf-ctl drive lane (manual/opt-in — NOT a CI-required gate): canonical `rvf-ctl drive` entry — one session runs the ordered closed-op step list against headless dummy_app (observe/fixture/clock/fault/window + capability-gated screenshot → honest `unsupported`); JSON report to evidence/rf805/rvf-ctl-drive.json; exit 0 pass / 1 fail-or-not_run / 2 misuse (writes only target/ + evidence/rf805/)"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 cargo build --locked -p ruviform-ui-test --bin dummy_app --bin rvf-ctl
 mkdir -p evidence/rf805
 cargo run --locked -p ruviform-ui-test --bin rvf-ctl -- drive --out evidence/rf805/rvf-ctl-drive.json \
@@ -518,9 +584,12 @@ cargo run --locked -p ruviform-ui-test --bin rvf-ctl -- drive --out evidence/rf8
 # 1-command re-run entry for AC#1.
 [tasks.test-formal]
 description = "Issue #806 D-layer formal lane (manual/opt-in — NOT a CI-required gate): run the wire-codec + archive-parser + structured-document + WAV-backend proptest suites — `cargo test --locked -p ruviform-ui --test formal_ipc` + `cargo test --locked -p ruviform-ui-test --test formal_transport` + `cargo test --locked -p ruviform-io-archive --test formal_archive` + `cargo test --locked -p ruviform-io-structured --all-features --test formal_structured` + `cargo test --locked -p ruviform-io-wav --test formal_wav` (rvf.ipc.v1 parse_intent/valid_op/Event::to_json + rvf.uitest.v1 read_frame/write_frame + TAR/ZIP reader limits/error/receipt contracts + JSON/YAML/TOML/CSV/XML reader limits/error-kind contracts + RIFF/WAVE header serialization, canonical f32→wire conversion and muxer finalize/WavReceipt contracts; runs natively; writes only target/)"
+raw_args = true
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
 cargo test --locked -p ruviform-ui --test formal_ipc
 cargo test --locked -p ruviform-ui-test --test formal_transport
 cargo test --locked -p ruviform-io-archive --test formal_archive
@@ -761,19 +830,38 @@ run = "cargo build --locked -p"
 # The lane builds them first, the same wiring `test-l1-real-plugin` has.
 [tasks.test-rt]
 description = "Run RT contract tests with `cargo test --workspace rt_` name filter (dev/test profile; zero matches still exit successfully; writes only target/)"
-run = [
-  "cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host",
-  "cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3",
-  "cargo test --workspace rt_",
-]
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host
+cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3
+cargo test --workspace rt_
+'''
 
 [tasks.bench]
 description = "Run workspace benchmarks with `cargo bench --workspace` (bench profile; full-measurement entry point; writes only target/ and target/criterion/)"
-run = "cargo bench --workspace"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo bench --workspace
+'''
 
 [tasks.bench-smoke]
 description = "Smoke-test the ruviform-math, ruviform-rt, ruviform-viz, ruviform-numeric and ruviform-io-e2e benchmarks with `cargo bench -p ruviform-math -p ruviform-rt -p ruviform-viz -p ruviform-numeric -p ruviform-io-e2e -- --test` (bench profile; runs each bench once without measurement; the CI bench job calls this; writes only target/)"
-run = "cargo bench -p ruviform-math -p ruviform-rt -p ruviform-viz -p ruviform-numeric -p ruviform-io-e2e -- --test"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo bench -p ruviform-math -p ruviform-rt -p ruviform-viz -p ruviform-numeric -p ruviform-io-e2e -- --test
+'''
 
 # bench-frozen is a manual/opt-in lane (Issue #807): it is not part of the CI
 # bench job, which keeps calling bench-smoke only. Modes: no arg = gated real
@@ -784,7 +872,17 @@ run = "cargo bench -p ruviform-math -p ruviform-rt -p ruviform-viz -p ruviform-n
 [tasks.bench-frozen]
 description = "Run the frozen ruviform-math dsp SIMD A/B benchmark with `cargo bench -p ruviform-math --bench dsp_frozen -- <args>` (bench profile; in-process force_fallback vs detect ratio gate vs pinned baseline benches/frozen/dsp_baseline.json, fail-closed; manual/opt-in lane — not in the CI bench job; pass `--selftest` to prove gate failure, `--write-baseline <path>` to emit a baseline candidate; writes only target/)"
 raw_args = true
-run = "cargo bench --locked -p ruviform-math --bench dsp_frozen --"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse "$@"
+bench_args=("${TEST_TMP_ARGS[@]}")
+if [ "${bench_args[0]:-}" = "--" ]; then
+  bench_args=("${bench_args[@]:1}")
+fi
+cargo bench --locked -p ruviform-math --bench dsp_frozen -- "${bench_args[@]}"
+'''
 
 # bench-frozen-e2e is a manual/opt-in lane (Issue #807 slice 2): the same
 # contract family as bench-frozen applied to the deterministic E2E
@@ -802,7 +900,17 @@ run = "cargo bench --locked -p ruviform-math --bench dsp_frozen --"
 [tasks.bench-frozen-e2e]
 description = "Run the frozen ruviform-audio-test E2E pipeline benchmark with `cargo bench -p ruviform-audio-test --bench pipeline_frozen -- <args>` (bench profile; normalized-wall + frozen-digest gate vs pinned baseline benches/frozen/pipeline_baseline.json, fail-closed; manual/opt-in lane — not in the CI bench job; pass `--selftest` to prove gate failure, `--write-baseline <path>` to emit a baseline candidate; writes only target/)"
 raw_args = true
-run = "cargo bench --locked -p ruviform-audio-test --bench pipeline_frozen --"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse "$@"
+bench_args=("${TEST_TMP_ARGS[@]}")
+if [ "${bench_args[0]:-}" = "--" ]; then
+  bench_args=("${bench_args[@]:1}")
+fi
+cargo bench --locked -p ruviform-audio-test --bench pipeline_frozen -- "${bench_args[@]}"
+'''
 
 # Workspace scope (-full) is independent of execution profile. MISE_ENV=ci
 # selects the existing Cargo ci profile and disables incremental compilation;
@@ -824,11 +932,16 @@ env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "
 # so a profile mismatch leaves the fixtures unfindable.
 [tasks.test-full]
 description = "Workspace-wide test; dev profile locally, CI Cargo profile when MISE_ENV=ci"
-run = [
-  'cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}',
-  'cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}',
-  'cargo test --workspace{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}',
-]
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
+cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
+cargo test --workspace{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
+'''
 env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %}0{% else %}{{ env.CARGO_INCREMENTAL | default(value="1") }}{% endif %}' }
 
 [tasks.build-full]
@@ -838,12 +951,17 @@ env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "
 
 [tasks.verify-full]
 description = "Workspace standard full verification: architecture, fmt-check, lint-full, test-full (profile selected by MISE_ENV)"
-run = [
-  "mise run check-architecture",
-  "mise run fmt-check",
-  "mise run lint-full",
-  "mise run test-full",
-]
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+mise run check-architecture
+mise run fmt-check
+mise run lint-full
+mise run test-full
+'''
 
 # Non-aggregate repository static checks, run in the existing Linux lane.
 [tasks.test-ci-static]
@@ -882,7 +1000,14 @@ run = "node tools/check-rf1826-win-sys-consumer.mjs"
 
 [tasks.test-plugin-core]
 description = "Run plugin-core contract tests"
-run = "cargo test -p ruviform-plugin-core"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-plugin-core
+'''
 [tasks.lint-plugin-core]
 description = "Lint plugin-core and its test targets"
 run = "cargo clippy -p ruviform-plugin-core --all-targets -- -D warnings"
@@ -893,13 +1018,27 @@ run = "cargo clippy -p ruviform-plugin-core --all-targets -- -D warnings"
 # RUVIFORM_ABI_VALIDATOR_DIR; missing tools yield honest NotRun verdicts.
 [tasks.test-plugin-abi-validator]
 description = "Run external ABI validators (clap-validator + VST3 SDK validator) against the test-plugin suite — opt-in, NOT a CI-required gate (Issue #630; evidence/rf630/)"
-run = "node ci/plugin-abi-validator/run.mjs"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse "$@"
+node ci/plugin-abi-validator/run.mjs "${TEST_TMP_ARGS[@]}"
+'''
 
 # Feature lanes: `cargo test --workspace` only covers default features, so
 # feature-gated code paths get their own tasks and a separate CI job.
 [tasks.test-video-proc-icc]
 description = "Run video-proc tests with the icc feature enabled (moxcms ICC path)"
-run = "cargo test -p ruviform-video-proc --features icc"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-video-proc --features icc
+'''
 [tasks.lint-video-proc-icc]
 description = "Lint video-proc and its test targets with the icc feature enabled"
 run = "cargo clippy -p ruviform-video-proc --all-targets --features icc -- -D warnings"
@@ -919,7 +1058,14 @@ description = "Lint io-compression and its test targets across the full feature 
 run = "cargo clippy -p ruviform-io-compression --all-targets -- -D warnings && cargo clippy -p ruviform-io-compression --all-targets --features gzip -- -D warnings && cargo clippy -p ruviform-io-compression --all-targets --features deflate -- -D warnings && cargo clippy -p ruviform-io-compression --all-targets --features zstd -- -D warnings && cargo clippy -p ruviform-io-compression --all-targets --features gzip,deflate,zstd -- -D warnings"
 [tasks.test-io-compression]
 description = "Run io-compression tests across its feature matrix (unit/integration/doc tests per combination)"
-run = "cargo test -p ruviform-io-compression && cargo test -p ruviform-io-compression --features gzip && cargo test -p ruviform-io-compression --features deflate && cargo test -p ruviform-io-compression --features zstd && cargo test -p ruviform-io-compression --features gzip,deflate,zstd"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-io-compression && cargo test -p ruviform-io-compression --features gzip && cargo test -p ruviform-io-compression --features deflate && cargo test -p ruviform-io-compression --features zstd && cargo test -p ruviform-io-compression --features gzip,deflate,zstd
+'''
 
 # IO structured lane (Issue #299): json/yaml/toml/csv/xml are non-default
 # features so `cargo test --workspace` covers none of the format modules.
@@ -937,7 +1083,14 @@ description = "Lint io-structured and its test targets across the format feature
 run = "cargo clippy -p ruviform-io-structured --all-targets -- -D warnings && cargo clippy -p ruviform-io-structured --all-targets --features xml -- -D warnings && cargo clippy -p ruviform-io-structured --all-targets --features xml,file -- -D warnings && cargo clippy -p ruviform-io-structured --all-targets --all-features -- -D warnings"
 [tasks.test-io-structured]
 description = "Run io-structured tests across the format feature matrix (unit/integration/doc tests per combination)"
-run = "cargo test -p ruviform-io-structured && cargo test -p ruviform-io-structured --features xml && cargo test -p ruviform-io-structured --features xml,file && cargo test -p ruviform-io-structured --all-features"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-io-structured && cargo test -p ruviform-io-structured --features xml && cargo test -p ruviform-io-structured --features xml,file && cargo test -p ruviform-io-structured --all-features
+'''
 
 # IO composition lane (Issue #306): the ruviform-io-e2e crate carries the
 # cross-layer boundary tests (StagedFile lifecycle, Structured→StagedFile,
@@ -953,7 +1106,14 @@ description = "Lint the io-e2e composition test crate and its test targets"
 run = "cargo clippy -p ruviform-io-e2e --all-targets -- -D warnings"
 [tasks.test-io-e2e]
 description = "Run the io-e2e composition boundary tests (staged lifecycle, structured/compression/archive/wav layers)"
-run = "cargo test -p ruviform-io-e2e"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-io-e2e
+'''
 # G08 opt-in lane (Issue #306): bounded, seed-fixed corpus replay —
 # NOT part of the normal test-io-e2e lane (the test is #[ignore]d).
 # Fixed seed/case/byte/time budgets live in
@@ -962,7 +1122,14 @@ run = "cargo test -p ruviform-io-e2e"
 # are documented there.
 [tasks.test-io-e2e-corpus]
 description = "Run the opt-in bounded corpus replay for io-e2e readers (fixed seed, 48 cases/format, byte+time budgets; Issue #306 G08)"
-run = "cargo test -p ruviform-io-e2e --test corpus_replay -- --ignored --nocapture"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-io-e2e --test corpus_replay -- --ignored --nocapture
+'''
 
 # Observability lane (Issue #281 G0): logging/tracing-export/
 # allocation-probe/integration are non-default features and
@@ -983,7 +1150,14 @@ description = "Lint ruviform-observability and its test targets across the featu
 run = "cargo clippy -p ruviform-observability --all-targets -- -D warnings && cargo clippy -p ruviform-observability --all-targets --features logging -- -D warnings && cargo clippy -p ruviform-observability --all-targets --features tracing-export -- -D warnings && cargo clippy -p ruviform-observability --all-targets --features allocation-probe -- -D warnings && cargo clippy -p ruviform-observability --all-targets --features integration -- -D warnings && cargo clippy -p ruviform-observability --all-targets --all-features -- -D warnings"
 [tasks.test-observability]
 description = "Run ruviform-observability tests across the feature matrix (unit/integration/doc tests per combination)"
-run = "cargo test -p ruviform-observability && cargo test -p ruviform-observability --features logging && cargo test -p ruviform-observability --features tracing-export && cargo test -p ruviform-observability --features allocation-probe && cargo test -p ruviform-observability --features integration && cargo test -p ruviform-observability --all-features"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-observability && cargo test -p ruviform-observability --features logging && cargo test -p ruviform-observability --features tracing-export && cargo test -p ruviform-observability --features allocation-probe && cargo test -p ruviform-observability --features integration && cargo test -p ruviform-observability --all-features
+'''
 
 # IO file/archive lane (Issue #409): the rooted-read capability and the
 # shared vfs backend (unix/windows/unsupported) live in io-file; io-archive
@@ -998,7 +1172,14 @@ description = "Lint io-file and io-archive across all targets"
 run = "cargo clippy -p ruviform-io-file -p ruviform-io-archive --all-targets -- -D warnings"
 [tasks.test-io-file]
 description = "Run io-file and io-archive tests (rooted capability, vfs, secure extraction)"
-run = "cargo test -p ruviform-io-file -p ruviform-io-archive"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-io-file -p ruviform-io-archive
+'''
 
 # UI GPUI lane (Issue #386): the standard Driver adapter's
 # implementation lives behind the non-default `gpui` feature so
@@ -1016,10 +1197,24 @@ description = "Lint the UI GPUI adapter and its test/example targets with the gp
 run = "cargo clippy -p ruviform-ui-gpui --all-targets --features gpui -- -D warnings"
 [tasks.test-ui-gpui]
 description = "Run gpui-feature tests for the UI GPUI adapter (real OS window behavior is manual verification). `gpui-test` adds gpui test-support so the Issue #387 headless render tests run on the real element path (TestAppContext window + simulated input). Issue #598: `uitest` is enabled alongside so the `windowed_test_app` AUT bin (required-features=[\"uitest\"]) is built+linked on every GPUI CI lane — OS-L1 native build/link evidence; windowed desktop cases remain ignored unless explicitly selected."
-run = "cargo test -p ruviform-ui-gpui --features \"gpui-test uitest\""
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-gpui --features "gpui-test uitest"
+'''
 [tasks.test-ui-consumer-observation]
 description = "Issue #429/#436/#442 consumer observation seam: external-crate test (ruviform-ui-gpui/tests/consumer_observation.rs) that mounts the shared parity fixtures and observes GPUI projection, intents, and drawing plans (Meter bars, TimeAxis marks, Waveform bins, Spectrogram cells, Label text, Table grid) through the public GpuiObserver seam (gpui-test; no gpui type on the seam), plus bound-near payloads at the contract ceilings, viewport culling, mid-gesture projections, f64 precision, and update_view reprojection (gpui-test; no gpui type on the seam). Writes only target/"
-run = "cargo test -p ruviform-ui-gpui --features gpui-test --test consumer_observation"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-gpui --features gpui-test --test consumer_observation
+'''
 # Canonical manual-verification entry for the minimal native Window
 # fixture: opens a real OS window on the local session — run it on a
 # real OS only, never as a headless/CI pass. RF388/RF389 real-OS
@@ -1083,7 +1278,14 @@ run = "cargo run -p ruviform-ui-gpui --features gpui --example real_os_multiwind
 [tasks.test-ui-real-scenario]
 description = "Run the Issue #314 real-window scenario matrix on the interactive session (manual verification — writes evidence/issue-314-real-scenario/; environment_blocked is recorded in driver-lab JSONL when no desktop session is available)"
 env = { RUVIFORM_DRIVER_LAB_EVIDENCE = "evidence/issue-314-real-scenario/driver-lab-evidence.jsonl", RUVIFORM_GOLDEN_EVIDENCE = "evidence/issue-314-real-scenario/golden-evidence.jsonl", RUVIFORM_REAL_WINDOW_PNG_DIR = "evidence/issue-314-real-scenario/png" }
-run = "cargo test -p ruviform-ui-gpui --features real-scenario --test real_window"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-gpui --features real-scenario --test real_window
+'''
 # Issue #314 RF-GT-05 Linux offscreen lane (CI): the same
 # tests/real_window.rs {theme, scale} story matrix under
 # `real-scenario` on Linux inside `xvfb-run` — a virtual X display
@@ -1112,7 +1314,14 @@ run = "cargo test -p ruviform-ui-gpui --features real-scenario --test real_windo
 [tasks.test-ui-offscreen-xvfb]
 description = "Run the Issue #314 real-window story matrix on Linux under Xvfb+openbox (RF-GT-05 offscreen CI lane — X11 GetImage pixel readback; writes evidence/issue-314-offscreen-xvfb/)"
 env = { RUVIFORM_DRIVER_LAB_EVIDENCE = "evidence/issue-314-offscreen-xvfb/driver-lab-evidence.jsonl", RUVIFORM_GOLDEN_EVIDENCE = "evidence/issue-314-offscreen-xvfb/golden-evidence.jsonl", RUVIFORM_REAL_WINDOW_PNG_DIR = "evidence/issue-314-offscreen-xvfb/png" }
-run = "xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox >/dev/null 2>&1 & i=0; while [ $i -lt 50 ]; do xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break; sleep 0.1; i=$((i+1)); done; exec cargo test -p ruviform-ui-gpui --features real-scenario --test real_window -- --test-threads=1'"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox >/dev/null 2>&1 & i=0; while [ $i -lt 50 ]; do xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break; sleep 0.1; i=$((i+1)); done; exec cargo test -p ruviform-ui-gpui --features real-scenario --test real_window -- --test-threads=1'
+'''
 
 # Issue #313 RF-GT-04 slice S1 real-OS input lane (manual): the
 # RealOsPointerOrKeyboard capability E2E — `RealOsGuiTest::os_*` ops
@@ -1126,7 +1335,14 @@ run = "xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox >/dev/null 2>&1 & 
 [tasks.test-ui-real-os-scenario]
 description = "Run the Issue #313 RealOsPointerOrKeyboard OS-injection scenario plus the Issue #1248 Button/Table painted-bounds aim lane on the interactive Windows session (manual verification — writes evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json, verdict-real-os-input-widget-windows.json and evidence/rf1248/verdict-real-os-input-button-table-windows.json; occupies real cursor/keyboard — run unattended)"
 env = { RUVIFORM_DRIVER_LAB_EVIDENCE = "evidence/issue-314-real-scenario/driver-lab-evidence.jsonl", RUVIFORM_REAL_OS_INPUT_VERDICT = "evidence/rf313-os-capability-matrix/verdict-real-os-input-windows.json", RUVIFORM_REAL_OS_INPUT_WIDGET_VERDICT = "evidence/rf313-os-capability-matrix/verdict-real-os-input-widget-windows.json", RUVIFORM_REAL_OS_INPUT_BUTTON_TABLE_VERDICT = "evidence/rf1248/verdict-real-os-input-button-table-windows.json" }
-run = "cargo test -p ruviform-ui-gpui --features real-scenario --test real_window real_os_input -- --test-threads=1"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-gpui --features real-scenario --test real_window real_os_input -- --test-threads=1
+'''
 
 # Issue #313 RF-GT-04 slice S2 windowed uitest lane (manual): spawns
 # the real GPUI `windowed_test_app` AUT and drives the closed
@@ -1140,7 +1356,14 @@ run = "cargo test -p ruviform-ui-gpui --features real-scenario --test real_windo
 [tasks.test-ui-windowed-uitest]
 description = "Run the Issue #313 slice S2 windowed rvf.uitest.v1 lane with --ignored and exactly RVF_WINDOWED_UITEST=1 on an interactive desktop (manual verification — writes evidence/issue-313-windowed-uitest/verdict-windowed-uitest.json; environment_blocked when no desktop session)"
 env = { RVF_WINDOWED_UITEST = "1" }
-run = "cargo test -p ruviform-ui-gpui --features uitest --test windowed_uitest -- --ignored --test-threads=1"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-ui-gpui --features uitest --test windowed_uitest -- --ignored --test-threads=1
+'''
 
 # Canonical manual-verification entry for the RF388/389 native-dock
 # PoC: attaches a real native editor (probe plugin open_gui → Win32
@@ -1210,16 +1433,37 @@ run = "cargo run -p ruviform-poc-native-dock --features gpui,vst3"
 
 [tasks.test-ofx]
 description = "Run OFX native host and fixture contract tests"
-run = "cargo test -p ruviform-plugin-ofx"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-plugin-ofx
+'''
 [tasks.test-ofx-bridge]
 description = "Run OFX bottom-up C bridge native smoke gate"
-run = "cargo test -p ruviform-plugin-ofx --test bridge_native"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-plugin-ofx --test bridge_native
+'''
 [tasks.lint-ofx]
 description = "Lint OFX host and its test targets"
 run = "cargo clippy -p ruviform-plugin-ofx --all-targets -- -D warnings"
 [tasks.test-ofx-msrv]
 description = "Test plugin-core and OFX library, tests and C bridge on MSRV"
-run = "mise exec rust@1.100.0 -- cargo test -p ruviform-plugin-core -p ruviform-plugin-ofx"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+mise exec rust@1.100.0 -- cargo test -p ruviform-plugin-core -p ruviform-plugin-ofx
+'''
 env = { CARGO_TARGET_DIR = "target/msrv-ofx" }
 
 # Issue #411: ruviform-ui-test の MSRV 検証。gui boundary guard が
@@ -1227,7 +1471,14 @@ env = { CARGO_TARGET_DIR = "target/msrv-ofx" }
 # 含め、MSRV toolchain で crate + 全 test/bin target をビルド・実行する。
 [tasks.test-ui-test-msrv]
 description = "Test ruviform-ui-test on MSRV (GUI boundary guard + cargo_metadata transitive deps; Issue #411)"
-run = "mise exec rust@1.100.0 -- cargo test -p ruviform-ui-test"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+mise exec rust@1.100.0 -- cargo test -p ruviform-ui-test
+'''
 env = { CARGO_TARGET_DIR = "target/msrv-ui-test" }
 
 # Issue #293 (OBS-11): ruviform-observability の MSRV 検証。
@@ -1236,7 +1487,14 @@ env = { CARGO_TARGET_DIR = "target/msrv-ui-test" }
 # ビルド・実行する。
 [tasks.test-observability-msrv]
 description = "Test ruviform-observability on MSRV with all features (integration/logging/tracing-export/allocation-probe test targets included; Issue #293)"
-run = "mise exec rust@1.100.0 -- cargo test -p ruviform-observability --all-features"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+mise exec rust@1.100.0 -- cargo test -p ruviform-observability --all-features
+'''
 env = { CARGO_TARGET_DIR = "target/msrv-observability" }
 
 # Issue #306 受入行「MSRV … 監査を統合」に対応する IO 系 crate の
@@ -1250,10 +1508,15 @@ env = { CARGO_TARGET_DIR = "target/msrv-observability" }
 # コマンドで単独 feature として別途実行する。
 [tasks.test-io-msrv]
 description = "Test the six generic IO crates (io-file/io-archive/io-structured/io-compression/io-wav/io-e2e) on MSRV, including io-e2e-unified feature sets plus io-compression deflate (Issue #306)"
-run = [
-  "mise exec rust@1.100.0 -- cargo test -p ruviform-io-file -p ruviform-io-archive -p ruviform-io-structured -p ruviform-io-compression -p ruviform-io-wav -p ruviform-io-e2e",
-  "mise exec rust@1.100.0 -- cargo test -p ruviform-io-compression --features deflate",
-]
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+mise exec rust@1.100.0 -- cargo test -p ruviform-io-file -p ruviform-io-archive -p ruviform-io-structured -p ruviform-io-compression -p ruviform-io-wav -p ruviform-io-e2e
+mise exec rust@1.100.0 -- cargo test -p ruviform-io-compression --features deflate
+'''
 env = { CARGO_TARGET_DIR = "target/msrv-io" }
 
 # Real-plugin L1 lane (Issue #114 + Issue #630 test-fixture slice): the
@@ -1280,22 +1543,27 @@ description = "Build the CLAP/VST3 adapter + test-fixture cdylibs and `host`/`l1
 # and real-device lanes use); the note-lifecycle delivery budget, which
 # exists to absorb residual external noise, is not a stress target, and
 # deliberate load coverage belongs to `l1_scale_probe`.
-run = [
-  "cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host",
-  "cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --lib --bins",
-  "cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e -- --ignored --test-threads=1",
-  "cargo build -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --lib --bins",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e -- --ignored --test-threads=1",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_generic_artifact_runner_e2e -- --ignored --test-threads=1",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_real_abi_tiny_edge_oracle_matrix -- --ignored --nocapture",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_dynamic_interior_transport_oracle_matrix -- --ignored --nocapture",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_ppqn480_conversion_tiny_interior_oracle -- --ignored --nocapture",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_fault_test_plugin_e2e -- --ignored --test-threads=1",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_stateful_test_plugin_e2e -- --ignored --test-threads=1",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_offline_render_test_plugin_e2e -- --ignored --nocapture --test-threads=1",
-  "cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_dynamic_params_e2e -- --ignored --test-threads=1",
-]
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host
+cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --lib --bins
+cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e -- --ignored --test-threads=1
+cargo build -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
+cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --lib --bins
+cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e -- --ignored --test-threads=1
+cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_generic_artifact_runner_e2e -- --ignored --test-threads=1
+cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_real_abi_tiny_edge_oracle_matrix -- --ignored --nocapture
+cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_dynamic_interior_transport_oracle_matrix -- --ignored --nocapture
+cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e attach_frame_indexed_ppqn480_conversion_tiny_interior_oracle -- --ignored --nocapture
+cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_fault_test_plugin_e2e -- --ignored --test-threads=1
+cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_stateful_test_plugin_e2e -- --ignored --test-threads=1
+cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_offline_render_test_plugin_e2e -- --ignored --nocapture --test-threads=1
+cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_dynamic_params_e2e -- --ignored --test-threads=1
+'''
 
 [tasks.check-l1-real-plugin]
 description = "Type-check CLAP/VST3 adapter (`host`) and test-fixture (`l1-runner`) libs, runner bins, tests and examples on the current OS; native check for non-Linux CI lanes"
@@ -1314,7 +1582,14 @@ run = "cargo clippy -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-
 # are recorded in the Issue #251 implementation record.
 [tasks.test-audio-real-input]
 description = "Run the `#[ignore]`-gated real-device input E2E (`--features real-device --test real_input_e2e -- --ignored`) — requires audio hardware with an input device + capture permission; manual lane, never CI"
-run = "cargo test -p ruviform-audio-device --features real-device --test real_input_e2e -- --ignored --test-threads=1"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-audio-device --features real-device --test real_input_e2e -- --ignored --test-threads=1
+'''
 
 [tasks.lint-audio-real-input]
 description = "Lint ruviform-audio-device at `-D warnings` with feature `real-device` (the E2E test target) — outside the default `lint` task's feature set"
@@ -1336,7 +1611,14 @@ run = "cargo clippy -p ruviform-audio-device --all-targets --features real-devic
 # already lints this test target.
 [tasks.test-audio-virtual-endpoint]
 description = "Run the `#[ignore]`-gated virtual-endpoint streaming verifier (`--features real-device --test virtual_endpoint -- --ignored`) — requires a provisioned virtual audio pair (VB-CABLE/VAC family); unprovisioned hosts report verdict: NotRun (never fabricates a Pass); manual lane, never CI"
-run = "cargo test -p ruviform-audio-device --features real-device --test virtual_endpoint -- --ignored --test-threads=1"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-audio-device --features real-device --test virtual_endpoint -- --ignored --test-threads=1
+'''
 
 # Virtual audio driver build lane (Issue #977 Slice B stage 1): builds
 # `drivers/rvf-virtual-audio/RvfVirtualAudio.vcxproj` (SysVAD-derived KMDF
@@ -1389,7 +1671,14 @@ exit $?
 # `test-midi-virtual-endpoint` (Issue #629).
 [tasks.test-midi-real-device]
 description = "Run all `#[ignore]`-gated MIDI E2Es (`-p ruviform-midi-device -p ruviform-audio-plugin-bridge -- --ignored`) — Windows WinMM backend only; inclusive lane covering physical-port tests plus the loopback verifier (dedicated virtual-pair lane: `test-midi-virtual-endpoint`); exits honestly without devices (never fabricates measurements); manual lane, never CI"
-run = "cargo test -p ruviform-midi-device -p ruviform-audio-plugin-bridge -- --ignored --test-threads=1"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-midi-device -p ruviform-audio-plugin-bridge -- --ignored --test-threads=1
+'''
 
 # Virtual-endpoint MIDI lane (Issue #629 closeout slice / AC6): the
 # `#[ignore]`-gated loopback round-trip verifier in
@@ -1414,7 +1703,14 @@ run = "cargo test -p ruviform-midi-device -p ruviform-audio-plugin-bridge -- --i
 # --all-targets -p`) already lints the `loopback` test target.
 [tasks.test-midi-virtual-endpoint]
 description = "Run the `#[ignore]`-gated MIDI loopback verifier (`-p ruviform-midi-device --test loopback -- --ignored`) — requires a provisioned virtual MIDI loopback pair (loopMIDI / Windows MIDI Services loopback); also collects `real_device_silent_output_smoke` (GS Wavetable Synth); unprovisioned hosts report verdict: NotRun (never fabricates a Pass); manual lane, never CI"
-run = "cargo test -p ruviform-midi-device --test loopback -- --ignored --test-threads=1"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-midi-device --test loopback -- --ignored --test-threads=1
+'''
 
 # OS-endpoint wiring lane (Issue #629 AC6 residual / AC3 wiring
 # follow-up): the two `#[ignore]` legs in
@@ -1447,7 +1743,14 @@ run = "cargo test -p ruviform-midi-device --test loopback -- --ignored --test-th
 # `os_endpoint` test target.
 [tasks.test-os-endpoint-wiring]
 description = "Run the `#[ignore]`-gated OS-endpoint wiring legs (`-p ruviform-audio-test --test os_endpoint -- --ignored`) — requires a provisioned virtual audio endpoint pair (VB-CABLE/VAC family) and/or MIDI loopback pair (loopMIDI / Windows MIDI Services loopback); unprovisioned hosts report verdict: NotRun (never fabricates a Pass); manual lane, never CI"
-run = "cargo test -p ruviform-audio-test --test os_endpoint -- --ignored --test-threads=1"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo test -p ruviform-audio-test --test os_endpoint -- --ignored --test-threads=1
+'''
 
 # OS-endpoint MIDI e2e lane (Issue #253 virtual-first slice — lane
 # integration follow-up): the `#[ignore]`-gated fail-closed verifier
@@ -1482,10 +1785,15 @@ run = "cargo test -p ruviform-audio-test --test os_endpoint -- --ignored --test-
 # --features …/l1-runner`) already lints this test target.
 [tasks.test-os-endpoint-midi-e2e]
 description = "Build the test-fixture cdylib + `l1-runner` runner bin, then run the `#[ignore]`-gated OS-endpoint MIDI e2e verifier (`-p ruviform-plugin-test-vst3 --features l1-runner --test os_endpoint_midi_e2e -- --ignored`) — requires a provisioned virtual MIDI loopback pair (loopMIDI / Windows MIDI Services loopback); unprovisioned hosts report verdict: NotRun (never fabricates a Pass); manual lane, never CI"
-run = [
-  "cargo build -p ruviform-plugin-test-vst3 --features l1-runner",
-  "cargo test -p ruviform-plugin-test-vst3 --features l1-runner --test os_endpoint_midi_e2e -- --ignored --test-threads=1",
-]
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed "$@"
+cargo build -p ruviform-plugin-test-vst3 --features l1-runner
+cargo test -p ruviform-plugin-test-vst3 --features l1-runner --test os_endpoint_midi_e2e -- --ignored --test-threads=1
+'''
 
 # RF-SCRIPT-01 PoC（Issue #559）— poc/script-coexist は `[workspace]` を持つ
 # 独立 workspace のため、ルートの `check`/`lint`/`test`（`-p <package>`）
