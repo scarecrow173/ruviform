@@ -1,9 +1,4 @@
-//! Headless value / interaction / command-binding contract (Issue #387).
-//!
-//! Rust port of the canonical TypeScript semantics in
-//! `ui/core/src/value.ts`, `ui/core/src/interaction.ts` and
-//! `ui/binding/src/contract.ts`. The port carries the contract rules —
-//! not the DSL or the DOM-side helpers.
+//! Headless value, gesture and command-binding contracts, independent of the rendering backend.
 //!
 //! Three value domains stay distinct: `normalized` (`[0, 1]` pointer
 //! geometry), `plain` (product value in `[min, max]` with a unit) and
@@ -2985,8 +2980,7 @@ pub(crate) enum RecordLedgerState {
     LiveExpect,
 }
 
-/// Per-control command-binding state machine (Rust port of the
-/// `ui/binding` `Binding` semantics). Mints `view-id:N` command ids,
+/// Per-control command-binding state machine. Mints `view-id:N` command ids,
 /// tracks every non-preview command for generation-scoped receipt
 /// classification, dedups receipts by rank, guards projections by
 /// revision, and marks detach boundaries with a generation bump +

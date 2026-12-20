@@ -1652,7 +1652,7 @@ test("run: native raw-success with missing mandatory job is recorded as failure,
 
 test("run: only optional Mac cancellation does not file or close; actual Mac failure files", async () => {
   const optional = proofJobs();
-  const mac = optional.find((j) => j.name === "ui-verify-macos");
+  const mac = optional.find((j) => j.name === "ui-gpui-verify-macos");
   Object.assign(mac, { conclusion: "cancelled", steps: [] });
   for (const reconcile of [true, false]) {
     const client = mockClient({
@@ -1679,7 +1679,7 @@ test("run: unavailable Full CI attempt API never writes a failure issue or close
 test("run: newest certified success may close an older failure without reading expired jobs", async () => {
   const existing = managedIssue(42, failureState());
   const latest = proofJobs();
-  Object.assign(latest.find((j) => j.name === "ui-verify-macos"), { conclusion: "cancelled", steps: [] });
+  Object.assign(latest.find((j) => j.name === "ui-gpui-verify-macos"), { conclusion: "cancelled", steps: [] });
   const client = mockClient({
     issues: [existing], history: [histRun(100, SHA_A, "failure", T1), histRun(200, SHA_C, "success", T2)],
     branchSha: SHA_C, attemptJobs: { 200: latest, 100: "expired" },
@@ -1690,7 +1690,7 @@ test("run: newest certified success may close an older failure without reading e
 
 function macOnlyAttempt() {
   const jobs = proofJobs();
-  Object.assign(jobs.find((j) => j.name === "ui-verify-macos"), { conclusion: "cancelled", steps: [] });
+  Object.assign(jobs.find((j) => j.name === "ui-gpui-verify-macos"), { conclusion: "cancelled", steps: [] });
   return jobs;
 }
 
@@ -1726,7 +1726,7 @@ test("reconcile: newer certified success on an unrelated SHA cannot turn an unch
   assert.ok(r.applied.every((a) => a.type === "noop"));
 
   const real = proofJobs();
-  real.find((j) => j.name === "ui-verify-macos").conclusion = "failure";
+  real.find((j) => j.name === "ui-gpui-verify-macos").conclusion = "failure";
   const actual = mockClient({ history, compareMap: { [`${SHA_A}...${SHA_C}`]: "diverged" }, attemptJobs: { 100: real, 300: proofJobs() } });
   const actualResult = await run({ reconcile: true, client: actual, scope });
   assert.equal(actualResult.actions.find((a) => a.type === "create")?.state.failure.runId, 100);

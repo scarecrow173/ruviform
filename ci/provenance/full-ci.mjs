@@ -1,13 +1,28 @@
 // Shared by the existing Daily and Issue Tracker entrypoints. Names are the
 // Jobs API names, including each actual matrix leg. This is not a report job.
-export const CHECKOUT_STEP = "Verify actual checkout SHA (v1)";
-const MATRIX_LANES = ["verify", "observability-verify", "ui-verify", "ui-gpui-verify", "l1-real-verify"];
-const OPTIONAL_MAC = new Set(MATRIX_LANES.map((name) => name + "-macos"));
-export const FULL_CI_JOBS = [
-  ...MATRIX_LANES.flatMap((name) => [name + " (ubuntu-latest)", name + " (windows-latest)", name + "-macos"]),
+// The marker identifies the workflow inventory, not the shared Action version.
+export const CHECKOUT_STEP_V1 = "Verify actual checkout SHA (v1)";
+export const CHECKOUT_STEP = "Verify actual checkout SHA (v2)";
+const MATRIX_LANES = ["verify", "observability-verify", "ui-gpui-verify", "l1-real-verify"];
+const MATRIX_LANES_V1 = ["verify", "observability-verify", "ui-verify", "ui-gpui-verify", "l1-real-verify"];
+const OPTIONAL_MAC = new Set(MATRIX_LANES_V1.map((name) => name + "-macos"));
+const inventory = (lanes) => [
+  ...lanes.flatMap((name) => [name + " (ubuntu-latest)", name + " (windows-latest)", name + "-macos"]),
   "rt-verify", "icc-verify", "compression-verify", "io-structured-verify",
   "ui-gpui-offscreen-verify", "bench", "msrv-verify",
 ];
+export const FULL_CI_JOBS_V1 = inventory(MATRIX_LANES_V1);
+export const FULL_CI_JOBS = inventory(MATRIX_LANES);
+
+function checkoutMarkers(rows) {
+  const markers = new Set();
+  for (const job of rows) {
+    for (const step of job.steps) {
+      if (step?.name === CHECKOUT_STEP || step?.name === CHECKOUT_STEP_V1) markers.add(step.name);
+    }
+  }
+  return markers;
+}
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const PER_PAGE = 100;
@@ -75,7 +90,9 @@ export async function readFullCiAttempt(requestPage, repo, run) {
   verifyScope(exact, run, true);
   if (!exact.length) throw new Error("Full CI attempt has no visible jobs");
   let result = exact;
-  if (run.attempt > 1 && (exact.some(isMacNotRun) || !FULL_CI_JOBS.every((name) => exact.some((j) => j.name === name)))) {
+  const markers = checkoutMarkers(exact);
+  const expectedJobs = markers.has(CHECKOUT_STEP) ? FULL_CI_JOBS : FULL_CI_JOBS_V1;
+  if (run.attempt > 1 && (exact.some(isMacNotRun) || !expectedJobs.every((name) => exact.some((j) => j.name === name)))) {
     const all = await readJobs(requestPage, path + "/jobs?filter=all");
     verifyScope(all, run, false);
     const current = new Map(all.filter((j) => j.run_attempt === run.attempt).map((j) => [j.name, j]));
@@ -106,11 +123,17 @@ export function assessFullCiRun(run, rows) {
     if (prior == null || job.run_attempt > prior.run_attempt) latest.set(job.name, job);
   }
   const jobs = [...latest.values()];
-  if (!jobs.some((j) => j.steps.some((s) => s?.name === CHECKOUT_STEP))) {
+  const markers = checkoutMarkers(rows);
+  if (markers.size > 1) {
+    return { outcome: "unverified", reasons: ["conflicting Full CI checkout generations"], jobs };
+  }
+  const checkoutStep = markers.has(CHECKOUT_STEP) ? CHECKOUT_STEP : CHECKOUT_STEP_V1;
+  const expectedJobs = checkoutStep === CHECKOUT_STEP ? FULL_CI_JOBS : FULL_CI_JOBS_V1;
+  if (!markers.size) {
     // A raw conclusion (or a red legacy summary) alone is not proof of a
     // product failure. An explicitly failed/skipped required job is direct
     // negative evidence even if no checkout step could run anywhere.
-    const reasons = jobs.filter((j) => FULL_CI_JOBS.includes(j.name) &&
+    const reasons = jobs.filter((j) => expectedJobs.includes(j.name) &&
       (actualStepFailure(j) || (!isMacNotRun(j) &&
         ["failure", "skipped", "cancelled", "abandoned", "timed_out", "startup_failure"].includes(j.conclusion))))
       .map((j) => j.name + ": " + (actualStepFailure(j) ? "step failure" : j.conclusion));
@@ -122,7 +145,7 @@ export function assessFullCiRun(run, rows) {
   }
   const notRun = [];
   const reasons = [];
-  for (const name of FULL_CI_JOBS) {
+  for (const name of expectedJobs) {
     const job = latest.get(name);
     if (job == null) {
       reasons.push(name + ": required lane missing");
@@ -145,13 +168,13 @@ export function assessFullCiRun(run, rows) {
       reasons.push(name + ": " + (job.conclusion === "success" ? "step failure" : job.conclusion));
       continue;
     }
-    const proof = job.steps.filter((s) => s?.name === CHECKOUT_STEP);
+    const proof = job.steps.filter((s) => s?.name === checkoutStep);
     if (proof.length !== 1 || proof[0].status !== "completed" || proof[0].conclusion !== "success") {
       reasons.push(name + ": successful checkout proof missing");
     }
   }
   for (const job of jobs) {
-    if (!FULL_CI_JOBS.includes(job.name)) reasons.push(job.name + ": unexpected Full CI lane");
+    if (!expectedJobs.includes(job.name)) reasons.push(job.name + ": unexpected Full CI lane");
   }
   if (reasons.length) return { outcome: "failure", reasons, notRun, jobs };
   if (run.conclusion === "failure" && notRun.length) {

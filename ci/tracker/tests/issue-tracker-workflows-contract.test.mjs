@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKOUT_STEP, FULL_CI_JOBS } from "../../provenance/full-ci.mjs";
+import { CHECKOUT_STEP, CHECKOUT_STEP_V1, FULL_CI_JOBS, FULL_CI_JOBS_V1 } from "../../provenance/full-ci.mjs";
 import { FAILURE_CONCLUSIONS, kindOfConclusion } from "../tracker.mjs";
 
 const WORKFLOWS_DIR = fileURLToPath(
@@ -156,7 +156,7 @@ test("contract: only the pinned shared action handles writes and receives the na
   assert.equal(steps.length, 3);
   const [track, copy, upload] = steps;
   assert.deepEqual([...JOB.matchAll(/^        uses: (.+)$/gm)].map(match => match[1]), [
-    "scarecrow173/actions/actions/track-ci@a4095aaad315b56347d6843be5e82d00d9d62a8f", "actions/upload-artifact@v4",
+    "scarecrow173/actions/actions/track-ci@4f9b1f8aab04f18d69cfc0da1246f4b8954f6923", "actions/upload-artifact@v4",
   ]);
   assert.doesNotMatch(track, /^        if:|secrets\.|GH_TOKEN|token:|checkout@|download-artifact/m);
   assert.match(track, /id: tracker\n/);
@@ -165,7 +165,11 @@ test("contract: only the pinned shared action handles writes and receives the na
   const optional = FULL_CI_JOBS.filter(name => name.endsWith("-macos"));
   assert.deepEqual(cfg, { workflowFile: "ci.yml", checkoutStep: CHECKOUT_STEP,
     requiredJobs: FULL_CI_JOBS.filter(name => !optional.includes(name)), optionalJobs: optional,
-    optionalNotRunConclusions: ["cancelled", "abandoned"], legacySummaryJobs: ["ci-summary"], successfulJobStartupFailure: "hold" });
+    optionalNotRunConclusions: ["cancelled", "abandoned"], legacySummaryJobs: ["ci-summary"], successfulJobStartupFailure: "hold",
+    priorCheckoutInventory: { checkoutStep: CHECKOUT_STEP_V1,
+      additionalRequiredJobs: FULL_CI_JOBS_V1.filter(name => !FULL_CI_JOBS.includes(name) && !name.endsWith("-macos")),
+      additionalOptionalJobs: FULL_CI_JOBS_V1.filter(name => !FULL_CI_JOBS.includes(name) && name.endsWith("-macos")),
+    } });
   assert.match(copy, /SOURCE_REPORT: \$\{\{ steps\.tracker\.outputs\.report-path \}\}/);
   assert.deepEqual([...JOB.matchAll(/^        run: (.+)$/gm)].map(match => match[1]), ['cp -- "$SOURCE_REPORT" ci-issue-tracker-report.json']);
   assert.match(upload, /name: \$\{\{ github\.event_name == 'workflow_run' && 'ci-issue-tracker-report' \|\| 'ci-issue-tracker-reconcile-report' \}\}-attempt-\$\{\{ github\.run_attempt \}\}/);
