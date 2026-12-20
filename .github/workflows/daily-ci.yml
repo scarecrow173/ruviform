@@ -46,7 +46,6 @@ concurrency:
 
 env:
   MISE_ENV: ci
-  MISE_ENABLE_TOOLS: node
 
 jobs:
   decide:
@@ -69,15 +68,11 @@ jobs:
           event-sha: ${{ github.sha }}
 
       - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@eef6c516ba96260b43d04e9ddf339a047ac5e86e
         with:
-          install: true
-          install_args: --locked node
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
+          tools: node
+          cache_save: "false"
+          restore_cargo_cache: "false"
 
       # A broken evaluator must not emit a decision — run its contract
       # tests first so the job fails rather than emitting a wrong

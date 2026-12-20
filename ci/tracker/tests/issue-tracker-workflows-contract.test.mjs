@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKOUT_STEP, CHECKOUT_STEP_V1, FULL_CI_JOBS, FULL_CI_JOBS_V1 } from "../../provenance/full-ci.mjs";
+import { CHECKOUT_STEP, CHECKOUT_STEP_V1, CHECKOUT_STEP_V3, FULL_CI_JOBS, FULL_CI_JOBS_V1, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS } from "../../provenance/full-ci.mjs";
 import { FAILURE_CONCLUSIONS, kindOfConclusion } from "../tracker.mjs";
 
 const WORKFLOWS_DIR = fileURLToPath(
@@ -156,12 +156,16 @@ test("contract: only the pinned shared action handles writes and receives the na
   assert.equal(steps.length, 3);
   const [track, copy, upload] = steps;
   assert.deepEqual([...JOB.matchAll(/^        uses: (.+)$/gm)].map(match => match[1]), [
-    "scarecrow173/actions/actions/track-ci@4f9b1f8aab04f18d69cfc0da1246f4b8954f6923", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+    "scarecrow173/actions/actions/track-ci@eef6c516ba96260b43d04e9ddf339a047ac5e86e", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
   ]);
   assert.doesNotMatch(track, /^        if:|secrets\.|GH_TOKEN|token:|checkout@|download-artifact/m);
   assert.match(track, /id: tracker\n/);
   assert.match(track, /workflow-name: ci\n          issue-subject: Full CI\n          issue-label: ci-failure\n          allowed-events: workflow_dispatch,push\n          dry-run: 'false'/);
-  const cfg = JSON.parse(track.split("          profile: |-\n")[1]);
+  const {observedCheckoutInventory,...cfg} = JSON.parse(track.split("          profile: |-\n")[1]);
+  assert.deepEqual(observedCheckoutInventory,{
+    generation:"v3", checkoutStep:CHECKOUT_STEP_V3, requiredJobs:PACKED_REQUIRED_JOBS, observedJob:MACOS_OBSERVED_JOB,
+    markers:Object.entries(PACKED_REQUIRED_STEPS).flatMap(([job,steps])=>steps.map(step=>({job,step}))),
+  });
   const optional = FULL_CI_JOBS.filter(name => name.endsWith("-macos"));
   assert.deepEqual(cfg, { workflowFile: "ci.yml", checkoutStep: CHECKOUT_STEP,
     requiredJobs: FULL_CI_JOBS.filter(name => !optional.includes(name)), optionalJobs: optional,
