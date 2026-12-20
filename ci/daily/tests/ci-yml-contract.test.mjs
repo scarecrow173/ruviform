@@ -201,7 +201,7 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   assert.match(daemon, /SCCACHE_GHA_RW_MODE: 'READ_ONLY'/);
   assert.match(daemon, /\['--start-server'\], \{ env: daemonEnv,/);
   assert.doesNotMatch(daemon, /core\.exportVariable\((?!'PR_SCCACHE_REMOTE')/);
-  assert.match(pr, /effective_cache_mode == "ReadOnly" and \.stats\.cache_writes == 0 and \.stats\.cache_write_errors == 0/);
+  assert.match(pr, /effective_cache_mode == "ReadOnly" and \.stats\.cache_writes == 0/);
   assert.match(pr, /cargo clippy --locked --workspace --all-targets --profile ci --features "\$SDK_FEATURES" -- -D warnings/);
   for (const feature of ["ruviform/plugin-clap", "ruviform/plugin-vst3", "ruviform/codec-aac", "ruviform/codec-rf64-read", "ruviform-ui-gpui/gpui", "ruviform-observability/logging"]) {
     assert.ok(pr.includes(feature), "missing consumer feature " + feature);

@@ -198,6 +198,8 @@ jobs:
           if [[ -z "${RUSTC_WRAPPER:-}" ]]; then exit 0; fi
           "$RUSTC_WRAPPER" --show-adv-stats
           if [[ "${PR_SCCACHE_REMOTE:-}" == 1 ]]; then
+            # v0.19 counts locally rejected read-only puts as write errors.
+            # An effective read-only backend must have zero successful writes.
             "$RUSTC_WRAPPER" --show-adv-stats --stats-format json |
-              jq -e '.effective_cache_mode == "ReadOnly" and .stats.cache_writes == 0 and .stats.cache_write_errors == 0 and (.cache_location | startswith("ghac,"))'
+              jq -e '.effective_cache_mode == "ReadOnly" and .stats.cache_writes == 0 and (.cache_location | startswith("ghac,"))'
           fi
