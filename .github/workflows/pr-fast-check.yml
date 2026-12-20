@@ -53,8 +53,10 @@ jobs:
         run: |
           mise trust
           mise install --locked rust sccache
+          # mise exec can put shims before GITHUB_PATH under the Rust-only allowlist.
           sccache_bin="$(mise which sccache)"
-          printf '%s\n' "$(dirname "$sccache_bin")" >> "$GITHUB_PATH"
+          [[ "$sccache_bin" == /* && -x "$sccache_bin" ]]
+          printf 'RUSTC_WRAPPER=%s\n' "$sccache_bin" >> "$GITHUB_ENV"
           "$sccache_bin" --version
 
       - name: Check workspace formatting
@@ -87,15 +89,11 @@ jobs:
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
 
       - name: Strict Clippy with consumer SDK features
-        env:
-          RUSTC_WRAPPER: sccache
         run: |
           mise exec -- cargo clippy --locked --workspace --all-targets --profile ci --features "$SDK_FEATURES" -- -D warnings
 
       - name: Link the CLAP and VST3 test inputs
         shell: bash
-        env:
-          RUSTC_WRAPPER: sccache
         run: |
           # Match test-full: host unit tests resolve the adapter cdylibs,
           # not only the separate real-plugin fixture crates. Both builds
@@ -108,16 +106,12 @@ jobs:
           done
 
       - name: Run workspace library unit tests
-        env:
-          RUSTC_WRAPPER: sccache
         run: mise exec -- cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail
 
       - name: Run workspace doctests
-        env:
-          RUSTC_WRAPPER: sccache
         run: mise exec -- cargo test --locked --workspace --doc --profile ci
 
       - name: Report job-local sccache statistics
         if: always()
         run: |
-          if command -v sccache >/dev/null 2>&1; then sccache --show-stats; fi
+          if [[ -n "${RUSTC_WRAPPER:-}" ]]; then "$RUSTC_WRAPPER" --show-stats; fi
