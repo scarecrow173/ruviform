@@ -1,11 +1,11 @@
 //! Issue #311 — fixture-driven `rvf.ipc.v1` / `rvf://data` / host
 //! scenario conformance.
 //!
-//! The versioned corpus under `ui/guitest/fixtures` is the single
-//! source of truth shared with the TypeScript lane (`ui/guitest`):
-//! identical accept/reject shapes, identical stable error codes,
-//! identical scenario semantics. URL and header compatibility is
-//! tested only by the TypeScript wire oracle; Rust checks the registry.
+//! The crate owns the versioned corpus under `tests/fixtures`. The public
+//! intent parser, event producers, typed data registry and host runtime are
+//! exercised directly. A separate receive-side oracle checks event envelopes,
+//! including malformed inputs and forward-compatible notify envelopes. Legacy HTTP/URL
+//! vectors are not part of the typed registry contract.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -21,12 +21,31 @@ use serde_json::{Value, json};
 
 fn fixture(rel: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ui/guitest/fixtures")
+        .join("tests/fixtures")
         .join(rel);
     let text = fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("cannot read fixture {}: {e}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|e| panic!("fixture {} is not JSON: {e}", path.display()))
+    let doc: Value = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("fixture {} is not JSON: {e}", path.display()));
+    assert_eq!(doc["v"], 1, "{rel}: unsupported corpus version");
+    let suite = match rel {
+        "ipc/intents.v1.json" => "ipc-intents",
+        "ipc/events.v1.json" => "ipc-events",
+        "ipc/data.v1.json" => "ipc-data",
+        "scenarios/host/window-lifecycle.v1.json" => "scenario-host",
+        _ => panic!("unrecognized corpus {rel}"),
+    };
+    assert_eq!(doc["suite"], suite, "{rel}: wrong suite");
+    let entries = if suite == "scenario-host" {
+        "in"
+    } else {
+        "cases"
+    };
+    assert!(
+        doc[entries].as_array().is_some_and(|v| !v.is_empty()),
+        "{rel}: empty {entries}"
+    );
+    doc
 }
 
 fn utf8_len(s: &str) -> usize {
@@ -84,9 +103,8 @@ fn ipc_intents_fixture_cases() {
 //
 // The Rust side *produces* events (`Event` is Serialize-only +
 // non-exhaustive): conformance here means the public constructors
-// emit exactly the pinned wire shapes. Rejects are the decoder lane's
-// job (TS `decodeEvent`); `notify` is a reserved wire shape with no
-// public constructor — its meaning is pinned by the TS decode lane.
+// emit exactly the pinned wire shapes. The independent receive-side oracle
+// also covers rejected envelopes and forward-compatible additive fields.
 
 fn event_from_wire(wire: &Value) -> Option<Event> {
     Some(match wire["kind"].as_str().unwrap() {
@@ -138,7 +156,11 @@ fn event_from_wire(wire: &Value) -> Option<Event> {
                 e["message"].as_str().unwrap(),
             ))
         }
-        _ => return None, // `notify` — no public constructor (see above)
+        "notify" => Event::Notify {
+            seq: wire["seq"].as_u64().unwrap(),
+            data: wire["data"].clone(),
+        },
+        _ => return None,
     })
 }
 
@@ -151,31 +173,78 @@ fn ipc_events_fixture_cases() {
         if !expect["accept"].as_bool().unwrap() {
             continue;
         }
-        let Some(ev) = event_from_wire(&case["wire"]) else {
-            continue;
-        };
+        let wire = &case["wire"];
+        let ev = event_from_wire(wire).unwrap_or_else(|| panic!("{id}: missing public producer"));
         let produced: Value = serde_json::from_str(&ev.to_json()).unwrap();
-        assert_eq!(produced["v"], 1, "{id}: envelope version");
-        assert_eq!(produced["kind"], expect["class"], "{id}: kind");
-        if let Some(c) = expect.get("correlation") {
-            let corr = match expect["class"].as_str().unwrap() {
-                "result" => &produced["id"],
-                "job" => &produced["job"],
-                "notify" => &produced["seq"],
-                "lifecycle" => &produced["state"],
-                _ => &Value::Null,
-            };
-            assert_eq!(corr, c, "{id}: correlation");
+        let mut known = wire.clone();
+        // The receiver accepts the additive extension; a v1 producer does not emit it.
+        known.as_object_mut().unwrap().remove("futureField");
+        assert_eq!(produced, known, "{id}: complete serialized wire value");
+    }
+}
+
+// Receive-side contract, intentionally independent of Event and its serializer.
+// Additive object fields are ignored. Validate required fields before reading
+// correlation or status; a malformed envelope is never reported as accepted.
+fn received_event(wire: &Value) -> Result<Value, &'static str> {
+    let malformed = codes::MALFORMED_MESSAGE;
+    let integer = |v: &Value| v.as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0);
+    let body_code = |e: &Value| -> Result<Value, &'static str> {
+        e["message"].as_str().ok_or(malformed)?;
+        Ok(json!(e["code"].as_str().ok_or(malformed)?))
+    };
+    if wire["v"].as_f64() != Some(1.0) {
+        return Err(malformed);
+    }
+    let kind = wire["kind"].as_str().ok_or(malformed)?;
+    let mut seen = json!({"accept": true, "class": kind});
+    match kind {
+        "result" => {
+            seen["correlation"] = json!(wire["id"].as_str().ok_or(malformed)?);
+            seen["ok"] = json!(wire["ok"].as_bool().ok_or(malformed)?);
         }
-        if let Some(ok) = expect["ok"].as_bool() {
-            assert_eq!(produced["ok"], ok, "{id}: ok");
+        "job" => {
+            integer(&wire["job"])
+                .filter(|n| *n <= 9_007_199_254_740_991.0)
+                .ok_or(malformed)?;
+            seen["correlation"] = wire["job"].clone();
+            let state = wire["state"]
+                .as_str()
+                .filter(|s| matches!(*s, "progress" | "finished" | "cancelled" | "failed"))
+                .ok_or(malformed)?;
+            seen["state"] = json!(state);
         }
-        if let Some(s) = expect["state"].as_str() {
-            assert_eq!(produced["state"], s, "{id}: state");
+        "notify" => {
+            integer(&wire["seq"]).ok_or(malformed)?;
+            wire.get("data").ok_or(malformed)?; // An explicit null is valid.
+            seen["correlation"] = wire["seq"].clone();
         }
-        if let Some(code) = expect["code"].as_str() {
-            assert_eq!(produced["error"]["code"], code, "{id}: error code");
+        "lifecycle" => {
+            seen["correlation"] = json!(
+                wire["state"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or(malformed)?
+            );
         }
+        "error" => seen["code"] = body_code(&wire["error"])?,
+        _ => return Err(malformed),
+    }
+    if matches!(kind, "result" | "job")
+        && let Some(e) = wire.get("error")
+    {
+        seen["code"] = body_code(e)?;
+    }
+    Ok(seen)
+}
+
+#[test]
+fn incoming_event_envelopes_match_every_golden_verdict() {
+    let doc = fixture("ipc/events.v1.json");
+    for case in doc["cases"].as_array().expect("cases") {
+        let verdict = received_event(&case["wire"])
+            .unwrap_or_else(|code| json!({"accept": false, "code": code}));
+        assert_eq!(verdict, case["expect"], "{}", case["id"]);
     }
 }
 
@@ -229,7 +298,7 @@ fn ipc_data_registry_cases() {
     let doc = fixture("ipc/data.v1.json");
     for case in doc["cases"].as_array().expect("cases") {
         let id = case["id"].as_str().unwrap();
-        // URL construction is tested by the TypeScript oracle only.
+        // Historical URL-construction vectors are not typed registry reads.
         if case.get("registry").is_none() {
             continue;
         }
