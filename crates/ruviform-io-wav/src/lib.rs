@@ -17,7 +17,8 @@
 //! - **One stream**: exactly one audio stream per file; stream time
 //!   base is `1/rate` (PCM units are interleaved frames).
 //! - **Classic RIFF by default**. Use [`WavMuxer::with_options`] for RF64
-//!   or a time-only bext. Use [`plan_wav`] for exact per-stream size limits.
+//!   or a bounded caller-approved bext. Use [`plan_wav`] for exact
+//!   per-stream size limits.
 //! - The separate opt-in `rf64-read` feature provides raw packets, not a decoder.
 //! - **Not provided**: demux/decode (use `ruviform-io-symphonia`),
 //!   dither (upstream processing), resampling, channel remapping.
@@ -69,7 +70,9 @@ mod rf64_reader;
 mod size;
 mod wav;
 
-pub use bext::{BextTimeReference, BextTiming, observe_bext_timing, parse_bext_timing};
+pub use bext::{
+    BextMetadata, BextTimeReference, BextTiming, observe_bext_timing, parse_bext_timing,
+};
 pub use encoder::WavEncoder;
 pub use muxer::{BoxedWavMuxer, WavMuxer, WavReceipt, open_boxed_muxer};
 pub use native_f64::NativeF64WavWriter;
@@ -105,7 +108,7 @@ pub struct WavCapabilities {
     pub sample_formats: &'static [SampleFormat],
     /// False for legacy output. RF64 requires explicit options.
     pub rf64: bool,
-    /// No general BWF support; options expose only a time reference.
+    /// No general BWF support; options expose bounded approved bext fields.
     pub bwf: bool,
     /// Field width ceiling only. Use [`plan_wav`] for writable capacity.
     pub max_data_bytes: u64,
