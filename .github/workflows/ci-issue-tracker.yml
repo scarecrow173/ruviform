@@ -37,7 +37,7 @@ jobs:
     steps:
       - name: Track Full CI failures with the shared tracker
         id: tracker
-        uses: scarecrow173/actions/actions/track-ci@a4095aaad315b56347d6843be5e82d00d9d62a8f
+        uses: scarecrow173/actions/actions/track-ci@4f9b1f8aab04f18d69cfc0da1246f4b8954f6923
         with:
           workflow-name: ci
           issue-subject: Full CI
@@ -47,12 +47,17 @@ jobs:
           profile: |-
             {
               "workflowFile": "ci.yml",
-              "checkoutStep": "Verify actual checkout SHA (v1)",
-              "requiredJobs": ["verify (ubuntu-latest)", "verify (windows-latest)", "observability-verify (ubuntu-latest)", "observability-verify (windows-latest)", "ui-verify (ubuntu-latest)", "ui-verify (windows-latest)", "ui-gpui-verify (ubuntu-latest)", "ui-gpui-verify (windows-latest)", "l1-real-verify (ubuntu-latest)", "l1-real-verify (windows-latest)", "rt-verify", "icc-verify", "compression-verify", "io-structured-verify", "ui-gpui-offscreen-verify", "bench", "msrv-verify"],
-              "optionalJobs": ["verify-macos", "observability-verify-macos", "ui-verify-macos", "ui-gpui-verify-macos", "l1-real-verify-macos"],
+              "checkoutStep": "Verify actual checkout SHA (v2)",
+              "requiredJobs": ["verify (ubuntu-latest)", "verify (windows-latest)", "observability-verify (ubuntu-latest)", "observability-verify (windows-latest)", "ui-gpui-verify (ubuntu-latest)", "ui-gpui-verify (windows-latest)", "l1-real-verify (ubuntu-latest)", "l1-real-verify (windows-latest)", "rt-verify", "icc-verify", "compression-verify", "io-structured-verify", "ui-gpui-offscreen-verify", "bench", "msrv-verify"],
+              "optionalJobs": ["verify-macos", "observability-verify-macos", "ui-gpui-verify-macos", "l1-real-verify-macos"],
               "optionalNotRunConclusions": ["cancelled", "abandoned"],
               "legacySummaryJobs": ["ci-summary"],
-              "successfulJobStartupFailure": "hold"
+              "successfulJobStartupFailure": "hold",
+              "priorCheckoutInventory": {
+                "checkoutStep": "Verify actual checkout SHA (v1)",
+                "additionalRequiredJobs": ["ui-verify (ubuntu-latest)", "ui-verify (windows-latest)"],
+                "additionalOptionalJobs": ["ui-verify-macos"]
+              }
             }
 
       - name: Preserve the tracker report filename

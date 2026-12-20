@@ -5,16 +5,16 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import test from "node:test";
-import { assessFullCiRun, CHECKOUT_STEP, FULL_CI_JOBS, readFullCiAttempt } from "../full-ci.mjs";
+import { assessFullCiRun, CHECKOUT_STEP, CHECKOUT_STEP_V1, FULL_CI_JOBS, FULL_CI_JOBS_V1, readFullCiAttempt } from "../full-ci.mjs";
 
 const SHA = "a".repeat(40);
 const RUN = { id: 100, attempt: 1, branch: "main", sha: SHA, conclusion: "success" };
-const mac = "ui-verify-macos";
+const mac = "ui-gpui-verify-macos";
 const required = "verify (windows-latest)";
-const goodSteps = () => [{ name: CHECKOUT_STEP, status: "completed", conclusion: "success" }];
-const jobRows = (run = RUN) => FULL_CI_JOBS.map((name, n) => ({
+const goodSteps = (marker = CHECKOUT_STEP) => [{ name: marker, status: "completed", conclusion: "success" }];
+const jobRows = (run = RUN, legacy = false) => (legacy ? FULL_CI_JOBS_V1 : FULL_CI_JOBS).map((name, n) => ({
   name, id: 1000 * run.attempt + n + 1, run_id: run.id, run_attempt: run.attempt, head_sha: run.sha,
-  status: "completed", conclusion: "success", steps: goodSteps(),
+  status: "completed", conclusion: "success", steps: goodSteps(legacy ? CHECKOUT_STEP_V1 : CHECKOUT_STEP),
 }));
 const byName = (jobs, name) => jobs.find((job) => job.name === name);
 const apiRun = (r) => ({ id: r.id, run_attempt: r.attempt, head_sha: r.sha, status: "completed", conclusion: r.conclusion, head_branch: r.branch,
@@ -55,6 +55,46 @@ test("only a completed success with every required lane and SHA guard proves the
   legacy.push({ name: "ci-summary", conclusion: "success", steps: [] });
   assert.equal(assessFullCiRun(RUN, legacy).outcome, "unverified");
 });
+
+test("v1 and v2 prove only their exact inventory; unmarked and mixed runs cannot prove success", () => {
+  const past = jobRows(RUN, true);
+  const current = jobRows();
+  assert.equal(past.length, 22);
+  assert.equal(current.length, 19);
+  assert.deepEqual(past.filter(j => !current.some(c => c.name === j.name)).map(j => j.name), [
+    "ui-verify (ubuntu-latest)", "ui-verify (windows-latest)", "ui-verify-macos",
+  ]);
+  assert.equal(assessFullCiRun(RUN, past).outcome, "verified");
+  const truncatedV1 = past.filter(j => !j.name.startsWith("ui-verify"));
+  assert.match(assessFullCiRun(RUN, truncatedV1).reasons.join(), /ui-verify.*required lane missing/);
+  assert.equal(assessFullCiRun(RUN, current).outcome, "verified");
+  assert.match(assessFullCiRun(RUN, [...current, { ...byName(past, "ui-verify-macos"), steps: goodSteps() }]).reasons.join(), /unexpected/);
+  assert.match(assessFullCiRun(RUN, [...current, byName(past, "ui-verify-macos")]).reasons.join(), /conflicting/);
+  assert.equal(assessFullCiRun(RUN, current.map(j => ({ ...j, steps: [] }))).outcome, "failure");
+});
+
+test("retired Web SDK macOS interruptions still use the v1 optional policy", () => {
+  const run = { ...RUN, conclusion: "failure" };
+  const rows = jobRows(run, true);
+  Object.assign(byName(rows, "ui-verify-macos"), { conclusion: "abandoned", steps: [] });
+  assert.equal(assessFullCiRun(run, rows).outcome, "mac-not-run");
+  assert.deepEqual(assessFullCiRun(run, rows).notRun, ["ui-verify-macos"]);
+  Object.assign(byName(rows, "ui-verify-macos"), { conclusion: "failure" });
+  assert.equal(assessFullCiRun(run, rows).outcome, "failure");
+});
+
+for (const legacy of [false, true]) {
+  test("same-generation " + (legacy ? "v1" : "v2") + " partial rerun uses original inventory", async () => {
+    const run = { ...RUN, attempt: 2 };
+    const first = jobRows(RUN, legacy);
+    const exact = [jobRows(run, legacy)[0]];
+    const request = async (path) => {
+      const rows = path.includes("filter=all") ? [...first, ...exact] : exact;
+      return path.endsWith("/100") ? apiRun(run) : { total_count: rows.length, jobs: rows };
+    };
+    assert.equal(assessFullCiRun(run, await readFullCiAttempt(request, "test/repo", run)).outcome, "verified");
+  });
+}
 
 test("only known Mac cancellations are optional; preserve the actual status and past failed attempt", () => {
   const jobs = jobRows();
@@ -99,6 +139,31 @@ test("attempt endpoint and all-attempt view prove a valid partial rerun", async 
   assert.equal(assessFullCiRun(run, result).outcome, "verified");
 });
 
+test("a complete rerun still checks prior attempts for a conflicting inventory", async () => {
+  const run = { ...RUN, attempt: 2 };
+  const exact = jobRows(run);
+  const request = (older) => async (path) => {
+    if (path.endsWith("/100")) return apiRun(run);
+    const jobs = path.includes("filter=all") ? [...older, ...exact] : exact;
+    return { total_count: jobs.length, jobs };
+  };
+  const mixed = await readFullCiAttempt(request(jobRows(RUN, true)), "test/repo", run);
+  assert.deepEqual(assessFullCiRun(run, mixed).reasons, ["conflicting Full CI checkout generations"]);
+  const complete = await readFullCiAttempt(request(jobRows()), "test/repo", run);
+  assert.equal(assessFullCiRun(run, complete).outcome, "verified");
+  await assert.rejects(readFullCiAttempt(request([]), "test/repo", run), /lacks a prior attempt/);
+});
+
+test("a complete rerun cannot verify when intermediate attempt evidence is omitted", async () => {
+  const run = { ...RUN, attempt: 3 };
+  const exact = jobRows(run);
+  await assert.rejects(readFullCiAttempt(async (path) => {
+    if (path.endsWith("/100")) return apiRun(run);
+    const jobs = path.includes("filter=all") ? [...jobRows(), ...exact] : exact;
+    return { total_count: jobs.length, jobs };
+  }, "test/repo", run), /lacks a prior attempt/);
+});
+
 test("partial, wrong-SHA, wrong-attempt and changed-run API evidence never count as verified", async () => {
   const rows = jobRows();
   for (const bad of [
@@ -116,9 +181,9 @@ test("partial, wrong-SHA, wrong-attempt and changed-run API evidence never count
 });
 
 test("full pagination is required even when all current jobs look successful", async () => {
-  const run = { ...RUN, attempt: 6 };
-  const current = jobRows(run).slice(0, 2);
-  const all = [...Array.from({ length: 5 }, (_, i) => jobRows({ ...RUN, attempt: i + 1 })).flat(), ...current];
+  const run = { ...RUN, attempt: 7 };
+  const current = jobRows(run);
+  const all = [...Array.from({ length: 6 }, (_, i) => jobRows({ ...RUN, attempt: i + 1 })).flat(), ...current];
   const first = { total_count: all.length, jobs: all.slice(0, 100) };
   const second = { total_count: all.length, jobs: all.slice(100) };
   const request = (missing) => async (path) => path.endsWith("/100") ? apiRun(run)

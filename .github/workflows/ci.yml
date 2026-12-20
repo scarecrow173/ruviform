@@ -65,7 +65,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -205,7 +205,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -294,7 +294,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -352,7 +352,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -407,7 +407,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -463,7 +463,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -531,7 +531,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -585,7 +585,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -620,153 +620,6 @@ jobs:
       - name: Lint observability feature matrix (mise run lint-observability)
         run: mise run lint-observability
 
-  # Shared headless UI packages (#465): preserve per-OS contract tests
-  # and checkout evidence independently of the native GPUI driver lanes.
-  ui-verify:
-    name: ui-verify (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v1)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
-        with:
-          install: false
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install node@26.12.1
-
-      - name: Install UI npm dependencies (mise run setup-ui)
-        run: mise run setup-ui
-
-      - name: Type-check headless UI contract (mise run check-ui-headless)
-        run: mise run check-ui-headless
-
-      - name: Test headless UI contract (mise run test-ui-headless)
-        run: mise run test-ui-headless
-
-      - name: Type-check UI components (mise run check-ui-components)
-        run: mise run check-ui-components
-
-      - name: Test UI components (mise run test-ui-components)
-        run: mise run test-ui-components
-
-      - name: Build UI components dist (mise run build-ui-components)
-        run: mise run build-ui-components
-
-      - name: Type-check UI viz renderers (mise run check-ui-viz)
-        run: mise run check-ui-viz
-
-      - name: Test UI viz renderers (mise run test-ui-viz)
-        run: mise run test-ui-viz
-
-      - name: Build UI viz dist (mise run build-ui-viz)
-        run: mise run build-ui-viz
-
-      - name: Type-check UI binding (mise run check-ui-binding)
-        run: mise run check-ui-binding
-
-      - name: Test UI binding (mise run test-ui-binding)
-        run: mise run test-ui-binding
-
-      - name: Build UI binding dist (mise run build-ui-binding)
-        run: mise run build-ui-binding
-
-      - name: Type-check UI guitest (mise run check-ui-guitest)
-        run: mise run check-ui-guitest
-
-      - name: Test UI guitest (mise run test-ui-guitest)
-        run: mise run test-ui-guitest
-
-  # Keep the macOS result separate for the Full CI evidence checker.
-  ui-verify-macos:
-    name: ui-verify-macos
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v1)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up mise
-        uses: jdx/mise-action@v5.2.0
-        with:
-          install: false
-
-      - name: Restore CI-required tools from mise.lock
-        run: |
-          mise trust
-          mise install node@26.12.1
-
-      - name: Install UI npm dependencies (mise run setup-ui)
-        run: mise run setup-ui
-
-      - name: Type-check headless UI contract (mise run check-ui-headless)
-        run: mise run check-ui-headless
-
-      - name: Test headless UI contract (mise run test-ui-headless)
-        run: mise run test-ui-headless
-
-      - name: Type-check UI components (mise run check-ui-components)
-        run: mise run check-ui-components
-
-      - name: Test UI components (mise run test-ui-components)
-        run: mise run test-ui-components
-
-      - name: Build UI components dist (mise run build-ui-components)
-        run: mise run build-ui-components
-
-      - name: Type-check UI viz renderers (mise run check-ui-viz)
-        run: mise run check-ui-viz
-
-      - name: Test UI viz renderers (mise run test-ui-viz)
-        run: mise run test-ui-viz
-
-      - name: Build UI viz dist (mise run build-ui-viz)
-        run: mise run build-ui-viz
-
-      - name: Type-check UI binding (mise run check-ui-binding)
-        run: mise run check-ui-binding
-
-      - name: Test UI binding (mise run test-ui-binding)
-        run: mise run test-ui-binding
-
-      - name: Build UI binding dist (mise run build-ui-binding)
-        run: mise run build-ui-binding
-
-      - name: Type-check UI guitest (mise run check-ui-guitest)
-        run: mise run check-ui-guitest
-
-      - name: Test UI guitest (mise run test-ui-guitest)
-        run: mise run test-ui-guitest
-
   bench:
     name: bench
     runs-on: ubuntu-latest
@@ -779,7 +632,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -836,7 +689,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -897,7 +750,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -957,7 +810,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -1110,7 +963,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -1242,7 +1095,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
@@ -1358,7 +1211,7 @@ jobs:
           # newer ref head between their checkouts.
           ref: ${{ github.sha }}
 
-      - name: Verify actual checkout SHA (v1)
+      - name: Verify actual checkout SHA (v2)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}

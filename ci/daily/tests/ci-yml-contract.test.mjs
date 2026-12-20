@@ -290,27 +290,18 @@ test("CI: Linux owns shared lint; Windows/macOS retain OS-L1 checks", () => {
   }
 });
 
-test("CI: ui-verify lanes keep shared checks without retired browser/showcase or WebView steps", () => {
+test("CI: native GPUI stays; retired Web SDK lanes, tasks and packages stay absent", () => {
   const ci = readWorkflow("ci.yml");
-  for (const id of ["ui-verify", "ui-verify-macos"]) {
-    const body = ciJob(ci, id);
-    assert.ok(
-      body.includes("- name: Install UI npm dependencies (mise run setup-ui)"),
-      id + ": setup-ui step missing",
-    );
-    for (const pkg of ["headless", "components", "viz", "binding", "guitest"]) {
-      for (const verb of ["check", "test"]) {
-        assert.ok(body.includes("run: mise run " + verb + "-ui-" + pkg + "\n"),
-          id + ": missing " + verb + " for " + pkg);
-      }
-    }
-    for (const pkg of ["components", "viz", "binding"]) {
-      assert.ok(body.includes("run: mise run build-ui-" + pkg + "\n"), id + ": missing build for " + pkg);
-    }
-  }
+  assert.doesNotMatch(ci, /^  ui-verify(?:-macos)?:/m);
   const mise = readFileSync(new URL("../../../mise.toml", import.meta.url), "utf8");
   for (const text of [ci, mise]) {
     assert.doesNotMatch(text, /(?:-ui-webview|ruviform-ui-webview|libwebkit2gtk|libjavascriptcoregtk)/i);
+  }
+  const retiredUiTask = /(?:install-ui-(?:core|components|viz|binding|guitest)|setup-ui|(?:check|test|build)-ui-(?:headless|components|viz|binding|guitest))\b/;
+  assert.doesNotMatch(ci, retiredUiTask);
+  assert.doesNotMatch(mise, retiredUiTask);
+  for (const pkg of ["core", "components", "viz", "binding", "guitest"]) {
+    assert.throws(() => readFileSync(new URL("../../../ui/" + pkg + "/package.json", import.meta.url)), { code: "ENOENT" });
   }
   const retiredNeedles = [
     ["install-ui-", "showcase"],

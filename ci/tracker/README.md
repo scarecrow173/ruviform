@@ -1,10 +1,10 @@
 # Full CI の障害 Issue
 
-[ci-issue-tracker.yml](../../.github/workflows/ci-issue-tracker.yml) の `track` だけが本番の書き込み担当。固定 SHA の [共通 Action](https://github.com/scarecrow173/actions/tree/a4095aaad315b56347d6843be5e82d00d9d62a8f/actions/track-ci) が、`main` の `ci` 実行を対象に `ci-failure` ラベルと既存の `ci-issue-tracker` マーカー（repo・workflow・branch）で障害を同定する。従来の Issue を作り直す必要はない。
+[ci-issue-tracker.yml](../../.github/workflows/ci-issue-tracker.yml) の `track` だけが本番の書き込み担当。固定 SHA の [共通 Action](https://github.com/scarecrow173/actions/tree/4f9b1f8aab04f18d69cfc0da1246f4b8954f6923/actions/track-ci) が、`main` の `ci` 実行を対象に `ci-failure` ラベルと既存の `ci-issue-tracker` マーカー（repo・workflow・branch）で障害を同定する。従来の Issue を作り直す必要はない。
 
 - **完了通知**: `workflow_run` 完了をきっかけに履歴を確認する。監視対象 run のコードや artifact は取得・実行しない。
 - **通知漏れの回復**: UTC `23 */6 * * *` の定時照合、または Actions → **ci-issue-tracker → Run workflow → main**（入力なし）で再照合する。手動で Full CI を起動する必要はない。public repo の非活動でスケジュールが無効になった場合は workflow を再有効化してから照合する。
-- **macOS**: 指定した5ジョブの `cancelled` / `abandoned` は未実行扱いで、回復の証明ではない。実際の失敗やタイムアウトを免除しない。成功と `startup_failure` が矛盾する証跡だけでは Issue を書き換えない。
+- **macOS**: 現行v2（19レーン）では指定4ジョブ、旧v1（22レーン）では5ジョブの `cancelled` / `abandoned` は未実行扱いで、回復の証明ではない。実際の失敗やタイムアウトを免除しない。成功と `startup_failure` が矛盾する証跡だけでは Issue を書き換えない。
 - **結果**: 完了通知の artifact は `ci-issue-tracker-report-attempt-N`、定時・手動は `ci-issue-tracker-reconcile-report-attempt-N`。いずれも中の名前は `ci-issue-tracker-report.json` だが、中身は共通版の `actions`（判断）と `applied`（適用結果）を含む。Tracker が成功しても Full CI が合格したとは限らない。共通 Action 自体が失敗してレポートを出せなかった場合は、そのステップのログを調べる。
 - **復旧**: 切替を戻す場合は、切替コミットを revert して旧版のみを本番に戻す。2系統を同時に書き込み可能にしない。手動で障害 Issue を閉じても tracker は reopen しない。新たな失敗で別の Issue が起票され得る。
 
