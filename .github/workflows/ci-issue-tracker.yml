@@ -94,7 +94,7 @@ jobs:
     steps:
       - name: Evaluate the shared tracker without writing issues
         id: shadow
-        uses: scarecrow173/actions/actions/track-ci@0445b1727efa5d71bca9b8f05d1a4a3f56d85137
+        uses: scarecrow173/actions/actions/track-ci@78b8d193394a57d9271d159b08a21ae2954a3f38
         with:
           workflow-name: ci
           issue-subject: Full CI
