@@ -1600,6 +1600,9 @@ cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host
 cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --lib --bins
 cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e -- --ignored --test-threads=1
 cargo build -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
+if [[ ${MISE_ENV:-} == ci && ( ${RUNNER_OS:-} == Linux || ${RUNNER_OS:-} == Windows ) ]]; then
+  bash ci/verify-real-abi.sh standard
+fi
 cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --lib --bins
 cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e -- --ignored --test-threads=1
 cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_generic_artifact_runner_e2e -- --ignored --test-threads=1
@@ -1661,6 +1664,9 @@ check_selection c5 2 "$c5_list" c5_editor_state_live_l1 c5_editor_pair_exit_and_
 CARGO_TARGET_DIR=target/l1-c5-fixture cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e c5_editor -- --ignored --test-threads=1
 c5_end=$(date +%s)
 printf 'c5 execution complete: tests=2 elapsed=%ss\n' "$((c5_end-c5_start))"
+if [[ ${MISE_ENV:-} == ci && ${RUNNER_OS:-} == Windows ]]; then
+  bash ci/verify-real-abi.sh stateful
+fi
 '''
 
 [tasks.check-l1-real-plugin]
