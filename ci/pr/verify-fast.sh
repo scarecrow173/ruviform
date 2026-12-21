@@ -79,6 +79,13 @@ if [[ $verify_mode != adaptive || $NEED_PLUGIN_ABI == true ]]; then
   fi
 fi
 
+# Host integration tests spawn the export package's fixture runners.
+# Cargo only exposes CARGO_BIN_EXE for binaries in the test's own package.
+if [[ $verify_mode == adaptive && " ${scope[*]} " == *" -p ruviform-plugin-host "* ]]; then
+  cargo build --locked --profile ci -p ruviform-plugin-export \
+    --bin ruviform-plugin-l1-runner --bin ruviform-plugin-l1-video-runner
+fi
+
 if [[ $verify_mode == adaptive ]]; then
   cargo nextest run --locked "${scope[@]}" --cargo-profile ci --no-tests=fail "$@"
 else
