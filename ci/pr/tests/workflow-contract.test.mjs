@@ -17,7 +17,11 @@ test("both entry events share one trusted checkout, no credentials, and exact pr
   assert.match(checkout,/refs?:?\s+\$\{\{ github\.sha \}\}/);
   assert.match(checkout,/fetch-depth: \$\{\{ github\.event_name == 'pull_request' && '0' \|\| '2' \}\}/);
   assert.match(checkout,/persist-credentials: false/);
-  assert.ok(stage.indexOf(scoped("Verify actual checkout SHA"))<stage.indexOf(scoped("Precheck verified PR diff and test size")));
+  const proof=scoped("Verify actual checkout SHA");
+  assert.ok(stage.indexOf(proof)<stage.indexOf(scoped("Precheck verified PR diff and test size")));
+  assert.match(proof,/event-sha: \$\{\{ github\.sha \}\}/);
+  assert.ok(proof.includes("expected-sha: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || '' }}"));
+  assert.ok(proof.includes("expected-required: ${{ github.event_name == 'merge_group' }}"));
   assert.doesNotMatch(raw,/pull_request_target|workflow_dispatch|\bsecrets\b|ACTIONS_RUNTIME_TOKEN/);
 });
 

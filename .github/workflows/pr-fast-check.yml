@@ -42,6 +42,8 @@ jobs:
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
+          expected-sha: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || '' }}
+          expected-required: ${{ github.event_name == 'merge_group' }}
 
       - name: Precheck verified PR diff and test size
         id: precheck
