@@ -311,6 +311,12 @@ export const PACKED_INVENTORY_V4 = createPackedInventory({
   observedJob: MACOS_OBSERVED_JOB,
 });
 export const PACKED_OBSERVED_CHECKOUT_INVENTORY = packedInventoryProfile(PACKED_INVENTORY_V4);
+// Retired packed generations stay verifiable through the track-ci
+// `priorObservedCheckoutInventories` history list, newest first. Never edit a
+// retired entry: it is the exact contract historical runs are judged against.
+export const PACKED_PRIOR_OBSERVED_CHECKOUT_INVENTORIES = Object.freeze([
+  packedInventoryProfile(PACKED_INVENTORY_V3),
+]);
 
 function checkoutMarkers(rows, knownSteps) {
   const markers = new Set();

@@ -35,13 +35,13 @@ jobs:
           persist-credentials: false
 
       - name: Verify actual checkout SHA
-        uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11
+        uses: scarecrow173/actions/actions/verify-checkout@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           event-sha: ${{ github.sha }}
 
       - name: Precheck verified PR diff and test size
         id: precheck
-        uses: scarecrow173/actions/actions/pr-precheck@a48f77b2d52321713454f1263595dcd716e7af11
+        uses: scarecrow173/actions/actions/pr-precheck@d6d1f54d19dac43678409b2626738dc922953ee1
 
       - name: Check docs-only structure without a Rust toolchain
         if: steps.precheck.outputs.skip == 'true'
@@ -49,7 +49,7 @@ jobs:
 
       - name: Set up locked Rust and GNU Nextest
         if: steps.precheck.outputs.skip != 'true'
-        uses: scarecrow173/actions/actions/setup-ci-toolchain@a48f77b2d52321713454f1263595dcd716e7af11
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust node sccache cargo-nextest' || 'rust node cargo-nextest' }}
           cache_save: "false"
@@ -62,7 +62,7 @@ jobs:
 
       - name: Start read-only compiler cache
         if: steps.precheck.outputs.skip != 'true' && vars.CI_SCCACHE_DISABLE != '1'
-        uses: scarecrow173/actions/actions/compiler-cache@a48f77b2d52321713454f1263595dcd716e7af11
+        uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           mode: read-only
 
@@ -80,7 +80,7 @@ jobs:
 
       - name: Install GPUI Ubuntu dependencies when needed
         if: steps.precheck.outputs.skip != 'true' && steps.scope.outputs.need_gpui == 'true'
-        uses: scarecrow173/actions/actions/setup-gpui-linux-deps@a48f77b2d52321713454f1263595dcd716e7af11
+        uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           profile: build
 
