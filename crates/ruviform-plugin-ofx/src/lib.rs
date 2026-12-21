@@ -1,3 +1,4 @@
+// Non-mergeable PR-gate qualification fixture.
 //! `ruviform-plugin-ofx` — `OpenFX` Image Effect host adapter (Issue #98).
 //!
 //! L0 same-process synchronous hosting of OFX image-effect plugins behind
