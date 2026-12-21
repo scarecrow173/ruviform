@@ -1,0 +1,59 @@
+name: Wave 2 disposable lavapipe qualification
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions:
+  contents: read
+env:
+  MISE_ENV: ci
+  CARGO_INCREMENTAL: "0"
+jobs:
+  offscreen-qa:
+    if: github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/wave2-qa-lavapipe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: scarecrow173/actions/actions/verify-checkout@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          event-sha: ${{ github.sha }}
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: "false"
+          cargo_cache_suffix: ui-gpui
+      - name: Install the existing Linux GPUI dependencies and lava driver
+        run: |
+          bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
+            pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libxi-dev libxtst-dev libwayland-dev wayland-protocols \
+            libfontconfig1-dev libfreetype-dev libvulkan-dev libegl-dev \
+            libgl1-mesa-dev mesa-vulkan-drivers libvulkan1 \
+            fonts-dejavu-core fontconfig
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Prove six true offscreen render tests against Mesa lavapipe
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test "${#drivers[@]}" -eq 1
+          export VK_DRIVER_FILES="${drivers[0]}" VK_ICD_FILENAMES="${drivers[0]}"
+          unset DISPLAY WAYLAND_DISPLAY
+          printf 'Mesa lavapipe ICD: %s\n' "$VK_DRIVER_FILES"
+          for target in offscreen dock_workbench; do
+            expected=4
+            if [[ "$target" == dock_workbench ]]; then expected=2; fi
+            args=(--locked --profile ci -p ruviform-ui-gpui --features gpui-offscreen-test --test "$target")
+            listed="$(cargo test "${args[@]}" -- --ignored --list)"
+            printf '%s\n' "$listed"
+            actual="$(grep -c ': test$' <<< "$listed" || true)"
+            test "$actual" -eq "$expected"
+            cargo test "${args[@]}" -- --ignored --nocapture --test-threads=1
+          done
