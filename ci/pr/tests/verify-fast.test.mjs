@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
+
+const script = fileURLToPath(new URL("../verify-fast.sh", import.meta.url));
+
+function run(t, env) {
+  const dir = mkdtempInTestTmp("pr-command-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "argv");
+  writeFileSync(log, "");
+  writeFileSync(join(dir, "cargo"), '#!/bin/bash\nprintf "%s\\n" "cargo $*" >> "$VERIFY_ARGV"\n', {mode: 0o755});
+  writeFileSync(join(dir, "nm"), '#!/bin/bash\nprintf "%s\\n" "nm $*" >> "$VERIFY_ARGV"\nprintf "%s\\n" "T clap_entry" "T GetPluginFactory"\n', {mode: 0o755});
+  const result = spawnSync("bash", [script], {
+    env: {...process.env, ...env, PATH: dir + ":" + process.env.PATH, VERIFY_ARGV: log, CARGO_TARGET_DIR: "target"},
+    encoding: "utf8",
+  });
+  return {result, calls: readFileSync(log, "utf8").split("\n").filter(Boolean)};
+}
+
+for (const mode of ["full", "mq-full"]) test(mode + " retains SDK lint, four real ABI symbol probes and all established tests", (t) => {
+  const {result, calls} = run(t, {VERIFY_MODE: mode});
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(calls[0], "cargo fmt --all -- --check");
+  assert.match(calls[1], /cargo clippy --locked --workspace --all-targets --profile ci --features .*ruviform\/plugin-clap.*ruviform-ui-gpui\/gpui.* -- -D warnings$/);
+  assert.equal(calls.filter(v => v.startsWith("nm ")).length, 4);
+  assert.ok(calls.includes("cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail"));
+  assert.ok(calls.includes("cargo test --locked --workspace --doc --profile ci"));
+});
+
+test("adaptive verification runs only selected package test/lint args and keeps needed features", (t) => {
+  const {result, calls} = run(t, {VERIFY_MODE: "adaptive", PACKAGE_ARGS: "-p ruviform-video-proc -p ruviform-io-symphonia", NEED_PLUGIN_ABI: "false"});
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(calls, [
+    "cargo fmt --all -- --check",
+    "cargo clippy --locked -p ruviform-video-proc -p ruviform-io-symphonia --all-targets --profile ci --features ruviform-io-symphonia/mp4,ruviform-io-symphonia/aac -- -D warnings",
+    "cargo nextest run --locked -p ruviform-video-proc -p ruviform-io-symphonia --cargo-profile ci --no-tests=fail --features ruviform-io-symphonia/mp4,ruviform-io-symphonia/aac",
+  ]);
+});
+
+test("invalid adaptive scope fails before invoking Cargo; plugin adaptive keeps actual links", (t) => {
+  const bad = run(t, {VERIFY_MODE: "adaptive", PACKAGE_ARGS: "--workspace", NEED_PLUGIN_ABI: "true"});
+  assert.equal(bad.result.status, 2);
+  assert.equal(bad.calls.length, 0);
+  const ok = run(t, {VERIFY_MODE: "adaptive", PACKAGE_ARGS: "-p ruviform-plugin-clap", NEED_PLUGIN_ABI: "true"});
+  assert.equal(ok.result.status, 0, ok.result.stderr);
+  assert.equal(ok.calls.filter(v => v.startsWith("nm ")).length, 4);
+  assert.ok(ok.calls.includes("cargo nextest run --locked -p ruviform-plugin-clap --cargo-profile ci --no-tests=fail --features ruviform-plugin-clap/host"));
+});

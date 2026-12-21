@@ -167,22 +167,25 @@ for (const trigger of BANNED) {
 
 test("contract: only the dedicated read-only Linux check handles PRs", () => {
   const pr = readWorkflow(PR_FAST_CHECK);
+  const command = readFileSync(new URL("../../pr/verify-fast.sh", import.meta.url), "utf8");
   for (const file of workflowFiles()) {
     const triggers = directTriggers(onBlock(readWorkflow(file))) ?? [];
-    assert.equal(triggers.includes("pull_request"), file === PR_FAST_CHECK, file);
+    for (const trigger of ["pull_request","merge_group"]) {
+      assert.equal(triggers.includes(trigger), file === PR_FAST_CHECK, file + ": " + trigger);
+    }
   }
-  assert.deepEqual(directTriggers(onBlock(pr)), ["pull_request"]);
-  assert.match(pr, /\n  pull_request:\n    branches: \[main\]\n    types: \[opened, reopened, synchronize\]/);
+  assert.deepEqual(directTriggers(onBlock(pr)), ["pull_request","merge_group"]);
+  assert.match(pr, /\n  pull_request:\n    branches: \[main\]\n    types: \[opened, reopened, synchronize, ready_for_review\]/);
   assert.match(pr, /\npermissions:\n  contents: read\n(?:\n)*\S/);
   assert.equal((pr.match(/^ *permissions:/gm) ?? []).length, 1);
-  assert.match(pr, /cancel-in-progress: true/);
+  assert.match(pr, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
   assert.ok(pr.includes("github.event.pull_request.number"));
   assert.ok(pr.includes("github.event.pull_request.head.repo.full_name == github.repository"));
   assert.match(pr, /\n    runs-on: ubuntu-latest\n/);
   assert.match(pr, /\n          persist-credentials: false\n/);
   assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-ci-toolchain@[0-9a-f]{40}/);
   assert.match(pr, /cache_save: "false"/);
-  assert.match(pr, /tools: .*CI_SCCACHE_DISABLE.*'rust sccache cargo-nextest'.*'rust cargo-nextest'/);
+  assert.match(pr, /tools: .*CI_SCCACHE_DISABLE.*'rust node sccache cargo-nextest'.*'rust node cargo-nextest'/);
   assert.match(pr, /cargo nextest --version .*'host: x86_64-unknown-linux-gnu'/);
   assert.doesNotMatch(pr, /\b(?:curl|mise install)\b|cargo-nextest-0\.9\.152-x86_64-unknown-linux-gnu.tar.gz/);
   const nextestLock = readFileSync(new URL("../../../mise.ci.lock", import.meta.url), "utf8");
@@ -190,24 +193,25 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   assert.match(nextestLock, /sha256:d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a/);
   assert.doesNotMatch(pr, /MISE_ENABLE_TOOLS:|mise_version:|jdx\/mise-action@/);
   assert.doesNotMatch(pr, /RUSTC_WRAPPER: sccache/);
-  assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-gpui-linux-deps@[0-9a-f]{40}\n        with:\n          profile: build/);
-  assert.match(pr, /binutils lld libasound2-dev libudev-dev/);
+  assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-gpui-linux-deps@[0-9a-f]{40}\n        with:\n          profile: .*'headless' \|\| 'build'/);
+  assert.match(pr, /packages=\(binutils lld\)/);
+  assert.match(pr, /if \[\[ \$NEED_AUDIO == true \|\| \$NEED_GPUI == true \]\]; then\n\s+packages\+=\(libasound2-dev libudev-dev\)/);
   assert.doesNotMatch(pr, /\b(?:SCCACHE_CACHE_SIZE|secrets|track-ci|workflow_dispatch|pull_request_target)\b/);
   assert.doesNotMatch(pr, /uses: actions\/cache(?:@|\/save@)/);
   // Authentication, isolated read-only startup and zero-write post-checks
   // are exercised in the pinned shared compiler-cache distribution tests.
   assert.doesNotMatch(pr, /ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|SCCACHE_GHA_RW_MODE|core\.exportVariable|Report job-local sccache statistics/);
-  assert.match(pr, /cargo clippy --locked --workspace --all-targets --profile ci --features "\$SDK_FEATURES" -- -D warnings/);
+  assert.match(command, /cargo clippy --locked "\$\{scope\[@\]\}" --all-targets --profile ci "\$\{features\[@\]\}" -- -D warnings/);
   for (const feature of ["ruviform/plugin-clap", "ruviform/plugin-vst3", "ruviform/codec-aac", "ruviform/codec-rf64-read", "ruviform-ui-gpui/gpui", "ruviform-observability/logging"]) {
-    assert.ok(pr.includes(feature), "missing consumer feature " + feature);
+    assert.ok(command.includes(feature), "missing consumer feature " + feature);
   }
-  assert.match(pr, /cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail/);
-  assert.match(pr, /cargo test --locked --workspace --doc --profile ci/);
-  assert.match(pr, /cargo build --locked --profile ci --lib -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host/);
-  assert.match(pr, /for suffix in "" "test_"; do/);
-  assert.match(pr, /cargo build --locked --profile ci --lib -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3/);
-  assert.match(pr, /nm -D --defined-only .*clap_entry/);
-  assert.match(pr, /nm -D --defined-only .*GetPluginFactory/);
+  assert.match(command, /cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail/);
+  assert.match(command, /cargo test --locked --workspace --doc --profile ci/);
+  assert.match(command, /cargo build --locked --profile ci --lib -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host/);
+  assert.match(command, /for suffix in "" "test_"; do/);
+  assert.match(command, /cargo build --locked --profile ci --lib -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3/);
+  assert.match(command, /nm -D --defined-only .*clap_entry/);
+  assert.match(command, /nm -D --defined-only .*GetPluginFactory/);
 });
 
 test("one shared locked setup follows the checkout proof; only canonical main Full jobs request writes", () => {
@@ -221,7 +225,11 @@ test("one shared locked setup follows the checkout proof; only canonical main Fu
       const guard = steps.findIndex(b => b.includes("actions/verify-checkout@"));
       assert.equal(setup.length, 1);
       assert.ok(guard >= 0);
-      assert.equal(steps[guard+1], setup[0]);
+      if (filename === PR_FAST_CHECK) {
+        const precheck = steps.findIndex(b => b.includes("/actions/pr-precheck@"));
+        assert.ok(guard < precheck && precheck < steps.indexOf(setup[0]));
+        assert.match(setup[0], /steps\.precheck\.outputs\.skip != 'true'/);
+      } else assert.equal(steps[guard+1], setup[0]);
       assert.match(setup[0], /actions\/setup-ci-toolchain@[0-9a-f]{40}/);
       assert.doesNotMatch(setup[0], /continue-on-error|mise_version:/);
       const write = filename === "ci.yml" && /^\s*(?:verify|verify-macos):/.test(job);
