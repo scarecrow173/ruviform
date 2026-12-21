@@ -1875,3 +1875,8 @@ run = "bash ci/pr/verify-fast.sh"
 [tasks.test-ci-pr]
 description = "Test PR scope and commands without installing Rust dependencies"
 run = "node --test ci/pr/tests/"
+
+[tasks.preflight]
+description = "Verify local changes relative to the existing origin/main tracking ref"
+env = { MISE_ENABLE_TOOLS = "node", MISE_ACTIVATE_AGGRESSIVE = "1" }
+run = "mise -E ci --locked exec node -- node ci/pr/preflight.mjs"

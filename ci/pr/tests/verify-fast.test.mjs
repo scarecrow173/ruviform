@@ -15,8 +15,9 @@ function run(t, env) {
   writeFileSync(log, "");
   writeFileSync(join(dir, "cargo"), '#!/bin/bash\nprintf "%s\\n" "cargo $*" >> "$VERIFY_ARGV"\n', {mode: 0o755});
   writeFileSync(join(dir, "nm"), '#!/bin/bash\nprintf "%s\\n" "nm $*" >> "$VERIFY_ARGV"\nprintf "%s\\n" "T clap_entry" "T GetPluginFactory"\n', {mode: 0o755});
+  writeFileSync(join(dir, "uname"), '#!/bin/bash\nprintf "%s\n" "$VERIFY_TEST_OS"\n', {mode: 0o755});
   const result = spawnSync("bash", [script], {
-    env: {...process.env, ...env, PATH: dir + ":" + process.env.PATH, VERIFY_ARGV: log, CARGO_TARGET_DIR: "target"},
+    env: {...process.env, GITHUB_ACTIONS: "false", VERIFY_TEST_OS: "Linux", ...env, PATH: dir + ":" + process.env.PATH, VERIFY_ARGV: log, CARGO_TARGET_DIR: "target"},
     encoding: "utf8",
   });
   return {result, calls: readFileSync(log, "utf8").split("\n").filter(Boolean)};
@@ -50,4 +51,17 @@ test("invalid adaptive scope fails before invoking Cargo; plugin adaptive keeps 
   assert.equal(ok.result.status, 0, ok.result.stderr);
   assert.equal(ok.calls.filter(v => v.startsWith("nm ")).length, 4);
   assert.ok(ok.calls.includes("cargo nextest run --locked -p ruviform-plugin-clap --cargo-profile ci --no-tests=fail --features ruviform-plugin-clap/host"));
+});
+
+test("non-Linux local preflight retains native builds but never reports Linux ELF inspection", (t) => {
+  const config = {VERIFY_MODE: "adaptive", PACKAGE_ARGS: "-p ruviform-plugin-clap", NEED_PLUGIN_ABI: "true",
+    RVF_PREFLIGHT_LOCAL: "1", VERIFY_TEST_OS: "MINGW64_NT"};
+  const local = run(t, config);
+  assert.equal(local.result.status, 0);
+  assert.equal(local.calls.filter(v => v.startsWith("cargo build --locked")).length, 2);
+  assert.equal(local.calls.filter(v => v.startsWith("nm ")).length, 0);
+  assert.match(local.result.stdout, /Linux ELF ABI export inspection: NotRun/);
+  const hosted = run(t, {...config, GITHUB_ACTIONS: "true"});
+  assert.equal(hosted.result.status, 0);
+  assert.equal(hosted.calls.filter(v => v.startsWith("nm ")).length, 4);
 });
