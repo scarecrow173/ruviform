@@ -14,7 +14,7 @@ const prose = p => /^(?:README|CHANGELOG|CONTRIBUTING)(?:\.[a-z]{2}(?:-[A-Za-z]{
 const pathSafe = p => typeof p === "string" && p.length && !p.startsWith("/") && !/[\\:\u0000-\u001f\u007f]/.test(p) &&
   p.split("/").every(part => part && part !== "." && part !== "..");
 
-const unresolved = () => ({ base:null, changed:null, deleted:[], nonRegular:[] });
+const unresolved = () => ({ base:null, changed:null, deleted:[], nonRegular:[], split:[] });
 const regularModes = new Set(["000000","100644","100755"]);
 function rawDiff(raw) {
   const items=splitPaths(raw);
@@ -33,15 +33,19 @@ export function workingDiff(git) {
   try {
     const base=git(["merge-base","HEAD","refs/remotes/origin/main"]).trim();
     if (!sha.test(base)) return unresolved();
-    const diff=(ref,options=[])=>rawDiff(git(["diff",...options,"--raw","--no-ext-diff","--no-textconv","--no-renames","-z",ref,"--"]));
-    const against=diff(base), staged=diff(base,["--cached"]), stagedHead=diff("HEAD",["--cached"]);
+    const diff=(ref,options=[])=>rawDiff(git(["diff",...options,"--raw","--no-ext-diff","--no-textconv","--no-renames","-z",...(ref ? [ref] : []),"--"]));
+    const against=diff(base), staged=diff(base,["--cached"]), stagedHead=diff("HEAD",["--cached"]), unstaged=diff(null);
+    // A staged edit and an unstaged edit of the same path otherwise test
+    // only the worktree bytes, not the bits about to be committed.
+    const stagedPaths=new Set(stagedHead.map(row=>row.path));
+    const split=[...new Set(unstaged.filter(row=>stagedPaths.has(row.path)).map(row=>row.path))].sort();
     const untracked=splitPaths(git(["ls-files","--others","--exclude-standard","-z","--"]));
     // Relative to HEAD catches a staged deletion of a feature-only path,
     // even if the staged result no longer differs from the main baseline.
-    const changed=[...new Set([...against,...staged,...stagedHead].map(row=>row.path).concat(untracked))].sort();
+    const changed=[...new Set([...against,...staged,...stagedHead,...unstaged].map(row=>row.path).concat(untracked))].sort();
     const deleted=[...new Set([...staged,...stagedHead].filter(row=>row.deleted).map(row=>row.path))].sort();
-    const nonRegular=[...new Set([...against,...staged,...stagedHead].filter(row=>row.nonRegular).map(row=>row.path))].sort();
-    return changed.every(pathSafe) ? {base,changed,deleted,nonRegular} : unresolved();
+    const nonRegular=[...new Set([...against,...staged,...stagedHead,...unstaged].filter(row=>row.nonRegular).map(row=>row.path))].sort();
+    return changed.every(pathSafe) ? {base,changed,deleted,nonRegular,split} : unresolved();
   } catch { return unresolved(); }
 }
 
@@ -54,14 +58,16 @@ function inspectPath(root,path) {
   } catch (error) { return error?.code==="ENOENT" ? "absent" : "unsafe"; }
 }
 
-function splitDeletedFiles(snapshot, inspect) {
+function splitIndexConflicts(snapshot, inspect) {
   const present=snapshot.deleted.filter(path=>inspect(path)!=="absent");
-  if (present.length===0) return false;
-  console.error("Preflight stopped: staged deletions still exist in the worktree: " +
-    present.slice(0,5).map(path=>JSON.stringify(path)).join(", ") +
-    (present.length>5 ? " and "+(present.length-5)+" more." : ".") +
+  const announce=(detail,paths)=>console.error("Preflight stopped: "+detail+": " +
+    paths.slice(0,5).map(path=>JSON.stringify(path)).join(", ") +
+    (paths.length>5 ? " and "+(paths.length-5)+" more." : ".") +
     " Reconcile the index and worktree before verifying.");
-  return true;
+  if (present.length) announce("staged deletions still exist in the worktree",present);
+  const remaining=snapshot.split.filter(path=>!present.includes(path));
+  if (remaining.length) announce("staged edits differ from the worktree",remaining);
+  return present.length>0 || remaining.length>0;
 }
 
 // Preflight only warns about test growth; it does not summarize Cargo timing
@@ -107,6 +113,14 @@ export function testDeltas(changed, before, after) {
   return {...totals, warning: totals.test>Math.max(400,totals.body*1.2)||totals.cases>20};
 }
 
+export function verifyScoped(mode, invoke) {
+  if (mode!=="adaptive") {
+    const status=invoke("mise",["run","test-ci-static"]);
+    if (status!==0) return status;
+  }
+  return invoke("bash",["ci/pr/verify-fast.sh"]);
+}
+
 function main() {
   const git=(args,maxBuffer=8*1024*1024)=>execFileSync("git",args,{encoding:"utf8",maxBuffer,stdio:["ignore","pipe","ignore"]});
   const root=git(["rev-parse","--show-toplevel"]).trim();
@@ -116,20 +130,19 @@ function main() {
     let changed;
     try { changed=JSON.parse(process.env.RVF_PREFLIGHT_DIFF??"null"); }catch { changed=null; }
     const current=workingDiff(git);
-    if (splitDeletedFiles(current,inspect)) return 2;
+    if (splitIndexConflicts(current,inspect)) return 2;
     const mode=Array.isArray(changed) && changed.every(pathSafe) &&
       JSON.stringify(changed)===JSON.stringify(current.changed) &&
       current.nonRegular.length===0 && changed.every(path=>inspect(path)!=="unsafe") ? "adaptive" : "full";
     const scoped=resolveScope({mode,changedFiles:changed,metadata:mode==="adaptive"?cargoMetadata(root):null});
-    return spawnSync("bash",["ci/pr/verify-fast.sh"],{
-      cwd:root,stdio:"inherit",env:{...process.env,VERIFY_MODE:scoped.mode,
-        PACKAGE_ARGS:scoped.packages.map(name=>"-p "+name).join(" "),NEED_PLUGIN_ABI:String(scoped.needPluginAbi),RVF_PREFLIGHT_LOCAL:"1"},
-    }).status??1;
+    const env={...process.env,VERIFY_MODE:scoped.mode,
+      PACKAGE_ARGS:scoped.packages.map(name=>"-p "+name).join(" "),NEED_PLUGIN_ABI:String(scoped.needPluginAbi),RVF_PREFLIGHT_LOCAL:"1"};
+    return verifyScoped(scoped.mode,(command,args)=>spawnSync(command,args,{cwd:root,stdio:"inherit",env}).status??1);
   }
   if (process.argv[2]!==undefined) throw new Error("Invalid preflight invocation.");
   const snapshot=workingDiff(git);
   const {base,changed,nonRegular}=snapshot;
-  if (splitDeletedFiles(snapshot,inspect)) return 2;
+  if (splitIndexConflicts(snapshot,inspect)) return 2;
   if (changed?.length===0) { console.log("Preflight: no changes relative to local origin/main."); return 0; }
   const safeToScope=nonRegular.length===0 && changed?.every(path=>inspect(path)!=="unsafe");
   if (safeToScope && changed.length<=100 && changed.every(path=>plainProse(path,base,git,inspect))) {
