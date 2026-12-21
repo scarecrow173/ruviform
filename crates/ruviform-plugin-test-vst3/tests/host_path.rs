@@ -1847,27 +1847,27 @@ fn editor_state_round_trips_twice_over_dedicated_l1() {
     let input = PlanarBufferView::new(&inputs).unwrap();
     for _ in 0..2 {
         let events = [fault_arm(0.5 / 9.0)];
-        for i in 0..16 {
-            let mut left = [0.0; FRAMES];
-            let mut right = [0.0; FRAMES];
-            let mut views = [&mut left[..], &mut right[..]];
-            let mut output = PlanarBufferViewMut::new(&mut views).unwrap();
-            let list = if i == 0 {
-                EventList::new(&events, FRAMES_U32).unwrap()
-            } else {
-                EventList::empty(FRAMES_U32)
-            };
-            host.process(
-                handle,
-                &[HostInput(&input)],
-                &mut [HostOutput(&mut output)],
-                list,
-                None,
-            )
-            .unwrap();
+        let mut left = [0.0; FRAMES];
+        let mut right = [0.0; FRAMES];
+        let mut views = [&mut left[..], &mut right[..]];
+        let mut output = PlanarBufferViewMut::new(&mut views).unwrap();
+        host.process(
+            handle,
+            &[HostInput(&input)],
+            &mut [HostOutput(&mut output)],
+            EventList::new(&events, FRAMES_U32).unwrap(),
+            None,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let changed = loop {
+            let current = snapshot(&mut host);
+            if current != original || std::time::Instant::now() >= deadline {
+                break current;
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_ne!(snapshot(&mut host), original);
+        };
+        assert_ne!(changed, original);
         host.execute(HostCommand::RestoreState {
             handle,
             bytes: original.clone(),
