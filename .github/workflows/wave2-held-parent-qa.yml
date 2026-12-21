@@ -1,0 +1,46 @@
+name: Wave 2 disposable Linux held-parent qualification
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions:
+  contents: read
+env:
+  MISE_ENV: ci
+  CARGO_INCREMENTAL: "0"
+jobs:
+  held-parent-qa:
+    if: github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/wave2-qa-held-parent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: scarecrow173/actions/actions/verify-checkout@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          event-sha: ${{ github.sha }}
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust
+          cache_save: "false"
+      - name: Confirm ordinary I/O package tests and exact held-parent selection on hosted filesystem
+        shell: bash
+        run: |
+          set -euo pipefail
+          stat -f -c '%T' "${RUVIFORM_TEST_TMP:-${TMPDIR:-/tmp}}"
+          cargo check --locked --profile ci -p ruviform-io-file --all-targets
+          cargo clippy --locked --profile ci -p ruviform-io-file --all-targets -- -D warnings
+          cargo test --locked --profile ci -p ruviform-io-file
+          # Select only the held-parent contract group, not the subprocess-only entry.
+          if [[ ${MISE_ENV:-} == ci && ${RUNNER_OS:-} == Linux ]]; then
+            held_parent=(--locked --profile ci -p ruviform-io-file --test os_publish held_parent::)
+            test_list="$(cargo test "${held_parent[@]}" -- --ignored --list)"
+            selected=$(grep -c '^held_parent::[^:]*: test$' <<< "$test_list" || true)
+            if [[ $selected != 7 ]]; then
+              printf 'Expected 7 held-parent tests, got %s:\n%s\n' "$selected" "$test_list" >&2
+              exit 1
+            fi
+            cargo test "${held_parent[@]}" -- --ignored --test-threads=1
+          fi
