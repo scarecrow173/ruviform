@@ -957,6 +957,18 @@ if [[ ${MISE_ENV:-} == ci && ${RUNNER_OS:-} == Linux ]]; then
   fi
   cargo test "${git_tree[@]}" -- --ignored --exact
 fi
+
+# Select only the held-parent contract group, not the subprocess-only entry.
+if [[ ${MISE_ENV:-} == ci && ${RUNNER_OS:-} == Linux ]]; then
+  held_parent=(--locked --profile ci -p ruviform-io-file --test os_publish held_parent::)
+  test_list="$(cargo test "${held_parent[@]}" -- --ignored --list)"
+  selected=$(grep -c '^held_parent::[^:]*: test$' <<< "$test_list" || true)
+  if [[ $selected != 7 ]]; then
+    printf 'Expected 7 held-parent tests, got %s:\n%s\n' "$selected" "$test_list" >&2
+    exit 1
+  fi
+  cargo test "${held_parent[@]}" -- --ignored --test-threads=1
+fi
 '''
 env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %}0{% else %}{{ env.CARGO_INCREMENTAL | default(value="1") }}{% endif %}' }
 
