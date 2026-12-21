@@ -1011,42 +1011,6 @@ fn cb04c_seek_loop_determinism() {
 // independent clock domains.
 // ------------------------------------------------------------------
 
-struct ProbeChain {
-    spec: GraphSpec,
-    proc: NodeId,
-    src_out: PortId,
-    proc_out: PortId,
-}
-
-/// Source → processor → sink with `ProbePoint` on the processor's
-/// output (same shape as the Issue #185 fixture).
-fn probe_chain() -> ProbeChain {
-    let mut b = GraphBuilder::new();
-    let (src, sp) = b.add_node(&node(
-        NodeKind::Source,
-        vec![port_probe(Direction::Output, PortRole::Main, stereo())],
-    ));
-    let (proc, pp) = b.add_node(&node(
-        NodeKind::Processor,
-        vec![
-            port_probe(Direction::Input, PortRole::Main, stereo()),
-            port_probe(Direction::Output, PortRole::Main, stereo()),
-        ],
-    ));
-    let (sink, kp) = b.add_node(&node(
-        NodeKind::Sink,
-        vec![port(Direction::Input, PortRole::Main, stereo())],
-    ));
-    b.connect(&conn(pref(src, sp[0]), pref(proc, pp[0])));
-    b.connect(&conn(pref(proc, pp[1]), pref(sink, kp[0])));
-    ProbeChain {
-        spec: b.build(),
-        proc,
-        src_out: sp[0],
-        proc_out: pp[1],
-    }
-}
-
 struct ProbeRig {
     grt: GraphRuntime,
     rt: RtRuntime,
@@ -1056,7 +1020,7 @@ struct ProbeRig {
     point: ProbePoint,
 }
 
-fn probe_rig(c: &ProbeChain, dsp: impl GraphProcessor + 'static) -> ProbeRig {
+fn probe_rig(c: &Chain, dsp: impl GraphProcessor + 'static) -> ProbeRig {
     let (grt, mut rt) = build_runtime(&c.spec, c.proc, dsp);
     let parts = pair(&ProbeConfig::default());
     rt.set_probe_deck(parts.deck);
@@ -1114,7 +1078,7 @@ impl Series {
 // probe_id/point are needed by span(); store them alongside.
 // (Rust has no field init shorthand across structs — extend Series.)
 
-fn run_probe_series(rig: &mut ProbeRig, c: &ProbeChain, data: &[Vec<f32>]) {
+fn run_probe_series(rig: &mut ProbeRig, c: &Chain, data: &[Vec<f32>]) {
     for k in 0..BLOCKS {
         let off = k * FRAMES;
         let l = &data[0][off..off + FRAMES];

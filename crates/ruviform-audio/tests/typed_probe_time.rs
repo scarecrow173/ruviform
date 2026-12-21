@@ -15,7 +15,7 @@ use ruviform_audio::typed::probe::{
 };
 use ruviform_audio::typed::{Compiler, GraphProcessor, NodeIo};
 use ruviform_audio_core::ChannelLayout;
-use ruviform_graph::{Direction, GraphBuilder, GraphSpec, NodeId, NodeKind, PortId, PortRole};
+use ruviform_graph::{GraphSpec, NodeId, PortId};
 use ruviform_media_core::{
     ClockAnchor, ClockDomainId, ClockEpochId, EngineFrame, TimeBase, TimestampProvenance,
 };
@@ -24,44 +24,6 @@ use ruviform_rt::RtContext;
 const FRAMES: usize = 64;
 
 // ---- fixtures (same shape as typed_probe.rs) ----
-
-struct ProbeChain {
-    spec: GraphSpec,
-    src_out: PortId,
-    proc_in: PortId,
-    proc_out: PortId,
-    sink_in: PortId,
-    proc: NodeId,
-}
-
-fn probe_chain() -> ProbeChain {
-    let mut b = GraphBuilder::new();
-    let (src, sp) = b.add_node(&node(
-        NodeKind::Source,
-        vec![port_probe(Direction::Output, PortRole::Main, stereo())],
-    ));
-    let (proc, pp) = b.add_node(&node(
-        NodeKind::Processor,
-        vec![
-            port_probe(Direction::Input, PortRole::Main, stereo()),
-            port_probe(Direction::Output, PortRole::Main, stereo()),
-        ],
-    ));
-    let (sink, kp) = b.add_node(&node(
-        NodeKind::Sink,
-        vec![port(Direction::Input, PortRole::Main, stereo())],
-    ));
-    b.connect(&conn(pref(src, sp[0]), pref(proc, pp[0])));
-    b.connect(&conn(pref(proc, pp[1]), pref(sink, kp[0])));
-    ProbeChain {
-        spec: b.build(),
-        src_out: sp[0],
-        proc_in: pp[0],
-        proc_out: pp[1],
-        sink_in: kp[0],
-        proc,
-    }
-}
 
 fn gain2() -> Box<dyn GraphProcessor> {
     Box::new(|io: &mut NodeIo<'_>, _ctx: &RtContext| {

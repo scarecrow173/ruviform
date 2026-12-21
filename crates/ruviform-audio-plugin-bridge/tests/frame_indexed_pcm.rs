@@ -4,7 +4,6 @@
 //! reason as `detach_receipt.rs`. These tests validate implementation and
 //! runtime-scope projection only; they are not real ABI evidence.
 
-use std::ffi::OsString;
 use std::time::Duration;
 
 use ruviform_audio::render::{PreflightError, PreparedRender, RenderError, TailSpec};
@@ -29,24 +28,19 @@ use ruviform_graph::{
 use ruviform_media_core::{DeliveryPolicy, ScheduleBudget, TimeBase};
 use ruviform_plugin_core::{
     BusDescriptor, BusDirection, BusRole, FrameIndexedPcmBudget, L1PcmDeliveryContract,
-    LifecycleState, OwnedPluginDescriptor, PluginArtifactIdentity, PluginDescriptor,
-    PluginHostMode, PluginInstanceIdentity, PluginProvenance, ProcessConfig, ProvenanceField,
+    LifecycleState, OwnedPluginDescriptor, PluginArtifactIdentity, PluginHostMode,
+    PluginInstanceIdentity, PluginProvenance, ProcessConfig, ProvenanceField,
     StateCaptureAgreementCapability,
 };
 use ruviform_plugin_host::{
-    EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply, OutOfProcessSpec,
-    PluginHandle, PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
+    EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply, PluginHandle,
+    PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
     ProcessOutcomeUnobservability,
 };
 use ruviform_rt::RtContext;
 
-const WORKER_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
-    id: "org.ruviform.test.l1-test-worker",
-    name: "L1 Test Worker",
-    vendor: "Ruviform",
-    version: "0.1.0",
-    features: &[],
-};
+mod cargo_l1_worker;
+use cargo_l1_worker::{WORKER_DESCRIPTOR, cargo_worker_spec};
 
 const BUSES: [BusDescriptor; 2] = [
     BusDescriptor {
@@ -67,26 +61,6 @@ const BUSES: [BusDescriptor; 2] = [
 
 const FRAMES: u32 = 128;
 const LOOKAHEAD_BLOCKS: u32 = 2;
-
-fn cargo_worker_spec(extra_args: &[&str]) -> OutOfProcessSpec {
-    let mut spec = OutOfProcessSpec::new(WORKER_DESCRIPTOR, OsString::from("cargo"));
-    spec.args = [
-        "run",
-        "--quiet",
-        "--locked",
-        "-p",
-        "ruviform-plugin-host",
-        "--bin",
-        "l1-test-worker",
-        "--",
-    ]
-    .iter()
-    .map(OsString::from)
-    .chain(extra_args.iter().map(OsString::from))
-    .collect();
-    spec.spawn_timeout = Duration::from_secs(120);
-    spec
-}
 
 fn audio_format() -> AudioFormat {
     AudioFormat {
@@ -121,7 +95,7 @@ fn processing_host_with_config(
     activation: ProcessConfig,
 ) -> (PluginHost, PluginHandle) {
     let mut host = PluginHost::new();
-    host.register_out_of_process(cargo_worker_spec(extra_args))
+    host.register_out_of_process(cargo_worker_spec(Some(extra_args)))
         .unwrap();
     let HostReply::Instantiated { handle } = host
         .execute(HostCommand::Instantiate {
