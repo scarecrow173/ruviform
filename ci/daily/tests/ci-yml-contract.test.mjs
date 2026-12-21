@@ -201,7 +201,7 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   // Authentication, isolated read-only startup and zero-write post-checks
   // are exercised in the pinned shared compiler-cache distribution tests.
   assert.doesNotMatch(pr, /ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|SCCACHE_GHA_RW_MODE|core\.exportVariable|Report job-local sccache statistics/);
-  assert.match(command, /cargo clippy --locked "\$\{scope\[@\]\}" --all-targets --profile ci "\$\{features\[@\]\}" -- -D warnings/);
+  assert.match(command, /cargo clippy --locked "\$\{scope\[@\]\}" --all-targets --profile ci "\$@" -- -D warnings/);
   for (const feature of ["ruviform/plugin-clap", "ruviform/plugin-vst3", "ruviform/codec-aac", "ruviform/codec-rf64-read", "ruviform-ui-gpui/gpui", "ruviform-observability/logging"]) {
     assert.ok(command.includes(feature), "missing consumer feature " + feature);
   }
