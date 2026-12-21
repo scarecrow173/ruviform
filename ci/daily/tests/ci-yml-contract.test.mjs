@@ -377,7 +377,10 @@ test("CI: packed required job commands retain their exact approval and OS condit
     "test-ui-parity","test-ui-component-view","test-ui-golden","test-ui-scenario-contract","check-ui-gpui","test-ui-gpui","test-ui-consumer-observation"]) {
     assert.ok(mac.includes("run: mise run "+task+"\n"),"missing macOS observation: "+task);
   }
-  for (const id of ["verify","ui-gpui-verify","msrv-verify"]) assert.doesNotMatch(ciJob(ci,id),/^    needs:/m);
+  for (const [id, minutes] of [["verify",35],["ui-gpui-verify",15],["msrv-verify",10]]) {
+    assert.doesNotMatch(ciJob(ci,id),/^    needs:/m);
+    assert.ok(ciJob(ci,id).split("\n").includes("    timeout-minutes: "+minutes), id);
+  }
 });
 
 test("CI: native GPUI stays; retired Web SDK lanes, tasks and packages stay absent", () => {
