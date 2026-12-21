@@ -25,7 +25,6 @@ jobs:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       GIT_TERMINAL_PROMPT: "0"
-      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - name: Check out target commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,6 +97,8 @@ jobs:
           fi
           bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends "${packages[@]}"
           cc -fuse-ld=lld -Wl,--version | grep -F 'LLD'
+          printf 'fn main() {}\n' | rustc - -o "$RUNNER_TEMP/rf-link-probe"
+          readelf --string-dump=.comment "$RUNNER_TEMP/rf-link-probe" | grep -F 'Linker: LLD'
 
       - name: Verify selected Ruviform SDK targets
         if: steps.precheck.outputs.skip != 'true'
