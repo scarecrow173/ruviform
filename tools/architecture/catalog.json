@@ -101,15 +101,6 @@
       "feature": null
     },
     {
-      "name": "ruviform-ffi-poc",
-      "layer": "examples",
-      "role": "experiment",
-      "summary": "Luau境界の分離実験ライブラリ",
-      "entry": null,
-      "source": "ffi-poc/src/lib.rs",
-      "feature": null
-    },
-    {
       "name": "ruviform-graph",
       "layer": "domain",
       "role": "library",

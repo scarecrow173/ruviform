@@ -123,7 +123,7 @@ const REQUIRED_INPUT_PATTERNS = [
   "drivers/",
   "docker/",
   "poc/",
-  "ffi-poc/",
+  "ffi-poc/", // Fixed historical OBS-06 inputs include the retired Luau experiment.
   "vendor/",
   "mise.toml",
   "mise.ci.toml",

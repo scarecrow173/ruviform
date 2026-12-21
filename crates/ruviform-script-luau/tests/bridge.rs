@@ -483,6 +483,12 @@ fn completion_reflects_loaded_type_definition() {
             .collect::<Vec<_>>()
     );
     assert_eq!(after.source_revision, SourceRevision::new(111));
+    // Completion items share their enclosing result's revision, not independent revisions.
+    assert!(verify_result_revision(&make_req(111), &after).is_ok());
+    assert_eq!(
+        verify_result_revision(&make_req(112), &after),
+        Err(AnalyzerError::StaleResult)
+    );
 }
 
 #[test]
