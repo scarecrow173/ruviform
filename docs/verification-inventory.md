@@ -20,11 +20,11 @@
 
 | 実行経路 | 件数 | 扱い |
 | --- | --- | --- |
-| CI 接続済み（既存 L1 と Linux filesystem/Git/offscreen） | 165 | 追加対応不要 |
+| CI 接続済み（既存 L1 と Linux filesystem/Git/offscreen） | 174 | 追加対応不要 |
 | レーン接続済み（手動 / 手動+M） | 34 | 入口は §5 |
 | workflow 直結（M: virtual-audio-driver-probe） | 2 | 入口は §5 |
 | 間接呼出（CI 経由） | 1 | 追加対応不要 |
-| **未接続** | **38** | §3 で全件分類 |
+| **未接続** | **29** | §3 で全件分類 |
 
 未接続と判定するまでに、次の三種の落とし穴を個別に排除した。
 
@@ -32,7 +32,7 @@
 2. `#[path]` インクルードや子プロセス再実行で、ファイルの置き場所と実行経路が一致しないものがある。`tools/plugin-fixtures/owner_sta_case.rs` は `l1_real_test_plugin_e2e.rs` に取り込まれるが feature ゲートで除外される。逆に `child_create_new_once` は ignore だが、CI で動く親試験 `create_new_contention_multi_process` が子プロセスを `--exact --ignored` 指定で起動するため、親経由の CI 経路がある。
 3. wasapi 系プローブ 2 件は mise レーンを持たないが、`virtual-audio-driver-probe.yml` の専用ステージが PowerShell コントローラ経由で直接起動する。workflow 直結として接続済みと判定した。
 
-## 3. 未接続 ignore 試験 38 件の全件分類
+## 3. 未接続 ignore 試験 29 件の全件分類
 
 分類の根拠は、ignore 理由文・ファイルヘッダの設計記述・実行に必要なリソースの三つを照合した結果である。「CI 接続候補」は (A) の対象として §6 で提案するもの、「手動明記」は (B) 確定で入口を §5 に示すものである。退役 (C) に確定できるものはなかった（後述）。
 
@@ -84,13 +84,8 @@
 
 | 行 | 試験 | 分類 | グループ | ignore 理由（要約） |
 | --- | --- | --- | --- | --- |
-| 2566 | `e2e_owner_affinity_vst3_editor_real_abi` | CI接続候補 | l1-realabi-editor | requires the workspace-built VST3 fixture cdylib and l1-runner |
-| 2579 | `e2e_owner_affinity_clap_editor_real_abi` | CI接続候補 | l1-realabi-editor | requires the workspace-built CLAP fixture cdylib and l1-runner |
 | 2688 | `e2e_webview2_clap_editor_real_floating_real_abi` | 手動明記 | manual-webview2-gui | requires the workspace-built CLAP fixture cdylib, l1-runner, and WebView2 runtime |
 | 2820 | `e2e_webview2_clap_editor_real_floating_failure_detected` | 手動明記 | manual-webview2-gui | requires the workspace-built CLAP fixture cdylib, l1-runner, and WebView2 runtime |
-| 2995 | `e2e_owner_affinity_clap_stateful_callback_real_abi` | CI接続候補 | l1-realabi-editor | requires the workspace-built CLAP fixture cdylib and l1-runner |
-| 4120 | `e2e_vst3_popup_owner_topology_rf1727` | CI接続候補 | l1-realabi-editor | requires the workspace-built VST3 fixture cdylib and l1-runner |
-| 4135 | `e2e_clap_popup_owner_topology_rf1727` | CI接続候補 | l1-realabi-editor | requires the workspace-built CLAP fixture cdylib and l1-runner |
 | 4153 | `e2e_floating_foreign_owner_input_queue_contrast` | 手動明記 | manual-gui-l2 | requires an interactive Windows desktop |
 
 #### `crates/ruviform-plugin-host/tests/l1_scale_probe.rs`
@@ -103,15 +98,6 @@
 | 356 | `probe_command_rtt` | 手動明記 | manual-probe | manual Issue #120 measurement — run explicitly |
 | 395 | `probe_bundled_block_rate` | 手動明記 | manual-probe | manual Issue #120 measurement — run explicitly |
 | 478 | `probe_block_rate` | 手動明記 | manual-probe | manual Issue #120 measurement — run explicitly |
-
-#### `crates/ruviform-plugin-host/tests/l1_supervisor_real_abi_e2e.rs`
-
-| 行 | 試験 | 分類 | グループ | ignore 理由（要約） |
-| --- | --- | --- | --- | --- |
-| 451 | `real_abi_gui_less_audio_hang_recovers_vst3_and_clap` | CI接続候補 | l1-realabi-supervisor | requires workspace-built VST3/CLAP l1-runner fixtures; run after `cargo build -p ruviform-plugin-test-vst3 -p… |
-| 461 | `real_abi_gui_less_process_death_recovers_without_hang_attribution` | CI接続候補 | l1-realabi-supervisor | requires workspace-built VST3/CLAP l1-runner fixtures; run after `cargo build -p ruviform-plugin-test-vst3 -p… |
-| 646 | `real_abi_floating_ui_hang_recovers_with_confirmed_forced_kill_vst3_and_clap` | CI接続候補 | l1-realabi-supervisor-hiddenwin | creates hidden real Floating windows; requires workspace-built state-capable fixtures and RVF_TEST_EDITOR_HANG… |
-| 657 | `real_abi_floating_close_recreate_keeps_channels_healthy_vst3_and_clap` | CI接続候補 | l1-realabi-supervisor-hiddenwin | creates hidden real Floating windows; requires workspace-built VST3/CLAP l1-runner fixtures |
 
 #### `crates/ruviform-plugin-test-clap/src/editor.rs`
 
@@ -162,7 +148,6 @@
 ### 分類グループの根拠
 
 
-**l1-realabi-editor / l1-realabi-supervisor（9 件・CI 接続候補）**: 共通の前提はビルド済みの fixture cdylib と l1-runner。Floating UI hang 試験には専用の注入設定も要る。`test-l1-real-plugin` は既に同じ fixture 群をビルドして Windows 脚で実行しており、アーティファクト要件は lane がそのまま満たす。editor HWND を作成する試験が Windows ランナーのセッションで動くかは未検証であり、接続前に 1 回の実測が要る。`l1-realabi-supervisor` 系のうち 2 件は hidden の Floating ウィンドウを作ると明記しており、可視デスクトップは不要と読めるが、これも実測で確認する。
 
 
 
@@ -266,7 +251,7 @@ git の履歴では、generic タスク群は `c96d9c18`（issue #2 の mise 初
 
 - **P-1（CI 接続・低コスト群）**: `test-ci-tracker`・`test-ci-pr`・`check-architecture`・`check-sdk-features` を `test-ci-static` に追加する。CI での増分を計測し、architecture 境界・workspace index・CI ツール自身の契約が PR ゲートに入る。`test-ci-static` は Full CI と PR fast check の両方で実行されるため、片方だけにしたい場合は配置を分ける判断が要る。
 - **P-2（CI 接続・中コスト群）**: `test-rf281-provenance`（40 秒）と `codegen-theme-check`（小ビルド）を Full CI の Linux 脚に追加する。`lint-audio-real-input` は `lint-full` の直後に 1 行追加で lint 穴が塞がる。いずれもキャッシュ共有の効く既存脚への追加がよい。
-- **P-4（実 ABI editor/supervisor 接続）**: `l1_runner_e2e` と `l1_supervisor_real_abi_e2e` の 候補 9 件について、まず Windows ランナーで 1 回手動実行して pass を確認し、`test-l1-real-plugin` の Windows 脚に `--test l1_runner_e2e`（plugin-export）と host 側の選択を追加する。§3 の候補名で絞り、対話・WebView2 試験を除く。host の `real_abi_floating_ui_hang_recovers_with_confirmed_forced_kill_vst3_and_clap` だけは別プロセスで `RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58` を設定する。editor HWND の生成がセッション 0 で失敗する場合は hidden 系に限定する。
+- **P-4（実 ABI editor/supervisor 接続済み）**: [通常fixture/比較試験](https://github.com/scarecrow173/ruviform/actions/runs/50880325112)と[専用fixtureのhidden hang試験](https://github.com/scarecrow173/ruviform/actions/runs/50881286041)で9件を資格確認。Linux/Windowsの GUI-less 2 件、Windowsの hidden close と STA 3 件を通常fixture経路へ、Windowsの hidden hang と popup 2 件を C3/C5 分離fixture経路へ接続する。対話デスクトップ・物理入力・WebView2 は別レーンのまま。
 - **P-5（os_publish held_parent 接続済み）**: Linux Full CI の `test-full` 内で `held_parent::` の ignore 試験をちょうど7件確認して直列実行する。子プロセス専用試験は対象外。クラウド Linux の admitted tmpfs と [Ubuntu hosted 資格試験](https://github.com/scarecrow173/ruviform/actions/runs/50882401828) の ext-family 一時領域で実行済み。正規 Full CI の初回実行とは区別し、非対応ファイルシステムを成功扱いしない。
 - **P-6（GPUI offscreen 接続済み）**: [資格試験](https://github.com/scarecrow173/ruviform/actions/runs/50879954716)で Ubuntu＋lavapipe・ディスプレイ無しを確認。Full CI の既存 Linux GPUI 脚で Xvfb の実 X11 検証を残し、別の `test-ui-offscreen-renderer` で offscreen 4 件と dock_workbench 2 件を選択数確認の上で実行する。
 - **P-7（git_tree 接続済み）**: Linux Full CI の既存 `test-full` 内で `reads_real_git_sha1_and_sha256_tree_output` の選択を確認し、`--ignored --exact` で実行する。通常のローカルテストと他 OS は従来どおり opt-in。
@@ -281,7 +266,7 @@ git の履歴では、generic タスク群は `c96d9c18`（issue #2 の mise 初
 - §4.1 の秒数・pass 数は元の棚卸し（`f05abba6`）に記載された Windows 開発環境の参考値。今回の静的照合では再測定しておらず、CI の所要時間や現 HEAD の成功実績には使わない。
 - この文書自体の検証: `node --test ci/summary/tests/instruction-routes.test.mjs ci/summary/tests/doc-paths.test.mjs`（docs のみの変更であること）と `mise run preflight`。
 
-## 付録. 接続済み試験の内訳（202 件）
+## 付録. 接続済み試験の内訳（211 件）
 
 | ファイル | 実行経路 | 種別 | 件数 |
 | --- | --- | --- | --- |
@@ -296,6 +281,8 @@ git の履歴では、generic タスク群は `c96d9c18`（issue #2 の mise 初
 | `ruviform-io-file/tests/os_publish.rs` | create_new_contention_multi_process (test-full, CI) | indirect | 1 |
 | `ruviform-io-file/tests/os_publish.rs` | `test-full` (Linux, held_parent) | ci | 7 |
 | `ruviform-vcs/tests/git_tree.rs` | `test-full` (Linux, real Git tree) | ci | 1 |
+| `ruviform-plugin-host/tests/l1_supervisor_real_abi_e2e.rs` | 通常fixture (`test-l1-real-plugin`) / 分離fixture (`test-l1-c3-c5-fixtures`); GUI-less はLinux・Windows、hiddenはWindows | ci | 4 |
+| `ruviform-plugin-export/tests/l1_runner_e2e.rs` | STAは通常fixture、popupは分離fixture、Windows | ci | 5 |
 | `ruviform-ui-gpui/tests/offscreen.rs` | `test-ui-offscreen-renderer` (Linux, Mesa lavapipe) | ci | 4 |
 | `ruviform-ui-gpui/tests/dock_workbench.rs` | `test-ui-offscreen-renderer` (Linux, Mesa lavapipe) | ci | 2 |
 | `ruviform-midi-device/src/os/windows.rs` | test-midi-real-device [manual] | lane | 1 |
