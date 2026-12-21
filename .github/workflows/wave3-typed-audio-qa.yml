@@ -1,0 +1,42 @@
+name: Disposable Wave 3 typed audio qualification
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions:
+  contents: read
+env:
+  MISE_ENV: ci
+  CARGO_INCREMENTAL: "0"
+jobs:
+  typed-audio-qa:
+    if: github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/wave3-qa-typed-audio-1888'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: scarecrow173/actions/actions/verify-checkout@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          event-sha: ${{ github.sha }}
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Compile and run the four real affected integration suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in alternate_evaluation typed_probe typed_probe_source typed_probe_time; do
+            args=(--locked --profile ci -p ruviform-audio --test "$target")
+            tests="$(cargo test "${args[@]}" -- --list)"
+            count="$(grep -c ': test$' <<< "$tests" || true)"
+            printf '%s selected %s\n' "$target" "$count"
+            test "$count" -gt 0
+            cargo test "${args[@]}"
+          done
