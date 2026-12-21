@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKOUT_STEP, CHECKOUT_STEP_V1, CHECKOUT_STEP_V3, FULL_CI_JOBS, FULL_CI_JOBS_V1, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS } from "../../provenance/full-ci.mjs";
+import { CHECKOUT_STEP, CHECKOUT_STEP_V1, FULL_CI_JOBS, FULL_CI_JOBS_V1, PACKED_OBSERVED_CHECKOUT_INVENTORY } from "../../provenance/full-ci.mjs";
 import { FAILURE_CONCLUSIONS, kindOfConclusion } from "../tracker.mjs";
 
 const WORKFLOWS_DIR = fileURLToPath(
@@ -162,10 +162,7 @@ test("contract: only the pinned shared action handles writes and receives the na
   assert.match(track, /id: tracker\n/);
   assert.match(track, /workflow-name: ci\n          issue-subject: Full CI\n          issue-label: ci-failure\n          allowed-events: workflow_dispatch,push\n          dry-run: 'false'/);
   const {observedCheckoutInventory,...cfg} = JSON.parse(track.split("          profile: |-\n")[1]);
-  assert.deepEqual(observedCheckoutInventory,{
-    generation:"v3", checkoutStep:CHECKOUT_STEP_V3, requiredJobs:PACKED_REQUIRED_JOBS, observedJob:MACOS_OBSERVED_JOB,
-    markers:Object.entries(PACKED_REQUIRED_STEPS).flatMap(([job,steps])=>steps.map(step=>({job,step}))),
-  });
+  assert.deepEqual(observedCheckoutInventory, PACKED_OBSERVED_CHECKOUT_INVENTORY);
   const optional = FULL_CI_JOBS.filter(name => name.endsWith("-macos"));
   assert.deepEqual(cfg, { workflowFile: "ci.yml", checkoutStep: CHECKOUT_STEP,
     requiredJobs: FULL_CI_JOBS.filter(name => !optional.includes(name)), optionalJobs: optional,

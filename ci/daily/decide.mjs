@@ -192,7 +192,7 @@ export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-
     const proof = proofOf(run);
     return isSuccess(run) ? (proofs == null || proof?.outcome === "verified") :
       run?.status === TERMINAL_STATUS && run.conclusion === "failure" &&
-      proof?.generation === 3 && proof.outcome === "verified";
+      proof?.generation != null && proof.outcome === "verified";
   };
   const all = runs ?? [];
   const attempts = all
@@ -232,7 +232,7 @@ export function decide({ mainSha, runs, mainRef = "main", autoActors = ["github-
   } else if (latest != null && proofs?.get(latest.id)?.outcome === "mac-not-run") {
     decision = "hold-unknown";
     reason = `run ${latest.id} has only optional macOS cancellations but its workflow did not report success`;
-  } else if (proofOf(latest)?.generation === 3 && proofOf(latest).outcome === "unverified") {
+  } else if (proofOf(latest)?.generation != null && proofOf(latest).outcome === "unverified") {
     decision = "hold-unknown";
     reason = `run ${latest.id} has inconclusive packed Full CI proof: ${proofOf(latest).reasons.join("; ")}`;
   } else if (latest != null && verified(latest)) {

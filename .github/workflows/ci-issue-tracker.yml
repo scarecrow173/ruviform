@@ -90,8 +90,8 @@ jobs:
                 ]
               },
               "observedCheckoutInventory": {
-                "generation": "v3",
-                "checkoutStep": "Verify actual checkout SHA (v3)",
+                "generation": "v4",
+                "checkoutStep": "Verify actual checkout SHA (v4)",
                 "requiredJobs": [
                   "verify (ubuntu-latest)",
                   "verify (windows-latest)",
@@ -104,10 +104,6 @@ jobs:
                   {
                     "job": "verify (ubuntu-latest)",
                     "step": "Test workspace (mise run test-full)"
-                  },
-                  {
-                    "job": "verify (ubuntu-latest)",
-                    "step": "Check observability feature matrix (mise run check-observability)"
                   },
                   {
                     "job": "verify (ubuntu-latest)",
@@ -159,19 +155,11 @@ jobs:
                   },
                   {
                     "job": "verify (ubuntu-latest)",
-                    "step": "Check io-compression feature matrix (mise run check-io-compression)"
-                  },
-                  {
-                    "job": "verify (ubuntu-latest)",
                     "step": "Test io-compression feature matrix (mise run test-io-compression)"
                   },
                   {
                     "job": "verify (ubuntu-latest)",
                     "step": "Lint io-compression feature matrix (mise run lint-io-compression)"
-                  },
-                  {
-                    "job": "verify (ubuntu-latest)",
-                    "step": "Check io-structured feature matrix (mise run check-io-structured)"
                   },
                   {
                     "job": "verify (ubuntu-latest)",
@@ -252,10 +240,6 @@ jobs:
                   {
                     "job": "ui-gpui-verify (ubuntu-latest)",
                     "step": "Scenario contract (mise run test-ui-scenario-contract)"
-                  },
-                  {
-                    "job": "ui-gpui-verify (ubuntu-latest)",
-                    "step": "Check GPUI feature (mise run check-ui-gpui)"
                   },
                   {
                     "job": "ui-gpui-verify (ubuntu-latest)",

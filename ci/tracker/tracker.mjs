@@ -1096,7 +1096,7 @@ export async function run({ payload, client, scope, reconcile = false, proofSour
       const { id, attempt } = candidate.run;
       const key = proofKey(candidate.run);
       const verification = assessFullCiRun(candidate.run, await client.getFullCiAttempt(candidate.run));
-      if (verification.generation === 3) {
+      if (verification.generation != null) {
         throw new Error("packed Full CI requires the shared Tracker action");
       }
       fullCiProofs.set(key, verification);

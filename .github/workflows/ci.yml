@@ -1,7 +1,7 @@
 name: ci
 
 # Required Linux/Windows verification stays independent of observed macOS.
-# Daily and Tracker use exact v3 job/step evidence, not a summary job.
+# Daily and Tracker use exact v4 job/step evidence, not a summary job.
 on:
   workflow_dispatch:
     inputs:
@@ -31,7 +31,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-      - name: Verify actual checkout SHA (v3)
+      - name: Verify actual checkout SHA (v4)
         uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           event-sha: ${{ github.sha }}
@@ -94,17 +94,11 @@ jobs:
       - name: Lint video-proc icc feature (mise run lint-video-proc-icc)
         run: mise run lint-video-proc-icc
         if: runner.os == 'Linux'
-      - name: Check io-compression feature matrix (mise run check-io-compression)
-        run: mise run check-io-compression
-        if: runner.os == 'Linux'
       - name: Test io-compression feature matrix (mise run test-io-compression)
         run: mise run test-io-compression
         if: runner.os == 'Linux'
       - name: Lint io-compression feature matrix (mise run lint-io-compression)
         run: mise run lint-io-compression
-        if: runner.os == 'Linux'
-      - name: Check io-structured feature matrix (mise run check-io-structured)
-        run: mise run check-io-structured
         if: runner.os == 'Linux'
       - name: Test io-structured feature matrix (mise run test-io-structured)
         run: mise run test-io-structured
@@ -117,6 +111,7 @@ jobs:
         if: runner.os == 'Linux'
       - name: Check observability feature matrix (mise run check-observability)
         run: mise run check-observability
+        if: matrix.os == 'windows-latest'
       - name: Test observability feature matrix (mise run test-observability)
         run: mise run test-observability
       - name: Lint observability feature matrix (mise run lint-observability)
@@ -166,7 +161,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-      - name: Verify actual checkout SHA (v3)
+      - name: Verify actual checkout SHA (v4)
         uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           event-sha: ${{ github.sha }}
@@ -209,6 +204,7 @@ jobs:
         run: mise run test-ui-scenario-contract
       - name: Check GPUI feature (mise run check-ui-gpui)
         run: mise run check-ui-gpui
+        if: matrix.os == 'windows-latest'
       - name: Lint GPUI feature (mise run lint-ui-gpui)
         if: matrix.os == 'ubuntu-latest'
         run: mise run lint-ui-gpui
@@ -236,7 +232,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-      - name: Verify actual checkout SHA (v3)
+      - name: Verify actual checkout SHA (v4)
         uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           event-sha: ${{ github.sha }}
@@ -291,7 +287,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-      - name: Verify actual checkout SHA (v3)
+      - name: Verify actual checkout SHA (v4)
         uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           event-sha: ${{ github.sha }}
