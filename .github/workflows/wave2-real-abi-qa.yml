@@ -1,0 +1,103 @@
+name: Wave 2 disposable real ABI qualification
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions:
+  contents: read
+env:
+  MISE_ENV: ci
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  real-abi-qa:
+    if: github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/wave2-qa-real-abi'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: scarecrow173/actions/actions/verify-checkout@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          event-sha: ${{ github.sha }}
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Build same-profile VST3 and CLAP test runner and fixture pairs
+        id: standard
+        run: |
+          set -euo pipefail
+          cargo build --locked -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
+          dir="$PWD/target/debug"
+          exe='' prefix='lib' ext='so'
+          if [[ "$RUNNER_OS" == Windows ]]; then dir="$(pwd -W)/target/debug"; exe='.exe'; prefix=''; ext='dll'; fi
+          for f in vst3 clap; do
+            runner="$dir/ruviform-plugin-test-$f-l1-runner$exe"
+            fixture="$dir/${prefix}ruviform_plugin_test_$f.$ext"
+            test -f "$runner"
+            test -f "$fixture"
+            sha256sum "$runner" "$fixture"
+            printf 'RUVIFORM_RF1730_%s_L1_RUNNER=%s\n' "${f^^}" "$runner" >> "$GITHUB_ENV"
+          done
+      - name: Run both GUI-less supervisor tests on both ABIs
+        run: |
+          set -euo pipefail
+          args=(--locked -p ruviform-plugin-host --test l1_supervisor_real_abi_e2e real_abi_gui_less_)
+          listed="$(cargo test "${args[@]}" -- --ignored --list)"
+          printf '%s\n' "$listed"
+          test "$(grep -c ': test$' <<< "$listed" || true)" -eq 2
+          timeout 120s cargo test "${args[@]}" -- --ignored --nocapture --test-threads=1
+      - name: Qualify hidden Floating supervisor Fast and Hang tests on Windows
+        if: always() && !cancelled() && runner.os == 'Windows' && steps.standard.outcome == 'success'
+        run: |
+          set -euo pipefail
+          for case in real_abi_floating_close_recreate_keeps_channels_healthy_vst3_and_clap real_abi_floating_ui_hang_recovers_with_confirmed_forced_kill_vst3_and_clap; do
+            args=(--locked -p ruviform-plugin-host --test l1_supervisor_real_abi_e2e "$case")
+            listed="$(cargo test "${args[@]}" -- --ignored --exact --list)"
+            grep -Fqx "$case: test" <<< "$listed"
+            if [[ "$case" == *ui_hang* ]]; then export RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58; else unset RVF_TEST_EDITOR_HANG_ON_KEYDOWN; fi
+            timeout 120s cargo test "${args[@]}" -- --ignored --exact --nocapture --test-threads=1
+          done
+      - name: Qualify Windows production STA owner affinity against standard fixture pair
+        if: always() && !cancelled() && runner.os == 'Windows' && steps.standard.outcome == 'success'
+        run: |
+          set -euo pipefail
+          for case in e2e_owner_affinity_vst3_editor_real_abi e2e_owner_affinity_clap_editor_real_abi e2e_owner_affinity_clap_stateful_callback_real_abi; do
+            args=(--locked -p ruviform-plugin-export --test l1_runner_e2e "$case")
+            listed="$(cargo test "${args[@]}" -- --ignored --exact --list)"
+            grep -Fqx "$case: test" <<< "$listed"
+            log="$(mktemp)"
+            timeout 120s cargo test "${args[@]}" -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee "$log"
+            if grep -Fi 'env-blocked' "$log"; then exit 1; fi
+          done
+      - name: Qualify Windows popup topology against isolated C3 and C5 fixture pairs
+        if: always() && !cancelled() && runner.os == 'Windows' && steps.standard.outcome == 'success'
+        run: |
+          set -euo pipefail
+          for arm in vst3:c3 clap:c5; do
+            format="${arm%:*}"; feature="${arm#*:}"
+            export CARGO_TARGET_DIR="$(pwd -W)/target/wave2-$feature"
+            cargo build --locked -p "ruviform-plugin-test-$format" --features "$feature-fixture"
+            test -f "$CARGO_TARGET_DIR/debug/ruviform-plugin-test-$format-l1-runner.exe"
+            test -f "$CARGO_TARGET_DIR/debug/ruviform_plugin_test_$format.dll"
+            case="rf1727_owner_probe::e2e_${format}_popup_owner_topology_rf1727"
+            args=(--locked -p ruviform-plugin-export --test l1_runner_e2e "$case")
+            listed="$(cargo test "${args[@]}" -- --ignored --exact --list)"
+            grep -Fqx "$case: test" <<< "$listed"
+            log="$(mktemp)"
+            timeout 120s cargo test "${args[@]}" -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee "$log"
+            if grep -Fi 'env-blocked' "$log"; then exit 1; fi
+          done
