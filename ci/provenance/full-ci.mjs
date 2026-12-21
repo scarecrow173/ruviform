@@ -131,6 +131,7 @@ export const PACKED_REQUIRED_STEPS_V4 = Object.freeze({
     "Type-check workspace (Windows; mise run check-full)",
     "Build/link workspace (Windows; mise run build-full)",
     "Type-check host feature (Windows; all targets)",
+    "Run dedicated c3/c5 fixture L1 lane (mise run test-l1-c3-c5-fixtures)",
   ]),
   "ui-gpui-verify (ubuntu-latest)": Object.freeze([
     ...GPUI_STEPS_CLIPPY_COVERED,

@@ -210,6 +210,10 @@ jobs:
                     "step": "Type-check host feature (Windows; all targets)"
                   },
                   {
+                    "job": "verify (windows-latest)",
+                    "step": "Run dedicated c3/c5 fixture L1 lane (mise run test-l1-c3-c5-fixtures)"
+                  },
+                  {
                     "job": "ui-gpui-verify (ubuntu-latest)",
                     "step": "Fetch locked cargo dependencies"
                   },

@@ -332,7 +332,10 @@ test("the v4 inventory removes only Linux checks covered by same-lane Clippy", (
   assert.deepEqual(linuxGpui, without(PACKED_REQUIRED_STEPS_V3["ui-gpui-verify (ubuntu-latest)"], [
     "Check GPUI feature (mise run check-ui-gpui)",
   ]));
-  assert.deepEqual(windowsVerify, PACKED_REQUIRED_STEPS_V3["verify (windows-latest)"]);
+  assert.deepEqual(windowsVerify, [
+    ...PACKED_REQUIRED_STEPS_V3["verify (windows-latest)"],
+    "Run dedicated c3/c5 fixture L1 lane (mise run test-l1-c3-c5-fixtures)",
+  ]);
   assert.deepEqual(windowsGpui, PACKED_REQUIRED_STEPS_V3["ui-gpui-verify (windows-latest)"]);
   assert.deepEqual(PACKED_REQUIRED_STEPS["msrv-verify"], PACKED_REQUIRED_STEPS_V3["msrv-verify"]);
   assert.ok(linuxVerify.includes("Lint io-compression feature matrix (mise run lint-io-compression)"));
@@ -433,6 +436,7 @@ test("packed verification never accepts skipped, missing or duplicated product c
     ["verify (ubuntu-latest)", /io-structured feature/],
     ["verify (windows-latest)", /Build\/link workspace/],
     ["verify (windows-latest)", /Run real-plugin/],
+    ["verify (windows-latest)", /dedicated c3\/c5 fixture/],
     ["verify (windows-latest)", /observability feature/],
     ["ui-gpui-verify (ubuntu-latest)", /Run offscreen golden/],
     ["ui-gpui-verify (windows-latest)", /Driver parity/],
