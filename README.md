@@ -50,6 +50,7 @@ RUVIFORM_TEST_TMP=/path/to/test-tmp mise run test ruviform-io-wav
 ## Repository layout
 
 - [mise タスク](mise.toml)・[コミットフック](.pre-commit-config.yaml)
+- 手動検証レーンの入口と CI 未接続タスク・`#[ignore]` 試験の分類は [検証レーン棚卸し](docs/verification-inventory.md) を参照してください。
 - テストに使う音声・動画等の LFS 対象は [.gitattributes](.gitattributes) を参照。小さなフィクスチャには Git で扱える JSON 等を優先します。CI で LFS の実体が取得されるとは限りません。
 
 ## Contributing
