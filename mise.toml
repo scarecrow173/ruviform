@@ -1601,6 +1601,57 @@ cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features 
 cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_dynamic_params_e2e -- --ignored --test-threads=1
 '''
 
+[tasks.test-l1-c3-c5-fixtures]
+description = "Build isolated c3/c5 fixture cdylibs and matching L1 runners in separate target dirs, fail closed unless the exact 1+2 feature-gated editor-state tests are selected, then run them serially"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed ${1+"$@"}
+
+check_selection() {
+  local lane="$1" expected_count="$2" list_path="$3"
+  shift 3
+  local actual_count missing expected
+  actual_count=$(grep -c ': test$' "$list_path" || true)
+  missing=0
+  for expected in "$@"; do
+    if ! grep -Fxq "$expected: test" "$list_path"; then
+      printf '%s selection missing: %s\n' "$lane" "$expected" >&2
+      missing=1
+    fi
+  done
+  if (( actual_count != expected_count || missing != 0 )); then
+    printf '%s selection mismatch: expected=%s actual=%s\n' "$lane" "$expected_count" "$actual_count" >&2
+    cat "$list_path" >&2
+    exit 2
+  fi
+  printf '%s selected=%s\n' "$lane" "$actual_count"
+  grep ': test$' "$list_path" | sed 's/^/  /'
+}
+
+c3_list=$(mktemp)
+c5_list=$(mktemp)
+trap 'rm -f "$c3_list" "$c5_list"' EXIT
+
+c3_start=$(date +%s)
+CARGO_TARGET_DIR=target/l1-c3-fixture cargo build -p ruviform-plugin-test-vst3 --features c3-fixture
+CARGO_TARGET_DIR=target/l1-c3-fixture cargo test -p ruviform-plugin-test-vst3 --features c3-fixture --test host_path editor_state_round_trips_twice_over_dedicated_l1 -- --list > "$c3_list"
+check_selection c3 1 "$c3_list" editor_state_round_trips_twice_over_dedicated_l1
+CARGO_TARGET_DIR=target/l1-c3-fixture cargo test -p ruviform-plugin-test-vst3 --features c3-fixture --test host_path editor_state_round_trips_twice_over_dedicated_l1 -- --ignored --exact --test-threads=1
+c3_end=$(date +%s)
+printf 'c3 execution complete: tests=1 elapsed=%ss\n' "$((c3_end-c3_start))"
+
+c5_start=$(date +%s)
+CARGO_TARGET_DIR=target/l1-c5-fixture cargo build -p ruviform-plugin-test-clap --features c5-fixture
+CARGO_TARGET_DIR=target/l1-c5-fixture cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e c5_editor -- --list > "$c5_list"
+check_selection c5 2 "$c5_list" c5_editor_state_live_l1 c5_editor_pair_exit_and_recreate_preserves_other
+CARGO_TARGET_DIR=target/l1-c5-fixture cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e c5_editor -- --ignored --test-threads=1
+c5_end=$(date +%s)
+printf 'c5 execution complete: tests=2 elapsed=%ss\n' "$((c5_end-c5_start))"
+'''
+
 [tasks.check-l1-real-plugin]
 description = "Type-check CLAP/VST3 adapter (`host`) and test-fixture (`l1-runner`) libs, runner bins, tests and examples on the current OS; native check for non-Linux CI lanes"
 run = "cargo check -p ruviform-plugin-clap -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --all-targets --features ruviform-plugin-clap/host,ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner"
