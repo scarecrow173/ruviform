@@ -458,7 +458,7 @@ test("contract: every Full CI job uses the same unconditional actual-checkout gu
     // Reject drifting refs and any change to case/empty-SHA/working-directory policy.
     assert.equal(job.split("\n").filter(line => line === "      - name: " + CHECKOUT_STEP_V3).length, 1);
     assert.deepEqual(guard.trimEnd().split("\n").slice(1), [
-      "        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487",
+      "        uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11",
       "        with:",
       "          event-sha: ${{ github.sha }}",
       "          expected-sha: ${{ inputs.expected_sha }}",

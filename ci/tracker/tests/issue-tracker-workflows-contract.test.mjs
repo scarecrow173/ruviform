@@ -156,7 +156,7 @@ test("contract: only the pinned shared action handles writes and receives the na
   assert.equal(steps.length, 3);
   const [track, copy, upload] = steps;
   assert.deepEqual([...JOB.matchAll(/^        uses: (.+)$/gm)].map(match => match[1]), [
-    "scarecrow173/actions/actions/track-ci@eef6c516ba96260b43d04e9ddf339a047ac5e86e", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+    "scarecrow173/actions/actions/track-ci@a48f77b2d52321713454f1263595dcd716e7af11", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
   ]);
   assert.doesNotMatch(track, /^        if:|secrets\.|GH_TOKEN|token:|checkout@|download-artifact/m);
   assert.match(track, /id: tracker\n/);

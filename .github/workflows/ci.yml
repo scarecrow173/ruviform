@@ -32,12 +32,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - name: Verify actual checkout SHA (v3)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
       - name: Set up locked CI toolchain
-        uses: scarecrow173/actions/actions/setup-ci-toolchain@4306e6ff4d7f68609bf17043da444ee01bf32043
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           tools: ${{ matrix.os == 'ubuntu-latest' && 'rust sccache prek actionlint node cargo-nextest cargo-machete' || 'rust sccache' }}
           cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
@@ -49,7 +49,7 @@ jobs:
         run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
       - name: Start compiler cache
         if: vars.CI_SCCACHE_DISABLE != '1'
-        uses: scarecrow173/actions/actions/compiler-cache@eef6c516ba96260b43d04e9ddf339a047ac5e86e
+        uses: scarecrow173/actions/actions/compiler-cache@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           mode: auto
       - name: Check config files with prek (Linux hygiene)
@@ -150,7 +150,7 @@ jobs:
         if: always() && runner.os == 'Linux'
         continue-on-error: true
         timeout-minutes: 1
-        uses: scarecrow173/actions/actions/summarize-build-audit@2125543b9fa3ec854db3d742321b73ee7e6b68a4
+        uses: scarecrow173/actions/actions/summarize-build-audit@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           timings_dir: target/cargo-timings
   ui-gpui-verify:
@@ -167,12 +167,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - name: Verify actual checkout SHA (v3)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
       - name: Set up locked CI toolchain
-        uses: scarecrow173/actions/actions/setup-ci-toolchain@4306e6ff4d7f68609bf17043da444ee01bf32043
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           tools: rust sccache
           cache_save: "false"
@@ -190,7 +190,7 @@ jobs:
         run: cargo fetch --locked
       - name: Start compiler cache
         if: vars.CI_SCCACHE_DISABLE != '1'
-        uses: scarecrow173/actions/actions/compiler-cache@eef6c516ba96260b43d04e9ddf339a047ac5e86e
+        uses: scarecrow173/actions/actions/compiler-cache@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           mode: auto
       - name: Driver boundary guard (mise run check-ui-driver-boundary)
@@ -237,12 +237,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - name: Verify actual checkout SHA (v3)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
       - name: Set up locked CI toolchain
-        uses: scarecrow173/actions/actions/setup-ci-toolchain@4306e6ff4d7f68609bf17043da444ee01bf32043
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           tools: rust@1.100.0
           cache_save: "false"
@@ -292,18 +292,18 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - name: Verify actual checkout SHA (v3)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
       - name: Set up locked CI toolchain
-        uses: scarecrow173/actions/actions/setup-ci-toolchain@4306e6ff4d7f68609bf17043da444ee01bf32043
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           tools: rust sccache
           cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - name: Start compiler cache
         if: vars.CI_SCCACHE_DISABLE != '1'
-        uses: scarecrow173/actions/actions/compiler-cache@eef6c516ba96260b43d04e9ddf339a047ac5e86e
+        uses: scarecrow173/actions/actions/compiler-cache@a48f77b2d52321713454f1263595dcd716e7af11
         with:
           mode: auto
       - name: Type-check workspace (macOS; mise run check-full)
