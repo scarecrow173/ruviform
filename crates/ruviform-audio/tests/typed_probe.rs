@@ -12,7 +12,7 @@ use ruviform_audio::typed::probe::{
 };
 use ruviform_audio::typed::{Compiler, GraphProcessor, GraphRuntime, NodeIo};
 use ruviform_graph::{
-    Direction, GraphBuilder, GraphSpec, NodeId, NodeKind, PortFormat, PortId, PortRole,
+    Direction, GraphBuilder, GraphSpec, NodeKind, PortFormat, PortId, PortRole,
 };
 use ruviform_rt::RtContext;
 
