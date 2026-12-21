@@ -30,23 +30,38 @@ function rawDiff(raw) {
 }
 
 export function workingDiff(git) {
+  const diff=(ref,options=[])=>rawDiff(git(["diff",...options,"--raw","--no-ext-diff","--no-textconv","--no-renames","-z",...(ref ? [ref] : []),"--"]));
+  const unique=paths=>[...new Set(paths)].sort();
+  const deletedPaths=rows=>rows.filter(row=>row.deleted).map(row=>row.path);
+  const specialPaths=rows=>rows.filter(row=>row.nonRegular).map(row=>row.path);
+  let stagedHead,unstaged;
+  try {
+    stagedHead=diff("HEAD",["--cached"]);
+    unstaged=diff(null);
+  } catch { return unresolved(); }
+  const stagedPaths=new Set(stagedHead.map(row=>row.path));
+  // These checks do not require origin/main. Losing that ref makes scope
+  // unknown, but cannot make divergent index/worktree bytes acceptable.
+  const checkoutSafety={
+    deleted:unique(deletedPaths(stagedHead)),
+    nonRegular:unique(specialPaths([...stagedHead,...unstaged])),
+    split:unique(unstaged.filter(row=>stagedPaths.has(row.path)).map(row=>row.path)),
+  };
+  const fallback={...unresolved(),...checkoutSafety};
   try {
     const base=git(["merge-base","HEAD","refs/remotes/origin/main"]).trim();
-    if (!sha.test(base)) return unresolved();
-    const diff=(ref,options=[])=>rawDiff(git(["diff",...options,"--raw","--no-ext-diff","--no-textconv","--no-renames","-z",...(ref ? [ref] : []),"--"]));
-    const against=diff(base), staged=diff(base,["--cached"]), stagedHead=diff("HEAD",["--cached"]), unstaged=diff(null);
-    // A staged edit and an unstaged edit of the same path otherwise test
-    // only the worktree bytes, not the bits about to be committed.
-    const stagedPaths=new Set(stagedHead.map(row=>row.path));
-    const split=[...new Set(unstaged.filter(row=>stagedPaths.has(row.path)).map(row=>row.path))].sort();
+    if (!sha.test(base)) return fallback;
+    const against=diff(base),staged=diff(base,["--cached"]);
     const untracked=splitPaths(git(["ls-files","--others","--exclude-standard","-z","--"]));
-    // Relative to HEAD catches a staged deletion of a feature-only path,
-    // even if the staged result no longer differs from the main baseline.
-    const changed=[...new Set([...against,...staged,...stagedHead,...unstaged].map(row=>row.path).concat(untracked))].sort();
-    const deleted=[...new Set([...staged,...stagedHead].filter(row=>row.deleted).map(row=>row.path))].sort();
-    const nonRegular=[...new Set([...against,...staged,...stagedHead,...unstaged].filter(row=>row.nonRegular).map(row=>row.path))].sort();
-    return changed.every(pathSafe) ? {base,changed,deleted,nonRegular,split} : unresolved();
-  } catch { return unresolved(); }
+    const changed=unique([...against,...staged,...stagedHead,...unstaged].map(row=>row.path).concat(untracked));
+    const deleted=unique([...checkoutSafety.deleted,...deletedPaths(staged)]);
+    const nonRegular=unique([...checkoutSafety.nonRegular,...specialPaths([...against,...staged])]);
+    // Keep newly read staged-deletion safety evidence even when an
+    // unrelated untracked path cannot be classified.
+    return changed.every(pathSafe)
+      ? {base,changed,deleted,nonRegular,split:checkoutSafety.split}
+      : {...fallback,deleted,nonRegular};
+  } catch { return fallback; }
 }
 
 function inspectPath(root,path) {

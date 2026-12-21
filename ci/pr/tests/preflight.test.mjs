@@ -22,13 +22,22 @@ test("local preflight includes committed, staged, worktree and untracked changes
   }
   assert.deepEqual(workingDiff(git),{base:sha,changed:["after.rs","crates/a/src/lib.rs","deleted.rs",
     "feature-only.rs","staged-reverted.rs","unstaged-only.rs","untracked.rs"],deleted:["deleted.rs","feature-only.rs"],nonRegular:["after.rs"],split:["staged-reverted.rs"]});
-  assert.deepEqual(called.map(args=>args[0]),["merge-base","diff","diff","diff","diff","ls-files"]);
-  assert.ok(called[1].includes("--no-renames"));
+  assert.deepEqual(called.map(args=>args[0]),["diff","diff","merge-base","diff","diff","ls-files"]);
+  assert.ok(called[0].includes("--no-renames"));
 });
 test("missing/corrupt base or diff paths hold toward full; never return an empty green diff", () => {
   const unknown={base:null,changed:null,deleted:[],nonRegular:[],split:[]};
   assert.deepEqual(workingDiff(()=>{throw Error("missing origin/main")}),unknown);
   assert.deepEqual(workingDiff(args=>args[0]==="merge-base"?sha:raw("../../external.rs")),unknown);
+});
+
+test("loss of origin/main keeps local safety evidence but never qualifies adaptive scope", ()=>{
+  const result=workingDiff(args=>{
+    if (args[0]==="merge-base") throw new Error("no tracking ref");
+    if (args.includes("--cached")) return raw("ignored.rs","D","100644","000000")+raw("split.rs");
+    return raw("split.rs")+raw("symbolic.rs","T","100644","120000");
+  });
+  assert.deepEqual(result,{base:null,changed:null,deleted:["ignored.rs"],nonRegular:["symbolic.rs"],split:["split.rs"]});
 });
 
 for (const inBase of [true,false]) test("ignored recreated staged deletion is rejected: base="+inBase,(t)=>{
@@ -47,11 +56,14 @@ for (const inBase of [true,false]) test("ignored recreated staged deletion is re
   writeFileSync(join(fixture,".git","info","exclude"),"/"+path+"\n");
   assert.equal(git("ls-files","--others","--exclude-standard"),"");
   const script=fileURLToPath(new URL("../preflight.mjs",import.meta.url));
-  for(const args of [[],["--verify"]]){
-    const result=spawnSync(process.execPath,[script,...args],{cwd:fixture,encoding:"utf8"});
-    assert.equal(result.status,2,result.stderr);
-    assert.match(result.stderr,/staged deletions still exist in the worktree/);
-    assert.match(result.stderr,/removed\.rs/);
+  for(const withOrigin of [true,false]){
+    if (!withOrigin) git("update-ref","-d","refs/remotes/origin/main");
+    for(const args of [[],["--verify"]]){
+      const result=spawnSync(process.execPath,[script,...args],{cwd:fixture,encoding:"utf8"});
+      assert.equal(result.status,2,result.stderr);
+      assert.match(result.stderr,/staged deletions still exist in the worktree/);
+      assert.match(result.stderr,/removed\.rs/);
+    }
   }
 });
 test("real staged edit plus another worktree version is rejected before either entry verifies", (t)=>{
@@ -70,11 +82,14 @@ test("real staged edit plus another worktree version is rejected before either e
   writeFileSync(join(fixture,path),"// original\n");
   writeFileSync(join(fixture,"other.rs"),"// unrelated worktree edit\n");
   const script=fileURLToPath(new URL("../preflight.mjs",import.meta.url));
-  for(const args of [[],["--verify"]]){
-    const result=spawnSync(process.execPath,[script,...args],{cwd:fixture,encoding:"utf8"});
-    assert.equal(result.status,2,result.stderr);
-    assert.match(result.stderr,/staged edits differ from the worktree: "changed\.rs"/);
-    assert.doesNotMatch(result.stderr,/other\.rs/);
+  for(const withOrigin of [true,false]){
+    if (!withOrigin) git("update-ref","-d","refs/remotes/origin/main");
+    for(const args of [[],["--verify"]]){
+      const result=spawnSync(process.execPath,[script,...args],{cwd:fixture,encoding:"utf8"});
+      assert.equal(result.status,2,result.stderr);
+      assert.match(result.stderr,/staged edits differ from the worktree: "changed\.rs"/);
+      assert.doesNotMatch(result.stderr,/other\.rs/);
+    }
   }
 });
 
