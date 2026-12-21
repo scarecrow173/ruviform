@@ -5,25 +5,17 @@
 //! own diagnostics stay on stderr; the wire protocol remains the worker's
 //! stdout/stdin pair.
 
-use std::ffi::OsString;
-use std::time::Duration;
-
 use ruviform_audio_core::{AudioFormat, ChannelLayout, SampleFormat, SampleRate};
 use ruviform_audio_plugin_bridge::{AttachConfig, attach};
 use ruviform_media_core::{DeliveryPolicy, ScheduleBudget, TimeBase};
-use ruviform_plugin_core::{BusDescriptor, BusDirection, BusRole, PluginDescriptor, ProcessConfig};
+use ruviform_plugin_core::{BusDescriptor, BusDirection, BusRole, ProcessConfig};
 use ruviform_plugin_host::{
     EndpointBounds, EndpointDetachStatus, EndpointDetachUnobservability, HostCommand, HostError,
-    HostReply, OutOfProcessSpec, PluginHandle, PluginHost,
+    HostReply, PluginHandle, PluginHost,
 };
 
-const WORKER_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
-    id: "org.ruviform.test.l1-test-worker",
-    name: "L1 Test Worker",
-    vendor: "Ruviform",
-    version: "0.1.0",
-    features: &[],
-};
+mod cargo_l1_worker;
+use cargo_l1_worker::{WORKER_DESCRIPTOR, cargo_worker_spec};
 
 const BUSES: [BusDescriptor; 2] = [
     BusDescriptor {
@@ -42,29 +34,8 @@ const BUSES: [BusDescriptor; 2] = [
     },
 ];
 
-fn cargo_worker_spec() -> OutOfProcessSpec {
-    let mut spec = OutOfProcessSpec::new(WORKER_DESCRIPTOR, OsString::from("cargo"));
-    spec.args = [
-        "run",
-        "--quiet",
-        "--locked",
-        "-p",
-        "ruviform-plugin-host",
-        "--bin",
-        "l1-test-worker",
-    ]
-    .iter()
-    .map(OsString::from)
-    .collect();
-    // The first cold build of the fixture can exceed the normal ten-second
-    // spawn budget. The protocol itself is unchanged; this only admits the
-    // package-boundary build the test cannot perform through CARGO_BIN_EXE.
-    spec.spawn_timeout = Duration::from_secs(120);
-    spec
-}
-
 fn register_out_of_process_or_report(host: &mut PluginHost) {
-    let Err(error) = host.register_out_of_process(cargo_worker_spec()) else {
+    let Err(error) = host.register_out_of_process(cargo_worker_spec(None)) else {
         return;
     };
     if let HostError::SpawnFailed { diagnostics_id, .. } = &error {
