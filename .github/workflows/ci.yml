@@ -216,7 +216,9 @@ jobs:
       - name: Consumer observation seam (mise run test-ui-consumer-observation)
         run: mise run test-ui-consumer-observation
       - name: Run offscreen golden lane (mise run test-ui-offscreen-xvfb)
-        run: mise run test-ui-offscreen-xvfb
+        run: |
+          mise run test-ui-offscreen-xvfb
+          mise run test-ui-offscreen-renderer
         if: runner.os == 'Linux'
       - name: Upload offscreen evidence
         if: always() && runner.os == 'Linux'
