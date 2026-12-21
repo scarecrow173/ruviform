@@ -40,6 +40,20 @@ test("docs-only stays real but lightweight, and all heavyweight steps respect th
   assert.match(scoped("Verify selected Ruviform SDK targets"),/run: mise run verify-pr-fast/);
 });
 
+test("PR and main use default Linux target rustflags for the shared compiler cache", () => {
+  const main = readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  for (const workflow of [raw, main]) {
+    assert.doesNotMatch(workflow, /\bCARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS\b/);
+  }
+});
+
+test("Linux checks both cc support and the linker rustc actually used", () => {
+  const install = scoped("Install SDK audio and linker dependencies");
+  assert.match(install, /^ +cc -fuse-ld=lld -Wl,--version \| grep -F 'LLD'$/m);
+  assert.match(install, /^ +printf 'fn main\(\) \{\}\\n' \| rustc - -o "\$RUNNER_TEMP\/rf-link-probe"$/m);
+  assert.match(install, /^ +readelf --string-dump=\.comment "\$RUNNER_TEMP\/rf-link-probe" \| grep -F 'Linker: LLD'$/m);
+});
+
 test("metadata fallback still runs Full structural, GPUI, and ABI gates", () => {
   const loaded = scoped("Resolve impacted Ruviform crates");
   const structural = scoped("Check structural contracts on full scope");

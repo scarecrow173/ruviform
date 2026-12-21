@@ -52,7 +52,7 @@ case $verify_mode in
     ;;
 esac
 
-cargo fmt --all -- --check
+mise run fmt-check
 
 # Bash 3.2 treats empty arrays under nounset as unbound. Positional
 # arguments preserve an actually empty feature list on all local shells.
