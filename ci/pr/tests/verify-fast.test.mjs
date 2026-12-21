@@ -23,14 +23,23 @@ function run(t, env) {
   return {result, calls: readFileSync(log, "utf8").split("\n").filter(Boolean)};
 }
 
-for (const mode of ["full", "mq-full"]) test(mode + " retains SDK lint, four real ABI symbol probes and all established tests", (t) => {
-  const {result, calls} = run(t, {VERIFY_MODE: mode});
+test("full retains SDK lint, four ABI symbol probes and all established tests", (t) => {
+  const {result, calls} = run(t, {VERIFY_MODE: "full"});
   assert.equal(result.status, 0, result.stderr);
   assert.equal(calls[0], "cargo fmt --all -- --check");
   assert.match(calls[1], /cargo clippy --locked --workspace --all-targets --profile ci --features .*ruviform\/plugin-clap.*ruviform-ui-gpui\/gpui.* -- -D warnings$/);
   assert.equal(calls.filter(v => v.startsWith("nm ")).length, 4);
   assert.ok(calls.includes("cargo nextest run --locked --workspace --lib --cargo-profile ci --no-tests=fail"));
   assert.ok(calls.includes("cargo test --locked --workspace --doc --profile ci"));
+});
+
+test("retired and unknown verification modes fail before invoking Cargo", (t) => {
+  for (const mode of ["mq-full", "unknown"]) {
+    const {result, calls} = run(t, {VERIFY_MODE: mode});
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /Unknown verification mode/);
+    assert.deepEqual(calls, []);
+  }
 });
 
 test("adaptive verification runs only selected package test/lint args and keeps needed features", (t) => {
