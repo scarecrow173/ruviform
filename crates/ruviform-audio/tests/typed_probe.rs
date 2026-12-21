@@ -11,9 +11,7 @@ use ruviform_audio::typed::probe::{
     ProbeMode, ProbePoint, StatusKind, StopReason, UnobservedReason, capabilities, pair,
 };
 use ruviform_audio::typed::{Compiler, GraphProcessor, GraphRuntime, NodeIo};
-use ruviform_graph::{
-    Direction, GraphBuilder, GraphSpec, NodeKind, PortFormat, PortId, PortRole,
-};
+use ruviform_graph::{Direction, GraphBuilder, GraphSpec, NodeKind, PortFormat, PortId, PortRole};
 use ruviform_rt::RtContext;
 
 const FRAMES: usize = 64;
