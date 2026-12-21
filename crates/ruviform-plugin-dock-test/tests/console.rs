@@ -44,6 +44,18 @@ fn console(args: &[&str]) -> Output {
         .expect("plugin-dock-console must spawn")
 }
 
+fn assert_selector_refused(args: &[&str]) -> Output {
+    let output = console(args);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{args:?} must exit 2: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "{args:?} emitted output");
+    output
+}
+
 fn stdout_lines(output: &Output) -> Vec<Value> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -248,9 +260,7 @@ fn run_case_selector_or() {
 /// executes, nothing is emitted.
 #[test]
 fn run_selector_dimensions_and_empty_is_refused() {
-    let output = console(&["--run", "--case", "artifact", "--driver", "fake"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty(), "no JSONL on refused selector");
+    assert_selector_refused(&["--run", "--case", "artifact", "--driver", "fake"]);
 }
 
 /// `--driver fake` selects the two fake-bound cells;
@@ -312,14 +322,7 @@ fn unknown_selectors_refused() {
         vec!["--run", "--scenario", "no.such.scenario"],
         vec!["--run", "--driver", "no-such-driver"],
     ] {
-        let output = console(&args);
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "{args:?} must exit 2: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(output.stdout.is_empty(), "{args:?} emitted output");
+        assert_selector_refused(&args);
     }
 }
 
@@ -332,14 +335,7 @@ fn real_lane_selectors_refused() {
         vec!["--run", "--scenario", "rf631.plugin-dock-real"],
         vec!["--run", "--driver", "real-os"],
     ] {
-        let output = console(&args);
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "{args:?} must exit 2: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(output.stdout.is_empty(), "{args:?} emitted output");
+        let output = assert_selector_refused(&args);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains("plugin-dock-real-scenario"),
