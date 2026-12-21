@@ -69,3 +69,7 @@ path = "src/bin/rvf_ctl.rs"
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+# Enables span().start() line reporting through syn without a direct import.
+ignored = ["proc-macro2"]

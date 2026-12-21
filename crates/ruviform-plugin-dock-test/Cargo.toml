@@ -315,3 +315,7 @@ ruviform-plugin-test-clap = { path = "../ruviform-plugin-test-clap" }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+# b0-poc imports these from sources copied into OUT_DIR by build.rs.
+ignored = ["ruviform-media-core", "ruviform-video-core", "shared_memory"]

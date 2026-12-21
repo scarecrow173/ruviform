@@ -945,7 +945,7 @@ source tools/test-tmp.sh
 ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
 cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
-cargo test --workspace{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
+cargo test --workspace{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}{% if env.RVF_CI_CARGO_TIMINGS is defined and env.RVF_CI_CARGO_TIMINGS == "1" %} --timings{% endif %}
 '''
 env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %}0{% else %}{{ env.CARGO_INCREMENTAL | default(value="1") }}{% endif %}' }
 

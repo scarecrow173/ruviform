@@ -1,286 +1,81 @@
 name: ci
 
-# Full CI: every run executes the complete lane set unconditionally — the
-# retired impact classifier / selective `if:` machinery (Issue #333/#346)
-# is gone per Issue #366 Stage 1. Entry is workflow_dispatch ONLY (Issue
-# #365 rule 1 / #326 Stage 4): the daily scheduler decides whether current
-# main needs verification and dispatches with expected_sha, and humans
-# dispatch for diagnosis/repair. PR creation/updates and main pushes
-# deliberately start nothing — required checks were retired first (the
-# `main-checkstatus` ruleset is disabled, so no merge deadlock).
+# Required Linux/Windows verification stays independent of observed macOS.
+# Daily and Tracker use exact v3 job/step evidence, not a summary job.
 on:
   workflow_dispatch:
     inputs:
-      # Issue #366/#367 dispatch contract: the daily scheduler passes the
-      # main HEAD it intends to verify. Each lane independently checks its
-      # actual checkout against the event SHA and this input when nonempty.
       expected_sha:
-        description: "Expected main HEAD SHA this run verifies (daily-ci dispatch contract; empty = no check)"
+        description: Exact commit to verify (required by Daily; optional for manual runs)
         required: false
         type: string
-
-# Each job allowlists its pinned tools; optional developer tools stay disabled.
 env:
-  # Rust toolchain pin は mise.toml [tools] にあり通常開発と共通
-  # (Issue #1306)。MISE_ENV=ci は Cargo ci Profile / CARGO_INCREMENTAL=0
-  # の選択と CI 専用 tool(mise.ci.toml)の有効化に使う。
   MISE_ENV: ci
-
+  CARGO_INCREMENTAL: "0"
 permissions:
   contents: read
-
-# Every run gets a unique group and is never cancelled (ADR-328's
-# non-PR invariant — its event-conditional expression always resolved to
-# this same shape for non-PR triggers, and pull_request events no longer
-# exist after the dispatch-only migration).
 concurrency:
   group: ${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: false
-
 jobs:
-  # Required Linux/Windows jobs run independently of the optional Mac runners.
-  # Each lane verifies its own checkout. Daily and Issue Tracker decide from
-  # those job/step results; there is no separate summary job.
   verify:
     name: verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
-      # Keep sibling OS jobs running so a manual verification run reports
-      # the result for every platform even if one of them fails.
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    env:
-      MISE_ENABLE_TOOLS: ${{ matrix.os == 'ubuntu-latest' && 'rust,sccache,prek,actionlint,node' || 'rust,sccache' }}
-      # actionlint is required by the staged-file hygiene hook in this lane.
-      CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
           ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
+      - name: Verify actual checkout SHA (v3)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+      - name: Set up locked CI toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@eef6c516ba96260b43d04e9ddf339a047ac5e86e
         with:
-          install: true
-          install_args: --locked ${{ matrix.os == 'ubuntu-latest' && 'rust sccache prek actionlint node' || 'rust sccache' }}
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+          tools: ${{ matrix.os == 'ubuntu-latest' && 'rust sccache prek actionlint node cargo-nextest cargo-machete' || 'rust sccache' }}
           cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-          persist_github_token: false
-
       - name: Measure disk usage (before build)
         if: matrix.os == 'ubuntu-latest'
         run: df -h
-
       - name: Install ALSA development headers (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      # Issue #329 (CI-OPT-02): sccache content-addressed compile cache on the
-      # GitHub Actions cache backend. The cache service credentials
-      # (ACTIONS_RESULTS_URL/ACTIONS_RUNTIME_TOKEN) reach JS actions only, not
-      # `run` steps — the github-script step re-exports them plus
-      # RUSTC_WRAPPER/SCCACHE_* via GITHUB_ENV. CI_SCCACHE_DISABLE=1 leaves
-      # the installed producer tool idle and runs plain Rust.
-      # Only a trusted main run produces compiler cache entries.
       - name: Start compiler cache
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        continue-on-error: true
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        if: vars.CI_SCCACHE_DISABLE != '1'
+        uses: scarecrow173/actions/actions/compiler-cache@eef6c516ba96260b43d04e9ddf339a047ac5e86e
         with:
-          script: |
-            const { pathToFileURL } = require('node:url');
-            const { startFullCompilerCache } = await import(
-              pathToFileURL(process.env.GITHUB_WORKSPACE + '/ci/compiler-cache.mjs').href);
-            await startFullCompilerCache(core);
-
+          mode: auto
       - name: Check config files with prek (Linux hygiene)
         if: matrix.os == 'ubuntu-latest'
         run: prek run --all-files
-
       - name: Check repository instructions, routes and frozen baselines (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: mise run test-ci-static
-
       - name: Check Dock callback comparison controls (Linux; no native measurement)
         if: matrix.os == 'ubuntu-latest'
         run: node --test tools/dock/native-arm-budget.test.mjs
-
       - name: Check formatting (Linux rustfmt)
         if: matrix.os == 'ubuntu-latest'
         run: mise run fmt-check
-
-      # Linux Clippy is the canonical all-targets lint and rustc diagnostic gate.
-      # Windows retains rustc check and real native build/link instead.
       - name: Lint workspace (Linux; mise run lint-full)
         if: matrix.os == 'ubuntu-latest'
         run: mise run lint-full
-
       - name: Type-check workspace (Windows; mise run check-full)
         if: matrix.os == 'windows-latest'
         run: mise run check-full
-
       - name: Build/link workspace (Windows; mise run build-full)
         if: matrix.os == 'windows-latest'
         run: mise run build-full
-
       - name: Test workspace (mise run test-full)
         run: mise run test-full
-
-      - name: sccache statistics
-        if: env.RUSTC_WRAPPER != ''
-        shell: bash
-        run: |
-          "$RUSTC_WRAPPER" --show-stats || true
-
-      - name: Measure disk usage (after build)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          df -h
-          du -sh target
-          du -sh target/ci/deps target/ci/build 2>/dev/null || true
-
-  # macOS leg of `verify` (Issue #333/#326 rev 2026-11-05,
-  # kept in #366 Stage 1): identical lane steps, physically separate job —
-  # The existing evidence consumers inspect its per-OS job result directly.
-  verify-macos:
-    name: verify-macos
-    runs-on: macos-latest
-    env:
-      MISE_ENABLE_TOOLS: rust,sccache
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust sccache
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-          persist_github_token: false
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      # Only a trusted main run produces compiler cache entries.
-      - name: Start compiler cache
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        continue-on-error: true
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const { pathToFileURL } = require('node:url');
-            const { startFullCompilerCache } = await import(
-              pathToFileURL(process.env.GITHUB_WORKSPACE + '/ci/compiler-cache.mjs').href);
-            await startFullCompilerCache(core);
-
-      - name: Type-check workspace (macOS; mise run check-full)
-        run: mise run check-full
-
-      - name: Build/link workspace (macOS; mise run build-full)
-        run: mise run build-full
-
-      - name: Test workspace (mise run test-full)
-        run: mise run test-full
-
-      - name: sccache statistics
-        if: env.RUSTC_WRAPPER != ''
-        shell: bash
-        run: |
-          "$RUSTC_WRAPPER" --show-stats || true
-
-  rt-verify:
-    name: rt-verify
-    runs-on: ubuntu-latest
-    env:
-      MISE_ENABLE_TOOLS: rust
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Install ALSA development headers (Linux)
-        run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      # The `rt_` filter matches substrings and succeeds even with zero tests.
-      # Reject empty strict-prefix selections before running the existing RT suite.
+        env:
+          RVF_CI_CARGO_TIMINGS: ${{ runner.os == 'Linux' && '1' || '0' }}
       - name: Require non-empty RT contract test selection
         shell: bash
         run: |
@@ -288,479 +83,75 @@ jobs:
           strict_count="$(printf '%s\n' "$test_list" | grep -Ec '(^|::)rt_[^[:space:]]+: test$' || true)"
           echo "Strict rt_ contract tests: $strict_count"
           test "$strict_count" -gt 0
-
+        if: runner.os == 'Linux'
       - name: Run RT contract tests (mise run test-rt)
         run: mise run test-rt
-
-  icc-verify:
-    name: icc-verify
-    runs-on: ubuntu-latest
-    env:
-      MISE_ENABLE_TOOLS: rust
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      # `cargo test --workspace` covers default features only — the
-      # feature-gated ICC path (`ruviform-video-proc --features icc`)
-      # gets its own lane so it cannot silently regress.
+        if: runner.os == 'Linux'
       - name: Test video-proc icc feature (mise run test-video-proc-icc)
         run: mise run test-video-proc-icc
-
+        if: runner.os == 'Linux'
       - name: Lint video-proc icc feature (mise run lint-video-proc-icc)
         run: mise run lint-video-proc-icc
-
-  # IO compression lane (Issues #300/#301): gzip/deflate/zstd are non-default
-  # features so `cargo test --workspace` never compiles their code paths; this
-  # job runs the full feature matrix (default + each format + combined)
-  # because dead code under a reduced feature set only fails `-D warnings` at
-  # that exact combination. The zstd backend compiles vendored C via `cc`
-  # (gcc present on ubuntu-latest).
-  compression-verify:
-    name: compression-verify
-    runs-on: ubuntu-latest
-    env:
-      MISE_ENABLE_TOOLS: rust
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
+        if: runner.os == 'Linux'
       - name: Check io-compression feature matrix (mise run check-io-compression)
         run: mise run check-io-compression
-
+        if: runner.os == 'Linux'
       - name: Test io-compression feature matrix (mise run test-io-compression)
         run: mise run test-io-compression
-
+        if: runner.os == 'Linux'
       - name: Lint io-compression feature matrix (mise run lint-io-compression)
         run: mise run lint-io-compression
-
-  # IO structured lane (Issue #364): json/yaml/toml/csv/file/xml are
-  # non-default features so `cargo test --workspace` never compiles their
-  # code paths; this job runs the spec-required feature matrix (default,
-  # xml, xml+file, all-features) via the Issue #299 mise tasks — same
-  # `&&`-chained single-string task shape as io-compression because dead
-  # code under a reduced feature set only fails `-D warnings` at that
-  # exact combination.
-  io-structured-verify:
-    name: io-structured-verify
-    runs-on: ubuntu-latest
-    env:
-      MISE_ENABLE_TOOLS: rust
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
+        if: runner.os == 'Linux'
       - name: Check io-structured feature matrix (mise run check-io-structured)
         run: mise run check-io-structured
-
+        if: runner.os == 'Linux'
       - name: Test io-structured feature matrix (mise run test-io-structured)
         run: mise run test-io-structured
-
+        if: runner.os == 'Linux'
       - name: Lint io-structured feature matrix (mise run lint-io-structured)
         run: mise run lint-io-structured
-
-  # Observability lane (Issue #281 G0): logging/tracing-export/
-  # allocation-probe/integration are non-default features so
-  # `cargo test --workspace` and the `test-full` lanes never compile
-  # most feature-gated targets; this job runs the feature matrix
-  # (default + each feature + all-features) via the Issue #281 mise
-  # tasks — same `&&`-chained single-string task shape as
-  # io-compression because dead code under a reduced feature set only
-  # fails `-D warnings` at that exact combination. POLICIES OS-L1
-  # requires native build/link/test on Windows and macOS too, so the
-  # lane is a ubuntu+windows matrix plus a separate `*-macos` job
-  # (Issue #333/#326 split convention: macOS runner starvation must
-  # not queue-cancel the Linux/Windows legs, and the evidence checker consumes
-  # a per-OS result from `needs` directly).
-  observability-verify:
-    name: observability-verify (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      # Keep sibling OS jobs running so a manual verification run
-      # reports the result for every platform even if one fails.
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    env:
-      MISE_ENABLE_TOOLS: rust
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      - name: Check observability feature matrix (mise run check-observability)
-        run: mise run check-observability
-
-      - name: Test observability feature matrix (mise run test-observability)
-        run: mise run test-observability
-
-      - name: Lint observability feature matrix (mise run lint-observability)
-        run: mise run lint-observability
-
-  # macOS leg of the observability feature-matrix lane (Issue #281 G0):
-  # same verification scope as `observability-verify`, kept as a
-  # physically separate job per the Issue #333/#326 `*-macos` split
-  # convention. No Linux-only dependency install step is needed — the
-  # lane only builds/tests ruviform-observability and its deps.
-  observability-verify-macos:
-    name: observability-verify-macos
-    runs-on: macos-latest
-    env:
-      MISE_ENABLE_TOOLS: rust
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      - name: Check observability feature matrix (mise run check-observability)
-        run: mise run check-observability
-
-      - name: Test observability feature matrix (mise run test-observability)
-        run: mise run test-observability
-
-      - name: Lint observability feature matrix (mise run lint-observability)
-        run: mise run lint-observability
-
-  bench:
-    name: bench
-    runs-on: ubuntu-latest
-    env:
-      MISE_ENABLE_TOOLS: rust
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Install ALSA development headers (Linux)
-        run: bash ci/verify-linux/install-ubuntu-packages.sh libasound2-dev
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      # Smoke only: `--test` runs each benchmark once without measurement.
-      # Full measurement (mise run bench) stays a local manual run.
+        if: runner.os == 'Linux'
       - name: Smoke-test benchmarks (mise run bench-smoke)
         run: mise run bench-smoke
-
-  l1-real-verify:
-    name: l1-real-verify (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      # Keep sibling OS jobs running so a manual verification run reports
-      # the result for every platform even if one of them fails — the
-      # dlopen/spawn/COM paths this lane exercises are platform-shaped.
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    env:
-      MISE_ENABLE_TOOLS: rust
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      # The real-plugin L1 lane (Issue #114) is the only execution entry
-      # for the `#[ignore]`-gated adapter E2E: it builds the fixture
-      # cdylibs + `host`-feature runner bins, runs the in-process bridge
-      # + runner-bin unit tests, then the out-of-process E2E. No ALSA
-      # step — the adapter dependency tree contains no cpal.
+        if: runner.os == 'Linux'
+      - name: Check observability feature matrix (mise run check-observability)
+        run: mise run check-observability
+      - name: Test observability feature matrix (mise run test-observability)
+        run: mise run test-observability
+      - name: Lint observability feature matrix (mise run lint-observability)
+        run: mise run lint-observability
       - name: Type-check host feature (Windows; all targets)
         if: matrix.os == 'windows-latest'
         run: mise run check-l1-real-plugin
-
       - name: Run real-plugin L1 lane (mise run test-l1-real-plugin)
         run: mise run test-l1-real-plugin
-
       - name: Lint host feature (mise run lint-l1-real-plugin)
         if: matrix.os == 'ubuntu-latest'
         run: mise run lint-l1-real-plugin
-
-  # macOS leg of `l1-real-verify` (Issue #333/#326 rev
-  # 2026-11-05, kept in #366 Stage 1): physically separate job —
-  # The evidence checker uses the standalone job result directly. First
-  # exercise on macOS: the raw-.dylib (non-bundle) CLAP resolution and the
-  # VST3 bundleEntry paths run here for the first time.
-  l1-real-verify-macos:
-    name: l1-real-verify-macos
-    runs-on: macos-latest
-    env:
-      MISE_ENABLE_TOOLS: rust
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Measure disk usage (after build)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          df -h
+          du -sh target
+          du -sh target/ci/deps target/ci/build 2>/dev/null || true
+      - name: Audit unused dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: cargo machete --skip-target-dir --skip crates/ruviform-ui-test/fixtures/driver-lab/boundary/negative
+      - name: Upload Cargo compilation timings (Linux)
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+          name: cargo-timings-attempt-${{ github.run_attempt }}
+          path: target/cargo-timings/*.html
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Summarize Cargo timings and test source (Linux)
+        if: always() && runner.os == 'Linux'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: scarecrow173/actions/actions/summarize-build-audit@2125543b9fa3ec854db3d742321b73ee7e6b68a4
         with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      - name: Type-check host feature (macOS; all targets)
-        run: mise run check-l1-real-plugin
-
-      - name: Run real-plugin L1 lane (mise run test-l1-real-plugin)
-        run: mise run test-l1-real-plugin
-
-
-  # Issue #314 RF-GT-05 Phase 1: the GPUI driver lane — the
-  # driver-neutral contract family (boundary guard, driver contract,
-  # parity, native slot, component/view, golden core, scenario
-  # contract) plus the `gpui`/`gpui-test` feature lanes: semantic
-  # DrawnPlan oracle, scenario contract, consumer observation, and
-  # headless render tests. Headless by design — `gpui-test` stubs the
-  # OS surface so pixel capture honestly reports Unsupported; real
-  # pixels live in `test-ui-real-scenario` (Windows, manual) and
-  # `ui-gpui-offscreen-verify` (Linux Xvfb, below).
+          timings_dir: target/cargo-timings
   ui-gpui-verify:
     name: ui-gpui-verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -768,279 +159,23 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    env:
-      MISE_ENABLE_TOOLS: rust,sccache
-      CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
           ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
+      - name: Verify actual checkout SHA (v3)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+      - name: Set up locked CI toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@eef6c516ba96260b43d04e9ddf339a047ac5e86e
         with:
-          install: true
-          install_args: --locked rust sccache
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Install GPUI Linux build/runtime dependencies
-        if: runner.os == 'Linux'
-        run: |
-          bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
-            pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libx11-dev libxi-dev libxtst-dev libwayland-dev wayland-protocols \
-            libfontconfig1-dev libfreetype-dev libvulkan-dev libegl-dev \
-            libgl1-mesa-dev mesa-vulkan-drivers libvulkan1
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-ui-gpui-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-ui-gpui-
-
-      # The boundary guard runs `cargo metadata --offline`, which
-      # fails on a cold lane cache when any locked crate is not yet
-      # in the local registry (run 43270011255 — the consumer clone's
-      # partial fetch did not cover the full workspace incl. dev-deps;
-      # consumer-verify.yml documents the same failure at its GUI
-      # candidate probe). `cargo fetch --locked` populates the whole
-      # lockfile — dev-deps included — before the offline metadata run.
-      - name: Fetch locked cargo dependencies
-        run: cargo fetch --locked
-
-      # Issue #329 (CI-OPT-02): same sccache setup as `verify` — the
-      # gpui feature lane compiles a different feature set, which
-      # sccache keeps distinct by construction. Kill switch: repo
-      # variable CI_SCCACHE_DISABLE=1.
-      # Only a trusted main run produces compiler cache entries.
-      - name: Start compiler cache
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        continue-on-error: true
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const { pathToFileURL } = require('node:url');
-            const { startFullCompilerCache } = await import(
-              pathToFileURL(process.env.GITHUB_WORKSPACE + '/ci/compiler-cache.mjs').href);
-            await startFullCompilerCache(core);
-
-      - name: Driver boundary guard (mise run check-ui-driver-boundary)
-        run: mise run check-ui-driver-boundary
-
-      - name: Driver contract fixtures (mise run test-ui-driver-contract)
-        run: mise run test-ui-driver-contract
-
-      - name: Driver parity fixtures (mise run test-ui-parity)
-        run: mise run test-ui-parity
-
-      - name: Native slot contract (mise run test-ui-native-slot)
-        run: mise run test-ui-native-slot
-
-      - name: Component/view fixtures (mise run test-ui-component-view)
-        run: mise run test-ui-component-view
-
-      - name: Golden core (mise run test-ui-golden)
-        run: mise run test-ui-golden
-
-      - name: Scenario contract (mise run test-ui-scenario-contract)
-        run: mise run test-ui-scenario-contract
-
-      - name: Check GPUI feature (mise run check-ui-gpui)
-        run: mise run check-ui-gpui
-
-      - name: Lint GPUI feature (mise run lint-ui-gpui)
-        if: matrix.os == 'ubuntu-latest'
-        run: mise run lint-ui-gpui
-
-      - name: Test GPUI feature (mise run test-ui-gpui)
-        run: mise run test-ui-gpui
-
-      - name: Consumer observation seam (mise run test-ui-consumer-observation)
-        run: mise run test-ui-consumer-observation
-
-      - name: sccache statistics
-        if: env.RUSTC_WRAPPER != ''
-        shell: bash
-        run: |
-          "$RUSTC_WRAPPER" --show-stats || true
-
-  # Issue #598 (RF-CI-L1-01): macOS leg of the GPUI lane family. Same
-  # verification scope as `ui-gpui-verify` — the driver-neutral contract
-  # fixtures plus the `gpui`/`gpui-test` feature lanes — run on
-  # macos-latest so POLICIES.md OS-L1 (native build/link, headless
-  # tests, used features) holds on all three OSes. Kept as a physically
-  # separate job, not a matrix leg, for the same reasons as the other
-  # `*-macos` splits (Issue #333/#326): macOS runner starvation must not
-  # queue-cancel the Linux/Windows legs, and the evidence checker consumes a
-  # per-OS result from `needs` directly. The Linux-only dependency
-  # install step is dropped (dead config on a macOS-only job — the same
-  # precedent as `verify-macos` dropping ALSA/disk-usage); GPUI's macOS
-  # backend needs no extra system packages (Metal/Cocoa come with the
-  # runner SDK).
-  ui-gpui-verify-macos:
-    name: ui-gpui-verify-macos
-    runs-on: macos-latest
-    env:
-      MISE_ENABLE_TOOLS: rust,sccache
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust sccache
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-ui-gpui-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-ui-gpui-
-
-      # Same cold-lane guard as `ui-gpui-verify`: the boundary guard runs
-      # `cargo metadata --offline`, which fails when any locked crate is
-      # not yet in the local registry — `cargo fetch --locked` populates
-      # the whole lockfile (dev-deps included) first.
-      - name: Fetch locked cargo dependencies
-        run: cargo fetch --locked
-
-      # Issue #329 (CI-OPT-02): same sccache setup as `verify` — the
-      # gpui feature lane compiles a different feature set, which
-      # sccache keeps distinct by construction. Kill switch: repo
-      # variable CI_SCCACHE_DISABLE=1.
-      # Only a trusted main run produces compiler cache entries.
-      - name: Start compiler cache
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        continue-on-error: true
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const { pathToFileURL } = require('node:url');
-            const { startFullCompilerCache } = await import(
-              pathToFileURL(process.env.GITHUB_WORKSPACE + '/ci/compiler-cache.mjs').href);
-            await startFullCompilerCache(core);
-
-      - name: Driver boundary guard (mise run check-ui-driver-boundary)
-        run: mise run check-ui-driver-boundary
-
-      - name: Driver contract fixtures (mise run test-ui-driver-contract)
-        run: mise run test-ui-driver-contract
-
-      - name: Driver parity fixtures (mise run test-ui-parity)
-        run: mise run test-ui-parity
-
-      - name: Native slot contract (mise run test-ui-native-slot)
-        run: mise run test-ui-native-slot
-
-      - name: Component/view fixtures (mise run test-ui-component-view)
-        run: mise run test-ui-component-view
-
-      - name: Golden core (mise run test-ui-golden)
-        run: mise run test-ui-golden
-
-      - name: Scenario contract (mise run test-ui-scenario-contract)
-        run: mise run test-ui-scenario-contract
-
-      - name: Check GPUI feature (mise run check-ui-gpui)
-        run: mise run check-ui-gpui
-
-
-      - name: Test GPUI feature (mise run test-ui-gpui)
-        run: mise run test-ui-gpui
-
-      - name: Consumer observation seam (mise run test-ui-consumer-observation)
-        run: mise run test-ui-consumer-observation
-
-      - name: sccache statistics
-        if: env.RUSTC_WRAPPER != ''
-        shell: bash
-        run: |
-          "$RUSTC_WRAPPER" --show-stats || true
-
-  # Issue #314 RF-GT-05 Phase 2: Linux offscreen pixel-golden lane.
-  # `xvfb-run` provides a virtual X display — no GPU, no physical
-  # screen — and the mise task runs openbox inside it: a window
-  # manager is required for gpui's present path under Xvfb (bare
-  # Xvfb maps the window but presents never land — verified on
-  # mesa 25.x). GPUI renders into real X11 windows through Blade →
-  # lavapipe software Vulkan, and `gpui_driver::capture`'s X11
-  # backend reads the pixels back via `GetImage` — real OS-window
-  # pixels honestly recorded as `CapturePath::RealWindow` with
-  # `os_class=linux`. True render-target offscreen readback is not
-  # exposed by gpui 0.2.2's public API (evidence in
-  # docs/designs/gt-05-ci-offscreen-lanes-design.md), so the lane
-  # name refers to the headless environment, not the capture-path
-  # enum value.
-  ui-gpui-offscreen-verify:
-    name: ui-gpui-offscreen-verify
-    runs-on: ubuntu-latest
-    env:
-      MISE_ENABLE_TOOLS: rust,sccache
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
-        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
-        with:
-          event-sha: ${{ github.sha }}
-          expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
-        with:
-          install: true
-          install_args: --locked rust sccache
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Install GPUI offscreen lane dependencies
+          tools: rust sccache
+          cache_save: "false"
+          cargo_cache_suffix: ui-gpui
+      - name: Install GPUI Linux build and offscreen dependencies
         run: |
           bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
             pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
@@ -1048,117 +183,83 @@ jobs:
             libfontconfig1-dev libfreetype-dev libvulkan-dev libegl-dev \
             libgl1-mesa-dev mesa-vulkan-drivers libvulkan1 \
             xvfb xauth openbox x11-utils fonts-dejavu-core fontconfig
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-ui-gpui-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-ui-gpui-
-
-      # Only a trusted main run produces compiler cache entries.
+        if: runner.os == 'Linux'
+      - name: Fetch locked cargo dependencies
+        run: cargo fetch --locked
       - name: Start compiler cache
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.CI_SCCACHE_DISABLE != '1'
-        continue-on-error: true
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        if: vars.CI_SCCACHE_DISABLE != '1'
+        uses: scarecrow173/actions/actions/compiler-cache@eef6c516ba96260b43d04e9ddf339a047ac5e86e
         with:
-          script: |
-            const { pathToFileURL } = require('node:url');
-            const { startFullCompilerCache } = await import(
-              pathToFileURL(process.env.GITHUB_WORKSPACE + '/ci/compiler-cache.mjs').href);
-            await startFullCompilerCache(core);
-
+          mode: auto
+      - name: Driver boundary guard (mise run check-ui-driver-boundary)
+        run: mise run check-ui-driver-boundary
+      - name: Driver contract fixtures (mise run test-ui-driver-contract)
+        run: mise run test-ui-driver-contract
+      - name: Driver parity fixtures (mise run test-ui-parity)
+        run: mise run test-ui-parity
+      - name: Native slot contract (mise run test-ui-native-slot)
+        run: mise run test-ui-native-slot
+      - name: Component/view fixtures (mise run test-ui-component-view)
+        run: mise run test-ui-component-view
+      - name: Golden core (mise run test-ui-golden)
+        run: mise run test-ui-golden
+      - name: Scenario contract (mise run test-ui-scenario-contract)
+        run: mise run test-ui-scenario-contract
+      - name: Check GPUI feature (mise run check-ui-gpui)
+        run: mise run check-ui-gpui
+      - name: Lint GPUI feature (mise run lint-ui-gpui)
+        if: matrix.os == 'ubuntu-latest'
+        run: mise run lint-ui-gpui
+      - name: Test GPUI feature (mise run test-ui-gpui)
+        run: mise run test-ui-gpui
+      - name: Consumer observation seam (mise run test-ui-consumer-observation)
+        run: mise run test-ui-consumer-observation
       - name: Run offscreen golden lane (mise run test-ui-offscreen-xvfb)
         run: mise run test-ui-offscreen-xvfb
-
-      # Evidence is env-gated inside the test; `always()` keeps the
-      # artifacts even when the lane fails (environment_blocked
-      # diagnosis needs the driver-lab JSONL).
+        if: runner.os == 'Linux'
       - name: Upload offscreen evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: offscreen-evidence-attempt-${{ github.run_attempt }}
           path: evidence/issue-314-offscreen-xvfb/
           if-no-files-found: warn
           retention-days: 30
-
-      - name: sccache statistics
-        if: env.RUSTC_WRAPPER != ''
-        shell: bash
-        run: |
-          "$RUSTC_WRAPPER" --show-stats || true
-
-  # Keep the four independent MSRV test sets and their own summaries
-  # even when the development pin happens to equal the minimum.
   msrv-verify:
     name: msrv-verify
     runs-on: ubuntu-latest
-    env:
-      MISE_ENABLE_TOOLS: rust
-      CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # Issue #366 sha evidence: pin every lane to the trigger snapshot —
-          # lane jobs start at different times and could otherwise float to a
-          # newer ref head between their checkouts.
           ref: ${{ github.sha }}
-
-      - name: Verify actual checkout SHA (v2)
+      - name: Verify actual checkout SHA (v3)
         uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
         with:
           event-sha: ${{ github.sha }}
           expected-sha: ${{ inputs.expected_sha }}
-
-      - name: Set up locked mise tools
-        uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+      - name: Set up locked CI toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@eef6c516ba96260b43d04e9ddf339a047ac5e86e
         with:
-          install: true
-          install_args: --locked rust@1.100.0
-          cache: true
-          cache_key: >-
-            mise-ci-v1-{{platform}}-${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
-          cache_save: false
-          persist_github_token: false
-
-      - name: Restore cargo registry/git index cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-msrv-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-msrv-
-
+          tools: rust@1.100.0
+          cache_save: "false"
+          cargo_cache_suffix: msrv
       - name: Test plugin-core/OFX on MSRV (mise run test-ofx-msrv)
         id: msrv-ofx
         if: ${{ !cancelled() }}
         run: mise run test-ofx-msrv
-
       - name: Test ruviform-ui-test on MSRV (mise run test-ui-test-msrv)
         id: msrv-ui-test
         if: ${{ !cancelled() }}
         run: mise run test-ui-test-msrv
-
       - name: Test ruviform-observability on MSRV (mise run test-observability-msrv)
         id: msrv-observability
         if: ${{ !cancelled() }}
         run: mise run test-observability-msrv
-
       - name: Test IO crates on MSRV (mise run test-io-msrv)
         id: msrv-io
         if: ${{ !cancelled() }}
         run: mise run test-io-msrv
-
-      # Lane evidence only (synvelis msrv-verify 同型): record per-task
-      # outcomes even when an earlier task fails so the run's step summary
-      # shows exactly which MSRV task broke.
       - name: Record lane evidence
         if: always()
         shell: bash
@@ -1176,3 +277,67 @@ jobs:
             echo "| test-observability-msrv | ${{ steps.msrv-observability.outcome || 'not run' }} |"
             echo "| test-io-msrv | ${{ steps.msrv-io.outcome || 'not run' }} |"
           } >> "$GITHUB_STEP_SUMMARY"
+  verify-macos:
+    name: verify-macos
+    runs-on: macos-latest
+    if: vars.CI_MACOS_DISABLED != '1'
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify actual checkout SHA (v3)
+        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487
+        with:
+          event-sha: ${{ github.sha }}
+          expected-sha: ${{ inputs.expected_sha }}
+      - name: Set up locked CI toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@eef6c516ba96260b43d04e9ddf339a047ac5e86e
+        with:
+          tools: rust sccache
+          cache_save: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+      - name: Start compiler cache
+        if: vars.CI_SCCACHE_DISABLE != '1'
+        uses: scarecrow173/actions/actions/compiler-cache@eef6c516ba96260b43d04e9ddf339a047ac5e86e
+        with:
+          mode: auto
+      - name: Type-check workspace (macOS; mise run check-full)
+        run: mise run check-full
+      - name: Build/link workspace (macOS; mise run build-full)
+        run: mise run build-full
+      - name: Test workspace (mise run test-full)
+        run: mise run test-full
+      - name: Check observability feature matrix (mise run check-observability)
+        run: mise run check-observability
+      - name: Test observability feature matrix (mise run test-observability)
+        run: mise run test-observability
+      - name: Lint observability feature matrix (mise run lint-observability)
+        run: mise run lint-observability
+      - name: Type-check host feature (macOS; all targets)
+        run: mise run check-l1-real-plugin
+      - name: Run real-plugin L1 lane (mise run test-l1-real-plugin)
+        run: mise run test-l1-real-plugin
+      - name: Fetch locked cargo dependencies
+        run: cargo fetch --locked
+      - name: Driver boundary guard (mise run check-ui-driver-boundary)
+        run: mise run check-ui-driver-boundary
+      - name: Driver contract fixtures (mise run test-ui-driver-contract)
+        run: mise run test-ui-driver-contract
+      - name: Driver parity fixtures (mise run test-ui-parity)
+        run: mise run test-ui-parity
+      - name: Native slot contract (mise run test-ui-native-slot)
+        run: mise run test-ui-native-slot
+      - name: Component/view fixtures (mise run test-ui-component-view)
+        run: mise run test-ui-component-view
+      - name: Golden core (mise run test-ui-golden)
+        run: mise run test-ui-golden
+      - name: Scenario contract (mise run test-ui-scenario-contract)
+        run: mise run test-ui-scenario-contract
+      - name: Check GPUI feature (mise run check-ui-gpui)
+        run: mise run check-ui-gpui
+      - name: Test GPUI feature (mise run test-ui-gpui)
+        run: mise run test-ui-gpui
+      - name: Consumer observation seam (mise run test-ui-consumer-observation)
+        run: mise run test-ui-consumer-observation

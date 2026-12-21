@@ -22,8 +22,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKOUT_STEP, FULL_CI_JOBS } from "../../provenance/full-ci.mjs";
-import { startFullCompilerCache } from "../../compiler-cache.mjs";
+import { CHECKOUT_STEP_V3, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS } from "../../provenance/full-ci.mjs";
 
 const WORKFLOWS_DIR = fileURLToPath(
   new URL("../../../.github/workflows/", import.meta.url),
@@ -211,80 +210,36 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   assert.match(pr, /nm -D --defined-only .*GetPluginFactory/);
 });
 
-test("Full cache selects only trusted dispatch/main and preserves V2", async () => {
-  const calls = [], exported = new Map();
-  const core = { exportVariable: (key, value) => exported.set(key, value), info() {} };
-  const env = {
-    GITHUB_EVENT_NAME: "workflow_dispatch",
-    GITHUB_REF: "refs/heads/main",
-    RUNNER_OS: "Linux",
-    ACTIONS_RESULTS_URL: "https://example.invalid/cache/",
-    ACTIONS_RUNTIME_TOKEN: "fixture-token",
-  };
-  const run = async (bin, args) => {
-    calls.push([bin, args]);
-    return { stdout: "/trusted/mise/sccache\n" };
-  };
-  for (const bad of [
-    { GITHUB_REF: "refs/tags/main" }, { GITHUB_REF: "refs/heads/debug" },
-    { GITHUB_EVENT_NAME: "pull_request" }, { CI_SCCACHE_DISABLE: "1" },
-  ]) {
-    await startFullCompilerCache(core, { env: { ...env, ...bad }, run });
-  }
-  assert.deepEqual(calls, []);
-  assert.equal(exported.size, 0);
-  await startFullCompilerCache(core, { env, run });
-  assert.deepEqual(calls, [["mise", ["which", "sccache"]], ["/trusted/mise/sccache", ["--version"]]]);
-  assert.equal(exported.get("RUSTC_WRAPPER"), "/trusted/mise/sccache");
-  assert.equal(exported.get("ACTIONS_CACHE_SERVICE_V2"), "on");
-  assert.equal(exported.get("SCCACHE_GHA_VERSION"), "ruviform-v1-Linux");
-  exported.clear();
-  await startFullCompilerCache(core, { env: { ...env, ACTIONS_RUNTIME_TOKEN: "" }, run });
-  assert.deepEqual([...exported.keys()], ["RUSTC_WRAPPER"]);
-});
-
-test("one standard locked mise setup per job, with cache producers only in main verify", () => {
+test("one shared locked setup follows the checkout proof; only canonical main Full jobs request writes", () => {
   const main = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'";
-  const key = "mise-ci-v1-{{platform}}-" + "$" + "{{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}";
   for (const filename of ["ci.yml", PR_FAST_CHECK, "daily-ci.yml"]) {
     const workflow = readWorkflow(filename);
-    assert.doesNotMatch(workflow, /mozilla-actions\/sccache-action|mise_dir:|cache_key_prefix:|cache_save_post:|add_shims_to_path:|mise trust|run: mise install/);
-    for (const job of workflow.split("\njobs:\n")[1].split(/(?=\n  [\w-]+:\n)/).filter((j) => j.includes("\n    steps:\n"))) {
+    assert.doesNotMatch(workflow, /mozilla-actions\/sccache-action|mise_dir:|cache_key_prefix:|run: mise install|ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL/);
+    for (const job of workflow.split("\njobs:\n")[1].split(/(?=\n  [\w-]+:\n)/).filter(j => j.includes("\n    steps:\n"))) {
       const steps = job.split(/\n      - name: /).slice(1);
-      const setup = steps.filter((b) => b.includes("uses: jdx/mise-action@") || b.includes("uses: scarecrow173/actions/actions/setup-ci-toolchain@"));
-      const guard = steps.findIndex((b) => b.includes("actions/verify-checkout@"));
+      const setup = steps.filter(b => b.includes("actions/setup-ci-toolchain@"));
+      const guard = steps.findIndex(b => b.includes("actions/verify-checkout@"));
       assert.equal(setup.length, 1);
       assert.ok(guard >= 0);
-      assert.equal(steps[guard + 1], setup[0], "locked action must immediately follow checkout proof");
-      if (filename === PR_FAST_CHECK) {
-        assert.match(setup[0], /uses: scarecrow173\/actions\/actions\/setup-ci-toolchain@[0-9a-f]{40}/);
-        assert.match(setup[0], /cache_save: "false"/);
-        assert.doesNotMatch(setup[0], /mise_version:/, "the default is the same platform-aware key as Full CI");
-      } else {
-        assert.match(setup[0], /jdx\/mise-action@[0-9a-f]{40}/);
-        assert.match(setup[0], /install: true\n          install_args: --locked /);
-        assert.ok(setup[0].includes(key), "same root/CI lock inputs and runner-aware key");
-        const write = filename === "ci.yml" && /^\s*(?:verify|verify-macos):/.test(job);
-        assert.ok(setup[0].includes("cache_save: " + (write ? "$" + "{{ " + main + " }}" : "false")));
+      assert.equal(steps[guard+1], setup[0]);
+      assert.match(setup[0], /actions\/setup-ci-toolchain@[0-9a-f]{40}/);
+      assert.doesNotMatch(setup[0], /continue-on-error|mise_version:/);
+      const write = filename === "ci.yml" && /^\s*(?:verify|verify-macos):/.test(job);
+      if (write) assert.ok(setup[0].includes("$"+"{{ "+main+" }}"));
+      else assert.match(setup[0], /cache_save: ["']false["']/);
+      if (filename === "daily-ci.yml") {
+        assert.match(setup[0], /tools: node/);
+        assert.match(setup[0], /restore_cargo_cache: ["']false["']/);
+        assert.ok(!steps.some(b=>b.includes("actions/compiler-cache@")));
       }
-      assert.doesNotMatch(setup[0], /continue-on-error:/);
+      if (filename === "ci.yml" && !/^\s*msrv-verify:/.test(job)) {
+        const compiler = steps.find(b => b.startsWith("Start compiler cache\n"));
+        assert.match(compiler, /actions\/compiler-cache@[0-9a-f]{40}/);
+        assert.match(compiler, /mode: auto/);
+        assert.doesNotMatch(compiler, /continue-on-error|SCCACHE_GHA_/);
+      }
     }
   }
-  const ci = readWorkflow("ci.yml");
-  const starts = ci.split(/\n      - name: /).filter((b) => b.startsWith("Start compiler cache\n"));
-  assert.equal(starts.length, 5);
-  for (const start of starts) {
-    assert.ok(start.includes("if: " + main + " && vars.CI_SCCACHE_DISABLE != '1'"));
-    assert.match(start, /continue-on-error: true/);
-    assert.match(start, /ci\/compiler-cache\.mjs/);
-  }
-  const reader = readWorkflow(PR_FAST_CHECK).split(/\n      - name: /).find((b) => b.startsWith("Start compiler cache\n"));
-  assert.match(reader, /if: vars\.CI_SCCACHE_DISABLE != '1'/);
-  assert.match(reader, /uses: scarecrow173\/actions\/actions\/compiler-cache@[0-9a-f]{40}/);
-  assert.match(reader, /mode: read-only/);
-  // Remote unavailability falls back inside the shared action; a proven
-  // violation of read-only mode or zero writes must not be masked here.
-  assert.doesNotMatch(reader, /continue-on-error:|mode: (?:auto|read-write)|namespace:/);
 });
 
 test("contract: ci.yml direct triggers are exactly {workflow_dispatch}", () => {
@@ -375,41 +330,48 @@ test("self-check: nested keys and comments are not triggers", () => {
 
 // Scope contract: shared static lint/format runs once on Linux; cross-OS
 // native build/link and feature execution must remain independently gated.
-test("CI: Linux owns shared lint; Windows/macOS retain OS-L1 checks", () => {
+test("CI: packed required job commands retain their exact approval and OS conditions", () => {
   const ci = readWorkflow("ci.yml");
-  const job = (id) => ciJob(ci, id);
-  const verify = job("verify");
-  const mac = job("verify-macos");
-  assert.ok(verify.includes("rust,sccache,prek,actionlint,node"),
-    "verify lane must activate node for the fmt-check helper");
-  assert.ok(verify.includes("rust sccache prek actionlint node"),
-    "verify lane must install node for the fmt-check helper");
-  for (const command of ["prek run --all-files", "mise run fmt-check", "mise run lint-full"]) {
-    assert.ok(verify.includes("if: matrix.os == 'ubuntu-latest'\n        run: " + command),
-      command + " must be Linux-only");
-    assert.ok(!mac.includes("run: " + command), command + " repeated on macOS");
-  }
-  for (const command of ["mise run check-full", "mise run build-full"]) {
-    assert.ok(verify.includes("if: matrix.os == 'windows-latest'\n        run: " + command),
-      command + " missing on Windows");
-    assert.ok(mac.includes("run: " + command), command + " missing on macOS");
-  }
-  for (const [matrixJob, macJob, lintTask] of [
-    ["ui-gpui-verify", "ui-gpui-verify-macos", "lint-ui-gpui"],
-    ["l1-real-verify", "l1-real-verify-macos", "lint-l1-real-plugin"],
+  for (const [id,lanes] of [
+    ["verify",["verify (ubuntu-latest)","verify (windows-latest)"]],
+    ["ui-gpui-verify",["ui-gpui-verify (ubuntu-latest)","ui-gpui-verify (windows-latest)"]],
+    ["msrv-verify",["msrv-verify"]],
   ]) {
-    const linuxWindows = job(matrixJob);
-    assert.ok(linuxWindows.includes("if: matrix.os == 'ubuntu-latest'\n        run: mise run " + lintTask),
-      matrixJob + ": Clippy must be Linux-only");
-    assert.ok(!job(macJob).includes("run: mise run " + lintTask),
-      macJob + ": duplicate macOS lint");
+    const steps=ciJob(ci,id).split(/\n      - name: /).slice(1);
+    const all=new Set(lanes.flatMap(lane=>PACKED_REQUIRED_STEPS[lane]));
+    for (const lane of lanes) {
+      const expected=new Set(PACKED_REQUIRED_STEPS[lane]);
+      const os=lane.includes("windows")?"windows":"linux";
+      for (const name of all) {
+        const found=steps.filter(block=>block.startsWith(name+"\n"));
+        assert.equal(found.length,1,lane+": "+name);
+        const condition=found[0].match(/^        if: (.+)$/m)?.[1] ?? "";
+        assert.ok(["", "always()", "runner.os == 'Linux'", "always() && runner.os == 'Linux'",
+          "matrix.os == 'ubuntu-latest'", "matrix.os == 'windows-latest'", "$" + "{{ !cancelled() }}"].includes(condition),
+          lane + ": unrecognized eligibility guard for " + name);
+
+        const linux=condition.includes("runner.os == 'Linux'")||condition.includes("matrix.os == 'ubuntu-latest'");
+        const win=condition.includes("matrix.os == 'windows-latest'");
+        assert.equal((!linux||os==="linux")&&(!win||os==="windows"),expected.has(name),lane+": unexpected OS filter for "+name);
+        assert.doesNotMatch(found[0], /continue-on-error:/);
+      }
+    }
   }
-  assert.ok(job("l1-real-verify").includes("run: mise run check-l1-real-plugin"));
-  assert.ok(job("l1-real-verify-macos").includes("run: mise run check-l1-real-plugin"));
-  for (const j of ["verify", "verify-macos",
-    "ui-gpui-verify", "ui-gpui-verify-macos", "l1-real-verify", "l1-real-verify-macos"]) {
-    assert.ok(/\brun: mise run test-/.test(job(j)), j + ": no native test");
+  const verify=ciJob(ci,"verify");
+  assert.match(verify, /rust sccache prek actionlint node cargo-nextest cargo-machete/);
+  assert.match(verify, /cargo machete --skip-target-dir --skip crates\/ruviform-ui-test\/fixtures\/driver-lab\/boundary\/negative/);
+  assert.match(verify, /retention-days: 14/);
+  assert.match(verify, /continue-on-error: true\n        timeout-minutes: 1\n        uses: scarecrow173\/actions\/actions\/summarize-build-audit@[0-9a-f]{40}/);
+  const mac=ciJob(ci,"verify-macos");
+  assert.match(mac, /if: vars\.CI_MACOS_DISABLED != '1'/);
+  assert.match(mac, /timeout-minutes: 60/);
+  assert.match(mac, /continue-on-error: true/);
+  for (const task of ["check-full","build-full","test-full","check-observability","test-observability",
+    "check-l1-real-plugin","test-l1-real-plugin","check-ui-driver-boundary","test-ui-driver-contract","test-ui-native-slot",
+    "test-ui-parity","test-ui-component-view","test-ui-golden","test-ui-scenario-contract","check-ui-gpui","test-ui-gpui","test-ui-consumer-observation"]) {
+    assert.ok(mac.includes("run: mise run "+task+"\n"),"missing macOS observation: "+task);
   }
+  for (const id of ["verify","ui-gpui-verify","msrv-verify"]) assert.doesNotMatch(ciJob(ci,id),/^    needs:/m);
 });
 
 test("CI: native GPUI stays; retired Web SDK lanes, tasks and packages stay absent", () => {
@@ -456,7 +418,7 @@ test("CI: MSRV install and all four task sets use the workspace minimum", () => 
   assert.ok(minimum, "missing workspace rust-version");
   const version = minimum.split(".").length === 2 ? minimum + ".0" : minimum;
   const job = ciJob(readWorkflow("ci.yml"), "msrv-verify");
-  assert.ok(job.includes("install_args: --locked rust@" + version + "\n"));
+  assert.ok(job.includes("tools: rust@" + version + "\n"));
   const mise = read("mise.toml").replaceAll("\r\n", "\n");
   for (const [name, count] of [["ofx", 1], ["ui-test", 1], ["observability", 1], ["io", 2]]) {
     const task = "test-" + name + "-msrv";
@@ -480,12 +442,12 @@ test("contract: every Full CI job uses the same unconditional actual-checkout gu
     } else {
       expanded.push(name);
     }
-    const start = job.indexOf("      - name: " + CHECKOUT_STEP + "\n");
+    const start = job.indexOf("      - name: " + CHECKOUT_STEP_V3 + "\n");
     assert.ok(start >= 0, id + " checkout guard");
     const guard = job.slice(start).split("\n      - ")[0];
     assert.match(job.slice(0, start), /ref: \$\{\{ github.sha \}\}/);
     // Reject drifting refs and any change to case/empty-SHA/working-directory policy.
-    assert.equal(job.split("\n").filter(line => line === "      - name: " + CHECKOUT_STEP).length, 1);
+    assert.equal(job.split("\n").filter(line => line === "      - name: " + CHECKOUT_STEP_V3).length, 1);
     assert.deepEqual(guard.trimEnd().split("\n").slice(1), [
       "        uses: scarecrow173/actions/actions/verify-checkout@5ba588fb775872704349a9bc9fa64fa353f0e487",
       "        with:",
@@ -494,7 +456,7 @@ test("contract: every Full CI job uses the same unconditional actual-checkout gu
     ]);
     assert.doesNotMatch(guard, /\n\s+(?:if|continue-on-error):/);
   }
-  assert.deepEqual(expanded.sort(), [...FULL_CI_JOBS].sort());
+  assert.deepEqual(expanded.sort(), [...PACKED_REQUIRED_JOBS,MACOS_OBSERVED_JOB].sort());
   assert.match(ciJob(ci, "verify"), /run: mise run test-ci-static/);
   assert.doesNotMatch(ci, /^  ci-summary:|ci-summary-report/m);
 });
