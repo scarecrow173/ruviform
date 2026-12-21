@@ -957,6 +957,18 @@ if [[ ${MISE_ENV:-} == ci && ${RUNNER_OS:-} == Linux ]]; then
   fi
   cargo test "${git_tree[@]}" -- --ignored --exact
 fi
+
+# Select only the held-parent contract group, not the subprocess-only entry.
+if [[ ${MISE_ENV:-} == ci && ${RUNNER_OS:-} == Linux ]]; then
+  held_parent=(--locked --profile ci -p ruviform-io-file --test os_publish held_parent::)
+  test_list="$(cargo test "${held_parent[@]}" -- --ignored --list)"
+  selected=$(grep -c '^held_parent::[^:]*: test$' <<< "$test_list" || true)
+  if [[ $selected != 7 ]]; then
+    printf 'Expected 7 held-parent tests, got %s:\n%s\n' "$selected" "$test_list" >&2
+    exit 1
+  fi
+  cargo test "${held_parent[@]}" -- --ignored --test-threads=1
+fi
 '''
 env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %}0{% else %}{{ env.CARGO_INCREMENTAL | default(value="1") }}{% endif %}' }
 
@@ -1370,6 +1382,33 @@ ruviform_test_tmp_parse_fixed ${1+"$@"}
 xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox >/dev/null 2>&1 & i=0; while [ $i -lt 50 ]; do xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break; sleep 0.1; i=$((i+1)); done; exec cargo test -p ruviform-ui-gpui --features real-scenario --test real_window -- --test-threads=1'
 '''
 
+[tasks.test-ui-offscreen-renderer]
+description = "Run six true GPUI offscreen Vulkan readback tests on Linux with an explicit Mesa lavapipe ICD and no display"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source tools/test-tmp.sh
+ruviform_test_tmp_parse_fixed ${1+"$@"}
+test "$(uname -s)" = Linux
+shopt -s nullglob
+drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+test "${#drivers[@]}" -eq 1
+export VK_DRIVER_FILES="${drivers[0]}" VK_ICD_FILENAMES="${drivers[0]}"
+unset DISPLAY WAYLAND_DISPLAY
+printf 'Mesa lavapipe ICD: %s\n' "$VK_DRIVER_FILES"
+for target in offscreen dock_workbench; do
+  expected=4
+  if [[ "$target" == dock_workbench ]]; then expected=2; fi
+  args=(--locked --profile ci -p ruviform-ui-gpui --features gpui-offscreen-test --test "$target")
+  listed="$(cargo test "${args[@]}" -- --ignored --list)"
+  printf '%s\n' "$listed"
+  actual="$(grep -c ': test$' <<< "$listed" || true)"
+  test "$actual" -eq "$expected"
+  cargo test "${args[@]}" -- --ignored --nocapture --test-threads=1
+done
+'''
+
 # Issue #313 RF-GT-04 slice S1 real-OS input lane (manual): the
 # RealOsPointerOrKeyboard capability E2E — `RealOsGuiTest::os_*` ops
 # drive Win32 SendInput through the real foreground path on an
@@ -1600,6 +1639,9 @@ cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host
 cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --lib --bins
 cargo test -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e -- --ignored --test-threads=1
 cargo build -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
+if [[ ${MISE_ENV:-} == ci && ( ${RUNNER_OS:-} == Linux || ${RUNNER_OS:-} == Windows ) ]]; then
+  bash ci/verify-real-abi.sh standard
+fi
 cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --lib --bins
 cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e -- --ignored --test-threads=1
 cargo test -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner --test l1_generic_artifact_runner_e2e -- --ignored --test-threads=1
@@ -1661,6 +1703,9 @@ check_selection c5 2 "$c5_list" c5_editor_state_live_l1 c5_editor_pair_exit_and_
 CARGO_TARGET_DIR=target/l1-c5-fixture cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e c5_editor -- --ignored --test-threads=1
 c5_end=$(date +%s)
 printf 'c5 execution complete: tests=2 elapsed=%ss\n' "$((c5_end-c5_start))"
+if [[ ${MISE_ENV:-} == ci && ${RUNNER_OS:-} == Windows ]]; then
+  bash ci/verify-real-abi.sh stateful
+fi
 '''
 
 [tasks.check-l1-real-plugin]

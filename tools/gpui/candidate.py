@@ -172,6 +172,7 @@ def prepare(out, fork_rev=None):
     a, b = out / "A", out / "B"
     for cwd in (a, b):
         run(out, "git", "clone", "--no-checkout", ROOT, cwd)
+        # TRIAL_BASE still has the retired ffi-poc workspace member.
         run(cwd, "git", "sparse-checkout", "set", "crates", "drivers", "ffi-poc",
             "tools", "ui", "vendor", "ci")
         run(cwd, "git", "-c", "core.autocrlf=false", "checkout", "--detach", TRIAL_BASE)

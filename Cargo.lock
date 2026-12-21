@@ -5805,16 +5805,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ruviform-ffi-poc"
-version = "0.1.0"
-dependencies = [
- "cc",
- "find-msvc-tools",
- "mlua",
- "serde_json",
-]
-
-[[package]]
 name = "ruviform-graph"
 version = "0.1.0"
 dependencies = [
