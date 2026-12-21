@@ -3,7 +3,7 @@
 // existing local origin/main tracking ref and the published PR rules.
 import { execFileSync, spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { resolve, relative, sep } from "node:path";
+import { resolve, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { cargoMetadata, resolveScope } from "./resolve-scope.mjs";
 
@@ -14,16 +14,54 @@ const prose = p => /^(?:README|CHANGELOG|CONTRIBUTING)(?:\.[a-z]{2}(?:-[A-Za-z]{
 const pathSafe = p => typeof p === "string" && p.length && !p.startsWith("/") && !/[\\:\u0000-\u001f\u007f]/.test(p) &&
   p.split("/").every(part => part && part !== "." && part !== "..");
 
+const unresolved = () => ({ base:null, changed:null, deleted:[], nonRegular:[] });
+const regularModes = new Set(["000000","100644","100755"]);
+function rawDiff(raw) {
+  const items=splitPaths(raw);
+  if (items.length%2!==0) throw new Error("Incomplete diff records.");
+  const result=[];
+  for (let i=0;i<items.length;i+=2) {
+    const row=/^:([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ ([ADMT])$/.exec(items[i]);
+    if (!row || !pathSafe(items[i+1])) throw new Error("Invalid diff record.");
+    result.push({path:items[i+1],deleted:row[3]==="D",
+      nonRegular:!regularModes.has(row[1]) || !regularModes.has(row[2])});
+  }
+  return result;
+}
+
 export function workingDiff(git) {
   try {
-    const base = git(["merge-base", "HEAD", "refs/remotes/origin/main"]).trim();
-    if (!sha.test(base)) return {base: null, changed: null};
-    const against = splitPaths(git(["diff","--no-ext-diff","--no-textconv","--name-only","--no-renames","-z",base,"--"]));
-    const staged = splitPaths(git(["diff","--cached","--no-ext-diff","--no-textconv","--name-only","--no-renames","-z",base,"--"]));
-    const untracked = splitPaths(git(["ls-files","--others","--exclude-standard","-z","--"]));
-    const changed = [...new Set([...against,...staged,...untracked])].sort();
-    return changed.every(pathSafe) ? {base, changed} : {base:null, changed:null};
-  } catch { return {base: null, changed: null}; }
+    const base=git(["merge-base","HEAD","refs/remotes/origin/main"]).trim();
+    if (!sha.test(base)) return unresolved();
+    const diff=(ref,options=[])=>rawDiff(git(["diff",...options,"--raw","--no-ext-diff","--no-textconv","--no-renames","-z",ref,"--"]));
+    const against=diff(base), staged=diff(base,["--cached"]), stagedHead=diff("HEAD",["--cached"]);
+    const untracked=splitPaths(git(["ls-files","--others","--exclude-standard","-z","--"]));
+    // Relative to HEAD catches a staged deletion of a feature-only path,
+    // even if the staged result no longer differs from the main baseline.
+    const changed=[...new Set([...against,...staged,...stagedHead].map(row=>row.path).concat(untracked))].sort();
+    const deleted=[...new Set([...staged,...stagedHead].filter(row=>row.deleted).map(row=>row.path))].sort();
+    const nonRegular=[...new Set([...against,...staged,...stagedHead].filter(row=>row.nonRegular).map(row=>row.path))].sort();
+    return changed.every(pathSafe) ? {base,changed,deleted,nonRegular} : unresolved();
+  } catch { return unresolved(); }
+}
+
+function inspectPath(root,path) {
+  const name=resolve(root,path);
+  try {
+    const item=lstatSync(name);
+    if (!item.isFile() || item.isSymbolicLink() || relative(name,realpathSync(name))!=="") return "unsafe";
+    return process.platform!=="win32" && (item.mode & 0o111)!==0 ? "executable" : "plain";
+  } catch (error) { return error?.code==="ENOENT" ? "absent" : "unsafe"; }
+}
+
+function splitDeletedFiles(snapshot, inspect) {
+  const present=snapshot.deleted.filter(path=>inspect(path)!=="absent");
+  if (present.length===0) return false;
+  console.error("Preflight stopped: staged deletions still exist in the worktree: " +
+    present.slice(0,5).map(path=>JSON.stringify(path)).join(", ") +
+    (present.length>5 ? " and "+(present.length-5)+" more." : ".") +
+    " Reconcile the index and worktree before verifying.");
+  return true;
 }
 
 // Preflight only warns about test growth; it does not summarize Cargo timing
@@ -73,10 +111,15 @@ function main() {
   const git=(args,maxBuffer=8*1024*1024)=>execFileSync("git",args,{encoding:"utf8",maxBuffer,stdio:["ignore","pipe","ignore"]});
   const root=git(["rev-parse","--show-toplevel"]).trim();
   process.chdir(root);
+  const inspect=path=>inspectPath(root,path);
   if (process.argv[2]==="--verify") {
     let changed;
     try { changed=JSON.parse(process.env.RVF_PREFLIGHT_DIFF??"null"); }catch { changed=null; }
-    const mode=Array.isArray(changed)&&changed.every(pathSafe)?"adaptive":"full";
+    const current=workingDiff(git);
+    if (splitDeletedFiles(current,inspect)) return 2;
+    const mode=Array.isArray(changed) && changed.every(pathSafe) &&
+      JSON.stringify(changed)===JSON.stringify(current.changed) &&
+      current.nonRegular.length===0 && changed.every(path=>inspect(path)!=="unsafe") ? "adaptive" : "full";
     const scoped=resolveScope({mode,changedFiles:changed,metadata:mode==="adaptive"?cargoMetadata(root):null});
     return spawnSync("bash",["ci/pr/verify-fast.sh"],{
       cwd:root,stdio:"inherit",env:{...process.env,VERIFY_MODE:scoped.mode,
@@ -84,26 +127,19 @@ function main() {
     }).status??1;
   }
   if (process.argv[2]!==undefined) throw new Error("Invalid preflight invocation.");
-  const {base,changed}=workingDiff(git);
+  const snapshot=workingDiff(git);
+  const {base,changed,nonRegular}=snapshot;
+  if (splitDeletedFiles(snapshot,inspect)) return 2;
   if (changed?.length===0) { console.log("Preflight: no changes relative to local origin/main."); return 0; }
-  const inspect=path=>{
-    const name=resolve(root,path);
-    try {
-      const item=lstatSync(name);
-      const actual=relative(root,realpathSync(name));
-      if (!item.isFile() || item.isSymbolicLink() || actual===".." || actual.startsWith(".."+sep) ||
-          (process.platform!=="win32" && (item.mode & 0o111)!==0)) return "unsafe";
-      return "plain";
-    } catch (error) { return error?.code==="ENOENT" ? "absent" : "unsafe"; }
-  };
-  if (changed?.length<=100 && changed.every(path=>plainProse(path,base,git,inspect))) {
+  const safeToScope=nonRegular.length===0 && changed?.every(path=>inspect(path)!=="unsafe");
+  if (safeToScope && changed.length<=100 && changed.every(path=>plainProse(path,base,git,inspect))) {
     const files=["ci/summary/tests/instruction-routes.test.mjs","ci/summary/tests/doc-paths.test.mjs"];
     return spawnSync(process.execPath,["--test",...files],{stdio:"inherit"}).status??1;
   }
   if (!base) console.warn("No dependable local origin/main baseline; running full verification.");
   // Keep docs-only genuinely cheap even on a cold developer machine.
   // Once code checks are necessary, provision precisely the locked tools.
-  const serialized=JSON.stringify(changed);
+  const serialized=JSON.stringify(safeToScope ? changed : null);
   const status=spawnSync("mise",["-E","ci","--locked","exec","node","rust","cargo-nextest","--","node","ci/pr/preflight.mjs","--verify"],{
     cwd:root,stdio:"inherit",env:{...process.env,MISE_ENABLE_TOOLS:"node,rust,cargo-nextest",
       MISE_ACTIVATE_AGGRESSIVE:"1",CARGO_INCREMENTAL:"0",RVF_PREFLIGHT_DIFF:Buffer.byteLength(serialized)<=12*1024?serialized:"null"},
@@ -112,9 +148,8 @@ function main() {
     const readBase=path=>{try{return git(["show",base+":"+path],2*1024*1024);}catch{return "";}};
     const readWork=path=>{
       const name=resolve(root,path);
-      const inside=relative(root,name);
-      if (inside===".."||inside.startsWith(".."+sep)) return "";
-      try{const file=lstatSync(name);return file.isFile()&&file.size<2*1024*1024?readFileSync(name,"utf8"):"";}catch{return "";}
+      if (!["plain","executable"].includes(inspect(path))) return "";
+      try{const file=lstatSync(name);return file.size<2*1024*1024?readFileSync(name,"utf8"):"";}catch{return "";}
     };
     const delta=testDeltas(changed,readBase,readWork);
     if(delta.warning)console.warn("Test growth (estimate): "+delta.test+" lines / "+delta.cases+" tests. Keep coverage; prefer shared helpers or table tests.");

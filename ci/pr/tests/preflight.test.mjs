@@ -1,24 +1,57 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { execFileSync, spawnSync } from "node:child_process";
+import { writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
 import { plainProse, testDeltas, workingDiff } from "../preflight.mjs";
 
 const sha="a".repeat(40);
-test("local preflight includes committed/staged/worktree files and distinct untracked sources without running fetch", () => {
+const raw=(path,status="M",from="100644",to="100644")=>":"+from+" "+to+" 0000000 1234abc "+status+"\0"+path+"\0";
+test("local preflight includes committed, staged, worktree and untracked changes without running fetch", () => {
   const called=[];
   function git(args) {
     called.push(args);
     if(args[0]==="merge-base")return sha+"\n";
-    if(args[0]==="diff"&&args.includes("--cached"))return "staged-reverted-in-worktree.rs\u0000";
-    if(args[0]==="diff")return "crates/a/src/lib.rs\u0000deleted.rs\u0000";
-    return "crates/a/src/lib.rs\u0000untracked.rs\u0000";
+    if(args[0]==="diff"&&args.includes("HEAD"))return raw("feature-only.rs","D","100644","000000");
+    if(args[0]==="diff"&&args.includes("--cached"))return raw("staged-reverted.rs")+raw("deleted.rs","D","100644","000000");
+    if(args[0]==="diff")return raw("crates/a/src/lib.rs")+raw("after.rs","T","100644","120000");
+    return "crates/a/src/lib.rs\0untracked.rs\0";
   }
-  assert.deepEqual(workingDiff(git),{base:sha,changed:["crates/a/src/lib.rs","deleted.rs","staged-reverted-in-worktree.rs","untracked.rs"]});
-  assert.deepEqual(called.map(args=>args[0]),["merge-base","diff","diff","ls-files"]);
+  assert.deepEqual(workingDiff(git),{base:sha,changed:["after.rs","crates/a/src/lib.rs","deleted.rs",
+    "feature-only.rs","staged-reverted.rs","untracked.rs"],deleted:["deleted.rs","feature-only.rs"],nonRegular:["after.rs"]});
+  assert.deepEqual(called.map(args=>args[0]),["merge-base","diff","diff","diff","ls-files"]);
   assert.ok(called[1].includes("--no-renames"));
 });
 test("missing/corrupt base or diff paths hold toward full; never return an empty green diff", () => {
-  assert.deepEqual(workingDiff(()=>{throw Error("missing origin/main")}),{base:null,changed:null});
-  assert.deepEqual(workingDiff(args=>args[0]==="merge-base"?sha:"../../external.rs\u0000"),{base:null,changed:null});
+  const unknown={base:null,changed:null,deleted:[],nonRegular:[]};
+  assert.deepEqual(workingDiff(()=>{throw Error("missing origin/main")}),unknown);
+  assert.deepEqual(workingDiff(args=>args[0]==="merge-base"?sha:raw("../../external.rs")),unknown);
+});
+
+for (const inBase of [true,false]) test("ignored recreated staged deletion is rejected: base="+inBase,(t)=>{
+  const fixture=mkdtempInTestTmp("preflight-deletion-");
+  t.after(()=>rmSync(fixture,{recursive:true,force:true}));
+  const git=(...args)=>execFileSync("git",args,{cwd:fixture,encoding:"utf8"}).trim();
+  const commit=(message)=>git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","--allow-empty","-qm",message);
+  const path="removed.rs";
+  git("init","-q");
+  if (inBase) { writeFileSync(join(fixture,path),"// tracked\n"); git("add","--",path); }
+  commit("base");
+  git("update-ref","refs/remotes/origin/main",git("rev-parse","HEAD"));
+  if (!inBase) { writeFileSync(join(fixture,path),"// feature tracked\n"); git("add","--",path); commit("feature"); }
+  git("rm","--cached","--",path);
+  writeFileSync(join(fixture,path),"// ignored, not staged\n");
+  writeFileSync(join(fixture,".git","info","exclude"),"/"+path+"\n");
+  assert.equal(git("ls-files","--others","--exclude-standard"),"");
+  const script=fileURLToPath(new URL("../preflight.mjs",import.meta.url));
+  for(const args of [[],["--verify"]]){
+    const result=spawnSync(process.execPath,[script,...args],{cwd:fixture,encoding:"utf8"});
+    assert.equal(result.status,2,result.stderr);
+    assert.match(result.stderr,/staged deletions still exist in the worktree/);
+    assert.match(result.stderr,/removed\.rs/);
+  }
 });
 test("fixture and unchanged body text cannot hide a test growth warning", () => {
   const files=["crates/one/tests/test.rs","crates/one/fixtures/fixtures.rs"];
