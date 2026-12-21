@@ -1867,3 +1867,11 @@ raw_args = true
 # 実体は docker/linux-verify/verify-docker.sh（mise が Windows で複数行
 # script を一時ファイル化する際の改行コード差異を回避し、単体実行も可能にする）
 run = "bash docker/linux-verify/verify-docker.sh"
+
+[tasks.verify-pr-fast]
+description = "Run the selected SDK lint, ABI and test scope"
+run = "bash ci/pr/verify-fast.sh"
+
+[tasks.test-ci-pr]
+description = "Test PR scope and commands without installing Rust dependencies"
+run = "node --test ci/pr/tests/"
