@@ -308,6 +308,7 @@ test("packed verification never accepts skipped, missing or duplicated product c
     ["verify (ubuntu-latest)", /io-structured feature/],
     ["verify (windows-latest)", /Build\/link workspace/],
     ["verify (windows-latest)", /Run real-plugin/],
+    ["verify (windows-latest)", /dedicated c3\/c5 fixture/],
     ["verify (windows-latest)", /observability feature/],
     ["ui-gpui-verify (ubuntu-latest)", /Run offscreen golden/],
     ["ui-gpui-verify (windows-latest)", /Driver parity/],

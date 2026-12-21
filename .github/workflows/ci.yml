@@ -126,6 +126,9 @@ jobs:
         run: mise run check-l1-real-plugin
       - name: Run real-plugin L1 lane (mise run test-l1-real-plugin)
         run: mise run test-l1-real-plugin
+      - name: Run dedicated c3/c5 fixture L1 lane (mise run test-l1-c3-c5-fixtures)
+        if: matrix.os == 'windows-latest'
+        run: mise run test-l1-c3-c5-fixtures
       - name: Lint host feature (mise run lint-l1-real-plugin)
         if: matrix.os == 'ubuntu-latest'
         run: mise run lint-l1-real-plugin
