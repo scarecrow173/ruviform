@@ -3,31 +3,20 @@
 //! The fixture child is this package's `l1-test-worker`; every assertion goes
 //! through the public `PluginHost` surface, not the internal L1 facade.
 
-use std::ffi::OsString;
-
 use ruviform_audio_core::SampleRate;
-use ruviform_plugin_core::{PluginDescriptor, ProcessConfig};
+use ruviform_plugin_core::ProcessConfig;
 use ruviform_plugin_host::{
     ENDPOINT_DETACH_RECEIPT_CAPACITY, EndpointBounds, EndpointDetachStatus, EndpointDetachToken,
-    EndpointDetachUnknown, EndpointDetachUnobservability, HostCommand, HostReply, OutOfProcessSpec,
-    PluginEndpoint, PluginHandle, PluginHost,
+    EndpointDetachUnknown, EndpointDetachUnobservability, HostCommand, HostReply, PluginEndpoint,
+    PluginHandle, PluginHost,
 };
 
-const WORKER_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
-    id: "org.ruviform.test.l1-test-worker",
-    name: "L1 Test Worker",
-    vendor: "Ruviform",
-    version: "0.1.0",
-    features: &[],
-};
+mod l1_worker;
+use l1_worker::{WORKER_DESCRIPTOR, worker_spec};
 
 fn host_with_worker() -> PluginHost {
     let mut host = PluginHost::new();
-    host.register_out_of_process(OutOfProcessSpec::new(
-        WORKER_DESCRIPTOR,
-        OsString::from(env!("CARGO_BIN_EXE_l1-test-worker")),
-    ))
-    .unwrap();
+    host.register_out_of_process(worker_spec()).unwrap();
     host
 }
 

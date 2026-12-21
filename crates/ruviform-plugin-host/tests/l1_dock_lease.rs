@@ -1,25 +1,21 @@
 //! Host-side lease/capability agreement over a real IPC connection. The
 //! opt-in worker checks the command payload; it does not create a window.
-use ruviform_plugin_core::{ParentLease, PluginDescriptor};
+use ruviform_plugin_core::ParentLease;
 use ruviform_plugin_host::{
     AttachMode, EditorOpError, EditorSessionOps, EditorSize, HostCommand, HostReply, L1EditorOps,
-    OutOfProcessSpec, ParentSlotLease, PluginEditorSessions, PluginHandle, PluginHost, Support,
+    ParentSlotLease, PluginEditorSessions, PluginHandle, PluginHost, Support,
 };
 
-const WORKER: PluginDescriptor = PluginDescriptor {
-    id: "org.ruviform.test.l1-test-worker",
-    name: "L1 Test Worker",
-    vendor: "Ruviform",
-    version: "0.1.0",
-    features: &[],
-};
+mod l1_worker;
+use l1_worker::{WORKER_DESCRIPTOR, worker_spec};
+
 const SIZE: EditorSize = EditorSize {
     width: 320.0,
     height: 240.0,
 };
 
 fn worker(floating: bool) -> (PluginHost, PluginHandle) {
-    let mut spec = OutOfProcessSpec::new(WORKER, env!("CARGO_BIN_EXE_l1-test-worker").into());
+    let mut spec = worker_spec();
     spec.args.push("--dock-lease-probe".into());
     if floating {
         spec.args.push("--gui-capable".into());
@@ -28,7 +24,7 @@ fn worker(floating: bool) -> (PluginHost, PluginHandle) {
     host.register_out_of_process(spec).unwrap();
     let HostReply::Instantiated { handle } = host
         .execute(HostCommand::Instantiate {
-            plugin_id: WORKER.id.into(),
+            plugin_id: WORKER_DESCRIPTOR.id.into(),
         })
         .unwrap()
     else {
