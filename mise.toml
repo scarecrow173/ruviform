@@ -1660,7 +1660,7 @@ trap 'rm -f "$c3_list" "$c5_list"' EXIT
 
 c3_start=$(date +%s)
 CARGO_TARGET_DIR=target/l1-c3-fixture cargo build -p ruviform-plugin-test-vst3 --features c3-fixture
-CARGO_TARGET_DIR=target/l1-c3-fixture cargo test -p ruviform-plugin-test-vst3 --features c3-fixture --test host_path editor_state_round_trips_twice_over_dedicated_l1 -- --list > "$c3_list"
+CARGO_TARGET_DIR=target/l1-c3-fixture cargo test -p ruviform-plugin-test-vst3 --features c3-fixture --test host_path editor_state_round_trips_twice_over_dedicated_l1 -- --ignored --exact --list > "$c3_list"
 check_selection c3 1 "$c3_list" editor_state_round_trips_twice_over_dedicated_l1
 CARGO_TARGET_DIR=target/l1-c3-fixture cargo test -p ruviform-plugin-test-vst3 --features c3-fixture --test host_path editor_state_round_trips_twice_over_dedicated_l1 -- --ignored --exact --test-threads=1
 c3_end=$(date +%s)
@@ -1668,7 +1668,7 @@ printf 'c3 execution complete: tests=1 elapsed=%ss\n' "$((c3_end-c3_start))"
 
 c5_start=$(date +%s)
 CARGO_TARGET_DIR=target/l1-c5-fixture cargo build -p ruviform-plugin-test-clap --features c5-fixture
-CARGO_TARGET_DIR=target/l1-c5-fixture cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e c5_editor -- --list > "$c5_list"
+CARGO_TARGET_DIR=target/l1-c5-fixture cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e c5_editor -- --ignored --list > "$c5_list"
 check_selection c5 2 "$c5_list" c5_editor_state_live_l1 c5_editor_pair_exit_and_recreate_preserves_other
 CARGO_TARGET_DIR=target/l1-c5-fixture cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e c5_editor -- --ignored --test-threads=1
 c5_end=$(date +%s)
