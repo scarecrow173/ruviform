@@ -12,8 +12,8 @@ const inside = (root, path) => {
   const rel = relative(root, path);
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
 };
-const full = (mode, reason) => ({
-  mode, reason, packages: [], needGpui: true, needLinuxAudio: true, needPluginAbi: true,
+const full = (reason) => ({
+  mode: "full", reason, packages: [], needGpui: true, needLinuxAudio: true, needPluginAbi: true,
 });
 const relativeGitPath = (name) => typeof name === "string" && name.length > 0 && name.length <= 2000 &&
   !name.startsWith("/") && !/[\\:\u0000-\u001f\u007f]/.test(name) &&
@@ -62,25 +62,25 @@ function closure(start, edge) {
 }
 
 export function resolveScope({ mode, metadata, changedFiles }) {
-  if (mode === "mq-full" || mode === "full") return full(mode, "explicit-full");
+  if (mode === "full") return full("explicit-full");
   if (mode === "skip") return {mode, packages: [], reason: "prose-only", needGpui: false, needLinuxAudio: false, needPluginAbi: false};
   if (mode !== "adaptive" || !Array.isArray(changedFiles) || !changedFiles.length || changedFiles.length > 3000 ||
-      !changedFiles.every(relativeGitPath)) return full("full", "ambiguous-diff");
+      !changedFiles.every(relativeGitPath)) return full("ambiguous-diff");
   // Full Rustdoc coverage is required for READMEs embedded by include_str!;
   // likewise no adaptive execution for unknown fixtures or build inputs.
-  if (changedFiles.some(file => !/^crates\/[^/]+\/.+\.rs$/.test(file) || /(?:^|\/)(?:build\.rs|fixtures?|goldens?|tools|ci|\.cargo|\.github)(?:\/|$)/.test(file))) return full("full", "non-source-diff");
+  if (changedFiles.some(file => !/^crates\/[^/]+\/.+\.rs$/.test(file) || /(?:^|\/)(?:build\.rs|fixtures?|goldens?|tools|ci|\.cargo|\.github)(?:\/|$)/.test(file))) return full("non-source-diff");
   const plan = graph(metadata);
-  if (plan == null) return full("full", "ambiguous-workspace");
+  if (plan == null) return full("ambiguous-workspace");
   const touched = new Set();
   for (const name of changedFiles) {
     const absolute = resolve(plan.root, name);
     const owners = plan.members.filter(member => inside(member.dir, absolute)).sort((a, b) => b.dir.length - a.dir.length);
     const owner = owners[0];
-    if (!owner) return full("full", "unowned-source");
+    if (!owner) return full("unowned-source");
     touched.add(owner);
   }
   const affected = closure(touched, "reverse");
-  if (affected.size * 2 > plan.members.length) return full("full", "broad-reverse-dependencies");
+  if (affected.size * 2 > plan.members.length) return full("broad-reverse-dependencies");
   const dependencies = [...closure(affected, "forward")];
   const external = new Set(dependencies.flatMap(member => member.dependencies.map(dep => dep.name)));
   return {

@@ -30,7 +30,7 @@ test("follows reverse optional/dev/path dependencies, including indirect consume
 });
 
 test("unknown, embedded docs, native fixture, broad and malformed inputs fail toward Full", () => {
-  for (const file of ["crates/dsp/README.md", "crates/dsp/tests/golden.wav", "vendor/foo/src/lib.rs",
+  for (const file of ["Cargo.toml", "Cargo.lock", "mise.toml", "mise.lock", "mise.ci.toml", "mise.ci.lock", "crates/dsp/README.md", "crates/dsp/tests/golden.wav", "vendor/foo/src/lib.rs",
     "crates/dsp/../../Cargo.toml", "crates/absent/src/lib.rs", "/crates/dsp/src/lib.rs"]) {
     assert.equal(scoped(file).mode, "full", file);
   }
@@ -47,10 +47,11 @@ test("registry packages never accidentally become workspace reverse edges", () =
   assert.ok(!scoped("crates/dsp/src/lib.rs", metadata).packages.includes("example"));
 });
 
-test("explicit full and merge-queue modes never use incomplete workspace evidence", () => {
-  for (const mode of ["full", "mq-full"]) {
+test("full and unsupported inputs both keep the complete required scope", () => {
+  for (const [mode, reason] of [["full", "explicit-full"], ["mq-full", "ambiguous-diff"], ["unknown", "ambiguous-diff"]]) {
     const scope = resolveScope({mode, metadata: null, changedFiles: []});
-    assert.equal(scope.mode, mode);
+    assert.equal(scope.mode, "full");
+    assert.equal(scope.reason, reason);
     assert.ok(scope.needGpui && scope.needLinuxAudio && scope.needPluginAbi);
   }
 });

@@ -140,7 +140,7 @@ export function directTriggers(block) {
   return triggers;
 }
 
-const BANNED = ["pull_request_target", "push"];
+const BANNED = ["pull_request_target", "push", "merge_group"];
 const PR_FAST_CHECK = "pr-fast-check.yml";
 
 test("every workflow file declares an `on:` block (no vacuous scan)", () => {
@@ -170,15 +170,13 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   const command = readFileSync(new URL("../../pr/verify-fast.sh", import.meta.url), "utf8");
   for (const file of workflowFiles()) {
     const triggers = directTriggers(onBlock(readWorkflow(file))) ?? [];
-    for (const trigger of ["pull_request","merge_group"]) {
-      assert.equal(triggers.includes(trigger), file === PR_FAST_CHECK, file + ": " + trigger);
-    }
+    assert.equal(triggers.includes("pull_request"), file === PR_FAST_CHECK, file);
   }
-  assert.deepEqual(directTriggers(onBlock(pr)), ["pull_request","merge_group"]);
+  assert.deepEqual(directTriggers(onBlock(pr)), ["pull_request"]);
   assert.match(pr, /\n  pull_request:\n    branches: \[main\]\n    types: \[opened, reopened, synchronize, ready_for_review\]/);
   assert.match(pr, /\npermissions:\n  contents: read\n(?:\n)*\S/);
   assert.equal((pr.match(/^ *permissions:/gm) ?? []).length, 1);
-  assert.match(pr, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
+  assert.match(pr, /^  cancel-in-progress: true$/m);
   assert.ok(pr.includes("github.event.pull_request.number"));
   assert.ok(pr.includes("github.event.pull_request.head.repo.full_name == github.repository"));
   assert.match(pr, /\n    runs-on: ubuntu-latest\n/);
@@ -193,7 +191,7 @@ test("contract: only the dedicated read-only Linux check handles PRs", () => {
   assert.match(nextestLock, /sha256:d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a/);
   assert.doesNotMatch(pr, /MISE_ENABLE_TOOLS:|mise_version:|jdx\/mise-action@/);
   assert.doesNotMatch(pr, /RUSTC_WRAPPER: sccache/);
-  assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-gpui-linux-deps@[0-9a-f]{40}\n        with:\n          profile: .*'headless' \|\| 'build'/);
+  assert.match(pr, /uses: scarecrow173\/actions\/actions\/setup-gpui-linux-deps@[0-9a-f]{40}\n        with:\n          profile: build\n/);
   assert.match(pr, /packages=\(binutils lld\)/);
   assert.match(pr, /if \[\[ \$NEED_AUDIO == true \|\| \$NEED_GPUI == true \]\]; then\n\s+packages\+=\(libasound2-dev libudev-dev\)/);
   assert.doesNotMatch(pr, /\b(?:SCCACHE_CACHE_SIZE|secrets|track-ci|workflow_dispatch|pull_request_target)\b/);

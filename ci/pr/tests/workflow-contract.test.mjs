@@ -6,22 +6,20 @@ const raw=readFileSync(new URL("../../../.github/workflows/pr-fast-check.yml",im
 const stage=raw.split(/^      - name: /m).slice(1);
 const scoped=prefix=>{const hits=stage.filter(s=>s.startsWith(prefix+"\n"));assert.equal(hits.length,1,prefix);return hits[0];};
 
-test("both entry events share one trusted checkout, no credentials, and exact precheck ancestry", () => {
-  assert.match(raw,/^on:\n  pull_request:\n    branches: \[main\]\n    types: \[opened, reopened, synchronize, ready_for_review\]\n  merge_group:\n    types: \[checks_requested\]/m);
+test("only ordinary PRs use the trusted checkout without credentials", () => {
+  assert.match(raw,/^on:\n  pull_request:\n    branches: \[main\]\n    types: \[opened, reopened, synchronize, ready_for_review\]\n\npermissions:/m);
   assert.match(raw,/^jobs:\n  pr-fast-check:\n    name: pr-fast-check/m);
-  assert.match(raw,/vars\.PR_FAST_CHECK_DISABLED != '1'/);
-  assert.match(raw,/github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
-  assert.match(raw,/!github\.event\.pull_request\.draft/);
-  assert.ok(raw.includes("github.event.merge_group.base_ref == 'refs/heads/main'"));
+  assert.match(raw,/^concurrency:\n  group: pr-fast-check-\$\{\{ github\.event\.pull_request\.number \}\}\n  cancel-in-progress: true$/m);
+  assert.match(raw,/^    if: >-\n      vars\.PR_FAST_CHECK_DISABLED != '1' &&\n      !github\.event\.pull_request\.draft &&\n      github\.event\.pull_request\.head\.repo\.full_name == github\.repository$/m);
   const checkout=scoped("Check out target commit");
   assert.match(checkout,/refs?:?\s+\$\{\{ github\.sha \}\}/);
-  assert.match(checkout,/fetch-depth: \$\{\{ github\.event_name == 'pull_request' && '0' \|\| '2' \}\}/);
+  assert.match(checkout,/^          fetch-depth: 0$/m);
   assert.match(checkout,/persist-credentials: false/);
   const proof=scoped("Verify actual checkout SHA");
   assert.ok(stage.indexOf(proof)<stage.indexOf(scoped("Precheck verified PR diff and test size")));
   assert.match(proof,/event-sha: \$\{\{ github\.sha \}\}/);
-  assert.ok(proof.includes("expected-sha: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || '' }}"));
-  assert.ok(proof.includes("expected-required: ${{ github.event_name == 'merge_group' }}"));
+  assert.doesNotMatch(proof,/expected-(?:sha|required):/);
+  assert.doesNotMatch(raw,/merge_group|mq-full|^[ ]+paths(?:-ignore)?:/m);
   assert.doesNotMatch(raw,/pull_request_target|workflow_dispatch|\bsecrets\b|ACTIONS_RUNTIME_TOKEN/);
 });
 
@@ -37,7 +35,7 @@ test("docs-only stays real but lightweight, and all heavyweight steps respect th
   assert.match(scoped("Set up locked Rust and GNU Nextest"),/cache_save: "false"/);
   assert.match(scoped("Start read-only compiler cache"),/mode: read-only/);
   assert.match(scoped("Install GPUI Ubuntu dependencies when needed"),/outputs\.need_gpui == 'true'/);
-  assert.match(scoped("Install GPUI Ubuntu dependencies when needed"),/'headless' \|\| 'build'/);
+  assert.match(scoped("Install GPUI Ubuntu dependencies when needed"),/^          profile: build$/m);
   assert.match(scoped("Install SDK audio and linker dependencies"),/binutils lld/);
   assert.match(scoped("Verify selected Ruviform SDK targets"),/run: mise run verify-pr-fast/);
 });

@@ -43,7 +43,7 @@ case $verify_mode in
       exit 2
     fi
     ;;
-  full|mq-full)
+  full)
     scope=(--workspace)
     ;;
   *)
