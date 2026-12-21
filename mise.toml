@@ -970,7 +970,7 @@ mise run test-full
 
 # Non-aggregate repository static checks, run in the existing Linux lane.
 [tasks.test-ci-static]
-description = "Check tracked doc paths, instruction routes, verification recipes, frozen baselines and test-tmp shell/Node regressions"
+description = "Check tracked doc paths, instruction routes, verification recipes, frozen baselines, test-tmp regressions and Tracker/PR contracts"
 raw_args = true
 run = '''
 #!/usr/bin/env bash
@@ -980,6 +980,7 @@ ruviform_test_tmp_parse_fixed ${1+"$@"}
 bash tools/test-tmp.test.sh
 node --test ci/summary/
 node --test tools/test-tmp.test.mjs
+node --test ci/tracker/tests/*.test.mjs ci/provenance/tests/full-ci.test.mjs ci/pr/tests/*.test.mjs
 '''
 
 # Tracker workflow wiring, proof and retained legacy evaluator tests (offline).
