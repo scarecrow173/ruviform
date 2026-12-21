@@ -946,6 +946,17 @@ ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build -p ruviform-plugin-clap -p ruviform-plugin-vst3 --features host{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
 cargo build -p ruviform-plugin-test-clap -p ruviform-plugin-test-vst3{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}
 cargo test --workspace{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %} --profile ci{% endif %}{% if env.RVF_CI_CARGO_TIMINGS is defined and env.RVF_CI_CARGO_TIMINGS == "1" %} --timings{% endif %}
+# The system-Git integration oracle stays opt-in outside hosted Linux Full CI.
+if [[ ${MISE_ENV:-} == ci && ${RUNNER_OS:-} == Linux ]]; then
+  test_name=reads_real_git_sha1_and_sha256_tree_output
+  git_tree=(--locked --profile ci -p ruviform-vcs --test git_tree "$test_name")
+  test_list="$(cargo test "${git_tree[@]}" -- --ignored --exact --list)"
+  if ! grep -Fqx "$test_name: test" <<< "$test_list"; then
+    printf "Expected exactly the real-Git tree test, got:\n%s\n" "$test_list" >&2
+    exit 1
+  fi
+  cargo test "${git_tree[@]}" -- --ignored --exact
+fi
 '''
 env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %}0{% else %}{{ env.CARGO_INCREMENTAL | default(value="1") }}{% endif %}' }
 
@@ -1637,7 +1648,7 @@ trap 'rm -f "$c3_list" "$c5_list"' EXIT
 
 c3_start=$(date +%s)
 CARGO_TARGET_DIR=target/l1-c3-fixture cargo build -p ruviform-plugin-test-vst3 --features c3-fixture
-CARGO_TARGET_DIR=target/l1-c3-fixture cargo test -p ruviform-plugin-test-vst3 --features c3-fixture --test host_path editor_state_round_trips_twice_over_dedicated_l1 -- --list > "$c3_list"
+CARGO_TARGET_DIR=target/l1-c3-fixture cargo test -p ruviform-plugin-test-vst3 --features c3-fixture --test host_path editor_state_round_trips_twice_over_dedicated_l1 -- --ignored --exact --list > "$c3_list"
 check_selection c3 1 "$c3_list" editor_state_round_trips_twice_over_dedicated_l1
 CARGO_TARGET_DIR=target/l1-c3-fixture cargo test -p ruviform-plugin-test-vst3 --features c3-fixture --test host_path editor_state_round_trips_twice_over_dedicated_l1 -- --ignored --exact --test-threads=1
 c3_end=$(date +%s)
@@ -1645,7 +1656,7 @@ printf 'c3 execution complete: tests=1 elapsed=%ss\n' "$((c3_end-c3_start))"
 
 c5_start=$(date +%s)
 CARGO_TARGET_DIR=target/l1-c5-fixture cargo build -p ruviform-plugin-test-clap --features c5-fixture
-CARGO_TARGET_DIR=target/l1-c5-fixture cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e c5_editor -- --list > "$c5_list"
+CARGO_TARGET_DIR=target/l1-c5-fixture cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e c5_editor -- --ignored --list > "$c5_list"
 check_selection c5 2 "$c5_list" c5_editor_state_live_l1 c5_editor_pair_exit_and_recreate_preserves_other
 CARGO_TARGET_DIR=target/l1-c5-fixture cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e c5_editor -- --ignored --test-threads=1
 c5_end=$(date +%s)
