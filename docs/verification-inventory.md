@@ -2,6 +2,8 @@
 
 この文書は、CI への接続状態を持たない mise タスクと `#[ignore]` でゲートされた試験の全件を、実装・設計意図・間接呼出と照合して分類し、各件の対応方針と手動実行入口を示す運用文書である。分類ルールは §1 の (A) CI 接続 / (B) 手動明記 / (C) 退役に従う。CI への追加接続と退役はこの文書では実施せず、§6 に別 PR 用の具体案として示す。
 
+件数はソース上の属性単位で、複数ターゲットに取り込む共有試験も 1 件とする。接続は静的な選択経路を示し、過去の実行有無や成功を保証しない。
+
 調査時点の HEAD は `f1533ac6`（2026-12-21）。調査は現行コードを正本とし、Phase 2 調査時点（`737d3456`）からの差分も織り込んである。
 
 ## 1. 分類ルールと用語
@@ -26,8 +28,8 @@
 
 未接続と判定するまでに、次の三種の落とし穴を個別に排除した。
 
-1. lane が選択する試験ターゲットの中にあっても、`c3-fixture` / `c5-fixture` / `windows-midi-services` / `gpui-offscreen-test` の feature ゲートでコンパイル自体が除外される試験は、lane の feature 指定にそれらが含まれない限り実行されない。`test-l1-real-plugin` は `l1-runner` のみを有効化するため、`c5_editor_state_live_l1` など lane 対象ファイル内の feature ゲート試験は CI では一度もコンパイルされない。
-2. `#[path]` インクルードや子プロセス再実行で、ファイルの置き場所と実行経路が一致しないものがある。`tools/plugin-fixtures/owner_sta_case.rs` は `l1_real_test_plugin_e2e.rs` に取り込まれるが feature ゲートで除外される。逆に `child_create_new_once` は ignore だが、CI で動く親試験 `create_new_contention_multi_process` が子プロセスを `--exact --ignored` 指定で起動するため、設計どおり CI で実行されている。
+1. lane が選択する試験ターゲットの中にあっても、`c3-fixture` / `c5-fixture` / `windows-midi-services` / `gpui-offscreen-test` の feature ゲートでコンパイル自体が除外される試験は、lane の feature 指定にそれらが含まれない限り実行されない。`test-l1-real-plugin` の fixture 試験は `l1-runner` のみを指定するため、`c5_editor_state_live_l1` など lane 対象ファイル内の feature ゲート試験は この選択ではコンパイルされない。
+2. `#[path]` インクルードや子プロセス再実行で、ファイルの置き場所と実行経路が一致しないものがある。`tools/plugin-fixtures/owner_sta_case.rs` は `l1_real_test_plugin_e2e.rs` に取り込まれるが feature ゲートで除外される。逆に `child_create_new_once` は ignore だが、CI で動く親試験 `create_new_contention_multi_process` が子プロセスを `--exact --ignored` 指定で起動するため、親経由の CI 経路がある。
 3. wasapi 系プローブ 2 件は mise レーンを持たないが、`virtual-audio-driver-probe.yml` の専用ステージが PowerShell コントローラ経由で直接起動する。workflow 直結として接続済みと判定した。
 
 ## 3. 未接続 ignore 試験 55 件の全件分類
@@ -203,9 +205,9 @@
 
 **os-publish-held-parent（7 件・CI 接続候補）**: Linux openat2 と descriptor link、TMPDIR 上の admitted filesystem を要求する rooted publish 経路の実ファイルシステム契約試験。設計意図は「対応しないホストで Unsupported を暗に Pass と見なさない」という正直性のゲートであり、ignore 理由は環境要件だけを挙げる。ubuntu-latest ランナーはカーネル・ファイルシステムともに要件を満たす見込みが高く、GUI・ハードウェアを必要としない。実システム上の状態往復検証であり、[POLICIES.md](../POLICIES.md) の OS-L1 相当として CI 適性のある検証である。
 
-**l1-realabi-editor / l1-realabi-supervisor（9 件・CI 接続候補）**: ignore 理由は「workspace ビルド済みの fixture cdylib と l1-runner が要る」だけで、対話デスクトップ要件を挙げない。`test-l1-real-plugin` は既に同じ fixture 群をビルドして Windows 脚で実行しており、アーティファクト要件は lane がそのまま満たす。editor HWND を作成する試験が Windows ランナーのセッションで動くかは未検証であり、接続前に 1 回の実測が要る。`l1-realabi-supervisor` 系のうち 2 件は hidden の Floating ウィンドウを作ると明記しており、可視デスクトップは不要と読めるが、これも実測で確認する。
+**l1-realabi-editor / l1-realabi-supervisor（9 件・CI 接続候補）**: 共通の前提はビルド済みの fixture cdylib と l1-runner。Floating UI hang 試験には専用の注入設定も要る。`test-l1-real-plugin` は既に同じ fixture 群をビルドして Windows 脚で実行しており、アーティファクト要件は lane がそのまま満たす。editor HWND を作成する試験が Windows ランナーのセッションで動くかは未検証であり、接続前に 1 回の実測が要る。`l1-realabi-supervisor` 系のうち 2 件は hidden の Floating ウィンドウを作ると明記しており、可視デスクトップは不要と読めるが、これも実測で確認する。
 
-**c5/c3-feature-lane（3 件・CI 接続候補）**: `c5_editor_state_live_l1`・`c5_editor_pair_exit_and_recreate_preserves_other`・`editor_state_round_trips_twice_over_dedicated_l1` は editor の state plane を実 ABI で往復する検証で、GUI セッションを要求しない。c3/c5 fixture は振る舞いを変える fixture バリアントであり、lane 全体に有効化すると既存試験の前提を変えてしまうため、専用のビルドと選択を行う lane の追加が要る。現状はいかなる lane・workflow でもこの feature が有効化されず、マージ済みのこれらの試験は一度も自動実行されていない。今回の棚卸しで最も大きな穴である。
+**c5/c3-feature-lane（3 件・CI 接続候補）**: `c5_editor_state_live_l1`・`c5_editor_pair_exit_and_recreate_preserves_other`・`editor_state_round_trips_twice_over_dedicated_l1` は editor の state plane を実 ABI で往復する検証で、GUI セッションを要求しない。c3/c5 fixture は振る舞いを変える fixture バリアントであり、lane 全体に有効化すると既存試験の前提を変えてしまうため、専用のビルドと選択を行う lane の追加が要る。現状はいかなる lane・workflow でもこの feature が有効化されず、この 3 件を選択する CI 経路は確認できない。今回の棚卸しで最も大きな穴である。
 
 **gpui-offscreen-spike（6 件・CI 接続候補）**: GPUI offscreen レンダラの実 GPU デバイスを要求する。`test-ui-offscreen-xvfb` は実 X11 ウィンドウ経路であって offscreen レンダラ経路ではなく、これらをカバーしない。CI の ubuntu 脚で lavapipe（Mesa のソフトウェア Vulkan）による offscreen デバイスが初期化できるかは未検証であり、spike で確認してから xvfb 系 lane に接続する。`dock_workbench` の 2 件は `gpui-offscreen-test` feature と Linux に限定されており、もともと Linux 向けに書かれている。
 
@@ -229,9 +231,9 @@
 
 ### 4.1 CI 接続を提案するタスク（(A) 候補）
 
-| タスク | 実測コスト | 根拠 |
+| タスク | 作業量・前回の参考値 | 根拠 |
 | --- | --- | --- |
-| `test-ci-tracker` | 数秒・137 pass | node のみ・オフライン・mock client。ci/tracker の契約試験がどこにも配線されていない |
+| `test-ci-tracker` | 数秒・137 pass | node のみ・オフライン・mock client。ci/tracker 固有の試験は未接続。共通の full-ci.test.mjs は test-ci-daily でも選択 |
 | `test-ci-pr` | 約 4 秒 | node のみ・Rust 依存なしと説明にある。PR スコープ判定そのものの契約試験 |
 | `check-architecture` | 約 4 秒 | node のみ。workspace index・layer 境界・architecture テストを包含する静的契約 |
 | `check-sdk-features` | 約 13 秒 | SDK 依存プロファイル 23/23 を解決。cargo metadata ベースで決定的 |
@@ -257,6 +259,8 @@
 | `poc-script-coexist-check/lint/test/run` | RF-SCRIPT-01 の PoC レーン。実験終了条件の確認待ち |
 | `poc-native-dock-*` / `poc-vst3-editor` / `poc-clap-editor` | PoC レーン。同上 |
 | `build-vaudio-driver` | 仮想オーディオドライバのビルド lane。M workflow は独自の手順でビルドしており、このタスクは開発者向け |
+| `example-ui-gpui-*` | 開発者向けの起動例。実ウィンドウ操作には対話環境が必要 |
+| `test-ui-rvf-ctl` / `test-ui-rvf-ctl-drive` | 手動の doctor と操作検証。doctor の判定を確認してから drive を実行 |
 | 既に手動と明記済みの lane 群（`test-audio-real-input`・`test-midi-*`・`test-os-endpoint-*`・`test-ui-plugin-dock*`・`test-formal*`・`test-plugin-abi-validator`・`bench-frozen*`・`verify-docker*`・`test-io-e2e-corpus`・`test-ui-windowed-uitest`・`test-ui-real-*` 等） | mise.toml の description が既に manual/opt-in の根拠を明記している。入口は §5 |
 
 ### 4.3 退役検討の対象（(C) 提案につながる観察）
@@ -273,10 +277,10 @@ git の履歴では、generic タスク群は `c96d9c18`（issue #2 の mise 初
 | --- | --- |
 | 実オーディオ入力・出力（real_input_e2e 5 件） | `mise run test-audio-real-input`（実デバイス。NotRun は正直な終端） |
 | 仮想オーディオ endpoint（virtual_endpoint 7 件） | `mise run test-audio-virtual-endpoint`（VB-CABLE/VAC 系ペア。M workflow でも実行） |
-| 実 MIDI デバイス（midi-device / audio-plugin-bridge） | `mise run test-midi-real-device` |
-| 仮想 MIDI loopback | `mise run test-midi-virtual-endpoint`（M workflow でも実行） |
+| 実 MIDI デバイス（midi-device / audio-plugin-bridge） | `mise run test-midi-real-device`（Windows。WMS 診断には隔離した診断ペアと `RVF_WMS_DIAGNOSTICS=1` が必要） |
+| 仮想 MIDI loopback | `mise run test-midi-virtual-endpoint`（M workflow にも経路あり） |
 | OS endpoint wiring（os_endpoint 4 件） | `mise run test-os-endpoint-wiring`（M workflow でも脚別実行） |
-| VST3 OS MIDI e2e | `mise run test-os-endpoint-midi-e2e`（M workflow でも実行） |
+| VST3 OS MIDI e2e | `mise run test-os-endpoint-midi-e2e`（M workflow にも経路あり） |
 | io-e2e corpus replay | `mise run test-io-e2e-corpus`（seed 固定の bounded replay） |
 | windowed uitest | `mise run test-ui-windowed-uitest`（対話デスクトップ） |
 | wasapi clock probe 2 件 | M workflow `virtual-audio-driver-probe` の専用ステージ（mise レーンなし） |
@@ -294,23 +298,23 @@ git の履歴では、generic タスク群は `c96d9c18`（issue #2 の mise 初
 | `webview2_environment_completion_observes_sta_owner_thread` | `cargo test -p ruviform-plugin-export --lib webview2 -- --ignored --nocapture`（WebView2 ランタイムが要る） |
 | host_path editor 動詞 3 件 | 対話 Windows セッションで fixture ビルド後に `cargo test -p ruviform-plugin-test-clap --test host_path editor_ -- --ignored` / vst3 は `--test host_path editor_verbs -- --ignored` |
 | in-src HWND スモーク 3 件 | 対話 Windows セッションで `cargo test -p ruviform-plugin-test-clap --lib -- --ignored` / `cargo test -p ruviform-plugin-test-vst3 --lib -- --ignored`（各 crate の ignore 済み lib 試験はこれらだけ） |
-| golden_capture 3 件 | `cargo test -p ruviform-ui-gpui --features gpui --test golden_capture -- --ignored`（ファイルヘッダの記載どおり。desktop session） |
-| `real_closed_endpoint_control`・c2_poc 2 件 | fixture ビルド後に `cargo test -p ruviform-plugin-dock-test --features c2-poc --lib -- --ignored`（visible ウィンドウ系は対話デスクトップ） |
-| webview2 real-abi 2 件・owner affinity 系（手動実行する場合） | `cargo build -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner` の後 `cargo test -p ruviform-plugin-export --test l1_runner_e2e -- --ignored --test-threads=1`（フィルタで個別選択を推奨） |
+| golden_capture 3 件 | `cargo test -p ruviform-ui-gpui --features gpui --test golden_capture -- --ignored`（Windows の対話デスクトップ） |
+| `real_closed_endpoint_control`・c2_poc 2 件 | Windows で VST3 の cdylib と専用 L1 runner をビルド後に `cargo test -p ruviform-plugin-dock-test --features c2-poc --lib -- --ignored`（visible ウィンドウ系は対話デスクトップ） |
+| webview2 real-abi 2 件・owner affinity 系（手動実行する場合） | `cargo build -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner` の後 `cargo test -p ruviform-plugin-export --test l1_runner_e2e -- --ignored --test-threads=1`（対話 Windows デスクトップと WebView2 Runtime が必要。個別選択を推奨） |
 | `owner_sta_real_abi` | real Windows GUI セッションで `cargo build -p ruviform-plugin-test-clap --features c5-fixture`（vst3 は c3-fixture）の後、`cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e owner_sta -- --ignored` |
-| c5/c3 state 系 3 件（手動実行する場合） | 上と同じ feature ビルドの後、c5 は `--test l1_real_test_plugin_e2e c5_editor -- --ignored`、c3 は `--test host_path editor_state -- --ignored` |
+| c5/c3 state 系 3 件（手動実行する場合） | 上と同じ feature ビルドの後、各 cargo test にも CLAP は `--features c5-fixture`、VST3 は `--features c3-fixture` を指定。c5 は `--test l1_real_test_plugin_e2e c5_editor -- --ignored`、c3 は `--test host_path editor_state -- --ignored` |
 | held_parent 7 件（Linux） | Linux ホストで `cargo test -p ruviform-io-file --test os_publish -- --ignored --skip child_create_new_once`。openat2・descriptor link・TMPDIR 上の admitted filesystem が前提 |
-| offscreen 4 件 / dock_workbench 2 件（手動実行する場合） | offscreen は `cargo test -p ruviform-ui-gpui --features gpui --test offscreen -- --ignored`、dock_workbench は Linux で `cargo test -p ruviform-ui-gpui --features gpui-offscreen-test --test dock_workbench -- --ignored`。GPU/vulkan デバイスが要る |
+| offscreen 4 件 / dock_workbench 2 件（手動実行する場合） | offscreen は `cargo test -p ruviform-ui-gpui --features gpui-offscreen-test --test offscreen -- --ignored`、dock_workbench は Linux で `cargo test -p ruviform-ui-gpui --features gpui-offscreen-test --test dock_workbench -- --ignored`。GPU/vulkan デバイスが要る |
 | `reads_real_git_sha1_and_sha256_tree_output` | git 2.29 以降の環境で `cargo test -p ruviform-vcs --test git_tree -- --ignored` |
 
 ## 6. 別 PR への提案
 
 いずれもこの文書では実施しない。workflow・製品コードの変更を伴うため、個別 PR で検証つきで行う。
 
-- **P-1（CI 接続・低コスト群）**: `test-ci-tracker`・`test-ci-pr`・`check-architecture`・`check-sdk-features` を `test-ci-static` に追加する。合計 20 秒強の増分で、architecture 境界・workspace index・CI ツール自身の契約が PR ゲートに入る。`test-ci-static` は Full CI と PR fast check の両方で実行されるため、片方だけにしたい場合は配置を分ける判断が要る。
+- **P-1（CI 接続・低コスト群）**: `test-ci-tracker`・`test-ci-pr`・`check-architecture`・`check-sdk-features` を `test-ci-static` に追加する。CI での増分を計測し、architecture 境界・workspace index・CI ツール自身の契約が PR ゲートに入る。`test-ci-static` は Full CI と PR fast check の両方で実行されるため、片方だけにしたい場合は配置を分ける判断が要る。
 - **P-2（CI 接続・中コスト群）**: `test-rf281-provenance`（40 秒）と `codegen-theme-check`（小ビルド）を Full CI の Linux 脚に追加する。`lint-audio-real-input` は `lint-full` の直後に 1 行追加で lint 穴が塞がる。いずれもキャッシュ共有の効く既存脚への追加がよい。
-- **P-3（c3/c5 fixture lane の新設）**: c3/c5 fixture をビルドし、該当試験だけを選択する Windows 脚の lane を追加する。現状、マージ済みの実 ABI state 検証がどこでも実行されていない穴を塞ぐ最重要の提案。lane 全体への feature 有効化は既存試験の前提を変えるため、ビルドと選択を分離する形が要る。
-- **P-4（実 ABI editor/supervisor 接続）**: `l1_runner_e2e` と `l1_supervisor_real_abi_e2e` の artifact-only 9 件について、まず Windows ランナーで 1 回手動実行して pass を確認し、`test-l1-real-plugin` の Windows 脚に `--test l1_runner_e2e`（plugin-export）と host 側の選択を追加する。editor HWND の生成がセッション 0 で失敗する場合は hidden 系に限定する。
+- **P-3（c3/c5 fixture lane の新設）**: c3/c5 fixture をビルドし、該当試験だけを選択する Windows 脚の lane を追加する。現状、実 ABI state 検証 3 件を自動選択する最重要の提案。lane 全体への feature 有効化は既存試験の前提を変えるため、ビルドと選択を分離する形が要る。
+- **P-4（実 ABI editor/supervisor 接続）**: `l1_runner_e2e` と `l1_supervisor_real_abi_e2e` の 候補 9 件について、まず Windows ランナーで 1 回手動実行して pass を確認し、`test-l1-real-plugin` の Windows 脚に `--test l1_runner_e2e`（plugin-export）と host 側の選択を追加する。§3 の候補名で絞り、対話・WebView2 試験を除く。host の `real_abi_floating_ui_hang_recovers_with_confirmed_forced_kill_vst3_and_clap` だけは別プロセスで `RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58` を設定する。editor HWND の生成がセッション 0 で失敗する場合は hidden 系に限定する。
 - **P-5（os_publish held_parent 接続）**: ubuntu 脚で `os_publish` の held_parent 7 件が pass するかを 1 回実測し、pass するなら Linux 脚に `--ignored --skip child_create_new_once` 選択のステップを追加する。admitted filesystem でない環境では fail になる設計のため、ランナー環境の確認が接続の前提条件である。
 - **P-6（GPUI offscreen spike）**: ubuntu+lavapipe で `render_offscreen` のデバイス初期化を検証する spike を行い、成功なら `test-ui-offscreen-xvfb` 系に offscreen.rs と dock_workbench（gpui-offscreen-test）の選択を追加する。
 - **P-7（git_tree 接続）**: `reads_real_git_sha1_and_sha256_tree_output` を Linux 脚で `--ignored` 選択する。コストは数秒。実 git との結合試験が CI に入る。
@@ -322,7 +326,7 @@ git の履歴では、generic タスク群は `c96d9c18`（issue #2 の mise 初
 - ignore の列挙: `git ls-files "*.rs"` を行頭属性で走査し、prose 中の言及を除外。240 件は Phase 2 の計数と一致する。
 - lane 選択の抽出: mise.toml の `--ignored` を含むタスクを全件洗い出し、package・feature・`--test` 選択を対象ファイルに写像した。
 - 未接続判定: `.github/workflows/*.yml`・`ci/provenance/full-ci.mjs`・`ci/pr/*`・mise タスク間呼出の静的文字列照合。feature ゲートは lane の有効化 feature と個別に突き合わせた。
-- コスト実測: `check-architecture` 系・`check-sdk-features`・`test-ci-tracker`・`test-ci-pr`・`test-rf281-provenance` をこの作業で実際に実行し、いずれも pass を確認した。§4.1 の実測コストは Windows 開発ホストでの `mise run` wall time（プロセス起動込み）で、数秒級のばらつきがある。
+- §4.1 の秒数・pass 数は元の棚卸し（`f05abba6`）に記載された Windows 開発環境の参考値。今回の静的照合では再測定しておらず、CI の所要時間や現 HEAD の成功実績には使わない。
 - この文書自体の検証: `node --test ci/summary/tests/instruction-routes.test.mjs ci/summary/tests/doc-paths.test.mjs`（docs のみの変更であること）と `mise run preflight`。
 
 ## 付録. 接続済み試験の内訳（185 件）
@@ -340,8 +344,8 @@ git の履歴では、generic タスク群は `c96d9c18`（issue #2 の mise 初
 | `ruviform-io-file/tests/os_publish.rs` | create_new_contention_multi_process (test-full, CI) | indirect | 1 |
 | `ruviform-midi-device/src/os/windows.rs` | test-midi-real-device [manual] | lane | 1 |
 | `ruviform-midi-device/src/os/windows_output.rs` | test-midi-real-device [manual] | lane | 1 |
-| `ruviform-midi-device/tests/loopback.rs` | test-midi-real-device [manual] | lane | 3 |
-| `ruviform-midi-device/tests/loopback/wms.rs` | test-midi-real-device [manual] | lane | 1 |
+| `ruviform-midi-device/tests/loopback.rs` | test-midi-virtual-endpoint [manual+M] | lane | 3 |
+| `ruviform-midi-device/tests/loopback/wms.rs` | test-midi-virtual-endpoint [manual+M] | lane | 1 |
 | `ruviform-midi-device/tests/output_ports.rs` | test-midi-real-device [manual] | lane | 1 |
 | `ruviform-midi-device/tests/ports.rs` | test-midi-real-device [manual] | lane | 1 |
 | `ruviform-plugin-clap/tests/l1_real_adapter_e2e.rs` | test-l1-real-plugin [CI] | ci | 3 |
