@@ -340,6 +340,16 @@ test("non-input-only descendant remains equivalent", (t) => {
   assert.match(r.out, /EquivalentToVerifiedSubject/);
 });
 
+test("removing the retired ffi-poc is not equivalent to a historical subject containing it", (t) => {
+  const repo = freshClone(t);
+  git(repo, ["rm", "--", "ffi-poc/ffi.c"]);
+  const head = commitWorktree(repo, "retire experimental source");
+  const r = runVerifier(repo, ["--head", head]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /ffi-poc\/ffi\.c/);
+  assert.match(r.out, /NOT-EQUIVALENT/);
+});
+
 test("squash-style non-ancestor head with identical inputs is equivalent", (t) => {
   const repo = freshClone(t);
   const r = runVerifier(repo, ["--head", SHAS.Q]);
