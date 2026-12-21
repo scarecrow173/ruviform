@@ -37,7 +37,7 @@ jobs:
     steps:
       - name: Track Full CI failures with the shared tracker
         id: tracker
-        uses: scarecrow173/actions/actions/track-ci@a48f77b2d52321713454f1263595dcd716e7af11
+        uses: scarecrow173/actions/actions/track-ci@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           workflow-name: ci
           issue-subject: Full CI
@@ -90,8 +90,8 @@ jobs:
                 ]
               },
               "observedCheckoutInventory": {
-                "generation": "v3",
-                "checkoutStep": "Verify actual checkout SHA (v3)",
+                "generation": "v4",
+                "checkoutStep": "Verify actual checkout SHA (v4)",
                 "requiredJobs": [
                   "verify (ubuntu-latest)",
                   "verify (windows-latest)",
@@ -104,10 +104,6 @@ jobs:
                   {
                     "job": "verify (ubuntu-latest)",
                     "step": "Test workspace (mise run test-full)"
-                  },
-                  {
-                    "job": "verify (ubuntu-latest)",
-                    "step": "Check observability feature matrix (mise run check-observability)"
                   },
                   {
                     "job": "verify (ubuntu-latest)",
@@ -159,19 +155,11 @@ jobs:
                   },
                   {
                     "job": "verify (ubuntu-latest)",
-                    "step": "Check io-compression feature matrix (mise run check-io-compression)"
-                  },
-                  {
-                    "job": "verify (ubuntu-latest)",
                     "step": "Test io-compression feature matrix (mise run test-io-compression)"
                   },
                   {
                     "job": "verify (ubuntu-latest)",
                     "step": "Lint io-compression feature matrix (mise run lint-io-compression)"
-                  },
-                  {
-                    "job": "verify (ubuntu-latest)",
-                    "step": "Check io-structured feature matrix (mise run check-io-structured)"
                   },
                   {
                     "job": "verify (ubuntu-latest)",
@@ -252,10 +240,6 @@ jobs:
                   {
                     "job": "ui-gpui-verify (ubuntu-latest)",
                     "step": "Scenario contract (mise run test-ui-scenario-contract)"
-                  },
-                  {
-                    "job": "ui-gpui-verify (ubuntu-latest)",
-                    "step": "Check GPUI feature (mise run check-ui-gpui)"
                   },
                   {
                     "job": "ui-gpui-verify (ubuntu-latest)",
@@ -342,7 +326,263 @@ jobs:
                     "step": "Record lane evidence"
                   }
                 ]
-              }
+              },
+              "priorObservedCheckoutInventories": [
+                {
+                  "generation": "v3",
+                  "checkoutStep": "Verify actual checkout SHA (v3)",
+                  "requiredJobs": [
+                    "verify (ubuntu-latest)",
+                    "verify (windows-latest)",
+                    "ui-gpui-verify (ubuntu-latest)",
+                    "ui-gpui-verify (windows-latest)",
+                    "msrv-verify"
+                  ],
+                  "observedJob": "verify-macos",
+                  "markers": [
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Test workspace (mise run test-full)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Check observability feature matrix (mise run check-observability)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Test observability feature matrix (mise run test-observability)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Lint observability feature matrix (mise run lint-observability)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Run real-plugin L1 lane (mise run test-l1-real-plugin)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Check config files with prek (Linux hygiene)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Check repository instructions, routes and frozen baselines (Linux)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Check Dock callback comparison controls (Linux; no native measurement)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Check formatting (Linux rustfmt)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Lint workspace (Linux; mise run lint-full)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Require non-empty RT contract test selection"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Run RT contract tests (mise run test-rt)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Test video-proc icc feature (mise run test-video-proc-icc)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Lint video-proc icc feature (mise run lint-video-proc-icc)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Check io-compression feature matrix (mise run check-io-compression)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Test io-compression feature matrix (mise run test-io-compression)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Lint io-compression feature matrix (mise run lint-io-compression)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Check io-structured feature matrix (mise run check-io-structured)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Test io-structured feature matrix (mise run test-io-structured)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Lint io-structured feature matrix (mise run lint-io-structured)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Lint host feature (mise run lint-l1-real-plugin)"
+                    },
+                    {
+                      "job": "verify (ubuntu-latest)",
+                      "step": "Smoke-test benchmarks (mise run bench-smoke)"
+                    },
+                    {
+                      "job": "verify (windows-latest)",
+                      "step": "Test workspace (mise run test-full)"
+                    },
+                    {
+                      "job": "verify (windows-latest)",
+                      "step": "Check observability feature matrix (mise run check-observability)"
+                    },
+                    {
+                      "job": "verify (windows-latest)",
+                      "step": "Test observability feature matrix (mise run test-observability)"
+                    },
+                    {
+                      "job": "verify (windows-latest)",
+                      "step": "Lint observability feature matrix (mise run lint-observability)"
+                    },
+                    {
+                      "job": "verify (windows-latest)",
+                      "step": "Run real-plugin L1 lane (mise run test-l1-real-plugin)"
+                    },
+                    {
+                      "job": "verify (windows-latest)",
+                      "step": "Type-check workspace (Windows; mise run check-full)"
+                    },
+                    {
+                      "job": "verify (windows-latest)",
+                      "step": "Build/link workspace (Windows; mise run build-full)"
+                    },
+                    {
+                      "job": "verify (windows-latest)",
+                      "step": "Type-check host feature (Windows; all targets)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Fetch locked cargo dependencies"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Driver boundary guard (mise run check-ui-driver-boundary)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Driver contract fixtures (mise run test-ui-driver-contract)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Driver parity fixtures (mise run test-ui-parity)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Native slot contract (mise run test-ui-native-slot)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Component/view fixtures (mise run test-ui-component-view)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Golden core (mise run test-ui-golden)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Scenario contract (mise run test-ui-scenario-contract)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Check GPUI feature (mise run check-ui-gpui)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Test GPUI feature (mise run test-ui-gpui)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Consumer observation seam (mise run test-ui-consumer-observation)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Lint GPUI feature (mise run lint-ui-gpui)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Run offscreen golden lane (mise run test-ui-offscreen-xvfb)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (ubuntu-latest)",
+                      "step": "Upload offscreen evidence"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Fetch locked cargo dependencies"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Driver boundary guard (mise run check-ui-driver-boundary)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Driver contract fixtures (mise run test-ui-driver-contract)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Driver parity fixtures (mise run test-ui-parity)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Native slot contract (mise run test-ui-native-slot)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Component/view fixtures (mise run test-ui-component-view)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Golden core (mise run test-ui-golden)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Scenario contract (mise run test-ui-scenario-contract)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Check GPUI feature (mise run check-ui-gpui)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Test GPUI feature (mise run test-ui-gpui)"
+                    },
+                    {
+                      "job": "ui-gpui-verify (windows-latest)",
+                      "step": "Consumer observation seam (mise run test-ui-consumer-observation)"
+                    },
+                    {
+                      "job": "msrv-verify",
+                      "step": "Test plugin-core/OFX on MSRV (mise run test-ofx-msrv)"
+                    },
+                    {
+                      "job": "msrv-verify",
+                      "step": "Test ruviform-ui-test on MSRV (mise run test-ui-test-msrv)"
+                    },
+                    {
+                      "job": "msrv-verify",
+                      "step": "Test ruviform-observability on MSRV (mise run test-observability-msrv)"
+                    },
+                    {
+                      "job": "msrv-verify",
+                      "step": "Test IO crates on MSRV (mise run test-io-msrv)"
+                    },
+                    {
+                      "job": "msrv-verify",
+                      "step": "Record lane evidence"
+                    }
+                  ]
+                }
+              ]
             }
 
       - name: Preserve the tracker report filename

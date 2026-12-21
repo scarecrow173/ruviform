@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKOUT_STEP_V3, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS } from "../../provenance/full-ci.mjs";
+import { CHECKOUT_STEP_V4, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS } from "../../provenance/full-ci.mjs";
 
 const WORKFLOWS_DIR = fileURLToPath(
   new URL("../../../.github/workflows/", import.meta.url),
@@ -364,6 +364,11 @@ test("CI: packed required job commands retain their exact approval and OS condit
     }
   }
   const verify=ciJob(ci,"verify");
+  assert.doesNotMatch(verify, /- name: Check io-compression feature matrix \(mise run check-io-compression\)/);
+  assert.doesNotMatch(verify, /- name: Check io-structured feature matrix \(mise run check-io-structured\)/);
+  assert.match(verify, /- name: Check observability feature matrix \(mise run check-observability\)\n        run: mise run check-observability\n        if: matrix\.os == 'windows-latest'/);
+  const gpui=ciJob(ci,"ui-gpui-verify");
+  assert.match(gpui, /- name: Check GPUI feature \(mise run check-ui-gpui\)\n        run: mise run check-ui-gpui\n        if: matrix\.os == 'windows-latest'/);
   assert.match(verify, /rust sccache prek actionlint node cargo-nextest cargo-machete/);
   assert.match(verify, /cargo machete --skip-target-dir --skip crates\/ruviform-ui-test\/fixtures\/driver-lab\/boundary\/negative/);
   assert.match(verify, /retention-days: 14/);
@@ -451,14 +456,14 @@ test("contract: every Full CI job uses the same unconditional actual-checkout gu
     } else {
       expanded.push(name);
     }
-    const start = job.indexOf("      - name: " + CHECKOUT_STEP_V3 + "\n");
+    const start = job.indexOf("      - name: " + CHECKOUT_STEP_V4 + "\n");
     assert.ok(start >= 0, id + " checkout guard");
     const guard = job.slice(start).split("\n      - ")[0];
     assert.match(job.slice(0, start), /ref: \$\{\{ github.sha \}\}/);
     // Reject drifting refs and any change to case/empty-SHA/working-directory policy.
-    assert.equal(job.split("\n").filter(line => line === "      - name: " + CHECKOUT_STEP_V3).length, 1);
+    assert.equal(job.split("\n").filter(line => line === "      - name: " + CHECKOUT_STEP_V4).length, 1);
     assert.deepEqual(guard.trimEnd().split("\n").slice(1), [
-      "        uses: scarecrow173/actions/actions/verify-checkout@a48f77b2d52321713454f1263595dcd716e7af11",
+      "        uses: scarecrow173/actions/actions/verify-checkout@d6d1f54d19dac43678409b2626738dc922953ee1",
       "        with:",
       "          event-sha: ${{ github.sha }}",
       "          expected-sha: ${{ inputs.expected_sha }}",
