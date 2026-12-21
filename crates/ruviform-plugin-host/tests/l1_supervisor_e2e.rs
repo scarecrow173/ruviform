@@ -28,8 +28,7 @@ use std::time::{Duration, Instant};
 use ruviform_audio_core::{AudioBufferViewMut, SampleRate};
 use ruviform_plugin_core::wire;
 use ruviform_plugin_core::{
-    EventList, FailureCause, HostError, LifecycleState, PluginDescriptor, PrepareError,
-    ProcessConfig, ProcessResult,
+    EventList, FailureCause, HostError, LifecycleState, PrepareError, ProcessConfig, ProcessResult,
 };
 use ruviform_plugin_host::{
     ChildExit, DiagnosticQuery, EndpointBounds, FaultAttribution, HealthChannel, HealthStatus,
@@ -50,16 +49,8 @@ use static_assertions::{assert_impl_all, assert_not_impl_any};
 assert_impl_all!(Supervisor: Send, Sync);
 assert_not_impl_any!(PluginHost: Send, Sync);
 
-/// The descriptor `l1-test-worker` reports for `Scan` — the same
-/// value `l1_proxy_e2e` pins (`SpawnSpec`/`OutOfProcessSpec` must
-/// field-match it).
-const WORKER_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
-    id: "org.ruviform.test.l1-test-worker",
-    name: "L1 Test Worker",
-    vendor: "Ruviform",
-    version: "0.1.0",
-    features: &[],
-};
+mod l1_worker;
+use l1_worker::{WORKER_DESCRIPTOR, worker_spec as base_worker_spec};
 
 /// How long tests poll for asynchronous `Failed` convergence and
 /// supervision events — crash detection needs at most a driver poll
@@ -74,10 +65,7 @@ const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
 const WIRE_COMMAND_ENVELOPE: usize = 17;
 
 fn worker_spec(args: &[&str]) -> OutOfProcessSpec {
-    let mut spec = OutOfProcessSpec::new(
-        WORKER_DESCRIPTOR,
-        OsString::from(env!("CARGO_BIN_EXE_l1-test-worker")),
-    );
+    let mut spec = base_worker_spec();
     spec.args = args.iter().map(OsString::from).collect();
     spec
 }
