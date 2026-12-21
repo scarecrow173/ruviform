@@ -20,48 +20,6 @@ const FRAMES: usize = 64;
 
 // ---- fixtures ----
 
-struct ProbeChain {
-    spec: GraphSpec,
-    src: NodeId,
-    src_out: PortId,
-    proc_in: PortId,
-    proc_out: PortId,
-    sink_in: PortId,
-    proc: NodeId,
-}
-
-/// Source → gain×2 processor → sink. `ProbePoint` declared on
-/// `proc_in`/`proc_out`; `src_out` declared too; `sink_in` undeclared.
-fn probe_chain() -> ProbeChain {
-    let mut b = GraphBuilder::new();
-    let (src, sp) = b.add_node(&node(
-        NodeKind::Source,
-        vec![port_probe(Direction::Output, PortRole::Main, stereo())],
-    ));
-    let (proc, pp) = b.add_node(&node(
-        NodeKind::Processor,
-        vec![
-            port_probe(Direction::Input, PortRole::Main, stereo()),
-            port_probe(Direction::Output, PortRole::Main, stereo()),
-        ],
-    ));
-    let (sink, kp) = b.add_node(&node(
-        NodeKind::Sink,
-        vec![port(Direction::Input, PortRole::Main, stereo())],
-    ));
-    b.connect(&conn(pref(src, sp[0]), pref(proc, pp[0])));
-    b.connect(&conn(pref(proc, pp[1]), pref(sink, kp[0])));
-    ProbeChain {
-        spec: b.build(),
-        src,
-        src_out: sp[0],
-        proc_in: pp[0],
-        proc_out: pp[1],
-        sink_in: kp[0],
-        proc,
-    }
-}
-
 /// Pure gain×2 processor (stateless — exact metric ratios).
 fn gain2() -> Box<dyn GraphProcessor> {
     Box::new(|io: &mut NodeIo<'_>, _ctx: &RtContext| {
