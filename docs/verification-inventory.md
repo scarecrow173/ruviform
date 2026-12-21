@@ -306,7 +306,7 @@ git の履歴では、generic タスク群は `c96d9c18`（issue #2 の mise 初
 - **P-4（実 ABI editor/supervisor 接続）**: `l1_runner_e2e` と `l1_supervisor_real_abi_e2e` の 候補 9 件について、まず Windows ランナーで 1 回手動実行して pass を確認し、`test-l1-real-plugin` の Windows 脚に `--test l1_runner_e2e`（plugin-export）と host 側の選択を追加する。§3 の候補名で絞り、対話・WebView2 試験を除く。host の `real_abi_floating_ui_hang_recovers_with_confirmed_forced_kill_vst3_and_clap` だけは別プロセスで `RVF_TEST_EDITOR_HANG_ON_KEYDOWN=0x58` を設定する。editor HWND の生成がセッション 0 で失敗する場合は hidden 系に限定する。
 - **P-5（os_publish held_parent 接続）**: ubuntu 脚で `os_publish` の held_parent 7 件が pass するかを 1 回実測し、pass するなら Linux 脚に `--ignored --skip child_create_new_once` 選択のステップを追加する。admitted filesystem でない環境では fail になる設計のため、ランナー環境の確認が接続の前提条件である。
 - **P-6（GPUI offscreen spike）**: ubuntu+lavapipe で `render_offscreen` のデバイス初期化を検証する spike を行い、成功なら `test-ui-offscreen-xvfb` 系に offscreen.rs と dock_workbench（gpui-offscreen-test）の選択を追加する。
-- **P-7（git_tree 接続）**: `reads_real_git_sha1_and_sha256_tree_output` を Linux 脚で `--ignored` 選択する。コストは数秒。実 git との結合試験が CI に入る。
+- **P-7（git_tree 接続済み）**: Linux Full CI の既存 `test-full` 内で `reads_real_git_sha1_and_sha256_tree_output` の選択を確認し、`--ignored --exact` で実行する。通常のローカルテストと他 OS は従来どおり opt-in。
 - **P-8（test-sdk-ports / test-rf1826 の Full・Daily 接続）**: コストが分オーダーのため PR ゲートにはせず、Full CI の単独ジョブまたは Daily に接続する。sdk-ports には `--windows` 行があるため、Windows 脚の扱いを決める必要がある。
 - **P-9（退役検討・所有者確認）**: §4.3 の重複エイリアス 11 タスクと、証拠帰属が他レーンにある in-src HWND スモーク 3 件について、利用実態を所有者に確認し、不要なら mise タスク削除・試験削除の PR を出す。poc-script-coexist 系は RF-SCRIPT-01 の実験終了条件の確認とあわせて判断する。
 
