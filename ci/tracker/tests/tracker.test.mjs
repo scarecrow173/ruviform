@@ -9,7 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHECKOUT_STEP, CHECKOUT_STEP_V3, FULL_CI_JOBS, MACOS_OBSERVED_JOB, PACKED_REQUIRED_STEPS } from "../../provenance/full-ci.mjs";
+import { CHECKOUT_STEP, FULL_CI_JOBS, MACOS_OBSERVED_JOB, PACKED_INVENTORY_V3, PACKED_INVENTORY_V4 } from "../../provenance/full-ci.mjs";
 import {
   ALLOWED_EVENTS,
   classifyHistoryRecord,
@@ -1791,19 +1791,21 @@ test("a validated downstream client does not re-prove its successful history aga
 });
 
 
-test("native legacy Tracker refuses packed v3 before any Issue mutation", async () => {
-  const step = (name, conclusion = "success") => ({ name, status: "completed", conclusion });
-  const packed = Object.entries(PACKED_REQUIRED_STEPS).map(([name, steps]) => ({
-    name, run_attempt: 1, conclusion: "success", steps: [step(CHECKOUT_STEP_V3), ...steps.map((name) => step(name))],
-  }));
-  packed.push({
-    name: MACOS_OBSERVED_JOB, run_attempt: 1, conclusion: "failure",
-    steps: [step(CHECKOUT_STEP_V3), step("macOS observation", "failure")],
+for (const inventory of [PACKED_INVENTORY_V3, PACKED_INVENTORY_V4]) {
+  test("native legacy Tracker refuses packed " + inventory.generation + " before any Issue mutation", async () => {
+    const step = (name, conclusion = "success") => ({ name, status: "completed", conclusion });
+    const packed = Object.entries(inventory.requiredSteps).map(([name, steps]) => ({
+      name, run_attempt: 1, conclusion: "success", steps: [step(inventory.checkoutStep), ...steps.map((name) => step(name))],
+    }));
+    packed.push({
+      name: MACOS_OBSERVED_JOB, run_attempt: 1, conclusion: "failure",
+      steps: [step(inventory.checkoutStep), step("macOS observation", "failure")],
+    });
+    const client = mockClient({
+      history: [histRun(300, SHA_C, "failure", T3)], attemptJobs: { 300: packed },
+    });
+    await assert.rejects(() => run({ reconcile: true, client, scope }), /packed Full CI requires the shared Tracker action/);
+    assert.deepEqual(client.proofCalls, [300]);
+    assert.ok(!client.calls.some((call) => /createIssue|updateIssue|closeIssue|addComment/.test(call)));
   });
-  const client = mockClient({
-    history: [histRun(300, SHA_C, "failure", T3)], attemptJobs: { 300: packed },
-  });
-  await assert.rejects(() => run({ reconcile: true, client, scope }), /packed Full CI requires the shared Tracker action/);
-  assert.deepEqual(client.proofCalls, [300]);
-  assert.ok(!client.calls.some((call) => /createIssue|updateIssue|closeIssue|addComment/.test(call)));
-});
+}

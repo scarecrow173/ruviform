@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { mkdtempInTestTmp } from "../../../tools/test-tmp.mjs";
 import test from "node:test";
 import {
-  assessFullCiRun, assessObservedLeg, CHECKOUT_STEP, CHECKOUT_STEP_V1, CHECKOUT_STEP_V3,
-  FULL_CI_JOBS, FULL_CI_JOBS_V1, MACOS_OBSERVED_JOB, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS, readFullCiAttempt,
+  assessFullCiRun, assessObservedLeg, assessPackedCiRun, CHECKOUT_STEP, CHECKOUT_STEP_V1,
+  CHECKOUT_STEP_V4, createPackedInventory, createPackedInventoryFromProfile, DEFAULT_PACKED_STEP_FAILURES, FULL_CI_JOBS, FULL_CI_JOBS_V1, MACOS_OBSERVED_JOB,
+  PACKED_INVENTORY_V3, PACKED_INVENTORY_V4, PACKED_REQUIRED_JOBS, PACKED_REQUIRED_STEPS,
+  PACKED_REQUIRED_STEPS_V3, packedInventoryProfile, readFullCiAttempt,
 } from "../full-ci.mjs";
 
 const SHA = "a".repeat(40);
@@ -211,19 +213,142 @@ test("no guard anywhere cannot hide actual skips/failures or mint legacy verific
 });
 
 
-const packedRows = (run = RUN) => [...PACKED_REQUIRED_JOBS, MACOS_OBSERVED_JOB].map((name, n) => ({
+const packedRows = (run = RUN, inventory = PACKED_INVENTORY_V4) => [...inventory.requiredJobs, inventory.observedJob].map((name, n) => ({
   name, id: 1000 * run.attempt + n + 1, run_id: run.id, run_attempt: run.attempt, head_sha: run.sha,
   status: "completed", conclusion: "success",
-  steps: [CHECKOUT_STEP_V3, ...(PACKED_REQUIRED_STEPS[name] ?? [])].flatMap(goodSteps),
+  steps: [inventory.checkoutStep, ...(inventory.requiredSteps[name] ?? [])].flatMap(goodSteps),
 }));
+
+test("packed inventory input is bounded, explicit and serializable for track-ci", () => {
+  const base = {
+    generation: "v9",
+    checkoutStep: "Attest packed checkout",
+    requiredSteps: { build: ["Build and test"] },
+    observedJob: "observe",
+  };
+  for (const change of [
+    { generation: "v0" }, { generation: "mixed" }, { observedJob: "build" },
+    { requiredSteps: { build: [] } }, { requiredSteps: { build: ["Attest packed checkout"] } },
+    { requiredSteps: { build: ["Build and test", "Build and test"] } }, { extra: true },
+    { stepFailures: [] }, { stepFailures: ["failure", "timed_out"] },
+    { stepFailures: [...DEFAULT_PACKED_STEP_FAILURES, "neutral"] },
+    { stepFailures: [...DEFAULT_PACKED_STEP_FAILURES, "cancelled", "cancelled"] },
+  ]) {
+    const input = { ...base, ...change };
+    if (change.requiredSteps == null) delete input.requiredSteps;
+    assert.throws(() => createPackedInventory(input), TypeError);
+  }
+  const inventory = createPackedInventory(base);
+  assert.throws(() => packedInventoryProfile({ ...inventory, requiredJobs: [] }), TypeError);
+  const profile = {
+    generation: "v9", checkoutStep: "Attest packed checkout", requiredJobs: ["build"], observedJob: "observe",
+    markers: [{ job: "build", step: "Build and test" }],
+  };
+  assert.deepEqual(packedInventoryProfile(inventory), profile);
+  const imported = createPackedInventoryFromProfile(profile);
+  assert.deepEqual(packedInventoryProfile(imported), profile);
+  assert.deepEqual(
+    createPackedInventoryFromProfile({ ...profile, stepFailures: [...DEFAULT_PACKED_STEP_FAILURES, "cancelled"] }).stepFailures,
+    [...DEFAULT_PACKED_STEP_FAILURES, "cancelled"],
+  );
+  for (const change of [
+    { requiredJobs: ["build", "build"] }, { markers: [] },
+    { markers: [{ job: "other", step: "Build and test" }] },
+    { markers: [{ job: "build", step: "Build and test", extra: true }] },
+    { markers: [{ job: "build", step: "Attest packed checkout" }] },
+  ]) {
+    assert.throws(() => createPackedInventoryFromProfile({ ...profile, ...change }), TypeError);
+  }
+  const duplicate = createPackedInventory({ ...base, generation: "v8", checkoutStep: "Prior packed checkout" });
+  assert.throws(() => assessPackedCiRun(RUN, [], [inventory]), TypeError);
+  assert.throws(() => assessPackedCiRun(RUN, [], [inventory, inventory], { legacyCheckoutSteps: [] }), TypeError);
+  assert.throws(() => assessPackedCiRun(RUN, [], [inventory, duplicate], { legacyCheckoutSteps: ["Attest packed checkout"] }), TypeError);
+  assert.throws(() => assessPackedCiRun(RUN, [], [{ ...inventory, stepFailures: ["failure"] }], { legacyCheckoutSteps: [] }), TypeError);
+});
+
+test("the shared packed evaluator preserves consumer-specific step strictness", () => {
+  const input = {
+    generation: "v7",
+    checkoutStep: "Verify actual checkout SHA (v7)",
+    requiredJobs: ["verify (ubuntu-latest)", "verify (windows-latest)"],
+    observedJob: "verify-macos",
+    markers: [
+      { job: "verify (ubuntu-latest)", step: "Run packed verification" },
+      { job: "verify (ubuntu-latest)", step: "Check repository hygiene" },
+      { job: "verify (ubuntu-latest)", step: "Record real-GUI gate as not run" },
+      { job: "verify (windows-latest)", step: "Run packed verification" },
+    ],
+  };
+  const strict = createPackedInventoryFromProfile({ ...input, stepFailures: [...DEFAULT_PACKED_STEP_FAILURES, "cancelled"] });
+  const rowsFor = (inventory) => [...inventory.requiredJobs, inventory.observedJob].map((name, n) => ({
+    name, id: n + 1, run_id: RUN.id, run_attempt: RUN.attempt, head_sha: RUN.sha,
+    status: "completed", conclusion: "success",
+    steps: [
+      ...goodSteps(inventory.checkoutStep),
+      ...(inventory.requiredSteps[name] ?? []).flatMap(goodSteps),
+      ...(name === "verify (ubuntu-latest)" ? [{ name: "cancelled auxiliary step", conclusion: "cancelled" }] : []),
+    ],
+  }));
+  assert.equal(assessPackedCiRun(RUN, rowsFor(strict), [strict], { legacyCheckoutSteps: [] }).outcome, "failure");
+  const baseline = createPackedInventoryFromProfile(input);
+  assert.equal(assessPackedCiRun(RUN, rowsFor(baseline), [baseline], { legacyCheckoutSteps: [] }).outcome, "verified");
+  assert.throws(() => packedInventoryProfile(strict), /step failures/);
+});
+
+test("the frozen v3 inventory still proves its exact historical steps", () => {
+  const rows = packedRows(RUN, PACKED_INVENTORY_V3);
+  const result = assessFullCiRun(RUN, rows);
+  assert.equal(result.outcome, "verified");
+  assert.equal(result.generation, "v3");
+  assert.ok(PACKED_REQUIRED_STEPS_V3["verify (ubuntu-latest)"].includes("Check io-compression feature matrix (mise run check-io-compression)"));
+  const linux = byName(rows, "verify (ubuntu-latest)");
+  const missingV3Check = rows.map((job) => job === linux
+    ? { ...job, steps: job.steps.filter((step) => step.name !== "Check io-compression feature matrix (mise run check-io-compression)") }
+    : job);
+  assert.equal(assessFullCiRun(RUN, missingV3Check).outcome, "failure");
+});
+
+test("packed generations cannot be mixed across attempts", () => {
+  const first = packedRows(RUN, PACKED_INVENTORY_V3);
+  const rerun = packedRows({ ...RUN, attempt: 2 }, PACKED_INVENTORY_V4);
+  const mixed = assessFullCiRun({ ...RUN, attempt: 2 }, [...first, ...rerun]);
+  assert.equal(mixed.outcome, "unverified");
+  assert.deepEqual(mixed.reasons, ["conflicting Full CI checkout generations"]);
+  assert.equal(mixed.generation, "v4");
+});
+
+test("the v4 inventory removes only Linux checks covered by same-lane Clippy", () => {
+  const linuxVerify = PACKED_REQUIRED_STEPS["verify (ubuntu-latest)"];
+  const windowsVerify = PACKED_REQUIRED_STEPS["verify (windows-latest)"];
+  const linuxGpui = PACKED_REQUIRED_STEPS["ui-gpui-verify (ubuntu-latest)"];
+  const windowsGpui = PACKED_REQUIRED_STEPS["ui-gpui-verify (windows-latest)"];
+  const verifyChecks = [
+    "Check io-compression feature matrix (mise run check-io-compression)",
+    "Check io-structured feature matrix (mise run check-io-structured)",
+    "Check observability feature matrix (mise run check-observability)",
+  ];
+  const without = (steps, removed) => steps.filter((step) => !removed.includes(step));
+  assert.deepEqual(linuxVerify, without(PACKED_REQUIRED_STEPS_V3["verify (ubuntu-latest)"], verifyChecks));
+  assert.deepEqual(linuxGpui, without(PACKED_REQUIRED_STEPS_V3["ui-gpui-verify (ubuntu-latest)"], [
+    "Check GPUI feature (mise run check-ui-gpui)",
+  ]));
+  assert.deepEqual(windowsVerify, PACKED_REQUIRED_STEPS_V3["verify (windows-latest)"]);
+  assert.deepEqual(windowsGpui, PACKED_REQUIRED_STEPS_V3["ui-gpui-verify (windows-latest)"]);
+  assert.deepEqual(PACKED_REQUIRED_STEPS["msrv-verify"], PACKED_REQUIRED_STEPS_V3["msrv-verify"]);
+  assert.ok(linuxVerify.includes("Lint io-compression feature matrix (mise run lint-io-compression)"));
+  assert.ok(linuxVerify.includes("Lint io-structured feature matrix (mise run lint-io-structured)"));
+  assert.ok(linuxVerify.includes("Lint observability feature matrix (mise run lint-observability)"));
+  assert.ok(linuxGpui.includes("Lint GPUI feature (mise run lint-ui-gpui)"));
+});
 
 test("packed CI has five exact required runners and records an independently observed Mac", () => {
   assert.deepEqual(PACKED_REQUIRED_JOBS, [
     "verify (ubuntu-latest)", "verify (windows-latest)", "ui-gpui-verify (ubuntu-latest)",
     "ui-gpui-verify (windows-latest)", "msrv-verify",
   ]);
-  const options = { name: MACOS_OBSERVED_JOB, checkoutStep: CHECKOUT_STEP_V3 };
+  const options = { name: MACOS_OBSERVED_JOB, checkoutStep: CHECKOUT_STEP_V4 };
   const rows = packedRows();
+  assert.equal(assessFullCiRun(RUN, rows).generation, "v4");
   const observer = byName(rows, MACOS_OBSERVED_JOB);
   assert.deepEqual(assessObservedLeg(rows, options), {
     name: MACOS_OBSERVED_JOB, conclusion: "success", reportedConclusion: "success", runAttempt: 1,
@@ -244,13 +369,13 @@ test("packed CI has five exact required runners and records an independently obs
 });
 
 test("an observed soft failure stays visible, but a green Mac needs its own proof", () => {
-  const options = { name: MACOS_OBSERVED_JOB, checkoutStep: CHECKOUT_STEP_V3 };
+  const options = { name: MACOS_OBSERVED_JOB, checkoutStep: CHECKOUT_STEP_V4 };
   const rows = packedRows();
   const observer = byName(rows, MACOS_OBSERVED_JOB);
   observer.steps = [];
   assert.equal(assessObservedLeg(rows, options).conclusion, "unverified");
   assert.equal(assessFullCiRun({ ...RUN, conclusion: "failure" }, rows).outcome, "unverified");
-  observer.steps = [...goodSteps(CHECKOUT_STEP_V3), { name: "macOS tests", conclusion: "failure" }];
+  observer.steps = [...goodSteps(CHECKOUT_STEP_V4), { name: "macOS tests", conclusion: "failure" }];
   assert.deepEqual(assessObservedLeg(rows, options), {
     name: MACOS_OBSERVED_JOB, conclusion: "failure", reportedConclusion: "success", runAttempt: 1,
   });
