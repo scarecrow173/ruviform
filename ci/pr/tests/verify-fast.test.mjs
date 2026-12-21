@@ -69,6 +69,19 @@ test("invalid adaptive scope fails before invoking Cargo; plugin adaptive keeps 
   assert.ok(ok.calls.includes("cargo nextest run --locked -p ruviform-plugin-clap --cargo-profile ci --no-tests=fail --features ruviform-plugin-clap/host"));
 });
 
+test("adaptive plugin-host builds both export runners before running integration targets", (t) => {
+  const runner = "cargo build --locked --profile ci -p ruviform-plugin-export --bin ruviform-plugin-l1-runner --bin ruviform-plugin-l1-video-runner";
+  const adaptive = run(t, {VERIFY_MODE: "adaptive", PACKAGE_ARGS: "-p ruviform-plugin-host -p ruviform-plugin-clap", NEED_PLUGIN_ABI: "true"});
+  assert.equal(adaptive.result.status, 0, adaptive.result.stderr);
+  const runIndex = adaptive.calls.findIndex(v => v.startsWith("cargo nextest run "));
+  const buildIndex = adaptive.calls.indexOf(runner);
+  assert.ok(buildIndex >= 0 && buildIndex < runIndex, adaptive.calls.join(", "));
+  const onlyClap = run(t, {VERIFY_MODE: "adaptive", PACKAGE_ARGS: "-p ruviform-plugin-clap", NEED_PLUGIN_ABI: "true"});
+  assert.equal(onlyClap.result.status, 0, onlyClap.result.stderr);
+  assert.ok(!onlyClap.calls.includes(runner));
+  assert.ok(!run(t, {VERIFY_MODE: "full"}).calls.includes(runner));
+});
+
 test("non-Linux local preflight retains native builds but never reports Linux ELF inspection", (t) => {
   const config = {VERIFY_MODE: "adaptive", PACKAGE_ARGS: "-p ruviform-plugin-clap", NEED_PLUGIN_ABI: "true",
     RVF_PREFLIGHT_LOCAL: "1", VERIFY_TEST_OS: "MINGW64_NT"};
