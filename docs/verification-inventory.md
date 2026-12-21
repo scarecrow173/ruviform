@@ -223,7 +223,7 @@
 
 | タスク | 作業量・前回の参考値 | 根拠 |
 | --- | --- | --- |
-| `test-ci-tracker` | 数秒・137 pass | node のみ・オフライン・mock client。ci/tracker 固有の試験は未接続。共通の full-ci.test.mjs は test-ci-daily でも選択 |
+| `test-ci-tracker` | 数秒・143 pass | node のみ・オフライン・mock client。ci/tracker 固有の試験は未接続。共通の full-ci.test.mjs は test-ci-daily でも選択 |
 | `test-ci-pr` | 約 4 秒 | node のみ・Rust 依存なしと説明にある。PR スコープ判定そのものの契約試験 |
 | `check-architecture` | 約 4 秒 | node のみ。workspace index・layer 境界・architecture テストを包含する静的契約 |
 | `check-sdk-features` | 約 13 秒 | SDK 依存プロファイル 23/23 を解決。cargo metadata ベースで決定的 |
