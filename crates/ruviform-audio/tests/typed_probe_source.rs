@@ -15,7 +15,7 @@ use ruviform_audio::typed::probe::{
     pair,
 };
 use ruviform_audio::typed::{Compiler, GraphProcessor, GraphRuntime, NodeIo, RtRuntime};
-use ruviform_graph::{Direction, GraphBuilder, GraphSpec, NodeId, NodeKind, PortId, PortRole};
+use ruviform_graph::{GraphSpec, PortId};
 use ruviform_observability::collector::CollectorConfig;
 use ruviform_observability::debug::{
     DebugConfig, DebugInspector, InspectionDetail, InspectionInputs, InspectionRequest,
@@ -35,61 +35,6 @@ const FRAMES: usize = 64;
 assert_impl_all!(ProbeSourceAdapter: Send, Sync);
 
 // ---- fixtures (mirror tests/typed_probe.rs) ----
-
-struct ProbeChain {
-    spec: GraphSpec,
-    src_out: PortId,
-    proc_in: PortId,
-    proc_out: PortId,
-    sink_in: PortId,
-    proc: NodeId,
-    sink: NodeId,
-}
-
-fn probe_chain() -> ProbeChain {
-    probe_chain_inner(true)
-}
-
-/// Same node/port issuance order as [`probe_chain`] — IDs are
-/// per-builder sequential, so both produce identical
-/// `NodeId`/`PortId`s — but with `connect_proc` controlling whether
-/// the processor participates in the graph. `false` leaves `proc`
-/// isolated: its ports keep their declarations yet resolve to no
-/// backing slot (`Unavailable`), which is exactly the rebind-drop
-/// edge the adapter must surface.
-fn probe_chain_inner(connect_proc: bool) -> ProbeChain {
-    let mut b = GraphBuilder::new();
-    let (src, sp) = b.add_node(&node(
-        NodeKind::Source,
-        vec![port_probe(Direction::Output, PortRole::Main, stereo())],
-    ));
-    let (proc, pp) = b.add_node(&node(
-        NodeKind::Processor,
-        vec![
-            port_probe(Direction::Input, PortRole::Main, stereo()),
-            port_probe(Direction::Output, PortRole::Main, stereo()),
-        ],
-    ));
-    let (sink, kp) = b.add_node(&node(
-        NodeKind::Sink,
-        vec![port(Direction::Input, PortRole::Main, stereo())],
-    ));
-    if connect_proc {
-        b.connect(&conn(pref(src, sp[0]), pref(proc, pp[0])));
-        b.connect(&conn(pref(proc, pp[1]), pref(sink, kp[0])));
-    } else {
-        b.connect(&conn(pref(src, sp[0]), pref(sink, kp[0])));
-    }
-    ProbeChain {
-        spec: b.build(),
-        src_out: sp[0],
-        proc_in: pp[0],
-        proc_out: pp[1],
-        sink_in: kp[0],
-        proc,
-        sink,
-    }
-}
 
 fn gain2() -> Box<dyn GraphProcessor> {
     Box::new(|io: &mut NodeIo<'_>, _ctx: &RtContext| {
@@ -158,7 +103,7 @@ fn feed_ramp(rt: &mut RtRuntime, port: PortId, offset: f32) {
     feed(rt, port, &[&l, &r]);
 }
 
-fn block(rig: &mut Rig, c: &ProbeChain) {
+fn block(rig: &mut Rig, c: &Chain) {
     feed_ramp(&mut rig.rt, c.src_out, 0.0);
     rig.rt.process(FRAMES, &ctx()).unwrap();
 }
@@ -177,7 +122,7 @@ fn republish(rig: &mut Rig, spec: &GraphSpec, factory: &mut MockFactory) {
     rig.grt.publish(plan_out).unwrap();
 }
 
-fn install_monitor(rig: &Rig, c: &ProbeChain, port: PortId) -> ProbeId {
+fn install_monitor(rig: &Rig, c: &Chain, port: PortId) -> ProbeId {
     rig.probe
         .install(
             &rig.grt,
@@ -392,7 +337,7 @@ fn rebind_updates_generation_and_preserves_failure_class() {
     // slot: the point stops resolving, the binding drops at commit,
     // and the reading must carry the failure class plus the stale
     // generation — nothing is flattened to "fine".
-    let c2 = probe_chain_inner(false);
+    let c2 = probe_chain_with_isolated_processor();
     let mut f2 = MockFactory::default();
     f2.pending.insert(c2.proc, gain2());
     republish(&mut rig, &c2.spec, &mut f2);

@@ -120,6 +120,52 @@ pub fn chain_with_formats(input: PortFormat, output: PortFormat) -> Chain {
     }
 }
 
+/// Stereo source, processor and sink with observable source/processor ports.
+pub fn probe_chain() -> Chain {
+    probe_chain_inner(true)
+}
+
+/// Keep the same node and port IDs, but isolate the processor to exercise
+/// rebind to declared ports without a backing slot.
+pub fn probe_chain_with_isolated_processor() -> Chain {
+    probe_chain_inner(false)
+}
+
+fn probe_chain_inner(connect_proc: bool) -> Chain {
+    let mut b = GraphBuilder::new();
+    let (src, sp) = b.add_node(&node(
+        NodeKind::Source,
+        vec![port_probe(Direction::Output, PortRole::Main, stereo())],
+    ));
+    let (proc, pp) = b.add_node(&node(
+        NodeKind::Processor,
+        vec![
+            port_probe(Direction::Input, PortRole::Main, stereo()),
+            port_probe(Direction::Output, PortRole::Main, stereo()),
+        ],
+    ));
+    let (sink, kp) = b.add_node(&node(
+        NodeKind::Sink,
+        vec![port(Direction::Input, PortRole::Main, stereo())],
+    ));
+    if connect_proc {
+        b.connect(&conn(pref(src, sp[0]), pref(proc, pp[0])));
+        b.connect(&conn(pref(proc, pp[1]), pref(sink, kp[0])));
+    } else {
+        b.connect(&conn(pref(src, sp[0]), pref(sink, kp[0])));
+    }
+    Chain {
+        spec: b.build(),
+        src,
+        src_out: sp[0],
+        proc_in: pp[0],
+        proc_out: pp[1],
+        sink_in: kp[0],
+        proc,
+        sink,
+    }
+}
+
 /// Two parallel paths with different own-latencies merging into a
 /// fan-in sink: `src_a → a(L_a) ⇢` and `src_b → b(L_b) ⇢` merge.
 pub struct Merge {
