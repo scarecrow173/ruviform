@@ -525,52 +525,31 @@ fn failed_reattach_keeps_live_editor_and_closes_through_adapter() {
     );
 }
 
-#[test]
-fn ops_unsupported_maps_to_failed_cause() {
+fn assert_open_adapter_failure(error: EditorOpError, cause: SessionFailCause) {
     let mut sessions = PluginEditorSessions::new();
     let id = sessions.begin_session(instance()).unwrap();
-    let mut ops = FakeOps::ok().open(Err(EditorOpError::Unsupported));
+    let mut ops = FakeOps::ok().open(Err(error));
     let session = sessions.session_mut(id).unwrap();
     assert_eq!(
         session.open(&mut ops, &lease(), SIZE, AttachMode::Docked),
-        Err(EditorSessionError::Ops(EditorOpError::Unsupported))
+        Err(EditorSessionError::Ops(error))
     );
-    assert_eq!(
-        session.state(),
-        EditorSessionState::Failed {
-            cause: SessionFailCause::Unsupported
-        }
-    );
+    assert_eq!(session.state(), EditorSessionState::Failed { cause });
+}
+
+#[test]
+fn ops_unsupported_maps_to_failed_cause() {
+    assert_open_adapter_failure(EditorOpError::Unsupported, SessionFailCause::Unsupported);
 }
 
 #[test]
 fn ops_lease_rejected_maps_to_lease_invalid() {
-    let mut sessions = PluginEditorSessions::new();
-    let id = sessions.begin_session(instance()).unwrap();
-    let mut ops = FakeOps::ok().open(Err(EditorOpError::LeaseRejected));
-    let session = sessions.session_mut(id).unwrap();
-    let _ = session.open(&mut ops, &lease(), SIZE, AttachMode::Docked);
-    assert_eq!(
-        session.state(),
-        EditorSessionState::Failed {
-            cause: SessionFailCause::LeaseInvalid
-        }
-    );
+    assert_open_adapter_failure(EditorOpError::LeaseRejected, SessionFailCause::LeaseInvalid);
 }
 
 #[test]
 fn ops_timeout_maps_to_timeout_cause() {
-    let mut sessions = PluginEditorSessions::new();
-    let id = sessions.begin_session(instance()).unwrap();
-    let mut ops = FakeOps::ok().open(Err(EditorOpError::Timeout));
-    let session = sessions.session_mut(id).unwrap();
-    let _ = session.open(&mut ops, &lease(), SIZE, AttachMode::Docked);
-    assert_eq!(
-        session.state(),
-        EditorSessionState::Failed {
-            cause: SessionFailCause::Timeout
-        }
-    );
+    assert_open_adapter_failure(EditorOpError::Timeout, SessionFailCause::Timeout);
 }
 
 #[test]
