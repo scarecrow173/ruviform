@@ -1919,31 +1919,33 @@ impl<P> TransportScheduler<P> {
             let len = u32::try_from(b - prev).unwrap_or(u32::MAX);
             let is_due = due_in_window && b == due.frame();
             if !self.contract.legal_span_len(len) {
-                match self.policy {
-                    DeliveryPolicy::Exact => {
-                        return Err(RejectReason::UnsupportedExactTransport);
-                    }
-                    DeliveryPolicy::Degraded => match self.find_legal_boundary(prev, b, we) {
-                        Some(nb) => {
-                            prev = nb;
-                            if wrap {
-                                sim.wrap(nb);
-                            } else {
-                                while bi < bounds.len() && bounds[bi].0 == b {
-                                    if let Some(c) = bounds[bi].1 {
-                                        sim.apply_command(c, nb, self);
-                                    }
-                                    bi += 1;
-                                }
-                                if is_due {
-                                    applied = EngineFrame::new(self.epoch, nb);
-                                }
-                            }
-                            continue;
-                        }
-                        None => return Err(RejectReason::DeferralExceeded),
-                    },
+                if self.policy == DeliveryPolicy::Exact {
+                    return Err(RejectReason::UnsupportedExactTransport);
                 }
+                // Same-frame entries may move together; a later queued boundary may not.
+                let next_bound = bounds[bi..]
+                    .iter()
+                    .map(|entry| entry.0)
+                    .find(|&frame| frame > b)
+                    .unwrap_or(we);
+                let nb = self
+                    .find_legal_boundary(prev, b, next_bound)
+                    .ok_or(RejectReason::DeferralExceeded)?;
+                prev = nb;
+                if wrap {
+                    sim.wrap(nb);
+                } else {
+                    while bi < bounds.len() && bounds[bi].0 == b {
+                        if let Some(c) = bounds[bi].1 {
+                            sim.apply_command(c, nb, self);
+                        }
+                        bi += 1;
+                    }
+                    if is_due {
+                        applied = EngineFrame::new(self.epoch, nb);
+                    }
+                }
+                continue;
             }
             prev = b;
             if wrap {
@@ -1966,20 +1968,19 @@ impl<P> TransportScheduler<P> {
         Ok(applied)
     }
 
-    /// Finds the next boundary `> prev` at which both adjacent lengths
-    /// are legal, scanning at most `max_deferral` frames from `b`.
-    fn find_legal_boundary(&self, prev: u64, b: u64, we: u64) -> Option<u64> {
-        let limit = b
-            .saturating_add(u64::from(self.budget.max_deferral))
-            .min(we);
-        let mut cand = b;
-        while cand < limit {
+    /// `b` is already known to be illegal. The maximum shift is inclusive,
+    /// but the next queued boundary (or callback end) is exclusive.
+    fn find_legal_boundary(&self, prev: u64, b: u64, next_bound: u64) -> Option<u64> {
+        for distance in 1..=self.budget.max_deferral {
+            let cand = b.checked_add(u64::from(distance))?;
+            if cand >= next_bound {
+                break;
+            }
             let left = u32::try_from(cand - prev).unwrap_or(u32::MAX);
-            let right = u32::try_from(we - cand).unwrap_or(u32::MAX);
+            let right = u32::try_from(next_bound - cand).unwrap_or(u32::MAX);
             if self.contract.legal_span_len(left) && self.contract.legal_span_len(right) {
                 return Some(cand);
             }
-            cand += 1;
         }
         None
     }
@@ -2735,6 +2736,138 @@ mod tests {
         assert_eq!(
             s.preflight(TransportCommand::Play, start, start, 9),
             Err(RejectReason::PositionUnrepresentable)
+        );
+    }
+
+    fn limited_deferral(limit: u32) -> TransportScheduler<u32> {
+        TransportScheduler::new(
+            base(),
+            contract(128, 512),
+            DeliveryPolicy::Degraded,
+            ScheduleBudget {
+                max_deferral: limit,
+                ..ScheduleBudget::default()
+            },
+        )
+    }
+
+    #[test]
+    fn rt_degraded_deferral_includes_exact_distance_and_rejects_one_less() {
+        for limit in [0, 27, 28] {
+            let mut s = limited_deferral(limit);
+            let start = EngineFrame::new(s.epoch(), 0);
+            let due = start.advance(100);
+            let at = start.advance(128);
+            let token = ScheduleCorrelationToken::new(127);
+            let cmd = TransportCommand::Play;
+            let expected = if limit == 28 {
+                Ok(at)
+            } else {
+                Err(RejectReason::DeferralExceeded)
+            };
+            assert_eq!(s.preflight(cmd, due, start, 256), expected);
+            let id = s.request_scheduled(cmd, due, token).unwrap();
+            s.drain_receipts();
+            // Reserve outside the RT scope; this plan contains no events.
+            let mut sink = Collect {
+                spans: Vec::with_capacity(2),
+                events: Vec::with_capacity(2),
+            };
+            assert_no_alloc::assert_no_alloc(|| s.run_callback(start, 256, &mut sink));
+            let r = s.pop_receipt().unwrap();
+            assert_eq!(s.pop_receipt(), None);
+            assert!(sink.spans.iter().all(|span| span.deliverable));
+            let lengths: Vec<_> = sink.spans.iter().map(TransportSpan::frames).collect();
+            assert_eq!(
+                (r.id, r.correlation, r.requested_frame),
+                (id, Some(token), due)
+            );
+            if limit == 28 {
+                assert_eq!(lengths, [128, 128]);
+                assert_eq!(
+                    (r.status, r.reason, r.applied_frame),
+                    (ApplyStatus::Applied, None, Some(at))
+                );
+                assert_eq!(
+                    r.degradation,
+                    Some(ApplyDegradation::DeferredApply {
+                        requested: due,
+                        applied: at
+                    })
+                );
+                assert_eq!(s.status(), TransportStatus::Playing);
+            } else {
+                assert_eq!(lengths, [256]);
+                assert_eq!(
+                    (r.status, r.degradation, r.applied_frame),
+                    (ApplyStatus::Rejected, None, None)
+                );
+                assert_eq!(r.reason, Some(RejectReason::DeferralExceeded));
+                assert_eq!(s.status(), TransportStatus::Stopped);
+            }
+        }
+    }
+
+    #[test]
+    fn degraded_deferral_cannot_consume_the_next_queued_boundary() {
+        let mut s = limited_deferral(28);
+        let start = EngineFrame::new(s.epoch(), 0);
+        let due = start.advance(100);
+        let next = start.advance(128);
+        let queued = s.request(TransportCommand::Play, next).unwrap();
+        let cmd = TransportCommand::Seek(t(7));
+        assert_eq!(
+            s.preflight(cmd, due, start, 256),
+            Err(RejectReason::DeferralExceeded)
+        );
+        let seek = s.request(cmd, due).unwrap();
+        s.drain_receipts();
+        let mut sink = collect();
+        s.run_callback(start, 256, &mut sink);
+        let a = s.pop_receipt().unwrap();
+        let b = s.pop_receipt().unwrap();
+        assert_eq!(s.pop_receipt(), None);
+        assert_eq!(
+            (a.id, a.status, a.reason, a.applied_frame),
+            (
+                seek,
+                ApplyStatus::Rejected,
+                Some(RejectReason::DeferralExceeded),
+                None
+            )
+        );
+        assert_eq!(
+            (b.id, b.status, b.applied_frame, b.degradation),
+            (queued, ApplyStatus::Applied, Some(next), None)
+        );
+        assert_eq!(sink.spans.len(), 2);
+        assert_eq!(sink.spans[1].start, next);
+        assert_eq!(sink.spans[1].ctx.position_ticks, 0);
+    }
+
+    #[test]
+    fn degraded_deferral_cannot_reach_or_wrap_past_the_last_callback_frame() {
+        let mut s = limited_deferral(u32::MAX);
+        let start = EngineFrame::new(s.epoch(), u64::MAX - 128);
+        let due = start.advance(100);
+        let cmd = TransportCommand::Play;
+        assert_eq!(
+            s.preflight(cmd, due, start, 128),
+            Err(RejectReason::DeferralExceeded)
+        );
+        let id = s.request(cmd, due).unwrap();
+        s.drain_receipts();
+        let mut sink = collect();
+        s.run_callback(start, 128, &mut sink);
+        assert_eq!(sink.spans.len(), 1);
+        assert!(sink.spans[0].deliverable);
+        assert_eq!(sink.spans[0].end.frame(), u64::MAX);
+        assert_eq!(s.status(), TransportStatus::Stopped);
+        let r = s.pop_receipt().unwrap();
+        assert_eq!(s.pop_receipt(), None);
+        assert_eq!(
+            (r.id, r.reason, r.applied_frame),
+            (id, Some(RejectReason::DeferralExceeded), None)
         );
     }
 
