@@ -416,10 +416,14 @@ fn run_process_death_case(descriptor: PluginDescriptor, runner: OsString) {
     }
     arm_audio_fault(&host, handle, &mut endpoint, &ctx, 0.125);
 
-    let deadline = Instant::now() + NOTIFY_TIMEOUT;
+    let started = Instant::now();
+    let deadline = started + NOTIFY_TIMEOUT;
     let mut events = Vec::new();
+    let mut observed_at = Vec::new();
     loop {
-        events.extend(sup.poll(&mut host, Instant::now()));
+        let tick = sup.poll(&mut host, Instant::now());
+        observed_at.extend(std::iter::repeat_n(started.elapsed(), tick.len()));
+        events.extend(tick);
         if restarted(&events, id).is_some() {
             break;
         }
@@ -431,9 +435,20 @@ fn run_process_death_case(descriptor: PluginDescriptor, runner: OsString) {
         thread::sleep(Duration::from_millis(5));
     }
 
-    assert_eq!(termination_requested(&events, id), None);
-    assert_eq!(forced_termination_requested(&events, id), None);
-    assert_eq!(termination_confirmed(&events, id), None);
+    // A host run can fail on either ABI. Keep the timestamp and typed status
+    // for each event without printing or sleeping in the observation loop.
+    let trace = || observed_at.iter().zip(&events).collect::<Vec<_>>();
+    assert_eq!(
+        (
+            termination_requested(&events, id),
+            forced_termination_requested(&events, id),
+            termination_confirmed(&events, id),
+        ),
+        (None, None, None),
+        "natural process death misattributed for {}: {:#?}",
+        descriptor.id,
+        trace(),
+    );
     let (old, new, restored) = restarted(&events, id).unwrap();
     assert_eq!(old, handle);
     assert_eq!(restored, RestoreOutcome::NotRequested);
