@@ -1,5 +1,8 @@
 //! Structural admission for the deliberately narrow I420 subset.
-use super::{CLUSTER, INFO, Reader, Result, TRACKS, malformed, media, once, unsigned, unsupported};
+use super::{
+    CLUSTER, INFO, MatroskaVideoTrack, Reader, Result, TRACKS, malformed, media, once, unsigned,
+    unsupported,
+};
 use ruviform_media_io::ErrorKind;
 use ruviform_video_core::{
     ColorInfo, ColorPrimaries, ColorRange, MatrixCoefficients, TransferCharacteristics,
@@ -30,31 +33,65 @@ impl Metadata {
         selected: u32,
         reader: &mut Reader<'_>,
     ) -> Result<(&'a [u8], Self)> {
-        let mut segment = finite_segment(bytes, reader)?;
-        let mut scale = None;
-        let mut tracks = None;
-        while !segment.is_empty() && !segment.starts_with(&CLUSTER.to_be_bytes()) {
-            let (id, body) = reader.element(&mut segment)?;
-            match id {
-                INFO => once(&mut scale, timestamp_scale(body, reader)?)?,
-                TRACKS => once(&mut tracks, select(body, selected, reader)?)?,
-                EBML | SEGMENT => return Err(unsupported("multiple Segments")),
-                _ => {}
-            }
-        }
-        if segment.is_empty() {
-            return Err(malformed("Segment has no Cluster"));
-        }
-        let (track, numbers) = tracks.ok_or_else(|| malformed("missing Tracks before Cluster"))?;
+        let (rest, scale, (track, numbers)) =
+            before_cluster(bytes, reader, |body, reader| select(body, selected, reader))?;
         Ok((
-            segment,
+            rest,
             Self {
-                scale: scale.ok_or_else(|| malformed("missing Info before Cluster"))?,
+                scale,
                 track,
                 numbers,
             },
         ))
     }
+}
+
+pub(super) fn video_tracks(
+    bytes: &[u8],
+    reader: &mut Reader<'_>,
+) -> Result<Vec<MatroskaVideoTrack>> {
+    let (_, _, rows) = before_cluster(bytes, reader, |body, reader| {
+        let mut rows = Vec::new();
+        visit_tracks(body, reader, |raw, track_number, track_uid, _| {
+            match raw.kind {
+                Some(1) => rows.push(MatroskaVideoTrack {
+                    track_number,
+                    track_uid,
+                }),
+                // Defined Matroska TrackType values other than video.
+                Some(2 | 3 | 16 | 17 | 18 | 32 | 33) => {}
+                _ => return Err(malformed("missing or invalid TrackType")),
+            }
+            Ok(())
+        })?;
+        Ok(rows)
+    })?;
+    Ok(rows)
+}
+
+fn before_cluster<'a, T>(
+    bytes: &'a [u8],
+    reader: &mut Reader<'_>,
+    mut read_tracks: impl FnMut(&[u8], &mut Reader<'_>) -> Result<T>,
+) -> Result<(&'a [u8], u64, T)> {
+    let mut segment = finite_segment(bytes, reader)?;
+    let mut scale = None;
+    let mut tracks = None;
+    while !segment.is_empty() && !segment.starts_with(&CLUSTER.to_be_bytes()) {
+        let (id, body) = reader.element(&mut segment)?;
+        match id {
+            INFO => once(&mut scale, timestamp_scale(body, reader)?)?,
+            TRACKS => once(&mut tracks, read_tracks(body, reader)?)?,
+            EBML | SEGMENT => return Err(unsupported("multiple Segments")),
+            _ => {}
+        }
+    }
+    if segment.is_empty() {
+        return Err(malformed("Segment has no Cluster"));
+    }
+    let tracks = tracks.ok_or_else(|| malformed("missing Tracks before Cluster"))?;
+    let scale = scale.ok_or_else(|| malformed("missing Info before Cluster"))?;
+    Ok((segment, scale, tracks))
 }
 
 fn finite_segment<'a>(mut bytes: &'a [u8], reader: &mut Reader<'_>) -> Result<&'a [u8]> {
@@ -207,15 +244,28 @@ impl<'a> RawTrack<'a> {
     }
 }
 
-fn select(
+fn select(bytes: &[u8], selected: u32, reader: &mut Reader<'_>) -> Result<(Track, BTreeSet<u32>)> {
+    let mut chosen = None;
+    let numbers = visit_tracks(bytes, reader, |raw, number, uid, reader| {
+        if number == selected {
+            chosen = Some(raw.selected(uid, reader)?);
+        }
+        Ok(())
+    })?;
+    Ok((
+        chosen.ok_or_else(|| media(ErrorKind::InvalidValue, "selected track is absent"))?,
+        numbers,
+    ))
+}
+
+fn visit_tracks(
     mut bytes: &[u8],
-    selected: u32,
     reader: &mut Reader<'_>,
-) -> Result<(Track, BTreeSet<u32>)> {
+    mut visit: impl FnMut(RawTrack<'_>, u32, u64, &mut Reader<'_>) -> Result<()>,
+) -> Result<BTreeSet<u32>> {
     Reader::metadata(bytes)?;
     let mut numbers = BTreeSet::new();
     let mut uids = BTreeSet::new();
-    let mut chosen = None;
     while !bytes.is_empty() {
         let (id, body) = reader.element(&mut bytes)?;
         if id == 0xae {
@@ -227,15 +277,10 @@ fn select(
             if n == 0 || uid == 0 || !numbers.insert(n) || !uids.insert(uid) {
                 return Err(malformed("invalid or duplicate track identity"));
             }
-            if n == selected {
-                chosen = Some(raw.selected(uid, reader)?);
-            }
+            visit(raw, n, uid, reader)?;
         }
     }
-    Ok((
-        chosen.ok_or_else(|| media(ErrorKind::InvalidValue, "selected track is absent"))?,
-        numbers,
-    ))
+    Ok(numbers)
 }
 
 #[derive(Default)]

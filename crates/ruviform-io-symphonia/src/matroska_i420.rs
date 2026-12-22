@@ -54,6 +54,39 @@ impl Default for MatroskaI420Limits {
     }
 }
 
+/// Native identity of one video `TrackEntry`, independent of codec support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MatroskaVideoTrack {
+    /// Nonzero on-wire `TrackNumber`; not an ordinal or a Symphonia stream ID.
+    pub track_number: u32,
+    /// Nonzero `TrackUID` from the same entry.
+    pub track_uid: u64,
+}
+
+/// Enumerate video tracks in on-wire `TrackEntry` order for the same finite
+/// Matroska v4 subset as [`open_matroska_i420`]. Non-video entries are excluded;
+/// a video entry's presence does not imply its codec can be decoded. Use the
+/// zero-based position only for selection, then open its native number on the
+/// **same immutable bytes** and compare the opened UID before consuming frames.
+/// Inspects metadata before the first Cluster, not frame payloads or later cues.
+///
+/// **RT contract:** non-RT only; the returned list owns its identities.
+///
+/// # Errors
+/// Returns no partial list on malformed or ambiguous identities/types,
+/// unsupported structure, cancellation, or resource exhaustion.
+pub fn matroska_i420_video_tracks(
+    bytes: &[u8],
+    limits: MatroskaI420Limits,
+    cancel: &AtomicBool,
+) -> Result<Vec<MatroskaVideoTrack>> {
+    let mut reader = Reader::for_input(bytes, limits, cancel, false)?;
+    let rows = metadata::video_tracks(bytes, &mut reader)?;
+    checkpoint(cancel)?;
+    Ok(rows)
+}
+
 /// Exact declaration for one selected stream.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -154,7 +187,34 @@ struct Reader<'a> {
     budget: Budget<'a>,
     cancel: &'a AtomicBool,
 }
-impl Reader<'_> {
+impl<'c> Reader<'c> {
+    fn for_input(
+        bytes: &[u8],
+        limits: MatroskaI420Limits,
+        cancel: &'c AtomicBool,
+        invalid_selection: bool,
+    ) -> Result<Self> {
+        checkpoint(cancel)?;
+        if bytes.len() > limits.max_input_bytes.min(MAX_BYTES) {
+            return Err(MatroskaI420Error::Limit("input bytes"));
+        }
+        if limits.max_input_bytes == 0
+            || limits.max_frame_bytes == 0
+            || limits.max_elements == 0
+            || limits.max_steps == 0
+            || invalid_selection
+        {
+            return Err(media(
+                ErrorKind::InvalidValue,
+                "zero resource budget or selected track number",
+            ));
+        }
+        Ok(Reader {
+            budget: Budget::bounded_observation(cancel, limits.max_elements),
+            cancel,
+        })
+    }
+
     fn failure(&self, text: &'static str) -> MatroskaI420Error {
         if self.cancel.load(Ordering::Acquire) {
             MatroskaI420Error::Cancelled
@@ -315,25 +375,7 @@ pub fn open_matroska_i420<'a>(
     limits: MatroskaI420Limits,
     cancel: &'a AtomicBool,
 ) -> Result<MatroskaI420<'a>> {
-    checkpoint(cancel)?;
-    if bytes.len() > limits.max_input_bytes.min(MAX_BYTES) {
-        return Err(MatroskaI420Error::Limit("input bytes"));
-    }
-    if limits.max_input_bytes == 0
-        || limits.max_frame_bytes == 0
-        || limits.max_elements == 0
-        || limits.max_steps == 0
-        || track_number == 0
-    {
-        return Err(media(
-            ErrorKind::InvalidValue,
-            "zero resource budget or selected track number",
-        ));
-    }
-    let mut reader = Reader {
-        budget: Budget::bounded_observation(cancel, limits.max_elements),
-        cancel,
-    };
+    let mut reader = Reader::for_input(bytes, limits, cancel, track_number == 0)?;
     let (segment, meta) = Metadata::open(bytes, track_number, &mut reader)?;
     let Track {
         width,

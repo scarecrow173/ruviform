@@ -47,7 +47,7 @@ impl Default for Spec {
     }
 }
 
-fn track(id: u64, spec: &Spec) -> Vec<u8> {
+pub(crate) fn track(id: u64, uid: u64, spec: &Spec) -> Vec<u8> {
     let color = master(
         0x55b0,
         [number(0x55b1, 1), number(0x55ba, 1)]
@@ -70,7 +70,7 @@ fn track(id: u64, spec: &Spec) -> Vec<u8> {
         0xae,
         [
             number(0xd7, id),
-            number(0x73c5, id + 90),
+            number(0x73c5, uid),
             number(0x83, 1),
             element(0x86, b"V_UNCOMPRESSED"),
             number(0x0023_e383, 40_000_000),
@@ -99,6 +99,35 @@ fn block(id: u32, track: u8, tick: i16, flags: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn fixture(spec: &Spec, blocks: impl IntoIterator<Item = Vec<u8>>) -> Vec<u8> {
+    with_entries(
+        spec,
+        [track(1, 91, &Spec::default()), track(2, 92, spec)],
+        blocks,
+    )
+}
+
+pub(crate) fn declared_track(
+    number_value: Option<u64>,
+    uid: Option<u64>,
+    kind: Option<u64>,
+    codec: &[u8],
+) -> Vec<u8> {
+    master(
+        0xae,
+        number_value
+            .map(|v| number(0xd7, v))
+            .into_iter()
+            .chain(uid.map(|v| number(0x73c5, v)))
+            .chain(kind.map(|v| number(0x83, v)))
+            .chain([element(0x86, codec)]),
+    )
+}
+
+pub(crate) fn with_entries(
+    spec: &Spec,
+    entries: impl IntoIterator<Item = Vec<u8>>,
+    blocks: impl IntoIterator<Item = Vec<u8>>,
+) -> Vec<u8> {
     let header = master(
         0x1a45_dfa3,
         [
@@ -120,7 +149,7 @@ pub(crate) fn fixture(spec: &Spec, blocks: impl IntoIterator<Item = Vec<u8>>) ->
         .into_iter()
         .chain(spec.scale.map(|n| number(0x002a_d7b1, n))),
     );
-    let tracks = master(0x1654_ae6b, [track(1, &Spec::default()), track(2, spec)]);
+    let tracks = master(0x1654_ae6b, entries);
     let cluster = master(
         0x1f43_b675,
         spec.cluster_time
