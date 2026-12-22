@@ -1453,12 +1453,13 @@ impl ViewHost {
             .any(|node| matches!(node.spec, ComponentSpec::NativeSlot(_)))
     }
 
-    /// Whether this key is a mounted, noninteractive CPU-image destination.
+    /// Whether this is the canonical key of a mounted CPU-image destination.
+    /// A tab header alias is selectable, but is not itself a paint destination.
     #[must_use]
     pub fn has_image_slot(&self, key: &ComponentKey) -> bool {
         self.mounted
             .get(key)
-            .is_some_and(|n| matches!(n.spec, ComponentSpec::ImageSlot(_)))
+            .is_some_and(|n| matches!(&n.spec, ComponentSpec::ImageSlot(s) if &s.key == key))
     }
 
     /// Currently mounted component keys.
@@ -5229,6 +5230,22 @@ mod tests {
             visual: ComponentVisualState::default(),
             a11y: A11ySpec::default(),
         })
+    }
+
+    #[test]
+    fn image_binding_requires_the_painted_child_key_not_its_tab_header_alias() {
+        let mut host = ViewHost::new(view_id(), AttachEpoch::new(1));
+        let child = ComponentSpec::ImageSlot(crate::image::ImageSlotSpec {
+            key: "picture".into(),
+            size: None,
+            fit: crate::image::ImageFit::Contain,
+            visual: ComponentVisualState::default(),
+            a11y: A11ySpec::default(),
+        });
+        host.mount(panel(vec![tabs_with_child(child)])).unwrap();
+        assert!(host.has_image_slot(&"picture".into()));
+        assert!(host.mounted_keys().contains(&"tabs.t0".into()));
+        assert!(!host.has_image_slot(&"tabs.t0".into()));
     }
 
     #[test]
