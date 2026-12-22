@@ -92,7 +92,7 @@ pub use demuxer::SymphoniaDemuxer;
 pub use flac::{FlacBlock, FlacCheckedReader, FlacFacts, FlacIntegrity, FlacLength, FlacReceipt};
 pub use matroska_i420::{
     MatroskaI420, MatroskaI420Error, MatroskaI420Limits, MatroskaI420Step, MatroskaI420Track,
-    open_matroska_i420,
+    MatroskaVideoTrack, matroska_i420_video_tracks, open_matroska_i420,
 };
 pub use opus::{OpusHead, packet_frames_48k, parse_opus_head};
 #[cfg(feature = "opus-decode")]

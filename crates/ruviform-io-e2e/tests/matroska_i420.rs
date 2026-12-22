@@ -3,7 +3,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ruviform_io_symphonia::{
-    MatroskaI420, MatroskaI420Error, MatroskaI420Limits, MatroskaI420Step, open_matroska_i420,
+    MatroskaI420, MatroskaI420Error, MatroskaI420Limits, MatroskaI420Step,
+    matroska_i420_video_tracks, open_matroska_i420,
 };
 use ruviform_media_core::{TimeBase, TimestampProvenance};
 use ruviform_media_io::ErrorKind;
@@ -360,4 +361,111 @@ fn matroska_i420_budget_and_cancel_are_not_eof() {
     cancel.store(true, Ordering::Release);
     assert!(matches!(source.step(), Err(MatroskaI420Error::Cancelled)));
     assert!(matches!(source.step(), Err(MatroskaI420Error::Stopped)));
+}
+
+#[test]
+fn inventory_preserves_wire_video_ordinals_independent_of_decodability() {
+    let spec = Spec::default();
+    let file = wire::with_entries(
+        &spec,
+        [
+            wire::declared_track(Some(7), Some(701), Some(1), b"V_VP9"),
+            wire::declared_track(Some(3), Some(301), Some(2), b"A_PCM/INT/LIT"),
+            wire::track(2, 201, &spec),
+        ],
+        [
+            simple(7, 0, 0x80, &[9]),
+            simple(3, 0, 0x80, &[11, 12]),
+            simple(2, 40, 0x80, &FIRST),
+            simple(2, 80, 0x80, &SECOND),
+        ],
+    );
+    let cancel = AtomicBool::new(false);
+    let limits = MatroskaI420Limits::default();
+    let rows = matroska_i420_video_tracks(&file, limits, &cancel).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.track_number, r.track_uid))
+            .collect::<Vec<_>>(),
+        [(7, 701), (2, 201)]
+    );
+    assert_media_err(
+        open_matroska_i420(&file, rows[0].track_number, limits, &cancel),
+        ErrorKind::Unsupported,
+    );
+    let mut decoder = open_matroska_i420(&file, rows[1].track_number, limits, &cancel).unwrap();
+    assert_eq!(decoder.track().track_uid, rows[1].track_uid);
+    let frames = read_all(&mut decoder).unwrap();
+    assert_eq!(frames.len(), 2);
+    for (frame, bytes, source_ns) in [
+        (&frames[0], FIRST, 40_000_000),
+        (&frames[1], SECOND, 80_000_000),
+    ] {
+        assert_eq!(frame.plane(0).unwrap().data(), &bytes[..4]);
+        assert_eq!(frame.pts().value(), source_ns);
+    }
+}
+
+#[test]
+fn inventory_rejects_incomplete_ambiguous_and_over_budget_input_without_rows() {
+    let spec = Spec::default();
+    let limits = MatroskaI420Limits::default();
+    let cancel = AtomicBool::new(false);
+    for (number, uid, kind) in [
+        (None, Some(301), Some(2)),
+        (Some(0), Some(301), Some(2)),
+        (Some(3), None, Some(2)),
+        (Some(3), Some(0), Some(2)),
+        (Some(7), Some(301), Some(2)),
+        (Some(3), Some(701), Some(2)),
+        (Some(3), Some(301), None),
+        (Some(3), Some(301), Some(0)),
+        (Some(3), Some(301), Some(99)),
+    ] {
+        let bytes = wire::with_entries(
+            &spec,
+            [
+                wire::track(7, 701, &spec),
+                wire::declared_track(number, uid, kind, b"A_PCM/INT/LIT"),
+            ],
+            [],
+        );
+        assert_media_err(
+            matroska_i420_video_tracks(&bytes, limits, &cancel),
+            ErrorKind::InvalidData,
+        );
+    }
+    let bytes = pair(&spec, &FIRST, &SECOND);
+    assert!(matroska_i420_video_tracks(&bytes[..bytes.len() - 1], limits, &cancel).is_err());
+    let mut constrained = limits;
+    constrained.max_input_bytes = bytes.len() - 1;
+    assert!(matches!(
+        matroska_i420_video_tracks(&bytes, constrained, &cancel),
+        Err(MatroskaI420Error::Limit("input bytes"))
+    ));
+    constrained = limits;
+    constrained.max_elements = 10;
+    assert!(matches!(
+        matroska_i420_video_tracks(&bytes, constrained, &cancel),
+        Err(MatroskaI420Error::Limit("EBML headers"))
+    ));
+    let oversized = wire::with_entries(
+        &spec,
+        [wire::declared_track(
+            Some(1),
+            Some(1),
+            Some(1),
+            &vec![0; 2 * 1024 * 1024],
+        )],
+        [],
+    );
+    assert!(matches!(
+        matroska_i420_video_tracks(&oversized, limits, &cancel),
+        Err(MatroskaI420Error::Limit("metadata"))
+    ));
+    cancel.store(true, Ordering::Release);
+    assert!(matches!(
+        matroska_i420_video_tracks(&bytes, limits, &cancel),
+        Err(MatroskaI420Error::Cancelled)
+    ));
 }
