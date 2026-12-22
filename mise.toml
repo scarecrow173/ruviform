@@ -1383,7 +1383,7 @@ xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox >/dev/null 2>&1 & i=0; wh
 '''
 
 [tasks.test-ui-offscreen-renderer]
-description = "Run six true GPUI offscreen Vulkan readback tests on Linux with an explicit Mesa lavapipe ICD and no display"
+description = "Run seven true GPUI offscreen Vulkan readback tests on Linux with an explicit Mesa lavapipe ICD and no display"
 raw_args = true
 run = '''
 #!/usr/bin/env bash
@@ -1392,13 +1392,14 @@ source tools/test-tmp.sh
 ruviform_test_tmp_parse_fixed ${1+"$@"}
 test "$(uname -s)" = Linux
 shopt -s nullglob
-drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-test "${#drivers[@]}" -eq 1
-export VK_DRIVER_FILES="${drivers[0]}" VK_ICD_FILENAMES="${drivers[0]}"
+# Positional parameters avoid mise's template comment opener in Bash array lengths.
+set -- /usr/share/vulkan/icd.d/lvp_icd*.json
+test "$#" -eq 1
+export VK_DRIVER_FILES="$1" VK_ICD_FILENAMES="$1"
 unset DISPLAY WAYLAND_DISPLAY
 printf 'Mesa lavapipe ICD: %s\n' "$VK_DRIVER_FILES"
 for target in offscreen dock_workbench; do
-  expected=4
+  expected=5
   if [[ "$target" == dock_workbench ]]; then expected=2; fi
   args=(--locked --profile ci -p ruviform-ui-gpui --features gpui-offscreen-test --test "$target")
   listed="$(cargo test "${args[@]}" -- --ignored --list)"

@@ -50,6 +50,8 @@ mod gpui_driver {
     mod local_dialog;
     mod mounted_action;
     pub use mounted_action::MountedAction;
+    pub(crate) mod mounted_image;
+    pub use mounted_image::{ImagePortError, MountedImagePort};
     mod view_update;
     pub use view_update::{ViewMountPin, ViewUpdateError};
     pub(crate) mod dock_drag;
@@ -3170,8 +3172,8 @@ pub use gpui_driver::surface::{DEFAULT_RETIREMENT_TIMEOUT, GpuiSurfaceAdapter, S
 pub use gpui_driver::windowed_io::{UiSide, WindowedIo};
 #[cfg(feature = "gpui")]
 pub use gpui_driver::{
-    AppearanceThemes, FixedThemeTarget, GpuiDriver, IntentSink, MountedAction, ViewMount,
-    ViewMountPin, ViewUpdateError,
+    AppearanceThemes, FixedThemeTarget, GpuiDriver, ImagePortError, IntentSink, MountedAction,
+    MountedImagePort, ViewMount, ViewMountPin, ViewUpdateError,
 };
 
 /// Issue #1245 painted-component oracle shared by the renderer and the

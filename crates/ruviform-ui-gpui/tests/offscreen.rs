@@ -530,3 +530,14 @@ fn fixed_theme_batch_updates_real_pixels_only_after_all_mounts_validate() {
         }
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[path = "offscreen/mounted_image.rs"]
+mod mounted_image;
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[test]
+#[ignore = "requires a production GPUI renderer"]
+fn mounted_cpu_image_replaces_clears_clips_and_rejects_retired_producer() {
+    mounted_image::exercise();
+}

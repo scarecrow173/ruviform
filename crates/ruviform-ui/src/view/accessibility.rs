@@ -174,6 +174,7 @@ impl ViewHost {
             C::Meter(v) => make(Role::Img).decorate(&v.a11y, &v.visual),
             C::TimeAxis(v) => make(Role::Img).decorate(&v.a11y, &v.visual),
             C::Spectrogram(v) => make(Role::Img).decorate(&v.a11y, &v.visual),
+            C::ImageSlot(v) => make(Role::Img).decorate(&v.a11y, &v.visual),
             C::NativeSlot(v) => make(Role::Group).decorate(&v.a11y, &v.visual),
             C::Label(v) => Node::from_static(Id::Component(k.clone()), s.a11y_node()?)
                 .decorate(&v.a11y, &v.visual),

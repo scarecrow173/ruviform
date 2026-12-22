@@ -47,6 +47,7 @@ pub mod driver;
 pub mod error;
 pub mod event;
 pub mod host_popup;
+pub mod image;
 pub mod ipc;
 pub mod native_slot;
 pub mod render;
