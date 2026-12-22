@@ -107,3 +107,36 @@ jobs:
           PACKAGE_ARGS: ${{ steps.scope.outputs.package_args }}
           NEED_PLUGIN_ABI: ${{ steps.scope.outputs.need_plugin_abi }}
         run: mise run verify-pr-fast
+
+  qualify-mounted-image:
+    if: github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1891-mounted-image-clip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9b23829d41dca8e29cf1c9e73a2529c152a7fa63
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = '9b23829d41dca8e29cf1c9e73a2529c152a7fa63'
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: 'false'
+      - uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          profile: headless
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Exercise real GPU framebuffer with the shipped Full CI task
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          lvp=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test "${#lvp[@]}" -eq 1
+          export VK_DRIVER_FILES="${lvp[0]}" VK_ICD_FILENAMES="${lvp[0]}"
+          unset DISPLAY WAYLAND_DISPLAY
+          mise run test-ui-offscreen-renderer
