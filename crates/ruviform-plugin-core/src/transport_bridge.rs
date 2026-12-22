@@ -221,6 +221,7 @@ enum ChaseControlKey {
     },
     ChannelPressure(MidiGroup, MidiChannel),
     PolyPressure(NoteIdentity),
+    Program(MidiGroup, MidiChannel),
     PitchBend {
         group: MidiGroup,
         channel: MidiChannel,
@@ -240,6 +241,7 @@ fn chase_control_key(midi: MidiEvent) -> Option<ChaseControlKey> {
             group: midi.group,
             channel: midi.channel,
         }),
+        MidiKind::ProgramChange { .. } => Some(ChaseControlKey::Program(midi.group, midi.channel)),
         MidiKind::ChannelPressure { .. } => {
             Some(ChaseControlKey::ChannelPressure(midi.group, midi.channel))
         }
@@ -268,7 +270,33 @@ struct ChaseEntry {
 }
 
 type ChaseNoteTable = [Option<(NoteIdentity, ChaseEntry)>; NOTE_LEDGER_CAPACITY];
-type ChaseControlTable = [Option<(ChaseControlKey, MidiEvent, i64, usize)>; CHASE_CONTROL_CAPACITY];
+struct ChaseControlTable {
+    slots: [Option<(ChaseControlKey, MidiEvent, i64, usize)>; CHASE_CONTROL_CAPACITY],
+    // A bare PC cannot reconstruct the actual patch once bank state is involved.
+    banked_channels: [u16; 16],
+}
+
+impl ChaseControlTable {
+    const fn new() -> Self {
+        Self {
+            slots: [None; CHASE_CONTROL_CAPACITY],
+            banked_channels: [0; 16],
+        }
+    }
+
+    fn observe_bank(&mut self, midi: MidiEvent) {
+        if matches!(
+            midi.kind,
+            MidiKind::BankedProgramChange { .. }
+                | MidiKind::ControlChange {
+                    controller: MidiController::BANK_MSB | MidiController::BANK_LSB,
+                    ..
+                }
+        ) {
+            self.banked_channels[usize::from(midi.group.get())] |= 1u16 << midi.channel.get();
+        }
+    }
+}
 
 /// Walks the generation-matching plan prefix backward and populates
 /// the bounded reconstruction tables. The scan is the only unbounded
@@ -295,14 +323,15 @@ fn scan_chase_prefix(
         let EventKind::Midi(midi) = ev.payload else {
             continue;
         };
+        control_table.observe_bank(midi);
         if let Some(control_key) = chase_control_key(midi) {
-            let tracked = control_table.iter_mut().find_map(|slot| {
+            let tracked = control_table.slots.iter_mut().find_map(|slot| {
                 slot.as_mut()
                     .filter(|(key, ..)| *key == control_key)
                     .map(|(_, state, ..)| state)
             });
             if tracked.is_none() {
-                let Some(slot) = control_table.iter_mut().find(|slot| slot.is_none()) else {
+                let Some(slot) = control_table.slots.iter_mut().find(|slot| slot.is_none()) else {
                     // Table full — the newest state for this key cannot
                     // even be represented, so older events for it must
                     // not reconstruct a stale value. Defined loss.
@@ -382,9 +411,18 @@ fn emit_chase_events(
     stats: &mut ChaseStats,
 ) -> usize {
     let mut n = 0usize;
-    for slot in control_table.iter().flatten() {
+    for slot in control_table.slots.iter().flatten() {
         let (key, midi_state, state_ticks, _) = slot;
         if matches!(key, ChaseControlKey::PolyPressure(_)) || *state_ticks >= ctx.position_ticks {
+            continue;
+        }
+        if let ChaseControlKey::Program(group, channel) = key
+            && (stats.incomplete
+                || control_table.banked_channels[usize::from(group.get())]
+                    & (1u16 << channel.get())
+                    != 0)
+        {
+            stats.controller_untracked += 1;
             continue;
         }
         if n < scratch.len() {
@@ -433,6 +471,7 @@ fn emit_chase_events(
         // of the same pitch. Reverse-scan depth distinguishes same-tick order.
         if let Some((_, midi, _, _)) =
             control_table
+                .slots
                 .iter()
                 .flatten()
                 .find(|(key, _, ticks, depth)| {
@@ -519,9 +558,9 @@ fn emit_chase_events(
 /// does not carry.
 ///
 /// Channel pressure is channel-wide; poly pressure is reconstructed after the
-/// sounding key, only when authored during its current attack. Program Change,
-/// MIDI 2.0 per-note controllers,
-/// registered controllers and banked program changes are outside the
+/// sounding key, only when authored during its current attack. Standalone Program Change
+/// is replayed only with complete history and no bank selection on that channel.
+/// MIDI 2.0 per-note controllers, registered controllers and banked program changes are outside the
 /// contract. An empty list is returned when `ctx.status` is not
 /// `Playing`.
 ///
@@ -551,7 +590,7 @@ pub fn chase_span_events<'a>(
         .events
         .partition_point(|e| e.position_ticks() <= ctx.position_ticks);
     let mut table: ChaseNoteTable = [const { None }; NOTE_LEDGER_CAPACITY];
-    let mut control_table: ChaseControlTable = [const { None }; CHASE_CONTROL_CAPACITY];
+    let mut control_table = ChaseControlTable::new();
     scan_chase_prefix(
         plan,
         prefix_end,
@@ -1034,12 +1073,8 @@ mod tests {
                 pressure: MidiValue::from_u7(v),
             })
         };
-        let program = midi0(MidiKind::ProgramChange {
-            program: MidiProgram::new(3).unwrap(),
-        });
         let plan = midi_plan_of(&[
             (1, 0, channel(0)),
-            (2, 1, program),
             (3, 2, on(60)),
             (4, 3, pressure(127)),
             (6, 4, off(60)),
@@ -1062,6 +1097,57 @@ mod tests {
                 want,
                 "frame {pos}"
             );
+        }
+    }
+
+    #[test]
+    fn chase_program_never_invents_zero_or_treats_banked_history_as_a_plain_patch() {
+        let pc = |value| {
+            midi0(MidiKind::ProgramChange {
+                program: MidiProgram::new(value).unwrap(),
+            })
+        };
+        let bank_other = EventKind::Midi(MidiEvent {
+            group: MidiGroup::ZERO,
+            channel: MidiChannel::new(1).unwrap(),
+            kind: MidiKind::ControlChange {
+                controller: MidiController::BANK_MSB,
+                value: 0,
+            },
+        });
+        let plan = midi_plan_of(&[
+            (2, 0, pc(127)),
+            (3, 1, pc(0)),
+            (4, 2, bank_other),
+            (6, 3, cc(32, 1)),
+            (8, 4, pc(7)),
+        ]);
+        for (pos, want, lost) in [
+            (1, None, 0),
+            (2, None, 0),
+            (4, Some(pc(0)), 0),
+            (5, Some(pc(0)), 0),
+            (7, None, 1),
+            (9, None, 1),
+        ] {
+            let mut out = scratch();
+            let (events, stats) = chase_span_events(&plan, &ctx(pos), &mut out);
+            let pcs: Vec<_> = events
+                .iter()
+                .copied()
+                .map(Event::kind)
+                .filter(|e| {
+                    matches!(
+                        e,
+                        EventKind::Midi(MidiEvent {
+                            kind: MidiKind::ProgramChange { .. },
+                            ..
+                        })
+                    )
+                })
+                .collect();
+            assert_eq!(pcs, want.into_iter().collect::<Vec<_>>(), "frame {pos}");
+            assert_eq!(stats.controller_untracked, lost);
         }
     }
 

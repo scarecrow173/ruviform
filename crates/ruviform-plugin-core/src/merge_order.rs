@@ -417,7 +417,9 @@ fn build_pitch_chase_edges(
             && let EventKind::Midi(midi) = event.kind()
             && matches!(
                 midi.kind,
-                MidiKind::PitchBend { .. } | MidiKind::ChannelPressure { .. }
+                MidiKind::PitchBend { .. }
+                    | MidiKind::ChannelPressure { .. }
+                    | MidiKind::ProgramChange { .. }
             )
         {
             scratch.control_sorted[pitch_channel(midi)] =
