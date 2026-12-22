@@ -415,7 +415,10 @@ fn build_pitch_chase_edges(
     for (index, (&event, &source)) in run.iter().zip(run_src).enumerate() {
         if usize::from(source) == pitch.plan
             && let EventKind::Midi(midi) = event.kind()
-            && matches!(midi.kind, MidiKind::PitchBend { .. })
+            && matches!(
+                midi.kind,
+                MidiKind::PitchBend { .. } | MidiKind::ChannelPressure { .. }
+            )
         {
             scratch.control_sorted[pitch_channel(midi)] =
                 u16::try_from(index).unwrap_or(ORDER_NONE);
@@ -430,6 +433,39 @@ fn build_pitch_chase_edges(
             if last != ORDER_NONE {
                 add_hard_edge(scratch, edge_count, usize::from(last), index);
             }
+        }
+    }
+    // A chased per-key expression follows its generated attack, including
+    // when that attack has to wait for a same-frame authored channel value.
+    // The fast-path note mask table has been cleared by run_needs_solver.
+    for (i, (&event, &source)) in run.iter().zip(run_src).enumerate() {
+        if usize::from(source) != pitch.chase {
+            continue;
+        }
+        let EventKind::Midi(midi) = event.kind() else {
+            continue;
+        };
+        let Some(key) = midi.ledger_key() else {
+            continue;
+        };
+        let slot = usize::from(note_key_index(key));
+        if midi.effective_note_state() == Some(true) {
+            scratch.key_masks[slot] = u16::try_from(i + 1).unwrap_or(0);
+        } else if matches!(midi.kind, MidiKind::PolyPressure { .. }) && scratch.key_masks[slot] != 0
+        {
+            add_hard_edge(
+                scratch,
+                edge_count,
+                usize::from(scratch.key_masks[slot] - 1),
+                i,
+            );
+        }
+    }
+    for (&event, &source) in run.iter().zip(run_src) {
+        if usize::from(source) == pitch.chase
+            && let Some(key) = note_state_ledger_key(event)
+        {
+            scratch.key_masks[usize::from(note_key_index(key))] = 0;
         }
     }
 }

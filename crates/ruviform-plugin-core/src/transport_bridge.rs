@@ -156,14 +156,14 @@ pub struct ChaseStats {
     /// Sounding note identities re-fired into `scratch`. Controller
     /// chase events are counted separately in [`Self::controller_chased`].
     pub chased: usize,
-    /// Latest Control Change or Pitch Bend state events re-fired into
+    /// Latest supported channel or per-key state events re-fired into
     /// `scratch`.
     pub controller_chased: usize,
     /// Note events that could not be tracked because the fixed chase
     /// table filled — they *may* include notes sounding at the
     /// position.
     pub untracked: usize,
-    /// Control Change or Pitch Bend events that could not be tracked
+    /// State events that could not be tracked
     /// because the fixed controller-state table filled — they *may*
     /// include latest state at the position.
     pub controller_untracked: usize,
@@ -219,6 +219,8 @@ enum ChaseControlKey {
         channel: MidiChannel,
         controller: MidiController,
     },
+    ChannelPressure(MidiGroup, MidiChannel),
+    PolyPressure(NoteIdentity),
     PitchBend {
         group: MidiGroup,
         channel: MidiChannel,
@@ -226,9 +228,7 @@ enum ChaseControlKey {
 }
 
 /// Returns the reconstructable channel-state key for MIDI 1.0 channel
-/// Control Change or Pitch Bend messages. Channel Pressure, Program
-/// Change, Poly Pressure and MIDI 2.0-specific controller forms are
-/// deliberately outside this chase contract.
+/// controller state. Poly pressure is subsequently scoped to its active attack.
 fn chase_control_key(midi: MidiEvent) -> Option<ChaseControlKey> {
     match midi.kind {
         MidiKind::ControlChange { controller, .. } => Some(ChaseControlKey::ControlChange {
@@ -240,6 +240,10 @@ fn chase_control_key(midi: MidiEvent) -> Option<ChaseControlKey> {
             group: midi.group,
             channel: midi.channel,
         }),
+        MidiKind::ChannelPressure { .. } => {
+            Some(ChaseControlKey::ChannelPressure(midi.group, midi.channel))
+        }
+        MidiKind::PolyPressure { .. } => midi.ledger_key().map(ChaseControlKey::PolyPressure),
         _ => None,
     }
 }
@@ -256,6 +260,7 @@ fn chase_control_key(midi: MidiEvent) -> Option<ChaseControlKey> {
 /// leaves the identity sounding.
 struct ChaseEntry {
     latest_on_before_position: Option<MidiEvent>,
+    latest_on_depth: usize,
     active_ons: u32,
     excess_offs: u32,
     exact_active_ons: u32,
@@ -263,7 +268,7 @@ struct ChaseEntry {
 }
 
 type ChaseNoteTable = [Option<(NoteIdentity, ChaseEntry)>; NOTE_LEDGER_CAPACITY];
-type ChaseControlTable = [Option<(ChaseControlKey, MidiEvent, i64)>; CHASE_CONTROL_CAPACITY];
+type ChaseControlTable = [Option<(ChaseControlKey, MidiEvent, i64, usize)>; CHASE_CONTROL_CAPACITY];
 
 /// Walks the generation-matching plan prefix backward and populates
 /// the bounded reconstruction tables. The scan is the only unbounded
@@ -293,8 +298,8 @@ fn scan_chase_prefix(
         if let Some(control_key) = chase_control_key(midi) {
             let tracked = control_table.iter_mut().find_map(|slot| {
                 slot.as_mut()
-                    .filter(|(key, _, _)| *key == control_key)
-                    .map(|(_, state, _)| state)
+                    .filter(|(key, ..)| *key == control_key)
+                    .map(|(_, state, ..)| state)
             });
             if tracked.is_none() {
                 let Some(slot) = control_table.iter_mut().find(|slot| slot.is_none()) else {
@@ -304,7 +309,7 @@ fn scan_chase_prefix(
                     stats.controller_untracked += 1;
                     continue;
                 };
-                *slot = Some((control_key, midi, ev.position_ticks()));
+                *slot = Some((control_key, midi, ev.position_ticks(), stats.scanned));
             }
             continue;
         }
@@ -327,6 +332,7 @@ fn scan_chase_prefix(
                 key,
                 ChaseEntry {
                     latest_on_before_position: None,
+                    latest_on_depth: 0,
                     active_ons: 0,
                     excess_offs: 0,
                     exact_active_ons: 0,
@@ -342,6 +348,7 @@ fn scan_chase_prefix(
         if on {
             if !at_position && entry.latest_on_before_position.is_none() {
                 entry.latest_on_before_position = Some(midi);
+                entry.latest_on_depth = stats.scanned;
             }
             if at_position {
                 if entry.exact_excess_offs > 0 {
@@ -376,8 +383,8 @@ fn emit_chase_events(
 ) -> usize {
     let mut n = 0usize;
     for slot in control_table.iter().flatten() {
-        let (_, midi_state, state_ticks) = slot;
-        if *state_ticks >= ctx.position_ticks {
+        let (key, midi_state, state_ticks, _) = slot;
+        if matches!(key, ChaseControlKey::PolyPressure(_)) || *state_ticks >= ctx.position_ticks {
             continue;
         }
         if n < scratch.len() {
@@ -389,7 +396,7 @@ fn emit_chase_events(
         }
     }
     for slot in table.iter().flatten() {
-        let (_, entry) = slot;
+        let (identity, entry) = slot;
         // Exact-position attacks are delivered unchanged by the ordinary
         // plan window, so they are never part of collapse accounting. Count only
         // pre-position active attacks the reconstruction suppresses:
@@ -421,6 +428,26 @@ fn emit_chase_events(
             stats.chased += 1;
         } else {
             stats.truncated += 1;
+        }
+        // Key pressure belongs to the current attack, not to a previous voice
+        // of the same pitch. Reverse-scan depth distinguishes same-tick order.
+        if let Some((_, midi, _, _)) =
+            control_table
+                .iter()
+                .flatten()
+                .find(|(key, _, ticks, depth)| {
+                    *key == ChaseControlKey::PolyPressure(*identity)
+                        && *ticks < ctx.position_ticks
+                        && *depth < entry.latest_on_depth
+                })
+        {
+            if n < scratch.len() {
+                scratch[n] = Event::new(0, EventKind::Midi(*midi));
+                n += 1;
+                stats.controller_chased += 1;
+            } else {
+                stats.truncated += 1;
+            }
         }
     }
     n
@@ -491,8 +518,9 @@ fn emit_chase_events(
 /// wire representation without inventing voice identity the protocol
 /// does not carry.
 ///
-/// Channel Pressure, Program Change and Poly Pressure are not
-/// reconstructed by this slice; MIDI 2.0 per-note controllers,
+/// Channel pressure is channel-wide; poly pressure is reconstructed after the
+/// sounding key, only when authored during its current attack. Program Change,
+/// MIDI 2.0 per-note controllers,
 /// registered controllers and banked program changes are outside the
 /// contract. An empty list is returned when `ctx.status` is not
 /// `Playing`.
@@ -993,37 +1021,48 @@ mod tests {
     }
 
     #[test]
-    fn chase_leaves_pressure_and_program_state_unsupported() {
+    fn chase_pressure_is_scoped_to_the_sounding_attack_and_exact_value() {
         let key = NoteKey::new(60).unwrap();
+        let pressure = |v| {
+            midi0(MidiKind::PolyPressure {
+                key,
+                pressure: MidiValue::from_u7(v),
+            })
+        };
+        let channel = |v| {
+            midi0(MidiKind::ChannelPressure {
+                pressure: MidiValue::from_u7(v),
+            })
+        };
+        let program = midi0(MidiKind::ProgramChange {
+            program: MidiProgram::new(3).unwrap(),
+        });
         let plan = midi_plan_of(&[
-            (
-                0,
-                0,
-                midi0(MidiKind::ChannelPressure {
-                    pressure: MidiValue::from_u7(70),
-                }),
-            ),
-            (
-                10,
-                1,
-                midi0(MidiKind::ProgramChange {
-                    program: MidiProgram::new(3).unwrap(),
-                }),
-            ),
-            (
-                20,
-                2,
-                midi0(MidiKind::PolyPressure {
-                    key,
-                    pressure: MidiValue::from_u7(80),
-                }),
-            ),
+            (1, 0, channel(0)),
+            (2, 1, program),
+            (3, 2, on(60)),
+            (4, 3, pressure(127)),
+            (6, 4, off(60)),
+            (8, 5, on(60)),
+            (10, 6, pressure(12)),
+            (10, 7, pressure(0)),
         ]);
-        let mut scratch = scratch();
-        let (chased, stats) = chase_span_events(&plan, &ctx(30), &mut scratch);
-        assert_eq!(chased, []);
-        assert_eq!(stats.controller_chased, 0);
-        assert_eq!(stats.controller_untracked, 0);
+        for (pos, want) in [
+            (0, vec![]),
+            (5, vec![channel(0), on(60), pressure(127)]),
+            (7, vec![channel(0)]),
+            (9, vec![channel(0), on(60)]),
+            (10, vec![channel(0), on(60)]),
+            (11, vec![channel(0), on(60), pressure(0)]),
+        ] {
+            let mut out = scratch();
+            let (events, _) = chase_span_events(&plan, &ctx(pos), &mut out);
+            assert_eq!(
+                events.iter().copied().map(Event::kind).collect::<Vec<_>>(),
+                want,
+                "frame {pos}"
+            );
+        }
     }
 
     #[test]
