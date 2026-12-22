@@ -1392,9 +1392,10 @@ source tools/test-tmp.sh
 ruviform_test_tmp_parse_fixed ${1+"$@"}
 test "$(uname -s)" = Linux
 shopt -s nullglob
-drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-test "${#drivers[@]}" -eq 1
-export VK_DRIVER_FILES="${drivers[0]}" VK_ICD_FILENAMES="${drivers[0]}"
+# Positional parameters avoid mise's template comment opener in Bash array lengths.
+set -- /usr/share/vulkan/icd.d/lvp_icd*.json
+test "$#" -eq 1
+export VK_DRIVER_FILES="$1" VK_ICD_FILENAMES="$1"
 unset DISPLAY WAYLAND_DISPLAY
 printf 'Mesa lavapipe ICD: %s\n' "$VK_DRIVER_FILES"
 for target in offscreen dock_workbench; do
