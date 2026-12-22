@@ -1,0 +1,85 @@
+name: Disposable Windows real ABI process-death diagnosis
+on:
+  pull_request:
+    types: [opened, synchronize]
+    branches: [main]
+permissions:
+  contents: read
+env:
+  MISE_ENV: ci
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  real-abi-qa:
+    if: github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'qa/full-windows-abi-death-50956152302'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: scarecrow173/actions/actions/verify-checkout@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          event-sha: ${{ github.sha }}
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Add event timestamps to diagnostic checkout (no product logic changes)
+        shell: python
+        run: |
+          from pathlib import Path
+          p = Path("crates/ruviform-plugin-host/tests/l1_supervisor_real_abi_e2e.rs")
+          src = p.read_text(encoding="utf-8")
+          begin = src.index("fn run_process_death_case")
+          end = src.index("/// GUI-less real ABI children", begin)
+          fn = src[begin:end]
+          before = "    arm_audio_fault(&host, handle, &mut endpoint, &ctx, 0.125);"
+          after = '''    let origin = Instant::now();
+              let mode = std::env::var("RF_QA_DEATH_MODE").unwrap();
+              eprintln!("DEATH_ARMED format={} mode={mode}", descriptor.id);
+              let value = if mode == "abort" { 0.125 } else { 0.3125 };
+              arm_audio_fault(&host, handle, &mut endpoint, &ctx, value);'''
+          tick = "        events.extend(sup.poll(&mut host, Instant::now()));"
+          logged = '''        let tick = sup.poll(&mut host, Instant::now());
+                  if !tick.is_empty() {
+                      eprintln!("DEATH_EVENT format={} elapsed_ms={} events={tick:?}", descriptor.id, origin.elapsed().as_millis());
+                  }
+                  events.extend(tick);'''
+          assert fn.count(before) == fn.count(tick) == 1
+          src = src[:begin] + fn.replace(before, after).replace(tick, logged) + src[end:]
+          calls = "    run_process_death_case(VST3_FAULT, vst3_runner());\n    run_process_death_case(CLAP_FAULT, clap_runner());"
+          assert src.count(calls) == 1
+          p.write_text(src.replace(calls, '''    match std::env::var("RF_QA_ABI").unwrap().as_str() {
+                  "vst3" => run_process_death_case(VST3_FAULT, vst3_runner()),
+                  "clap" => run_process_death_case(CLAP_FAULT, clap_runner()),
+                  _ => panic!("unknown QA ABI"),
+              }'''), encoding="utf-8")
+      - name: Compare exact abort with an independent real process exit
+        run: |
+          set -euo pipefail
+          cargo build --locked -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
+          root="$(pwd -W)/target/debug"
+          export RUVIFORM_RF1730_VST3_L1_RUNNER="$root/ruviform-plugin-test-vst3-l1-runner.exe"
+          export RUVIFORM_RF1730_CLAP_L1_RUNNER="$root/ruviform-plugin-test-clap-l1-runner.exe"
+          for name in vst3 clap; do test -f "$root/ruviform_plugin_test_$name.dll"; done
+          selector=real_abi_gui_less_process_death_recovers_without_hang_attribution
+          args=(--locked -p ruviform-plugin-host --test l1_supervisor_real_abi_e2e "$selector")
+          listed="$(cargo test "${args[@]}" -- --exact --ignored --list)"
+          grep -Fxq "$selector: test" <<< "$listed"
+          status=0
+          for rep in 1 2 3; do
+            for RF_QA_ABI in vst3 clap; do for RF_QA_DEATH_MODE in abort exit; do
+              export RF_QA_ABI RF_QA_DEATH_MODE
+              printf 'rep=%s abi=%s mode=%s\n' "$rep" "$RF_QA_ABI" "$RF_QA_DEATH_MODE"
+              cargo test "${args[@]}" -- --exact --ignored --nocapture --test-threads=1 || status=1
+            done; done
+          done
+          exit "$status"
