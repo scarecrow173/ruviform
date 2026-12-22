@@ -415,12 +415,12 @@ fn build_pitch_chase_edges(
     for (index, (&event, &source)) in run.iter().zip(run_src).enumerate() {
         if usize::from(source) == pitch.plan
             && let EventKind::Midi(midi) = event.kind()
-            && matches!(
+            && (matches!(
                 midi.kind,
                 MidiKind::PitchBend { .. }
                     | MidiKind::ChannelPressure { .. }
                     | MidiKind::ProgramChange { .. }
-            )
+            ) || matches!(midi.kind, MidiKind::ControlChange { controller, .. } if controller.get()==64))
         {
             scratch.control_sorted[pitch_channel(midi)] =
                 u16::try_from(index).unwrap_or(ORDER_NONE);
