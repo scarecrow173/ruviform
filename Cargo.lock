@@ -6261,6 +6261,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "log",
  "objc2 0.6.5",
  "raw-window-handle",
  "ruviform-test-support",
