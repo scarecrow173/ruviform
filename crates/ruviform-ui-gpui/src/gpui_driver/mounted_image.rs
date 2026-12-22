@@ -126,7 +126,7 @@ fn render_image(frame: &CpuImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(buffer)]))
 }
 
-/// Clip the native image primitive in destination space. Giving paint_image
+/// Clip the native image primitive in destination space. Giving `paint_image`
 /// an already-cropped rectangle rounds the crop to integer atlas texels,
 /// discarding valid fractions (e.g. half a source row on a two-row image).
 pub(crate) fn element(
@@ -150,7 +150,7 @@ pub(crate) fn element(
             let full = fit.get_bounds(bounds, image.size(0));
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                 if let Err(error) =
-                    window.paint_image(full, full, Default::default(), image, 0, false)
+                    window.paint_image(full, full, gpui::Corners::default(), image, 0, false)
                 {
                     log::error!("Failed to paint mounted image: {error}");
                 }
