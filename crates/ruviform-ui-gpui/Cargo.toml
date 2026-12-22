@@ -15,6 +15,7 @@ default = []
 gpui = [
     "dep:gpui",
     "dep:image",
+    "dep:log",
     "dep:gpui_platform",
     "dep:ruviform-ui-theme",
     "dep:serde_json",
@@ -66,6 +67,7 @@ required-features = ["gpui-test"]
 objc2 = { version = "0.6", optional = true }
 
 [dependencies]
+log = { version = "0.4", optional = true }
 image = { version = "0.25", optional = true, default-features = false }
 # - ruviform-ui: the port-defining crate this adapter implements.
 ruviform-ui = { path = "../ruviform-ui" }

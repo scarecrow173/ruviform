@@ -2004,8 +2004,6 @@ impl RvfView {
             ComponentSpec::TextArea(i) => self.area_element(i, window, cx).into_any_element(),
             ComponentSpec::Spectrogram(s) => self.spectrogram_element(s).into_any_element(),
             ComponentSpec::ImageSlot(s) => {
-                use gpui::StyledImage;
-                use ruviform_ui::image::ImageFit;
                 let mut el = div().overflow_hidden();
                 el = match s.size {
                     Some([w, h]) => el
@@ -2022,12 +2020,7 @@ impl RvfView {
                         None
                     }
                 }) {
-                    let fit = if s.fit == ImageFit::Cover {
-                        gpui::ObjectFit::Cover
-                    } else {
-                        gpui::ObjectFit::Contain
-                    };
-                    el = el.child(gpui::img(image).size_full().object_fit(fit));
+                    el = el.child(crate::gpui_driver::mounted_image::element(image, s.fit));
                 }
                 el.into_any_element()
             }
