@@ -1383,7 +1383,7 @@ xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox >/dev/null 2>&1 & i=0; wh
 '''
 
 [tasks.test-ui-offscreen-renderer]
-description = "Run six true GPUI offscreen Vulkan readback tests on Linux with an explicit Mesa lavapipe ICD and no display"
+description = "Run seven true GPUI offscreen Vulkan readback tests on Linux with an explicit Mesa lavapipe ICD and no display"
 raw_args = true
 run = '''
 #!/usr/bin/env bash
@@ -1398,7 +1398,7 @@ export VK_DRIVER_FILES="${drivers[0]}" VK_ICD_FILENAMES="${drivers[0]}"
 unset DISPLAY WAYLAND_DISPLAY
 printf 'Mesa lavapipe ICD: %s\n' "$VK_DRIVER_FILES"
 for target in offscreen dock_workbench; do
-  expected=4
+  expected=5
   if [[ "$target" == dock_workbench ]]; then expected=2; fi
   args=(--locked --profile ci -p ruviform-ui-gpui --features gpui-offscreen-test --test "$target")
   listed="$(cargo test "${args[@]}" -- --ignored --list)"

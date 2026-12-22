@@ -655,6 +655,8 @@ impl ViewIntent {
 }
 
 pub struct RvfView {
+    pub(crate) images:
+        BTreeMap<ComponentKey, Rc<RefCell<crate::gpui_driver::mounted_image::FrameSlot>>>,
     host: ViewHost,
     palette: ViewPalette,
     #[cfg(feature = "gpui-offscreen-test")]
@@ -732,7 +734,7 @@ impl RvfView {
             // Host events are bounded; a large replacement can evict the
             // earliest removals. Only the returned delta is authoritative.
             for op in ops {
-                self.reconcile_owned_state(op);
+                self.reconcile_owned_state(op, cx);
             }
             self.prime_bounds_registry();
         }
@@ -760,6 +762,7 @@ impl RvfView {
             intent_handler: Box::new(move |intent| intent_handler(intent.into_wire())),
             bounds: Rc::new(RefCell::new(crate::painted::PaintedBoundsStore::default())),
             splitter: splitter::State::default(),
+            images: BTreeMap::new(),
             drags: BTreeMap::new(),
             tab_drag: tab_drag::TabState::default(),
             next_gesture: 0,
@@ -810,6 +813,7 @@ impl RvfView {
             intent_handler: Box::new(move |intent| sink.send_view_intent(intent)),
             bounds: channels.bounds,
             splitter: splitter::State::default(),
+            images: BTreeMap::new(),
             drags: BTreeMap::new(),
             tab_drag: tab_drag::TabState::default(),
             next_gesture: 0,
@@ -826,23 +830,30 @@ impl RvfView {
             inputs: BTreeMap::new(),
             areas: BTreeMap::new(),
             actions: BTreeMap::new(),
-            subscriptions: vec![cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
-                    this.cancel_splitter(window, cx);
-                    this.cancel_active_drags(cx);
-                    this.cancel_tab_drag(window, cx);
-                    for area in this.areas.values_mut() {
-                        if area.cancel() {
-                            cx.notify();
+            subscriptions: vec![
+                cx.on_release(|this, cx| {
+                    for (_, slot) in std::mem::take(&mut this.images) {
+                        slot.borrow_mut().retire(cx);
+                    }
+                }),
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.cancel_splitter(window, cx);
+                        this.cancel_active_drags(cx);
+                        this.cancel_tab_drag(window, cx);
+                        for area in this.areas.values_mut() {
+                            if area.cancel() {
+                                cx.notify();
+                            }
+                        }
+                        for editor in this.inputs.values_mut() {
+                            if editor.cancel_composition() {
+                                cx.notify();
+                            }
                         }
                     }
-                    for editor in this.inputs.values_mut() {
-                        if editor.cancel_composition() {
-                            cx.notify();
-                        }
-                    }
-                }
-            })],
+                }),
+            ],
         };
         view.prime_bounds_registry();
         view
@@ -1051,9 +1062,14 @@ impl RvfView {
 
     // Idempotent even when both the complete update result and the
     // bounded notification stream contain this op. Never redispatch.
-    fn reconcile_owned_state(&mut self, op: &ProjectionOp) {
+    fn reconcile_owned_state(&mut self, op: &ProjectionOp, cx: &mut Context<Self>) {
         match op {
-            ProjectionOp::Removed { key } | ProjectionOp::Unmounted { key } => self.forget_key(key),
+            ProjectionOp::Removed { key } | ProjectionOp::Unmounted { key } => {
+                if let Some(slot) = self.images.remove(key) {
+                    slot.borrow_mut().retire(cx);
+                }
+                self.forget_key(key);
+            }
             ProjectionOp::Updated { key } => {
                 if let Some(state) = self.actions.get_mut(key) {
                     state.cursor = None;
@@ -1093,7 +1109,7 @@ impl RvfView {
                     command_id,
                     expect_receipt,
                 }),
-                ViewEvent::Op(op) => self.reconcile_owned_state(&op),
+                ViewEvent::Op(op) => self.reconcile_owned_state(&op, cx),
                 _ => {}
             }
         }
@@ -1987,6 +2003,34 @@ impl RvfView {
             ComponentSpec::Input(i) => self.input_element(i, window, cx).into_any_element(),
             ComponentSpec::TextArea(i) => self.area_element(i, window, cx).into_any_element(),
             ComponentSpec::Spectrogram(s) => self.spectrogram_element(s).into_any_element(),
+            ComponentSpec::ImageSlot(s) => {
+                use gpui::StyledImage;
+                use ruviform_ui::image::ImageFit;
+                let mut el = div().overflow_hidden();
+                el = match s.size {
+                    Some([w, h]) => el
+                        .w(px(f32::from(w.get())))
+                        .h(px(f32::from(h.get())))
+                        .flex_none(),
+                    None => el.size_full(),
+                };
+                if let Some(image) = self.images.get(&s.key).and_then(|slot| {
+                    let slot = slot.borrow();
+                    if slot.matches(&self.host) {
+                        slot.current()
+                    } else {
+                        None
+                    }
+                }) {
+                    let fit = if s.fit == ImageFit::Cover {
+                        gpui::ObjectFit::Cover
+                    } else {
+                        gpui::ObjectFit::Contain
+                    };
+                    el = el.child(gpui::img(image).size_full().object_fit(fit));
+                }
+                el.into_any_element()
+            }
             ComponentSpec::NativeSlot(n) => self.native_slot_element(n),
             other => div()
                 .child(format!("unsupported component: {}", other.kind()))
