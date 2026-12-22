@@ -443,10 +443,20 @@ fn attach_config(max_frames: u32, input: Option<InputConfig>) -> AttachConfig {
 
 fn build_rig(max_frames: u32, with_input: bool) -> Rig {
     let rec = Arc::new(Mutex::new(Recording::new()));
-    let mut host = PluginHost::new();
-    host.register_factory(Box::new(RecFactory {
+    let factory = Box::new(RecFactory {
         rec: Arc::clone(&rec),
-    }));
+    });
+    build_rig_with_factory(max_frames, with_input, rec, factory).0
+}
+
+fn build_rig_with_factory(
+    max_frames: u32,
+    with_input: bool,
+    rec: Arc<Mutex<Recording>>,
+    factory: Box<dyn PluginFactory>,
+) -> (Rig, PortId) {
+    let mut host = PluginHost::new();
+    host.register_factory(factory);
     let HostReply::Instantiated { handle } = host
         .execute(HostCommand::Instantiate {
             plugin_id: DESCRIPTOR.id.to_owned(),
@@ -519,15 +529,18 @@ fn build_rig(max_frames: u32, with_input: bool) -> Rig {
         )
         .expect("compiles");
     runtime.publish(compiled).expect("publish");
-    Rig {
-        _host: host,
-        _runtime: runtime,
-        rt,
-        control: attached.control,
-        input_tx: attached.input_tx,
-        rec,
-        src_out: sp[0],
-    }
+    (
+        Rig {
+            _host: host,
+            _runtime: runtime,
+            rt,
+            control: attached.control,
+            input_tx: attached.input_tx,
+            rec,
+            src_out: sp[0],
+        },
+        kp[0],
+    )
 }
 
 fn feed(rt: &mut ruviform_audio::typed::RtRuntime, port: PortId, frames: usize) {
@@ -2161,3 +2174,6 @@ fn real_midi_device_drives_input_tx_to_stage() {
         Err(DeviceError::StreamInvalidated)
     ));
 }
+
+#[path = "midi_wiring/pedal_chase.rs"]
+mod pedal_chase;
