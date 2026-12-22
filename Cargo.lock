@@ -6260,6 +6260,7 @@ dependencies = [
  "env_logger",
  "gpui",
  "gpui_platform",
+ "image",
  "objc2 0.6.5",
  "raw-window-handle",
  "ruviform-test-support",

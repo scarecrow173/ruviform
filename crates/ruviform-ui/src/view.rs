@@ -802,6 +802,9 @@ pub enum ComponentSpec {
     TimeAxis(TimeAxisSpec),
     /// Resolved spectrogram (time × frequency magnitudes).
     Spectrogram(SpectrogramSpec),
+    /// Noninteractive in-memory picture; carries no pixels, file name, or URL.
+    #[serde(rename = "image_slot")]
+    ImageSlot(crate::image::ImageSlotSpec),
     /// Native-surface region — layout bounds feed the slot port.
     #[serde(rename = "native_slot")]
     NativeSlot(NativeSlotSpec),
@@ -832,6 +835,7 @@ impl ComponentSpec {
             Self::Meter(s) => &s.key,
             Self::TimeAxis(s) => &s.key,
             Self::Spectrogram(s) => &s.key,
+            Self::ImageSlot(s) => &s.key,
             Self::NativeSlot(s) => &s.key,
             Self::Label(s) => &s.key,
             Self::Table(s) => &s.key,
@@ -893,6 +897,7 @@ impl ComponentSpec {
             Self::Meter(_) => "meter",
             Self::TimeAxis(_) => "time_axis",
             Self::Spectrogram(_) => "spectrogram",
+            Self::ImageSlot(_) => "image_slot",
             Self::NativeSlot(_) => "native_slot",
             Self::Label(_) => "label",
             Self::Table(_) => "table",
@@ -1446,6 +1451,14 @@ impl ViewHost {
         self.mounted
             .values()
             .any(|node| matches!(node.spec, ComponentSpec::NativeSlot(_)))
+    }
+
+    /// Whether this key is a mounted, noninteractive CPU-image destination.
+    #[must_use]
+    pub fn has_image_slot(&self, key: &ComponentKey) -> bool {
+        self.mounted
+            .get(key)
+            .is_some_and(|n| matches!(n.spec, ComponentSpec::ImageSlot(_)))
     }
 
     /// Currently mounted component keys.
