@@ -37,11 +37,11 @@ use ruviform_audio::typed::{GraphProcessor, InputView, NodeIo, OfflineRenderSupp
 use ruviform_audio_core::midi_input::TimedMidiInput;
 use ruviform_graph::{Direction, NodeSpec, PortFormat, PortRole};
 use ruviform_media_core::{
-    BlockContract, ClockEpochId, DeliveryPolicy, EngineFrame, LoopOccurrence, MidiEvent,
-    MusicalTimeSource, NOTE_LEDGER_CAPACITY, NoteLedger, PlanGeneration, RejectReason,
-    ScheduleBudget, ScheduleCorrelationToken, ScheduledApply, ScheduledEvent, SpanSink,
-    TransportCommand, TransportGeneration, TransportPlan, TransportScheduler, TransportSpan,
-    TransportStatus,
+    BlockContract, ClockEpochId, DeliveryPolicy, EngineFrame, LoopOccurrence, MidiChannel,
+    MidiController, MidiEvent, MidiGroup, MidiKind, MidiValue, MusicalTimeSource,
+    NOTE_LEDGER_CAPACITY, NoteLedger, PlanGeneration, RejectReason, ScheduleBudget,
+    ScheduleCorrelationToken, ScheduledApply, ScheduledEvent, SpanSink, TransportCommand,
+    TransportGeneration, TransportPlan, TransportScheduler, TransportSpan, TransportStatus,
 };
 use ruviform_plugin_core::{
     BufferView, BufferViewMut, BusDescriptor, BusDirection, BusRole, CapabilityGeneration,
@@ -67,6 +67,56 @@ use crate::control::{
 use crate::input::InputStage;
 use crate::status::{Counter, NodeStatus};
 use crate::vault::{ChunkPlanVault, PlanVault, PlanVaultInstallRejection};
+
+// Only channels that actually received pedal-down on this node need teardown.
+// MIDI's 16 groups × 16 channels bound the bitmap and its worst-case flush.
+const PEDAL_CHANNELS: usize = 16 * 16;
+
+#[derive(Default)]
+struct DeliveredPedals([u16; 16]);
+
+impl DeliveredPedals {
+    fn observe(&mut self, midi: MidiEvent) {
+        if let MidiKind::ControlChange { controller, value } = midi.kind
+            && controller.get() == 64
+        {
+            let group = &mut self.0[usize::from(midi.group.get())];
+            let channel = 1u16 << midi.channel.get();
+            if MidiValue::as_u7(value) >= 64 {
+                *group |= channel;
+            } else {
+                *group &= !channel;
+            }
+        }
+    }
+
+    fn release(&mut self, events: &mut [Event]) -> usize {
+        let mut n = 0;
+        for g in 0u8..16 {
+            let mask = &mut self.0[usize::from(g)];
+            while *mask != 0 {
+                let channel = u8::try_from(mask.trailing_zeros()).expect("nonzero u16 pedal mask");
+                let Some(slot) = events.get_mut(n) else {
+                    return n;
+                };
+                *slot = Event::new(
+                    0,
+                    EventKind::Midi(MidiEvent {
+                        group: MidiGroup::new(g).unwrap(),
+                        channel: MidiChannel::new(channel).unwrap(),
+                        kind: MidiKind::ControlChange {
+                            controller: MidiController::new(64).unwrap(),
+                            value: 0,
+                        },
+                    }),
+                );
+                *mask &= !(1u16 << channel);
+                n += 1;
+            }
+        }
+        n
+    }
+}
 
 /// Maximum buses of one direction the node can present — matches the
 /// wire bound (`WIRE_MAX_CHANNELS`/`WIRE_MAX_FRAMES` family).
@@ -271,6 +321,7 @@ struct CallSink<'a, 'io> {
     /// Delivered-note tracker — fed from the merged list each call,
     /// released on transport discontinuity.
     ledger: &'a mut NoteLedger,
+    pedals: &'a mut DeliveredPedals,
     /// Last *deliverable* span's context identity plus the position
     /// its successor was expected to start at — the discontinuity
     /// detector's memory, persisted across callbacks. Identity alone
@@ -614,7 +665,11 @@ impl CallSink<'_, '_> {
             return (0, 0);
         }
         let emitted = self.ledger.release_all(&mut *self.release_midi);
-        let release_n = emitted.min(self.release_events.len());
+        // release_all reports the logical count, including releases that did not fit.
+        // The destination has extra pedal slots; they do not enlarge the MIDI scratch.
+        let release_n = emitted
+            .min(self.release_midi.len())
+            .min(self.release_events.len());
         for (dst, midi) in self
             .release_events
             .iter_mut()
@@ -628,6 +683,10 @@ impl CallSink<'_, '_> {
         // ledger was still cleared (the fail-safe must not retain
         // phantom notes); count with chase loss.
         let mut overflow = emitted - release_n;
+        // Actual key-ups alone leave a damper-held instrument sounding. Do
+        // not reset every controller on every channel; release only the
+        // specific CC64 states this endpoint received before the discontinuity.
+        let release_n = release_n + self.pedals.release(&mut self.release_events[release_n..]);
         let mut chase_n = 0usize;
         // A vault entry is only a keep-alive, not proof of activation:
         // it may be queued for a future span or rejected by staging.
@@ -949,6 +1008,7 @@ impl CallSink<'_, '_> {
         for ev in events.iter() {
             if let EventKind::Midi(midi) = ev.kind() {
                 self.ledger.feed(&midi);
+                self.pedals.observe(midi);
                 if self.ledger.take_overflow() {
                     ledger_overflow = true;
                 }
@@ -1122,6 +1182,7 @@ pub struct PluginNode {
     /// Delivered-note tracker across every event source (plan, live,
     /// chase) — the release authority on transport discontinuity.
     ledger: NoteLedger,
+    pedals: DeliveredPedals,
     /// Last deliverable span's context identity and expected successor
     /// position (discontinuity detection memory, carried across
     /// callbacks).
@@ -1204,9 +1265,9 @@ impl PluginNode {
             }),
         );
         let midi_seed = MidiEvent {
-            group: ruviform_media_core::MidiGroup::ZERO,
-            channel: ruviform_media_core::MidiChannel::new(0).unwrap(),
-            kind: ruviform_media_core::MidiKind::NoteOff {
+            group: MidiGroup::ZERO,
+            channel: MidiChannel::new(0).unwrap(),
+            kind: MidiKind::NoteOff {
                 key: ruviform_media_core::NoteKey::new(60).unwrap(),
                 velocity: 0,
             },
@@ -1239,6 +1300,7 @@ impl PluginNode {
         // defined truncation.
         let merge_capacity = 2 * per_span
             + 2 * NOTE_LEDGER_CAPACITY
+            + PEDAL_CHANNELS
             + ChaseStats::EVENT_CAPACITY
             + CHUNK_PLAN_MAX_SEGMENTS
             + CHUNK_MAX_EVENTS_PER_CALL;
@@ -1264,13 +1326,14 @@ impl PluginNode {
             live_scratch: vec![event_seed; per_span],
             sort_scratch: vec![event_seed; per_span],
             release_midi: vec![midi_seed; NOTE_LEDGER_CAPACITY],
-            release_events: vec![event_seed; NOTE_LEDGER_CAPACITY],
+            release_events: vec![event_seed; NOTE_LEDGER_CAPACITY + PEDAL_CHANNELS],
             evict_midi: vec![midi_seed; NOTE_LEDGER_CAPACITY],
             evict_events: vec![event_seed; NOTE_LEDGER_CAPACITY],
             chase_scratch: vec![event_seed; ChaseStats::EVENT_CAPACITY],
             input_stage,
             input_rx,
             ledger: NoteLedger::new(),
+            pedals: DeliveredPedals::default(),
             last_ctx: None,
             silent: (0..silent_channels.max(1))
                 .map(|_| vec![0.0; scratch_frames])
@@ -1846,6 +1909,7 @@ impl GraphProcessor for PluginNode {
                 chase_scratch: &mut self.chase_scratch,
                 input: self.input_stage.as_mut(),
                 ledger: &mut self.ledger,
+                pedals: &mut self.pedals,
                 last_ctx: &mut self.last_ctx,
                 in_views: &mut in_views,
                 out_views: &mut out_views,

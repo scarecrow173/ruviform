@@ -411,25 +411,70 @@ fn build_pitch_chase_edges(
     if !run_src.iter().any(|&src| usize::from(src) == pitch.chase) {
         return;
     }
-    scratch.control_sorted[..PITCH_CHANNEL_COUNT].fill(ORDER_NONE);
-    for (index, (&event, &source)) in run.iter().zip(run_src).enumerate() {
-        if usize::from(source) == pitch.plan
-            && let EventKind::Midi(midi) = event.kind()
-            && matches!(midi.kind, MidiKind::PitchBend { .. })
+    // key_masks was cleared by run_needs_solver. Map each reconstructed
+    // attack to its identity. note_sorted is spare after build_note_constraints.
+    for (i, (&e, &src)) in run.iter().zip(run_src).enumerate() {
+        if usize::from(src) == pitch.chase
+            && event_is_note_on(e)
+            && let Some(key) = note_state_ledger_key(e)
         {
-            scratch.control_sorted[pitch_channel(midi)] =
-                u16::try_from(index).unwrap_or(ORDER_NONE);
+            scratch.key_masks[usize::from(note_key_index(key))] = u16::try_from(i + 1).unwrap_or(0);
+            scratch.note_sorted[i] = ORDER_NONE;
         }
     }
-    for (index, (&event, &source)) in run.iter().zip(run_src).enumerate() {
-        if usize::from(source) == pitch.chase
-            && let EventKind::Midi(midi) = event.kind()
-            && midi.effective_note_state() == Some(true)
+
+    scratch.control_sorted[..PITCH_CHANNEL_COUNT].fill(ORDER_NONE);
+    for (i, (&e, &src)) in run.iter().zip(run_src).enumerate() {
+        let EventKind::Midi(midi) = e.kind() else {
+            continue;
+        };
+        if usize::from(src) == pitch.plan
+            && (matches!(
+                midi.kind,
+                MidiKind::PitchBend { .. }
+                    | MidiKind::ChannelPressure { .. }
+                    | MidiKind::ProgramChange { .. }
+            ) || matches!(midi.kind, MidiKind::ControlChange { controller, .. } if controller.get()==64))
+        {
+            scratch.control_sorted[pitch_channel(midi)] = u16::try_from(i).unwrap_or(ORDER_NONE);
+        }
+        if !matches!(midi.kind, MidiKind::PolyPressure { .. }) {
+            continue;
+        }
+        let Some(key) = midi.ledger_key() else {
+            continue;
+        };
+        let encoded = scratch.key_masks[usize::from(note_key_index(key))];
+        if encoded == 0 {
+            continue;
+        }
+        let attack = usize::from(encoded - 1);
+        if usize::from(src) == pitch.chase {
+            add_hard_edge(scratch, edge_count, attack, i);
+        } else if usize::from(src) == pitch.plan && scratch.note_sorted[attack] == ORDER_NONE {
+            // Only insert into the authored sequence; never reorder it.
+            // A live key has to exist before its first landing-frame
+            // expression. Later channel updates retain their authored place.
+            let prior = scratch.control_sorted[pitch_channel(midi)];
+            if prior != ORDER_NONE {
+                add_hard_edge(scratch, edge_count, usize::from(prior), attack);
+            }
+            add_hard_edge(scratch, edge_count, attack, i);
+            scratch.note_sorted[attack] = u16::try_from(i).unwrap_or(ORDER_NONE);
+        }
+    }
+    for (i, (&e, &src)) in run.iter().zip(run_src).enumerate() {
+        if usize::from(src) != pitch.chase || !event_is_note_on(e) {
+            continue;
+        }
+        if let EventKind::Midi(midi) = e.kind()
+            && let Some(key) = midi.ledger_key()
         {
             let last = scratch.control_sorted[pitch_channel(midi)];
-            if last != ORDER_NONE {
-                add_hard_edge(scratch, edge_count, usize::from(last), index);
+            if scratch.note_sorted[i] == ORDER_NONE && last != ORDER_NONE {
+                add_hard_edge(scratch, edge_count, usize::from(last), i);
             }
+            scratch.key_masks[usize::from(note_key_index(key))] = 0;
         }
     }
 }

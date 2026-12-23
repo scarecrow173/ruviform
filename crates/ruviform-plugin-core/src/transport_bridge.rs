@@ -156,14 +156,13 @@ pub struct ChaseStats {
     /// Sounding note identities re-fired into `scratch`. Controller
     /// chase events are counted separately in [`Self::controller_chased`].
     pub chased: usize,
-    /// Latest Control Change or Pitch Bend state events re-fired into
+    /// Latest supported channel or per-key state events re-fired into
     /// `scratch`.
     pub controller_chased: usize,
-    /// Note events that could not be tracked because the fixed chase
-    /// table filled — they *may* include notes sounding at the
-    /// position.
+    /// Note events that exceed fixed tracking capacity, or an ambiguous
+    /// same-key re-attack under the damper which cannot be reconstructed.
     pub untracked: usize,
-    /// Control Change or Pitch Bend events that could not be tracked
+    /// State events that could not be tracked
     /// because the fixed controller-state table filled — they *may*
     /// include latest state at the position.
     pub controller_untracked: usize,
@@ -186,9 +185,8 @@ impl ChaseStats {
     /// Maximum distinct Control Change / Pitch Bend state keys one
     /// chase scan can retain.
     pub const CONTROL_CAPACITY: usize = CHASE_CONTROL_CAPACITY;
-    /// Maximum events a full chase can emit — controller state plus
-    /// sounding note state. Bridge scratch sized to this bound cannot
-    /// truncate a well-formed chase.
+    /// Fixed bridge output capacity. A damper-held voice can need a pair
+    /// instead of a single attack; capacity loss is reported, never split.
     pub const EVENT_CAPACITY: usize = CHASE_EVENT_CAPACITY;
 }
 
@@ -205,8 +203,9 @@ pub const CHASE_SCAN_BUDGET: usize = 2048;
 pub const CHASE_CONTROL_CAPACITY: usize = NOTE_LEDGER_CAPACITY;
 
 /// Maximum events one full chase can emit when caller scratch is
-/// sufficiently large: one event per controller-state slot plus one
-/// per sounding note identity.
+/// sufficiently large for traditional key-down state: one event per controller-state slot plus one
+/// per sounding note identity. A pedal-only voice needs an atomic on/off pair;
+/// the same fixed output budget applies and insufficient space is reported.
 pub const CHASE_EVENT_CAPACITY: usize = NOTE_LEDGER_CAPACITY + CHASE_CONTROL_CAPACITY;
 
 /// A channel-state key reconstructed by chase. MIDI 1.0 traffic uses
@@ -219,6 +218,9 @@ enum ChaseControlKey {
         channel: MidiChannel,
         controller: MidiController,
     },
+    ChannelPressure(MidiGroup, MidiChannel),
+    PolyPressure(NoteIdentity),
+    Program(MidiGroup, MidiChannel),
     PitchBend {
         group: MidiGroup,
         channel: MidiChannel,
@@ -226,9 +228,7 @@ enum ChaseControlKey {
 }
 
 /// Returns the reconstructable channel-state key for MIDI 1.0 channel
-/// Control Change or Pitch Bend messages. Channel Pressure, Program
-/// Change, Poly Pressure and MIDI 2.0-specific controller forms are
-/// deliberately outside this chase contract.
+/// controller state. Poly pressure is subsequently scoped to its active attack.
 fn chase_control_key(midi: MidiEvent) -> Option<ChaseControlKey> {
     match midi.kind {
         MidiKind::ControlChange { controller, .. } => Some(ChaseControlKey::ControlChange {
@@ -240,6 +240,11 @@ fn chase_control_key(midi: MidiEvent) -> Option<ChaseControlKey> {
             group: midi.group,
             channel: midi.channel,
         }),
+        MidiKind::ProgramChange { .. } => Some(ChaseControlKey::Program(midi.group, midi.channel)),
+        MidiKind::ChannelPressure { .. } => {
+            Some(ChaseControlKey::ChannelPressure(midi.group, midi.channel))
+        }
+        MidiKind::PolyPressure { .. } => midi.ledger_key().map(ChaseControlKey::PolyPressure),
         _ => None,
     }
 }
@@ -256,6 +261,10 @@ fn chase_control_key(midi: MidiEvent) -> Option<ChaseControlKey> {
 /// leaves the identity sounding.
 struct ChaseEntry {
     latest_on_before_position: Option<MidiEvent>,
+    latest_on_depth: usize,
+    first_off_after_last_attack: Option<(MidiEvent, usize)>,
+    previous_off_depth: usize,
+    exact_attack: bool,
     active_ons: u32,
     excess_offs: u32,
     exact_active_ons: u32,
@@ -263,7 +272,71 @@ struct ChaseEntry {
 }
 
 type ChaseNoteTable = [Option<(NoteIdentity, ChaseEntry)>; NOTE_LEDGER_CAPACITY];
-type ChaseControlTable = [Option<(ChaseControlKey, MidiEvent, i64)>; CHASE_CONTROL_CAPACITY];
+struct ChaseControlTable {
+    slots: [Option<(ChaseControlKey, MidiEvent, i64, usize)>; CHASE_CONTROL_CAPACITY],
+    // A bare PC cannot reconstruct the actual patch once bank state is involved.
+    banked_channels: [u16; 16],
+    // Reverse scan: oldest explicit Down in the final uninterrupted pedal-down
+    // interval. Once a later Up is seen, no older Down can hold a voice now.
+    pedal_floor: [[u16; 16]; 16],
+    pedal_closed: [u16; 16],
+}
+
+impl ChaseControlTable {
+    const fn new() -> Self {
+        Self {
+            slots: [None; CHASE_CONTROL_CAPACITY],
+            banked_channels: [0; 16],
+            pedal_floor: [[0; 16]; 16],
+            pedal_closed: [0; 16],
+        }
+    }
+
+    fn sounding_key_pressure(
+        &self,
+        identity: NoteIdentity,
+        position_ticks: i64,
+        on_depth: usize,
+    ) -> Option<MidiEvent> {
+        self.slots
+            .iter()
+            .flatten()
+            .find_map(|(key, midi, ticks, depth)| {
+                (*key == ChaseControlKey::PolyPressure(identity)
+                    && *ticks < position_ticks
+                    && *depth < on_depth)
+                    .then_some(*midi)
+            })
+    }
+
+    fn observe_controller(&mut self, midi: MidiEvent, depth: usize) {
+        if let MidiKind::ControlChange { controller, value } = midi.kind
+            && controller.get() == 64
+        {
+            let g = usize::from(midi.group.get());
+            let channel = midi.channel.get();
+            let bit = 1u16 << channel;
+            if self.pedal_closed[g] & bit == 0 {
+                if ruviform_media_core::MidiValue::as_u7(value) >= 64 {
+                    self.pedal_floor[g][usize::from(channel)] =
+                        u16::try_from(depth).unwrap_or(u16::MAX);
+                } else {
+                    self.pedal_closed[g] |= bit;
+                }
+            }
+        }
+        if matches!(
+            midi.kind,
+            MidiKind::BankedProgramChange { .. }
+                | MidiKind::ControlChange {
+                    controller: MidiController::BANK_MSB | MidiController::BANK_LSB,
+                    ..
+                }
+        ) {
+            self.banked_channels[usize::from(midi.group.get())] |= 1u16 << midi.channel.get();
+        }
+    }
+}
 
 /// Walks the generation-matching plan prefix backward and populates
 /// the bounded reconstruction tables. The scan is the only unbounded
@@ -290,21 +363,22 @@ fn scan_chase_prefix(
         let EventKind::Midi(midi) = ev.payload else {
             continue;
         };
+        control_table.observe_controller(midi, stats.scanned);
         if let Some(control_key) = chase_control_key(midi) {
-            let tracked = control_table.iter_mut().find_map(|slot| {
+            let tracked = control_table.slots.iter_mut().find_map(|slot| {
                 slot.as_mut()
-                    .filter(|(key, _, _)| *key == control_key)
-                    .map(|(_, state, _)| state)
+                    .filter(|(key, ..)| *key == control_key)
+                    .map(|(_, state, ..)| state)
             });
             if tracked.is_none() {
-                let Some(slot) = control_table.iter_mut().find(|slot| slot.is_none()) else {
+                let Some(slot) = control_table.slots.iter_mut().find(|slot| slot.is_none()) else {
                     // Table full — the newest state for this key cannot
                     // even be represented, so older events for it must
                     // not reconstruct a stale value. Defined loss.
                     stats.controller_untracked += 1;
                     continue;
                 };
-                *slot = Some((control_key, midi, ev.position_ticks()));
+                *slot = Some((control_key, midi, ev.position_ticks(), stats.scanned));
             }
             continue;
         }
@@ -327,6 +401,10 @@ fn scan_chase_prefix(
                 key,
                 ChaseEntry {
                     latest_on_before_position: None,
+                    latest_on_depth: 0,
+                    first_off_after_last_attack: None,
+                    previous_off_depth: 0,
+                    exact_attack: false,
                     active_ons: 0,
                     excess_offs: 0,
                     exact_active_ons: 0,
@@ -340,8 +418,10 @@ fn scan_chase_prefix(
         };
         let at_position = ev.position_ticks() == ctx.position_ticks;
         if on {
+            entry.exact_attack |= at_position;
             if !at_position && entry.latest_on_before_position.is_none() {
                 entry.latest_on_before_position = Some(midi);
+                entry.latest_on_depth = stats.scanned;
             }
             if at_position {
                 if entry.exact_excess_offs > 0 {
@@ -356,6 +436,13 @@ fn scan_chase_prefix(
                 entry.active_ons = entry.active_ons.saturating_add(1);
             }
         } else {
+            if entry.latest_on_before_position.is_none() {
+                // Reverse iteration overwrites repeated releases with the one
+                // immediately following the original attack (the real key-up).
+                entry.first_off_after_last_attack = Some((midi, stats.scanned));
+            } else if entry.previous_off_depth == 0 {
+                entry.previous_off_depth = stats.scanned;
+            }
             if at_position {
                 entry.exact_excess_offs = entry.exact_excess_offs.saturating_add(1);
             }
@@ -375,9 +462,18 @@ fn emit_chase_events(
     stats: &mut ChaseStats,
 ) -> usize {
     let mut n = 0usize;
-    for slot in control_table.iter().flatten() {
-        let (_, midi_state, state_ticks) = slot;
-        if *state_ticks >= ctx.position_ticks {
+    for slot in control_table.slots.iter().flatten() {
+        let (key, midi_state, state_ticks, _) = slot;
+        if matches!(key, ChaseControlKey::PolyPressure(_)) || *state_ticks >= ctx.position_ticks {
+            continue;
+        }
+        if let ChaseControlKey::Program(group, channel) = key
+            && (stats.incomplete
+                || control_table.banked_channels[usize::from(group.get())]
+                    & (1u16 << channel.get())
+                    != 0)
+        {
+            stats.controller_untracked += 1;
             continue;
         }
         if n < scratch.len() {
@@ -389,7 +485,7 @@ fn emit_chase_events(
         }
     }
     for slot in table.iter().flatten() {
-        let (_, entry) = slot;
+        let (identity, entry) = slot;
         // Exact-position attacks are delivered unchanged by the ordinary
         // plan window, so they are never part of collapse accounting. Count only
         // pre-position active attacks the reconstruction suppresses:
@@ -409,18 +505,73 @@ fn emit_chase_events(
         // logical re-fire and chase must not duplicate it. When it
         // does not (`On → Off` dead-note ordering, or offs alone), a
         // still-sounding pre-position note still needs its own re-fire.
-        if entry.active_ons == 0 || entry.exact_active_ons > 0 {
-            continue;
-        }
         let Some(last_on) = entry.latest_on_before_position else {
             continue;
         };
+        let floor = usize::from(
+            control_table.pedal_floor[usize::from(identity.group.get())]
+                [usize::from(identity.channel.get())],
+        );
+        if entry.previous_off_depth != 0 && entry.previous_off_depth < floor {
+            // A second attack on the same pitch while the old one is still
+            // sustained has no MIDI 1 voice identity. Report the ambiguity.
+            stats.untracked += 1;
+            continue;
+        }
+        // Expression belongs to this attack, not an earlier voice of the
+        // same pitch. A pedal-held note is still sounding after its key-up.
+        let pressure = control_table.sounding_key_pressure(
+            *identity,
+            ctx.position_ticks,
+            entry.latest_on_depth,
+        );
+        if entry.active_ons == 0 {
+            if !entry.exact_attack
+                && let Some((off, depth)) = entry.first_off_after_last_attack
+                && depth < floor
+                && depth < entry.latest_on_depth
+            {
+                // Without the retained pedal value, a synthetic on/off would
+                // be a click, not a held voice. Never emit a partial pair.
+                let have_pedal = control_table.slots.iter().flatten().any(|(_,midi,..)|
+                    midi.group == identity.group && midi.channel == identity.channel &&
+                    matches!(midi.kind, MidiKind::ControlChange{controller,..} if controller.get()==64));
+                let needed = 2 + usize::from(pressure.is_some());
+                if have_pedal && scratch.len() - n >= needed {
+                    scratch[n] = Event::new(0, EventKind::Midi(last_on));
+                    n += 1;
+                    if let Some(midi) = pressure {
+                        scratch[n] = Event::new(0, EventKind::Midi(midi));
+                        n += 1;
+                        stats.controller_chased += 1;
+                    }
+                    scratch[n] = Event::new(0, EventKind::Midi(off));
+                    n += 1;
+                    stats.chased += 1;
+                } else {
+                    stats.truncated += needed;
+                }
+            }
+            continue;
+        }
+        if entry.exact_active_ons > 0 {
+            continue;
+        }
         if n < scratch.len() {
             scratch[n] = Event::new(0, EventKind::Midi(last_on));
             n += 1;
             stats.chased += 1;
         } else {
             stats.truncated += 1;
+        }
+        if let Some(midi) = pressure {
+            if n < scratch.len() {
+                scratch[n] = Event::new(0, EventKind::Midi(midi));
+                n += 1;
+                stats.controller_chased += 1;
+            } else {
+                stats.truncated += 1;
+            }
         }
     }
     n
@@ -491,9 +642,12 @@ fn emit_chase_events(
 /// wire representation without inventing voice identity the protocol
 /// does not carry.
 ///
-/// Channel Pressure, Program Change and Poly Pressure are not
-/// reconstructed by this slice; MIDI 2.0 per-note controllers,
-/// registered controllers and banked program changes are outside the
+/// Channel pressure is channel-wide; poly pressure is reconstructed after the
+/// sounding key, only when authored during its current attack. Standalone Program Change
+/// is replayed only with complete history and no bank selection on that channel.
+/// A released key sustained by CC64 is reconstructed as a note-on/key-up pair
+/// under the restored pedal. Incomplete scans or capacity loss remain observable.
+/// MIDI 2.0 per-note controllers, registered controllers and banked program changes are outside the
 /// contract. An empty list is returned when `ctx.status` is not
 /// `Playing`.
 ///
@@ -523,7 +677,7 @@ pub fn chase_span_events<'a>(
         .events
         .partition_point(|e| e.position_ticks() <= ctx.position_ticks);
     let mut table: ChaseNoteTable = [const { None }; NOTE_LEDGER_CAPACITY];
-    let mut control_table: ChaseControlTable = [const { None }; CHASE_CONTROL_CAPACITY];
+    let mut control_table = ChaseControlTable::new();
     scan_chase_prefix(
         plan,
         prefix_end,
@@ -993,37 +1147,162 @@ mod tests {
     }
 
     #[test]
-    fn chase_leaves_pressure_and_program_state_unsupported() {
+    fn chase_pressure_is_scoped_to_the_sounding_attack_and_exact_value() {
         let key = NoteKey::new(60).unwrap();
+        let pressure = |v| {
+            midi0(MidiKind::PolyPressure {
+                key,
+                pressure: MidiValue::from_u7(v),
+            })
+        };
+        let channel = |v| {
+            midi0(MidiKind::ChannelPressure {
+                pressure: MidiValue::from_u7(v),
+            })
+        };
         let plan = midi_plan_of(&[
-            (
-                0,
-                0,
-                midi0(MidiKind::ChannelPressure {
-                    pressure: MidiValue::from_u7(70),
-                }),
-            ),
-            (
-                10,
-                1,
-                midi0(MidiKind::ProgramChange {
-                    program: MidiProgram::new(3).unwrap(),
-                }),
-            ),
-            (
-                20,
-                2,
-                midi0(MidiKind::PolyPressure {
-                    key,
-                    pressure: MidiValue::from_u7(80),
-                }),
-            ),
+            (1, 0, channel(0)),
+            (3, 2, on(60)),
+            (4, 3, pressure(127)),
+            (6, 4, off(60)),
+            (8, 5, on(60)),
+            (10, 6, pressure(12)),
+            (10, 7, pressure(0)),
         ]);
-        let mut scratch = scratch();
-        let (chased, stats) = chase_span_events(&plan, &ctx(30), &mut scratch);
-        assert_eq!(chased, []);
-        assert_eq!(stats.controller_chased, 0);
-        assert_eq!(stats.controller_untracked, 0);
+        for (pos, want) in [
+            (0, vec![]),
+            (5, vec![channel(0), on(60), pressure(127)]),
+            (7, vec![channel(0)]),
+            (9, vec![channel(0), on(60)]),
+            (10, vec![channel(0), on(60)]),
+            (11, vec![channel(0), on(60), pressure(0)]),
+        ] {
+            let mut out = scratch();
+            let (events, _) = chase_span_events(&plan, &ctx(pos), &mut out);
+            assert_eq!(
+                events.iter().copied().map(Event::kind).collect::<Vec<_>>(),
+                want,
+                "frame {pos}"
+            );
+        }
+    }
+
+    #[test]
+    fn chase_program_never_invents_zero_or_treats_banked_history_as_a_plain_patch() {
+        let pc = |value| {
+            midi0(MidiKind::ProgramChange {
+                program: MidiProgram::new(value).unwrap(),
+            })
+        };
+        let bank_other = EventKind::Midi(MidiEvent {
+            group: MidiGroup::ZERO,
+            channel: MidiChannel::new(1).unwrap(),
+            kind: MidiKind::ControlChange {
+                controller: MidiController::BANK_MSB,
+                value: 0,
+            },
+        });
+        let plan = midi_plan_of(&[
+            (2, 0, pc(127)),
+            (3, 1, pc(0)),
+            (4, 2, bank_other),
+            (6, 3, cc(32, 1)),
+            (8, 4, pc(7)),
+        ]);
+        for (pos, want, lost) in [
+            (1, None, 0),
+            (2, None, 0),
+            (4, Some(pc(0)), 0),
+            (5, Some(pc(0)), 0),
+            (7, None, 1),
+            (9, None, 1),
+        ] {
+            let mut out = scratch();
+            let (events, stats) = chase_span_events(&plan, &ctx(pos), &mut out);
+            let pcs: Vec<_> = events
+                .iter()
+                .copied()
+                .map(Event::kind)
+                .filter(|e| {
+                    matches!(
+                        e,
+                        EventKind::Midi(MidiEvent {
+                            kind: MidiKind::ProgramChange { .. },
+                            ..
+                        })
+                    )
+                })
+                .collect();
+            assert_eq!(pcs, want.into_iter().collect::<Vec<_>>(), "frame {pos}");
+            assert_eq!(stats.controller_untracked, lost);
+        }
+    }
+
+    #[test]
+    fn pedal_chase_reconstructs_a_released_key_only_inside_its_authored_down_interval() {
+        let entries = [
+            (10, 0, on(60)),
+            (20, 1, cc(64, 127)),
+            (30, 2, off(60)),
+            (60, 3, cc(64, 0)),
+        ];
+        let plan = midi_plan_of(&entries);
+        for (pos, want) in [
+            (40, vec![cc(64, 127), on(60), off(60)]),
+            (60, vec![]),
+            (61, vec![cc(64, 0)]),
+        ] {
+            let mut out = scratch();
+            let (events, stats) = chase_span_events(&plan, &ctx(pos), &mut out);
+            assert_eq!(
+                events.iter().copied().map(Event::kind).collect::<Vec<_>>(),
+                want,
+                "frame {pos}"
+            );
+            assert_eq!(stats.truncated + stats.untracked, 0);
+        }
+        let mut out = scratch();
+        let (events, stats) = chase_span_events(&plan, &ctx(40), &mut out[..2]);
+        assert_eq!(
+            events.len(),
+            1,
+            "no orphan attack when the paired key-up cannot fit"
+        );
+        assert_eq!(stats.truncated, 2);
+    }
+
+    #[test]
+    fn damper_retrigger_reports_ambiguous_identity_without_guessing_a_voice() {
+        let plan = midi_plan_of(&[
+            (10, 0, on(60)),
+            (20, 1, cc(64, 127)),
+            (30, 2, off(60)),
+            (35, 3, on(60)),
+        ]);
+        let mut out = scratch();
+        let (events, stats) = chase_span_events(&plan, &ctx(40), &mut out);
+        assert_eq!(
+            events.iter().copied().map(Event::kind).collect::<Vec<_>>(),
+            [cc(64, 127)]
+        );
+        assert_eq!(stats.untracked, 1);
+        assert_eq!(stats.chased, 0);
+    }
+
+    #[test]
+    fn pedal_chase_does_not_pair_a_stray_release_with_a_pre_pedal_note() {
+        let plan = midi_plan_of(&[
+            (1, 0, on(60)),
+            (2, 1, off(60)),
+            (3, 2, cc(64, 64)),
+            (4, 3, off(60)),
+        ]);
+        let mut out = scratch();
+        let (events, _) = chase_span_events(&plan, &ctx(8), &mut out);
+        assert_eq!(
+            events.iter().copied().map(Event::kind).collect::<Vec<_>>(),
+            [cc(64, 64)]
+        );
     }
 
     #[test]
