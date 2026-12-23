@@ -1,4 +1,4 @@
-//! Real PluginNode -> in-process test instrument -> stereo graph output.
+//! Real `PluginNode` -> in-process test instrument -> stereo graph output.
 //! No bank/preset fidelity, external MIDI endpoint or real ABI claim.
 use super::pcm_probe::{PcmPlayer, ProbeVoice};
 use super::*;
@@ -36,7 +36,7 @@ impl ProbeVoice for Instrument {
         match m.kind {
             MidiKind::ProgramChange { program } => ch.patch = Some(program.get()),
             MidiKind::ChannelPressure { pressure } => {
-                ch.pressure = Some(MidiValue::as_u7(pressure))
+                ch.pressure = Some(MidiValue::as_u7(pressure));
             }
             MidiKind::NoteOn { key, .. } | MidiKind::NoteOff { key, .. } => {
                 if let Some(voice) = ch.keys.get_mut(slot(key)) {
