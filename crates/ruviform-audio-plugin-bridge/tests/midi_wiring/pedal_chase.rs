@@ -1,7 +1,10 @@
 //! Single-key MIDI 1 damper oracle. Only the test instrument knows the
 //! voice law; the production node schedules events and returns stereo PCM.
 //! These are native in-process plugin tests, not CLAP/VST3/physical MIDI.
+use super::pcm_probe::{PcmPlayer, ProbeVoice};
 use super::*;
+
+type Player = PcmPlayer<DamperVoice>;
 
 #[derive(Copy, Clone, PartialEq, Eq, Default)]
 enum Voice {
@@ -16,6 +19,7 @@ struct DamperVoice {
     voice: Voice,
     pedal_down: bool,
     unrelated_reset: bool,
+    attacks: f32,
 }
 
 impl DamperVoice {
@@ -69,108 +73,22 @@ impl DamperVoice {
     }
 }
 
-impl PluginProcessor for DamperVoice {
-    fn prepare(&mut self, _: &ProcessConfig, _: &mut ProcessContext) -> Result<(), PrepareError> {
-        Ok(())
+impl ProbeVoice for DamperVoice {
+    fn midi(&mut self, midi: MidiEvent) {
+        let added = self.apply(midi);
+        self.attacks += added;
     }
-
-    fn process<I: BufferView, O: BufferViewMut>(
-        &mut self,
-        _: &[I],
-        outputs: &mut [O],
-        events: EventList<'_>,
-        _: Option<TransportInfo>,
-        _: &mut ProcessContext,
-    ) -> ProcessResult {
-        let output = &mut outputs[0];
-        let mut events = events.iter().peekable();
-        for frame in 0..output.frames() {
-            let mut attack = 0.0;
-            while let Some(event) =
-                events.next_if(|event| usize::try_from(event.frame_offset()) == Ok(frame))
-            {
-                if let EventKind::Midi(midi) = event.kind() {
-                    attack += self.apply(midi);
-                }
-            }
-            output.channel_mut(0).unwrap()[frame] = if self.unrelated_reset {
-                -1.0 // any reset on an unrelated group/channel stays observable
-            } else if self.voice != Voice::Silent {
-                0.5
-            } else {
+    fn pcm(&mut self) -> [f32; 2] {
+        [
+            if self.unrelated_reset {
+                -1.0
+            } else if self.voice == Voice::Silent {
                 0.0
-            };
-            output.channel_mut(1).unwrap()[frame] = attack;
-        }
-        ProcessResult::CONTINUE
-    }
-}
-
-impl Plugin for DamperVoice {
-    fn descriptor(&self) -> PluginDescriptor {
-        DESCRIPTOR
-    }
-    fn params(&self) -> &[ParamInfo] {
-        &[]
-    }
-    fn buses(&self) -> Option<&[BusDescriptor]> {
-        Some(&BUSES)
-    }
-}
-
-struct VoiceFactory;
-impl PluginFactory for VoiceFactory {
-    fn descriptor(&self) -> PluginDescriptor {
-        DESCRIPTOR
-    }
-    fn create(&self) -> Box<dyn ErasedPlugin> {
-        ruviform_plugin_core::erase(DamperVoice::default())
-    }
-    fn create_sendable(&self) -> Option<Box<dyn ErasedPlugin + Send>> {
-        Some(erase_sendable(DamperVoice::default()))
-    }
-}
-
-struct Player {
-    rig: Rig,
-    sink: PortId,
-}
-impl Player {
-    fn new(entries: &[(u64, u64, EventKind)]) -> Self {
-        let (mut rig, sink) = build_rig_with_factory(
-            128,
-            false,
-            Arc::new(Mutex::new(Recording::new())),
-            Box::new(VoiceFactory),
-        );
-        rig.control.install_plan(plan_with(entries), 0).unwrap();
-        rig.control.request(TransportCommand::Play, 0).unwrap();
-        Self { rig, sink }
-    }
-    fn request(&mut self, command: TransportCommand) {
-        self.rig.control.request(command, 0).unwrap();
-    }
-    fn seek(&mut self, frame: i64) {
-        self.request(TransportCommand::Seek(MediaTime::new(frame, base())));
-    }
-    // Feed/inspect/allocate copies OUTSIDE the RT measurement, never inside.
-    fn block(&mut self, frames: usize, warm: bool) -> [Vec<f32>; 2] {
-        feed(&mut self.rig.rt, self.rig.src_out, frames);
-        let ctx = RtContext::mint();
-        let mut process = || self.rig.rt.process(frames, &ctx).unwrap();
-        #[cfg(debug_assertions)]
-        if warm {
-            assert_no_alloc::assert_no_alloc(process);
-        } else {
-            process();
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            let _ = warm;
-            process();
-        }
-        let slot = self.rig.rt.output_reader(self.sink).unwrap();
-        std::array::from_fn(|ch| slot.data.channel(ch).unwrap()[..frames].to_vec())
+            } else {
+                0.5
+            },
+            std::mem::take(&mut self.attacks),
+        ]
     }
 }
 
@@ -316,25 +234,7 @@ fn authored_pedal_up_and_key_events_keep_source_order_at_equal_offsets() {
                 assert_attacks(&attacks, &[0]);
                 // Both note-off orders lead to silence. Inspect the actual
                 // received event pair as well, not only that common output.
-                let mut observer = build_rig(128, false);
-                observer
-                    .control
-                    .install_plan(plan_with(&entries), 0)
-                    .unwrap();
-                observer.control.request(TransportCommand::Play, 0).unwrap();
-                feed(&mut observer.rt, observer.src_out, 128);
-                observer.rt.process(128, &RtContext::mint()).unwrap();
-                let received: Vec<_> = events_of(&observer.rec)[0]
-                    .iter()
-                    .filter(|(f, _)| *f == 60)
-                    .map(|(_, e)| *e)
-                    .collect();
-                let expected = if up_first {
-                    [Ev::Cc(64, 0), Ev::Off(60)]
-                } else {
-                    [Ev::Off(60), Ev::Cc(64, 0)]
-                };
-                assert_eq!(received, expected);
+                assert_eq!(player.at(20), [first, second]);
             }
         }
     }

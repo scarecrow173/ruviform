@@ -2177,3 +2177,8 @@ fn real_midi_device_drives_input_tx_to_stage() {
 
 #[path = "midi_wiring/pedal_chase.rs"]
 mod pedal_chase;
+
+#[path = "midi_wiring/pcm_probe.rs"]
+mod pcm_probe;
+#[path = "midi_wiring/pressure_program_chase.rs"]
+mod pressure_program_chase;
