@@ -292,6 +292,23 @@ impl ChaseControlTable {
         }
     }
 
+    fn sounding_key_pressure(
+        &self,
+        identity: NoteIdentity,
+        position_ticks: i64,
+        on_depth: usize,
+    ) -> Option<MidiEvent> {
+        self.slots
+            .iter()
+            .flatten()
+            .find_map(|(key, midi, ticks, depth)| {
+                (*key == ChaseControlKey::PolyPressure(identity)
+                    && *ticks < position_ticks
+                    && *depth < on_depth)
+                    .then_some(*midi)
+            })
+    }
+
     fn observe_controller(&mut self, midi: MidiEvent, depth: usize) {
         if let MidiKind::ControlChange { controller, value } = midi.kind
             && controller.get() == 64
@@ -503,17 +520,11 @@ fn emit_chase_events(
         }
         // Expression belongs to this attack, not an earlier voice of the
         // same pitch. A pedal-held note is still sounding after its key-up.
-        let pressure =
-            control_table
-                .slots
-                .iter()
-                .flatten()
-                .find_map(|(key, midi, ticks, depth)| {
-                    (*key == ChaseControlKey::PolyPressure(*identity)
-                        && *ticks < ctx.position_ticks
-                        && *depth < entry.latest_on_depth)
-                        .then_some(*midi)
-                });
+        let pressure = control_table.sounding_key_pressure(
+            *identity,
+            ctx.position_ticks,
+            entry.latest_on_depth,
+        );
         if entry.active_ons == 0 {
             if !entry.exact_attack
                 && let Some((off, depth)) = entry.first_off_after_last_attack
