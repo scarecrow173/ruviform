@@ -159,9 +159,8 @@ pub struct ChaseStats {
     /// Latest supported channel or per-key state events re-fired into
     /// `scratch`.
     pub controller_chased: usize,
-    /// Note events that could not be tracked because the fixed chase
-    /// table filled — they *may* include notes sounding at the
-    /// position.
+    /// Note events that exceed fixed tracking capacity, or an ambiguous
+    /// same-key re-attack under the damper which cannot be reconstructed.
     pub untracked: usize,
     /// State events that could not be tracked
     /// because the fixed controller-state table filled — they *may*
@@ -186,9 +185,8 @@ impl ChaseStats {
     /// Maximum distinct Control Change / Pitch Bend state keys one
     /// chase scan can retain.
     pub const CONTROL_CAPACITY: usize = CHASE_CONTROL_CAPACITY;
-    /// Maximum events a full chase can emit — controller state plus
-    /// sounding note state. Bridge scratch sized to this bound cannot
-    /// truncate a well-formed chase.
+    /// Fixed bridge output capacity. A damper-held voice can need a pair
+    /// instead of a single attack; capacity loss is reported, never split.
     pub const EVENT_CAPACITY: usize = CHASE_EVENT_CAPACITY;
 }
 
@@ -501,7 +499,21 @@ fn emit_chase_events(
             // A second attack on the same pitch while the old one is still
             // sustained has no MIDI 1 voice identity. Report the ambiguity.
             stats.untracked += 1;
+            continue;
         }
+        // Expression belongs to this attack, not an earlier voice of the
+        // same pitch. A pedal-held note is still sounding after its key-up.
+        let pressure =
+            control_table
+                .slots
+                .iter()
+                .flatten()
+                .find_map(|(key, midi, ticks, depth)| {
+                    (*key == ChaseControlKey::PolyPressure(*identity)
+                        && *ticks < ctx.position_ticks
+                        && *depth < entry.latest_on_depth)
+                        .then_some(*midi)
+                });
         if entry.active_ons == 0 {
             if !entry.exact_attack
                 && let Some((off, depth)) = entry.first_off_after_last_attack
@@ -513,13 +525,20 @@ fn emit_chase_events(
                 let have_pedal = control_table.slots.iter().flatten().any(|(_,midi,..)|
                     midi.group == identity.group && midi.channel == identity.channel &&
                     matches!(midi.kind, MidiKind::ControlChange{controller,..} if controller.get()==64));
-                if have_pedal && scratch.len() - n >= 2 {
+                let needed = 2 + usize::from(pressure.is_some());
+                if have_pedal && scratch.len() - n >= needed {
                     scratch[n] = Event::new(0, EventKind::Midi(last_on));
-                    scratch[n + 1] = Event::new(0, EventKind::Midi(off));
-                    n += 2;
+                    n += 1;
+                    if let Some(midi) = pressure {
+                        scratch[n] = Event::new(0, EventKind::Midi(midi));
+                        n += 1;
+                        stats.controller_chased += 1;
+                    }
+                    scratch[n] = Event::new(0, EventKind::Midi(off));
+                    n += 1;
                     stats.chased += 1;
                 } else {
-                    stats.truncated += 2;
+                    stats.truncated += needed;
                 }
             }
             continue;
@@ -534,21 +553,9 @@ fn emit_chase_events(
         } else {
             stats.truncated += 1;
         }
-        // Key pressure belongs to the current attack, not to a previous voice
-        // of the same pitch. Reverse-scan depth distinguishes same-tick order.
-        if let Some((_, midi, _, _)) =
-            control_table
-                .slots
-                .iter()
-                .flatten()
-                .find(|(key, _, ticks, depth)| {
-                    *key == ChaseControlKey::PolyPressure(*identity)
-                        && *ticks < ctx.position_ticks
-                        && *depth < entry.latest_on_depth
-                })
-        {
+        if let Some(midi) = pressure {
             if n < scratch.len() {
-                scratch[n] = Event::new(0, EventKind::Midi(*midi));
+                scratch[n] = Event::new(0, EventKind::Midi(midi));
                 n += 1;
                 stats.controller_chased += 1;
             } else {
@@ -1251,6 +1258,24 @@ mod tests {
             "no orphan attack when the paired key-up cannot fit"
         );
         assert_eq!(stats.truncated, 2);
+    }
+
+    #[test]
+    fn damper_retrigger_reports_ambiguous_identity_without_guessing_a_voice() {
+        let plan = midi_plan_of(&[
+            (10, 0, on(60)),
+            (20, 1, cc(64, 127)),
+            (30, 2, off(60)),
+            (35, 3, on(60)),
+        ]);
+        let mut out = scratch();
+        let (events, stats) = chase_span_events(&plan, &ctx(40), &mut out);
+        assert_eq!(
+            events.iter().copied().map(Event::kind).collect::<Vec<_>>(),
+            [cc(64, 127)]
+        );
+        assert_eq!(stats.untracked, 1);
+        assert_eq!(stats.chased, 0);
     }
 
     #[test]

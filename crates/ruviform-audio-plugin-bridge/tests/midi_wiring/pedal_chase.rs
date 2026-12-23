@@ -20,6 +20,7 @@ struct DamperVoice {
     pedal_down: bool,
     unrelated_reset: bool,
     attacks: f32,
+    pressure: u8,
 }
 
 impl DamperVoice {
@@ -38,9 +39,15 @@ impl DamperVoice {
             MidiKind::NoteOn { key, .. } | MidiKind::NoteOff { key, .. } if key.get() == 60 => {
                 if midi.effective_note_state() == Some(true) {
                     self.voice = Voice::KeyDown;
+                    self.pressure = 0;
                     return if self.pedal_down { 1.25 } else { 1.0 };
                 }
                 self.release_key();
+            }
+            MidiKind::PolyPressure { key, pressure }
+                if key.get() == 60 && self.voice != Voice::Silent =>
+            {
+                self.pressure = MidiValue::as_u7(pressure);
             }
             MidiKind::ControlChange { controller, value } if controller.get() == 64 => {
                 self.pedal_down = MidiValue::as_u7(value) >= 64;
@@ -85,7 +92,7 @@ impl ProbeVoice for DamperVoice {
             } else if self.voice == Voice::Silent {
                 0.0
             } else {
-                0.5
+                0.5 + f32::from(self.pressure) / 512.0
             },
             std::mem::take(&mut self.attacks),
         ]
@@ -238,4 +245,32 @@ fn authored_pedal_up_and_key_events_keep_source_order_at_equal_offsets() {
             }
         }
     }
+}
+
+#[test]
+fn held_voice_keeps_its_expression_until_pedal_up() {
+    let expression = MidiEvent {
+        kind: MidiKind::PolyPressure {
+            key: NoteKey::new(60).unwrap(),
+            pressure: MidiValue::from_u7(50),
+        },
+        ..note_on(60)
+    };
+    let mut player = Player::new(&[
+        (10, 0, me(note_on(60))),
+        (15, 1, me(expression)),
+        (20, 2, me(cc(64, 127))),
+        (30, 3, me(note_off(60))),
+        (60, 4, me(cc(64, 0))),
+    ]);
+    player.block(128, false);
+    player.seek(40);
+    let [voice, attacks] = player.block(128, true);
+    assert!(
+        voice[..20]
+            .iter()
+            .all(|v| v.to_bits() == (0.5_f32 + 50.0 / 512.0).to_bits())
+    );
+    assert!(voice[20..].iter().all(|v| v.to_bits() == 0));
+    assert_attacks(&attacks, &[0]);
 }
