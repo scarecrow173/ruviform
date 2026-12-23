@@ -1261,9 +1261,9 @@ impl PluginNode {
             }),
         );
         let midi_seed = MidiEvent {
-            group: ruviform_media_core::MidiGroup::ZERO,
-            channel: ruviform_media_core::MidiChannel::new(0).unwrap(),
-            kind: ruviform_media_core::MidiKind::NoteOff {
+            group: MidiGroup::ZERO,
+            channel: MidiChannel::new(0).unwrap(),
+            kind: MidiKind::NoteOff {
                 key: ruviform_media_core::NoteKey::new(60).unwrap(),
                 velocity: 0,
             },
