@@ -665,7 +665,11 @@ impl CallSink<'_, '_> {
             return (0, 0);
         }
         let emitted = self.ledger.release_all(&mut *self.release_midi);
-        let release_n = emitted.min(self.release_events.len());
+        // release_all reports the logical count, including releases that did not fit.
+        // The destination has extra pedal slots; they do not enlarge the MIDI scratch.
+        let release_n = emitted
+            .min(self.release_midi.len())
+            .min(self.release_events.len());
         for (dst, midi) in self
             .release_events
             .iter_mut()
