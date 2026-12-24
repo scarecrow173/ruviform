@@ -32,6 +32,38 @@ fn independent_preset_and_com_memory_have_same_class() {
 }
 
 #[test]
+fn native_descriptor_id_is_strict_and_uses_platform_byte_order() {
+    // Independent literal COM memory and display-order golden values.
+    let native = if cfg!(windows) {
+        "33221100554477668899aabbccddeeff"
+    } else {
+        "00112233445566778899aabbccddeeff"
+    };
+    assert_eq!(PresetClassId::from_native_descriptor_id(native), Some(ID));
+    assert_eq!(
+        PresetClassId::from_native_descriptor_id(&native.to_ascii_uppercase()),
+        Some(ID)
+    );
+    for invalid in [
+        "",
+        &native[..31],
+        &format!("{native}0"),
+        &format!(" {native}"),
+        &format!("{}G", &native[..31]),
+        &format!("{}é", &native[..30]),
+        "00112233-4455-6677-8899-AABBCCDDEEFF",
+        "{00112233-4455-6677-8899-AABBCCDDEEFF}",
+        "org.ruviform-test.clap-test-stateful",
+    ] {
+        assert_eq!(
+            PresetClassId::from_native_descriptor_id(invalid),
+            None,
+            "{invalid:?} must not be accepted as a native VST3 descriptor"
+        );
+    }
+}
+
+#[test]
 fn empty_component_is_present_and_empty_controller_omitted() {
     for layout in [Single, Distributed] {
         let empty = encode_v1(&[0; 8], ID, layout).unwrap();

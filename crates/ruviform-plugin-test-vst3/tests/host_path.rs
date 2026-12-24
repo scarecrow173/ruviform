@@ -390,6 +390,65 @@ fn discovers_suite_plugins_through_production_host() {
     assert!(dynamic.features.contains(&"Fx"));
 }
 
+/// Actual class scan and state bytes from the two different ABI topologies.
+#[test]
+fn native_descriptor_id_matches_real_preset_component_classes() {
+    use ruviform_plugin_vst3::preset::{
+        PresetClassId, PresetError, PresetLayout, decode_v1, encode_v1,
+    };
+
+    let library = load_library();
+    let descriptors = library.descriptors();
+    let factories = library.factories();
+    // Independent canonical display-order bytes of the actual fixture
+    // component classes, from their declared UID words, not from the
+    // adapter's native TUID encoding or the conversion under test.
+    let distributed = PresetClassId([
+        0x8d, 0x2f, 0x6b, 0x94, 0xa1, 0xc5, 0x3e, 0x07, 0xf4, 0xb8, 0x9d, 0x26, 0xc7, 0xe3, 0x5a,
+        0x81,
+    ]);
+    let single = PresetClassId([
+        0x7a, 0x3e, 0x5c, 0x91, 0x2d, 0x4f, 0x8b, 0x36, 0xe9, 0xa1, 0x6c, 0x42, 0xb5, 0xd8, 0x3f,
+        0x07,
+    ]);
+    for (index, name, layout, expected, wrong, header) in [
+        (
+            3,
+            "test_stateful",
+            PresetLayout::Distributed,
+            distributed,
+            single,
+            b"8D2F6B94A1C53E07F4B89D26C7E35A81",
+        ),
+        (
+            6,
+            "test_stateful_single",
+            PresetLayout::Single,
+            single,
+            distributed,
+            b"7A3E5C912D4F8B36E9A16C42B5D83F07",
+        ),
+    ] {
+        let descriptor = descriptors[index];
+        assert_eq!(descriptor.name, name);
+        let class = PresetClassId::from_native_descriptor_id(descriptor.id).unwrap();
+        assert_eq!(class, expected);
+        let mut plugin = factories[index].create();
+        plugin.init().unwrap();
+        let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, FRAMES_U32).unwrap();
+        plugin.prepare(&config, &mut ProcessContext::new()).unwrap();
+        let state = plugin.save_state().unwrap();
+        assert_ne!(state, [] as [u8; 0]);
+        let file = encode_v1(&state, class, layout).unwrap();
+        assert_eq!(&file[8..40], header);
+        assert_eq!(decode_v1(&file, expected, layout).unwrap(), state);
+        assert_eq!(
+            decode_v1(&file, wrong, layout),
+            Err(PresetError::ClassMismatch)
+        );
+    }
+}
+
 /// Parameter surface through the production path: the host instantiates
 /// the distributed controller via `getControllerClassId`, reads
 /// `IParameterInfo`, and maps the normalized domain through
