@@ -22,7 +22,10 @@ fn current_priority() -> i32 {
     priority
 }
 
-#[expect(unsafe_code, reason = "direct Win32 MMCSS oracle, independent of product adapter")]
+#[expect(
+    unsafe_code,
+    reason = "direct Win32 MMCSS oracle, independent of product adapter"
+)]
 fn native_task_priority(task: &str) -> Option<i32> {
     let name: Vec<_> = task.encode_utf16().chain(std::iter::once(0)).collect();
     let mut index = 0;

@@ -245,7 +245,10 @@ fn register_pro_audio(_buffer_frames: u32) -> Result<PlatformHandle, PriorityErr
 }
 
 #[cfg(windows)]
-#[expect(unsafe_code, reason = "FFI to matching MMCSS demotion; see SAFETY comment")]
+#[expect(
+    unsafe_code,
+    reason = "FFI to matching MMCSS demotion; see SAFETY comment"
+)]
 fn demote_platform(handle: PlatformHandle) -> Result<(), PriorityError> {
     use windows_sys::Win32::System::Threading::AvRevertMmThreadCharacteristics;
 
