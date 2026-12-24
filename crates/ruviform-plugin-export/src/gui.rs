@@ -1143,7 +1143,7 @@ fn window_identity(hwnd: HWND) -> Option<(u32, u32)> {
 
 /// Retire a definitively lost surface on its control thread. The plugin's
 /// logical GUI object still needs teardown even when Win32 already destroyed
-/// its HWND. Never claim close succeeded; report WindowLost to the caller.
+/// its HWND. Never claim close succeeded; report `WindowLost` to the caller.
 /// If the hook refuses, leave a tombstone for instance retirement rather
 /// than allowing a second live view to be claimed.
 fn retire_lost_surface(
