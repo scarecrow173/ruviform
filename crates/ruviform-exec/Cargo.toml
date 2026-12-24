@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+ruviform-rt = { path = "../ruviform-rt" }
+
+[target.'cfg(not(windows))'.dependencies]
 # Private implementation detail — audio_thread_priority types, errors and
 # feature names must never appear in the public API. `default-features =
 # false` removes the `with_dbus`/`dep:dbus` path (native libdbus
@@ -15,7 +18,11 @@ publish.workspace = true
 # path (dependency-addition rationale:
 # f0fccbd03243:docs/adr/rt-foundation-primitives-implementation.md).
 audio_thread_priority = { version = "0.38", default-features = false }
-ruviform-rt = { path = "../ruviform-rt" }
+
+[target.'cfg(windows)'.dependencies]
+# The Windows adapter explicitly registers MMCSS Pro Audio rather than
+# inheriting the upstream wrapper's Audio task selection.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

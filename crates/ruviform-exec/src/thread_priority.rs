@@ -2,16 +2,22 @@
 //! (Windows MMCSS "Pro Audio", macOS time-constraint policy, Linux
 //! `SCHED_FIFO`) behind a `non-RT only` self-promotion API.
 //!
-//! `audio_thread_priority` is the wrapped implementation detail — no
-//! `audio_thread_priority` type, error or feature name appears in the
-//! public API.
+//! Windows registers the documented MMCSS Pro Audio task directly;
+//! other platforms delegate to the private `audio_thread_priority`
+//! implementation. The OS controls actual scheduling priority.
 
 use core::fmt;
 
+#[cfg(not(windows))]
+type PlatformHandle = audio_thread_priority::RtPriorityHandle;
+#[cfg(windows)]
+type PlatformHandle = windows_sys::Win32::Foundation::HANDLE;
+
 /// Parameters of a priority-promotion request.
 ///
-/// The wrapped OS service derives the scheduling budget from the audio
-/// buffer's block length and sample rate.
+/// Backends may derive the scheduling budget from the audio buffer's
+/// block length and sample rate. Windows MMCSS selects its Pro Audio
+/// task policy rather than deriving a budget from these values.
 ///
 /// **RT contract:** RT-suitable — a plain value type; constructing or
 /// copying it never allocates.
@@ -52,7 +58,10 @@ impl ThreadPriorityParams {
 
 /// Promotes the **calling thread** to real-time scheduling
 /// (self-promotion). On success returns the [`ThreadPriorityGuard`]
-/// demotion token.
+/// demotion token. On Windows, success means MMCSS accepted registration
+/// for the Pro Audio task; the service/host controls effective priority.
+/// OS acceptance can be measured with the Windows-only manual test:
+/// `cargo test -p ruviform-exec --test windows_mmcss -- --ignored --nocapture`.
 ///
 /// **RT contract:** non-RT only — performs a blocking OS syscall.
 /// The call model is self-promotion by the target thread itself:
@@ -94,15 +103,11 @@ impl ThreadPriorityParams {
 pub fn promote_current_thread_to_realtime(
     params: ThreadPriorityParams,
 ) -> Result<ThreadPriorityGuard, PriorityError> {
-    audio_thread_priority::promote_current_thread_to_real_time(
-        params.buffer_frames,
-        params.sample_rate,
-    )
-    .map(|handle| ThreadPriorityGuard {
+    let handle = promote_platform(params)?;
+    Ok(ThreadPriorityGuard {
         handle: Some(handle),
         _not_send: core::marker::PhantomData,
     })
-    .map_err(|_error| PriorityError::PromotionFailed("os real-time promotion request failed"))
 }
 
 /// Reverts a previous promotion, consuming the [`ThreadPriorityGuard`]
@@ -126,10 +131,7 @@ pub fn demote_current_thread_from_realtime(
     mut guard: ThreadPriorityGuard,
 ) -> Result<(), PriorityError> {
     match guard.handle.take() {
-        Some(handle) => audio_thread_priority::demote_current_thread_from_real_time(handle)
-            .map_err(|_error| {
-                PriorityError::DemotionFailed("os real-time demotion request failed")
-            }),
+        Some(handle) => demote_platform(handle),
         // Unreachable: `handle` is `Some` from construction until this
         // `take` — the consumed guard's `Drop` then runs as a no-op.
         None => Ok(()),
@@ -162,7 +164,7 @@ pub fn demote_current_thread_from_realtime(
 /// }
 /// ```
 pub struct ThreadPriorityGuard {
-    handle: Option<audio_thread_priority::RtPriorityHandle>,
+    handle: Option<PlatformHandle>,
     // `!Send`/`!Sync` on all platforms: the wrapped OS handle is
     // `Send` on unix, but demotion is calling-thread-scoped and the
     // unix backends panic on a cross-thread demote — moving the guard
@@ -182,8 +184,80 @@ impl Drop for ThreadPriorityGuard {
             // Best-effort demotion: the failure is intentionally
             // discarded — detection requires
             // `demote_current_thread_from_realtime`.
-            let _dropped = audio_thread_priority::demote_current_thread_from_real_time(handle);
+            let _dropped = demote_platform(handle);
         }
+    }
+}
+
+#[cfg(not(windows))]
+fn promote_platform(params: ThreadPriorityParams) -> Result<PlatformHandle, PriorityError> {
+    audio_thread_priority::promote_current_thread_to_real_time(
+        params.buffer_frames,
+        params.sample_rate,
+    )
+    .map_err(|_error| PriorityError::PromotionFailed("os real-time promotion request failed"))
+}
+
+#[cfg(not(windows))]
+fn demote_platform(handle: PlatformHandle) -> Result<(), PriorityError> {
+    audio_thread_priority::demote_current_thread_from_real_time(handle)
+        .map_err(|_error| PriorityError::DemotionFailed("os real-time demotion request failed"))
+}
+
+#[cfg(windows)]
+fn promote_platform(params: ThreadPriorityParams) -> Result<PlatformHandle, PriorityError> {
+    use std::sync::Once;
+    static FIRST_CALL: Once = Once::new();
+
+    // Match the wrapped backend's input contract. Windows ignores the
+    // buffer length; a zero sample rate still fails before OS promotion.
+    if params.sample_rate == 0 {
+        return Err(PriorityError::PromotionFailed(
+            "os real-time promotion request failed",
+        ));
+    }
+    // Preserve the previous library's serialization of the initial
+    // AVRT registration (MMCSS may start on the first call). Subsequent
+    // registrations run on each calling thread independently.
+    let register = || register_pro_audio(params.buffer_frames);
+    let mut first_result = None;
+    FIRST_CALL.call_once(|| first_result = Some(register()));
+    first_result.unwrap_or_else(register)
+}
+
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "FFI to MMCSS registration; see SAFETY comment")]
+fn register_pro_audio(_buffer_frames: u32) -> Result<PlatformHandle, PriorityError> {
+    use windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+    use windows_sys::w;
+
+    let mut task_index = 0;
+    // SAFETY: the name is a static NUL-terminated UTF-16 string and
+    // task_index is writable. AVRT registers only the calling thread.
+    let handle = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &raw mut task_index) };
+    if handle.is_null() {
+        Err(PriorityError::PromotionFailed(
+            "os real-time promotion request failed",
+        ))
+    } else {
+        Ok(handle)
+    }
+}
+
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "FFI to matching MMCSS demotion; see SAFETY comment")]
+fn demote_platform(handle: PlatformHandle) -> Result<(), PriorityError> {
+    use windows_sys::Win32::System::Threading::AvRevertMmThreadCharacteristics;
+
+    // SAFETY: each handle comes from successful registration, is
+    // consumed exactly once, and the guard is !Send + !Sync.
+    // AVRT requires this release, not CloseHandle.
+    if unsafe { AvRevertMmThreadCharacteristics(handle) } == 0 {
+        Err(PriorityError::DemotionFailed(
+            "os real-time demotion request failed",
+        ))
+    } else {
+        Ok(())
     }
 }
 
@@ -266,6 +340,11 @@ mod tests {
             // without a panic, which reaching this point proves.
             Ok(()) | Err(_) => {}
         }
+    }
+
+    #[test]
+    fn promotion_rejects_zero_sample_rate() {
+        assert!(promote_current_thread_to_realtime(ThreadPriorityParams::audio(256, 0)).is_err());
     }
 
     /// `Display` covers every error variant.
