@@ -698,6 +698,21 @@ fn delay_continuity_moved_ring_and_removed_history_are_never_misretained() {
         owner.collect();
         oracle_owner.collect();
     }
+    // A real transport epoch discontinuity clears all ring contents
+    // before activation, even when the relocation proof itself is valid.
+    let moved = f.compile(&owner, f.intent([b.compensated]), Some((a.slow, 1.0, 0)));
+    owner
+        .publish_with_precommit_retaining_delays(moved, || Ok::<_, ()>(()))
+        .unwrap();
+    let block = drive_with_collection(&f, &mut active, cursor, MAX, 2, Some(&mut owner));
+    for (ch, plane) in block[1].iter().enumerate() {
+        for (i, value) in plane.iter().enumerate() {
+            let want = i
+                .checked_sub(usize::try_from(b.delay).unwrap())
+                .map_or(0.0, |index| sample(1, ch, cursor + u64::try_from(index).unwrap()));
+            assert_eq!(value.to_bits(), want.to_bits());
+        }
+    }
     assert_eq!(owner.status().snapshot().fault_flags, 0);
 }
 

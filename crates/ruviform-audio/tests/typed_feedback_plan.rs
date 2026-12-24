@@ -721,7 +721,15 @@ mod execution {
                 .unwrap();
             });
             owner.collect();
-            let result = self.lanes.map(|(_, sink, _, _)| common::drain(rt, sink));
+            let result = self.lanes.map(|(_, sink, _, _)| {
+                let mut output = common::drain(rt, sink);
+                // Boundary slots have max-frame storage, but only the
+                // current callback's frame prefix is defined.
+                for plane in &mut output {
+                    plane.truncate(frames);
+                }
+                output
+            });
             owner.collect();
             result
         }
@@ -789,7 +797,11 @@ mod execution {
                     } else {
                         0.0
                     };
-                    assert_eq!(sample.to_bits(), echo.to_bits());
+                    assert_eq!(
+                        sample.to_bits(),
+                        echo.to_bits(),
+                        "channel {ch} frame {frame}"
+                    );
                 }
             }
             base += u64::try_from(n).unwrap();
