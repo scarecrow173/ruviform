@@ -6,7 +6,9 @@
 //! ([`OutOfProcessIsolation::Bundled`] — the route's pool fills one
 //! child up to `wire::WIRE_MAX_INSTANCES` before spawning the next)
 //! or on its own child ([`OutOfProcessIsolation::Dedicated`] — the
-//! capacity-1 route) per the spec's `isolation`.
+//! capacity-1 route) per the spec's `isolation`. A caller can opt in
+//! to one isolated L1 audio instance with
+//! [`PluginHost::instantiate_dedicated`] without changing the registration.
 //!
 //! Per the L1 design (`f0fccbd03243:docs/designs/plugin-l1-out-of-process.md`,
 //! Issue #76) the layer is chosen at **registration time** —
@@ -447,7 +449,8 @@ impl From<AudioCounterReaders> for AudioCounterSnapshot {
 }
 
 /// How a registered `plugin_id` is served — decided at registration
-/// and fixed for the id's lifetime.
+/// and fixed for the id's lifetime. Dedicated opt-in mints reuse an
+/// audio L1 spec without changing its registered isolation or pool.
 enum Route {
     /// `register_factory` — instances run in this process through
     /// [`InProcessHost`].
@@ -2450,9 +2453,40 @@ impl PluginHost {
         }
     }
 
+    /// Instantiates one registered L1 audio plugin in a fresh dedicated
+    /// child, even when its registered route normally uses a bundled pool.
+    ///
+    /// The same descriptor, executable, arguments, lookahead, deadlines and
+    /// observation registration are used. The override affects this instance
+    /// only: neither the registration nor its pool is changed, and the child
+    /// is never added to the pool. The returned handle uses the same unified
+    /// slot, generation, lifecycle, state, endpoint, provenance, diagnostics,
+    /// and teardown contracts as normal instantiation. This permits isolated
+    /// preparation/verification of a candidate without perturbing existing
+    /// bundled instances; it does not publish or adopt a candidate.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::UnknownPluginId`] for an unknown or video route,
+    /// [`HostError::Unsupported`] for an in-process route, and the usual
+    /// L1 spawn/handshake errors. A failed spawn does not mint a handle.
+    pub fn instantiate_dedicated(&mut self, plugin_id: &str) -> Result<HostReply, HostError> {
+        self.instantiate_audio(plugin_id, true)
+    }
+
     /// `Instantiate` — routes by `plugin_id`, then mints the public
     /// handle from the unified slot table regardless of layer.
     fn instantiate(&mut self, plugin_id: &str) -> Result<HostReply, HostError> {
+        self.instantiate_audio(plugin_id, false)
+    }
+
+    fn instantiate_audio(
+        &mut self,
+        plugin_id: &str,
+        force_dedicated: bool,
+    ) -> Result<HostReply, HostError> {
         let slot = match self.routes.get_mut(plugin_id) {
             None => return Err(HostError::UnknownPluginId),
             // An audio `Instantiate` naming a video route's id is
@@ -2462,6 +2496,7 @@ impl PluginHost {
             Some(Route::OutOfProcessVideo { .. }) => {
                 return Err(HostError::UnknownPluginId);
             }
+            Some(Route::InProcess) if force_dedicated => return Err(HostError::Unsupported),
             Some(Route::InProcess) => {
                 let HostReply::Instantiated { handle: inner } =
                     self.l0.execute(HostCommand::Instantiate {
@@ -2476,21 +2511,22 @@ impl PluginHost {
                 spec,
                 isolation,
                 pool,
-            }) => match *isolation {
-                // The capacity-1 route — a fresh child per instance,
-                // never pooled.
-                OutOfProcessIsolation::Dedicated => Slot::OutOfProcess(Box::new(
-                    L1Instance::spawn(spec, &self.diag, self.observation_registrar.as_deref())?,
-                )),
-                OutOfProcessIsolation::Bundled => {
-                    Slot::OutOfProcess(Box::new(instantiate_bundled(
+            }) => {
+                // A fresh capacity-1 child uses the exact registered spec
+                // but never enters or probes the route's bundled pool.
+                let instance = if force_dedicated || *isolation == OutOfProcessIsolation::Dedicated
+                {
+                    L1Instance::spawn(spec, &self.diag, self.observation_registrar.as_deref())?
+                } else {
+                    instantiate_bundled(
                         spec,
                         pool,
                         &self.diag,
                         self.observation_registrar.as_deref(),
-                    )?))
-                }
-            },
+                    )?
+                };
+                Slot::OutOfProcess(Box::new(instance))
+            }
         };
         Ok(HostReply::Instantiated {
             handle: self.mint(slot),
@@ -5045,6 +5081,30 @@ mod tests {
         VideoOutOfProcessSpec::new(descriptor, OsString::from("unused-video-runner"))
     }
 
+    #[test]
+    fn dedicated_instantiation_rejects_non_audio_l1_routes_before_mint() {
+        let mut host = PluginHost::new();
+        host.register_factory(Box::new(SendGainFactory));
+        host.video()
+            .register_out_of_process(video_spec(VIDEO_DESCRIPTOR))
+            .unwrap();
+        assert!(matches!(
+            host.instantiate_dedicated(DESCRIPTOR.id),
+            Err(HostError::Unsupported)
+        ));
+        assert!(matches!(
+            host.instantiate_dedicated(VIDEO_DESCRIPTOR.id),
+            Err(HostError::UnknownPluginId)
+        ));
+        assert!(matches!(
+            host.instantiate_dedicated("unregistered"),
+            Err(HostError::UnknownPluginId)
+        ));
+        assert!(host.instances.is_empty());
+        assert_eq!(host.generations, [] as [u16; 0]);
+        assert_eq!(host.free_slots, [] as [u32; 0]);
+    }
+
     /// Mints a video slot on a fixture instance — the unified
     /// table's `Slot::OutOfProcessVideo` seat every cross-kind
     /// probe needs.
@@ -5712,3 +5772,7 @@ mod tests {
         assert_eq!(snapshot.results_dropped, 1);
     }
 }
+
+#[cfg(test)]
+#[path = "composite/dedicated_candidate_tests.rs"]
+mod dedicated_candidate_tests;

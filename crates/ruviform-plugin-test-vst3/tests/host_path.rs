@@ -438,7 +438,7 @@ fn native_descriptor_id_matches_real_preset_component_classes() {
         let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, FRAMES_U32).unwrap();
         plugin.prepare(&config, &mut ProcessContext::new()).unwrap();
         let state = plugin.save_state().unwrap();
-        assert!(!state.is_empty());
+        assert_ne!(state, [] as [u8; 0]);
         let file = encode_v1(&state, class, layout).unwrap();
         assert_eq!(&file[8..40], header);
         assert_eq!(decode_v1(&file, expected, layout).unwrap(), state);
