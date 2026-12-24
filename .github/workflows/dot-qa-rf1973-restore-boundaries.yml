@@ -1,0 +1,70 @@
+name: dot-qa-rf1973-restore-boundaries
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - '.github/workflows/dot-qa-rf1973-restore-boundaries.yml'
+permissions:
+  contents: read
+jobs:
+  real-restore:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1973-restore-boundaries'
+    name: Restore partial application (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      CARGO_BUILD_JOBS: '2'
+      GIT_TERMINAL_PROMPT: '0'
+      PRODUCT_SHA: 6f3a3838fc3f6ea63d1b52620a094e3450d316ff
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6f3a3838fc3f6ea63d1b52620a094e3450d316ff
+          persist-credentials: false
+      - name: Assert immutable tested source
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          git rev-parse HEAD
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        id: toolchain
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Rustfmt
+        run: cargo fmt --all -- --check
+      - name: Verify exact plugin ABI failure prefix and malformed-frame rejection
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          for testcase in state_restore_late_controller_failure_keeps_earlier_application state_restore_rejects_corrupt_frame_before_plugin_calls; do
+            cargo test --locked --profile ci -p ruviform-plugin-vst3 --features host --lib "host::tests::$testcase" -- --exact --nocapture 2>&1 | tee "$testcase.log"
+            grep -F "test host::tests::$testcase ... ok" "$testcase.log"
+            grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' "$testcase.log"
+          done
+      - name: Build actual registry and stateful module
+        id: build
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo build --locked --profile ci -p ruviform-plugin-vst3 --features host
+          cargo build --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner
+      - name: Real VST3 L1 late failure invalidates previous capture and explicitly reconciles
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test l1_stateful_test_plugin_e2e real_stateful_test_plugin_l1_late_restore_failure_is_not_atomic -- --exact --ignored --nocapture 2>&1 | tee real-state.log
+          grep -F 'test real_stateful_test_plugin_l1_late_restore_failure_is_not_atomic ... ok' real-state.log
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' real-state.log
