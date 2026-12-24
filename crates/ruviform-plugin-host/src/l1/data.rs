@@ -2791,8 +2791,8 @@ impl RtLeg {
     }
 
     /// Computes and bounds-checks the block shape — the wire
-    /// capacity rejections (`frames`/`channels`/`event_count`) are
-    /// `Err(Ipc)`: the block is unrepresentable on the transport.
+    /// Excess events are invalid input, not a failed transport.
+    /// Frame and channel capacity retain their established error shape.
     fn block_data<'a>(
         inputs: &'a [HostInput<'a>],
         outputs: &[HostOutput<'_>],
@@ -2801,10 +2801,10 @@ impl RtLeg {
         staging: &Staging,
     ) -> Result<BlockData<'a>, HostError> {
         let (frames, channels) = Self::block_shape(inputs, outputs);
-        if channels > wire::WIRE_MAX_CHANNELS as usize
-            || frames > staging.frame_capacity
-            || events.len() > wire::WIRE_MAX_EVENTS as usize
-        {
+        if events.len() > wire::WIRE_MAX_EVENTS as usize {
+            return Err(HostError::InvalidValue);
+        }
+        if channels > wire::WIRE_MAX_CHANNELS as usize || frames > staging.frame_capacity {
             return Err(HostError::Ipc);
         }
         Ok(BlockData {
