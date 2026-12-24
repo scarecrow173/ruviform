@@ -1,7 +1,7 @@
 //! External ordinary Dock moves using the public `FakeDriver` and `ViewHost`.
 use ruviform_ui::view::{
     A11ySpec, AttachEpochAllocator, CellValue, ComponentKey, ComponentSpec, ComponentVisualState,
-    LabelSpec, NativeSlotSpec, ViewHost,
+    LabelSpec, NativeSlotSpec, ViewHost, ViewSpec,
 };
 use ruviform_ui::{
     Capability, CloseDecision, DockDestination, DockEvent, DockMountReceipt, DockNode,
@@ -409,6 +409,16 @@ impl WindowDriver for RejectOnce {
     }
     fn create_window(&mut self, s: &WindowSpec) -> Result<WindowId, UiError> {
         self.0.create_window(s)
+    }
+    fn create_mounted_window(
+        &mut self,
+        s: &WindowSpec,
+        host: ViewHost,
+    ) -> Result<WindowId, UiError> {
+        self.0.create_mounted_window(s, host)
+    }
+    fn update_mounted_window(&mut self, w: WindowId, spec: ViewSpec) -> Result<(), UiError> {
+        self.0.update_mounted_window(w, spec)
     }
     fn resize(&mut self, w: WindowId, s: LogicalSize) -> Result<(), UiError> {
         self.0.resize(w, s)

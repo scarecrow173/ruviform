@@ -13,6 +13,7 @@
 
 use std::collections::VecDeque;
 
+use ruviform_ui::view::{ViewHost, ViewSpec};
 use ruviform_ui::{
     CloseDecision, DriverEvent, Event, LogicalSize, MonitorInfo, RoutedEvent, UiError,
     WindowCapabilities, WindowDriver, WindowId, WindowLifecycle, WindowSpec,
@@ -175,6 +176,22 @@ impl WindowDriver for JournalHandle<'_> {
         self.journal
             .record(Direction::Out, None, "create_window", 0);
         self.inner.create_window(spec)
+    }
+
+    fn create_mounted_window(
+        &mut self,
+        spec: &WindowSpec,
+        host: ViewHost,
+    ) -> Result<WindowId, UiError> {
+        self.journal
+            .record(Direction::Out, None, "create_mounted_window", 0);
+        self.inner.create_mounted_window(spec, host)
+    }
+
+    fn update_mounted_window(&mut self, window: WindowId, spec: ViewSpec) -> Result<(), UiError> {
+        self.journal
+            .record(Direction::Out, Some(window), "update_mounted_window", 0);
+        self.inner.update_mounted_window(window, spec)
     }
 
     fn resize(&mut self, window: WindowId, size: LogicalSize) -> Result<(), UiError> {

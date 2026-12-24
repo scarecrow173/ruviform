@@ -655,3 +655,144 @@ impl TestIo for WindowedIo {
         report
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Op, ViewContent};
+    use super::*;
+    use ruviform_ui::ViewInstanceId;
+    use ruviform_ui::view::{
+        A11ySpec, AttachEpoch, AttachEpochAllocator, ComponentKey, ComponentSpec,
+        ComponentVisualState, PanelSpec, ViewHost, ViewSpec,
+    };
+
+    fn panel(key: &str) -> ViewSpec {
+        ViewSpec {
+            root: ComponentSpec::Panel(PanelSpec {
+                key: ComponentKey(key.to_owned()),
+                title: None,
+                children: vec![],
+                visual: ComponentVisualState::default(),
+                a11y: A11ySpec::default(),
+            }),
+        }
+    }
+
+    struct MountApp {
+        epoch: AttachEpoch,
+        windows: Option<(WindowId, WindowId)>,
+    }
+
+    impl TestApp for MountApp {
+        fn on_event(&mut self, _dev: DriverEvent, driver: &mut dyn WindowDriver) {
+            if self.windows.is_some() {
+                return;
+            }
+            let plain = driver.create_window(&WindowSpec::default()).unwrap();
+            let view = ViewInstanceId::new(42).unwrap();
+            let invalid = ViewHost::new(view, self.epoch);
+            assert!(matches!(
+                driver.create_mounted_window(&WindowSpec::default(), invalid),
+                Err(UiError::Host { .. })
+            ));
+
+            let mut host = ViewHost::new(view, self.epoch);
+            host.mount(panel("before")).unwrap();
+            let mounted = driver
+                .create_mounted_window(&WindowSpec::default(), host)
+                .unwrap();
+            driver.update_mounted_window(mounted, panel("after")).unwrap();
+            assert!(matches!(
+                driver.update_mounted_window(plain, panel("rejected")),
+                Err(UiError::Unsupported { .. })
+            ));
+            let unknown = WindowId::new(u64::MAX).unwrap();
+            assert!(matches!(
+                driver.update_mounted_window(unknown, panel("rejected")),
+                Err(UiError::Host { .. })
+            ));
+            self.windows = Some((plain, mounted));
+        }
+
+        fn shutdown(&mut self, _mode: ShutdownMode, driver: &mut dyn WindowDriver) -> Value {
+            let (_, mounted) = self.windows.unwrap();
+            driver
+                .update_mounted_window(mounted, panel("shutdown"))
+                .unwrap();
+            Value::Null
+        }
+    }
+
+    #[test]
+    fn windowed_delivery_forwards_mounted_create_update_and_errors() {
+        let (io, _ui) = WindowedIo::new();
+        let epoch = AttachEpochAllocator::new().mint();
+        let mut deliver = UiDeliver {
+            app: MountApp {
+                epoch,
+                windows: None,
+            },
+            shared: Arc::clone(&io.shared),
+        };
+        let mut driver = GpuiDriver::new();
+
+        // Exercise the real callback interceptor and driver reservation queue,
+        // not an alternative renderer or a fabricated native-window verdict.
+        deliver.event(DriverEvent::Tick, &mut driver);
+        let (plain, mounted) = deliver.app.windows.unwrap();
+        assert_eq!(driver.windows(), [plain, mounted]);
+        {
+            let inner = driver.inner.borrow();
+            assert_eq!(inner.ops.len(), 3);
+            let Op::Create {
+                id,
+                mount: Some(content),
+                ..
+            } = &inner.ops[1]
+            else {
+                panic!("mounted create must carry the original host");
+            };
+            assert_eq!(*id, mounted);
+            let ViewContent::Fixed(mount) = content.as_ref() else {
+                panic!("expected the fixed consumer mount");
+            };
+            assert_eq!(mount.host.view_id(), ViewInstanceId::new(42).unwrap());
+            assert_eq!(mount.host.attach_epoch(), epoch);
+            assert_eq!(mount.host.spec(), Some(&panel("before")));
+            let Op::UpdateView { id, spec } = &inner.ops[2] else {
+                panic!("mounted update must reach the underlying queue");
+            };
+            assert_eq!(*id, mounted);
+            assert_eq!(spec.as_ref(), &panel("after"));
+        }
+
+        lock(&io.shared).pending_shutdown = Some(ShutdownMode::Graceful);
+        deliver.event(DriverEvent::Tick, &mut driver);
+        assert!(driver.exited());
+        assert!(driver.inner.borrow().ops.iter().any(|op| matches!(
+            op,
+            Op::UpdateView { id, spec }
+                if *id == mounted && spec.as_ref() == &panel("shutdown")
+        )));
+
+        let page = lock(&io.shared).journal.entries_since(0, 64);
+        let out: Vec<_> = page
+            .entries
+            .iter()
+            .filter(|r| r.direction == Direction::Out)
+            .map(|r| (r.kind.as_str(), r.window, r.bytes))
+            .collect();
+        assert_eq!(
+            out,
+            [
+                ("create_window", None, 0),
+                ("create_mounted_window", None, 0),
+                ("create_mounted_window", None, 0),
+                ("update_mounted_window", Some(mounted.get()), 0),
+                ("update_mounted_window", Some(plain.get()), 0),
+                ("update_mounted_window", Some(u64::MAX), 0),
+                ("update_mounted_window", Some(mounted.get()), 0),
+            ]
+        );
+    }
+}
