@@ -13,7 +13,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TERM_COLOR: never
   GIT_TERMINAL_PROMPT: '0'
-  FORK_SHA: 991ab69209bcf7268c1cba9c76425156a72459a8
+  FORK_SHA: 7e618f06b0904931ed0ec8f7b4ce361304f2ace0
   OLD_SHA: a091c70f35f5cdb0a328c60b6df2e48114be515d
 jobs:
   native-child:
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: scarecrow173/gpui-standalone
-          ref: 991ab69209bcf7268c1cba9c76425156a72459a8
+          ref: 7e618f06b0904931ed0ec8f7b4ce361304f2ace0
           fetch-depth: 0
           persist-credentials: false
       - name: Exact native fork identity and toolchain
@@ -43,6 +43,13 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
+          if cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::native_child_repaint_tests::native_child_parent_validate_quiet_control -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee quiet.log &&
+            grep -F 'quiet control: parent clean, child still dirty, no child paint' quiet.log &&
+            grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' quiet.log; then
+            :
+          else
+            failed=1
+          fi
           for mode in 0 1; do
             if GPUI_DISABLE_DIRECT_COMPOSITION="$mode" cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::native_child_repaint_tests::native_child_async_repaint -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee "child-$mode.log" &&
               grep -F 'async child repaint: clip=false' "child-$mode.log" &&
@@ -69,8 +76,8 @@ jobs:
           cargo test --locked -p gpui --lib "$testcase" -- --nocapture 2>&1 | tee core.log
           grep -E "^test .*::$testcase \.\.\. ok" core.log
           grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' core.log
-      - name: Negative control - actual old ValidateRect path in real GPUI parent
-        if: steps.positive.outcome == 'success'
+      - name: Negative control - actual old ValidateRect in quiet Win32 parent
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: |
           set -euo pipefail
@@ -91,7 +98,7 @@ jobs:
           mod native_child_repaint_tests;
           EOF
           set +e
-          GPUI_DISABLE_DIRECT_COMPOSITION=0 cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::native_child_repaint_tests::native_child_async_repaint -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee old-child.log
+          GPUI_DISABLE_DIRECT_COMPOSITION=0 cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::native_child_repaint_tests::native_child_parent_validate_quiet_control -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee old-child.log
           result=${PIPESTATUS[0]}
           set -e
           test "$result" -ne 0
