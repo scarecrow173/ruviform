@@ -116,7 +116,7 @@ mod staged;
 #[doc(hidden)]
 pub mod vfs;
 
-pub use anchored::{PublishParent, ReadLeafParent};
+pub use anchored::{FileSyncPublishParent, PublishParent, ReadLeafParent};
 pub use error::{FileError, FileErrorKind};
 pub use options::{Durability, PublishMode, PublishOptions, VisibilityRequirement};
 pub use outcome::{

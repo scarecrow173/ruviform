@@ -50,7 +50,7 @@ use crate::rooted::IdentityStrength;
 mod unix;
 mod unsupported;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 /// The object-type the identity was captured for. Cross-type swaps
 /// never compare equal — a link at a recorded file name mismatches
@@ -356,6 +356,15 @@ pub(crate) fn open_selected_parent_leaf(
 ) -> io::Result<(File, VfsProbe)> {
     use std::os::fd::AsRawFd;
     unix::open_leaf(parent.as_raw_fd(), name)
+}
+
+/// Opens one validated direct child of a held Windows file-sync parent.
+#[cfg(windows)]
+pub(crate) fn open_selected_parent_leaf(
+    parent: &File,
+    name: &OsStr,
+) -> io::Result<(File, VfsProbe)> {
+    windows::open_selected_file_sync_leaf(parent, name)
 }
 
 /// The platform backend for this target, shared via `Arc` so handles
