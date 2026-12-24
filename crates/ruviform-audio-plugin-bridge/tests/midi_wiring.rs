@@ -2095,12 +2095,12 @@ fn real_midi_device_drives_input_tx_to_stage() {
     let ports = match ruviform_midi_device::backend().input_ports() {
         Ok(ports) => ports,
         Err(err) => {
-            eprintln!("OS MIDI backend unavailable ({err:?}) — nothing to verify");
+            eprintln!("verdict: NotRun — OS MIDI backend unavailable ({err:?})");
             return;
         }
     };
     let Some(port) = ports.into_iter().next() else {
-        eprintln!("no MIDI input ports — nothing to verify");
+        eprintln!("verdict: NotRun — no MIDI input ports");
         return;
     };
     let info = port.info();
@@ -2173,6 +2173,11 @@ fn real_midi_device_drives_input_tx_to_stage() {
         rig.input_tx.as_mut().unwrap().pump(&mut *input),
         Err(DeviceError::StreamInvalidated)
     ));
+    if total_pushed == 0 {
+        eprintln!("verdict: NotRun — port lifecycle verified but no MIDI traffic was queued");
+    } else {
+        eprintln!("verdict: Pass — real input queued MIDI; counter and close checks passed");
+    }
 }
 
 #[path = "midi_wiring/pedal_chase.rs"]

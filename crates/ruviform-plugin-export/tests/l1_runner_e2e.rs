@@ -5978,6 +5978,310 @@ fn e2e_snapshot_query_held_behind_reenumerate() {
     assert_eq!(host.wait_exit().code(), Some(0), "Shutdown must exit(0)");
 }
 
+/// The actual L1 runner marshals state hooks to its Windows owner
+/// thread. Hold the fixture at the midpoint of eight independent
+/// cells, then attempt same-instance and sibling process blocks while
+/// the state hook is genuinely active. A missing gate would permit
+/// a deterministic torn restore or phantom save, not merely a race
+/// with probabilistic observation. Repeat each state entry point in a
+/// fresh child and prove the skipped instance resumes without a
+/// lifecycle reset. The ABI tests separately exercise real plugins.
+#[test]
+#[cfg(windows)]
+fn e2e_state_exchange_excludes_only_its_own_process_blocks() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    for (tag, command) in [
+        ("save", WireCommand::SaveState),
+        (
+            "adhoc",
+            WireCommand::CaptureState {
+                mode: StateCaptureMode::AdHoc,
+            },
+        ),
+        (
+            "restore",
+            WireCommand::RestoreState {
+                bytes: [42_u64; 8].into_iter().flat_map(u64::to_le_bytes).collect(),
+            },
+        ),
+    ] {
+        let key0 = unique_key("state-a");
+        let key1 = unique_key("state-b");
+        let mut segment0 = create_segment(&key0);
+        let mut segment1 = create_segment(&key1);
+        let gate = gate_dir(tag);
+        let gate_env = gate.to_str().expect("gate path is UTF-8");
+        gate_open(&gate);
+        let mut host = MiniHost::spawn_with_env(
+            &[],
+            &[
+                ("RUVIFORM_LIFECYCLE_GATE_DIR", gate_env),
+                ("RUVIFORM_LIFECYCLE_STATE_RACE", "1"),
+            ],
+        );
+        host.expect_hello();
+        for (instance, key) in [(0, &key0), (1, &key1)] {
+            assert_eq!(
+                host.create_instance(instance, LIFECYCLE_ID, key),
+                Ok(WireReply::Ok)
+            );
+            assert_eq!(
+                host.command(instance, WireCommand::Initialize),
+                Ok(WireReply::Ok)
+            );
+            let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+            assert_eq!(
+                host.command(instance, WireCommand::Activate { config }),
+                Ok(WireReply::Ok)
+            );
+            assert_eq!(
+                host.command(instance, WireCommand::StartProcessing),
+                Ok(WireReply::Ok)
+            );
+        }
+        let inputs = [vec![0.25_f32; 4], vec![-0.25_f32; 4]];
+        let submit = |host: &mut MiniHost, segment: &mut Shmem, seq, instance| {
+            write_in_slot(segment, seq, 4, 2, &[], None, &inputs);
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+            host.block_in(seq, instance);
+        };
+        // Make both states nonzero and uniform via observed real blocks.
+        submit(&mut host, &mut segment0, 0, 0);
+        assert_eq!(
+            expect_block_done(&mut host, 0, 0).status,
+            ProcessStatus::Continue
+        );
+        submit(&mut host, &mut segment1, 0, 1);
+        assert_eq!(
+            expect_block_done(&mut host, 0, 1).status,
+            ProcessStatus::Continue
+        );
+
+        gate_close(&gate);
+        let state_seq = host.send_command(0, command);
+        let midpoint = if tag == "restore" {
+            "c.restore_state.midpoint"
+        } else {
+            "c.save_state.midpoint"
+        };
+        wait_armed(&gate, midpoint);
+        submit(&mut host, &mut segment0, 1, 0);
+        assert_eq!(
+            host.recv_reply(1, 0),
+            Err(HostError::StateOperationInProgress),
+            "{tag}: target process must not enter a half-state"
+        );
+        submit(&mut host, &mut segment1, 1, 1);
+        assert_eq!(
+            expect_block_done(&mut host, 1, 1).status,
+            ProcessStatus::Continue
+        );
+        gate_open(&gate);
+        let state = host.recv_reply(state_seq, 0);
+        let expected_cells =
+            |n: u64| -> Vec<u8> { [n; 8].into_iter().flat_map(u64::to_le_bytes).collect() };
+        match (tag, state) {
+            ("save", Ok(WireReply::State { bytes })) => {
+                assert_eq!(bytes, expected_cells(1));
+            }
+            ("adhoc", Ok(WireReply::CapturedState { outcome })) => {
+                assert_eq!(outcome.bytes, expected_cells(1));
+                assert_eq!(
+                    outcome.provenance,
+                    StateCaptureProvenance::Unverified {
+                        lifecycle: LifecycleState::Processing
+                    }
+                );
+            }
+            ("restore", Ok(WireReply::Ok)) => {}
+            (tag, other) => panic!("unexpected {tag} reply: {other:?}"),
+        }
+        // No StopProcessing/StartProcessing or activation was issued.
+        submit(&mut host, &mut segment0, 2, 0);
+        assert_eq!(
+            expect_block_done(&mut host, 2, 0).status,
+            ProcessStatus::Continue
+        );
+        let expected = if tag == "restore" { 43 } else { 2 };
+        assert_eq!(
+            host.command(0, WireCommand::SaveState),
+            Ok(WireReply::State {
+                bytes: expected_cells(expected)
+            })
+        );
+        assert_eq!(
+            host.command(1, WireCommand::SaveState),
+            Ok(WireReply::State {
+                bytes: expected_cells(2)
+            })
+        );
+        host.send(&Message::Shutdown);
+        assert_eq!(host.wait_exit().code(), Some(0));
+        let _ = std::fs::remove_dir_all(&gate);
+    }
+}
+
+/// Actual cdylib VST3/CLAP fixtures, production ABI adapter, production
+/// runner and two real instances. Block inside the state call itself,
+/// including the VST3 distributed readback arm, and show the skipped
+/// parameter event did not change state or audio. This is native hosted
+/// non-GUI ABI evidence, not a physical-device or display measurement.
+#[cfg(windows)]
+fn real_abi_state_exclusion_lane(program: &std::path::Path, vst3: bool) {
+    let arms = if vst3 {
+        &[
+            ("save", "save"),
+            ("adhoc", "save"),
+            ("restore", "restore"),
+            ("readback", "save"),
+        ][..]
+    } else {
+        &[("save", "save"), ("adhoc", "save"), ("restore", "restore")][..]
+    };
+    for &(tag, phase) in arms {
+        let prefix = if vst3 { "vst3" } else { "clap" };
+        let gate = gate_dir(&format!("{prefix}-{tag}"));
+        let gate_env = gate.to_str().expect("gate path is UTF-8");
+        gate_open(&gate);
+        let mut host = MiniHost::spawn_program_with_env(
+            program.as_os_str(),
+            &[],
+            &[
+                ("RUVIFORM_FIXTURE_STATE_GATE_DIR", gate_env),
+                ("RUVIFORM_FIXTURE_STATE_GATE_PHASE", phase),
+            ],
+        );
+        host.expect_hello();
+        let descriptors = expect_scanned(host.scan());
+        let stateful = descriptors
+            .iter()
+            .find(|descriptor| descriptor.name == "test_stateful")
+            .expect("stateful ABI descriptor");
+        let key0 = unique_key("abistate-a");
+        let key1 = unique_key("abistate-b");
+        let mut segment0 = create_segment(&key0);
+        let mut segment1 = create_segment(&key1);
+        for (instance, key) in [(0, &key0), (1, &key1)] {
+            assert_eq!(
+                host.create_instance(instance, &stateful.id, key),
+                Ok(WireReply::Ok)
+            );
+            assert_eq!(
+                host.command(instance, WireCommand::Initialize),
+                Ok(WireReply::Ok)
+            );
+            let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+            assert_eq!(
+                host.command(instance, WireCommand::Activate { config }),
+                Ok(WireReply::Ok)
+            );
+            assert_eq!(
+                host.command(instance, WireCommand::StartProcessing),
+                Ok(WireReply::Ok)
+            );
+        }
+        let initial = match host.command(0, WireCommand::SaveState) {
+            Ok(WireReply::State { bytes }) => bytes,
+            other => panic!("expected initial ABI state: {other:?}"),
+        };
+        assert!(!initial.is_empty());
+        // Discard any initialization/save gate marker before arming the
+        // actual experiment, so a stale marker cannot satisfy the oracle.
+        let _ = std::fs::remove_file(gate.join("armed"));
+        gate_close(&gate);
+        let command = match tag {
+            "save" => WireCommand::SaveState,
+            "adhoc" => WireCommand::CaptureState {
+                mode: StateCaptureMode::AdHoc,
+            },
+            _ => WireCommand::RestoreState {
+                bytes: initial.clone(),
+            },
+        };
+        let seq = host.send_command(0, command);
+        wait_armed(&gate, phase);
+        let inputs = [vec![0.5_f32; 4], vec![-0.25_f32; 4]];
+        let events = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(0),
+                value: ParamValue::new(0.875).unwrap(),
+            }),
+        )];
+        write_in_slot(&mut segment0, 0, 4, 2, &events, None, &inputs);
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+        host.block_in(0, 0);
+        assert_eq!(
+            host.recv_reply(0, 0),
+            Err(HostError::StateOperationInProgress),
+            "{prefix}/{tag}: state hook was armed but target block was not excluded"
+        );
+        write_in_slot(&mut segment1, 0, 4, 2, &[], None, &inputs);
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+        host.block_in(0, 1);
+        assert_eq!(
+            expect_block_done(&mut host, 0, 1).status,
+            ProcessStatus::Continue
+        );
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        let (_, _, _, sibling) = read_out_slot(&segment1, 0);
+        assert_eq!(sibling, inputs);
+        gate_open(&gate);
+        match (tag, host.recv_reply(seq, 0)) {
+            ("save", Ok(WireReply::State { bytes })) => assert_eq!(bytes, initial),
+            ("adhoc", Ok(WireReply::CapturedState { outcome })) => {
+                assert_eq!(outcome.bytes, initial);
+            }
+            ("restore" | "readback", Ok(WireReply::Ok)) => {}
+            (tag, other) => panic!("unexpected {prefix}/{tag} state reply: {other:?}"),
+        }
+        assert_eq!(
+            host.command(0, WireCommand::SaveState),
+            Ok(WireReply::State {
+                bytes: initial.clone()
+            }),
+            "{prefix}/{tag}: a rejected parameter event must not be applied"
+        );
+        // Resume the same Processing instance. The very same event now
+        // reaches its real ABI processor and changes both PCM channels.
+        write_in_slot(&mut segment0, 1, 4, 2, &events, None, &inputs);
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+        host.block_in(1, 0);
+        assert_eq!(
+            expect_block_done(&mut host, 1, 0).status,
+            ProcessStatus::Continue
+        );
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        let (_, _, _, samples) = read_out_slot(&segment0, 1);
+        assert_eq!(samples, [vec![0.875_f32; 4], vec![-0.4375_f32; 4]]);
+        host.send(&Message::Shutdown);
+        assert_eq!(host.wait_exit().code(), Some(0));
+        let _ = std::fs::remove_dir_all(&gate);
+    }
+}
+
+#[test]
+#[ignore = "requires the workspace-built VST3 fixture cdylib and l1-runner"]
+#[cfg(windows)]
+fn e2e_vst3_state_exchange_excludes_own_audio_real_abi() {
+    let runner = real_abi_runner(
+        "ruviform-plugin-test-vst3-l1-runner",
+        "cargo build -p ruviform-plugin-test-vst3 --features l1-runner",
+    );
+    real_abi_state_exclusion_lane(&runner, true);
+}
+
+#[test]
+#[ignore = "requires the workspace-built CLAP fixture cdylib and l1-runner"]
+#[cfg(windows)]
+fn e2e_clap_state_exchange_excludes_own_audio_real_abi() {
+    let runner = real_abi_runner(
+        "ruviform-plugin-test-clap-l1-runner",
+        "cargo build -p ruviform-plugin-test-clap --features l1-runner",
+    );
+    real_abi_state_exclusion_lane(&runner, false);
+}
+
 /// A healthy editor hook may occupy the child UI owner without
 /// blocking the command serve loop; a co-resident editor waits on
 /// that same FIFO, but an editor in a separate child does not.
