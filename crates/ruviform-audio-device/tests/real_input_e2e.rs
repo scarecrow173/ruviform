@@ -610,7 +610,9 @@ fn real_input_open_rejects_unsupported_configs() {
         Err(error) => panic!("supported_input_formats() failed: {error}"),
     };
     let Some(format) = negotiate_input_format(device.as_ref()) else {
-        println!("verdict: NotRun — no F32-openable input format — rejection rows need an openable baseline");
+        println!(
+            "verdict: NotRun — no F32-openable input format — rejection rows need an openable baseline"
+        );
         return;
     };
     println!("  baseline format: {format:?}");
