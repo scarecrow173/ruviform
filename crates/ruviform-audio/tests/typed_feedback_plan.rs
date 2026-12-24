@@ -598,6 +598,149 @@ mod execution {
         );
     }
 
+    struct RelocationFixture {
+        graph: ValidatedGraph,
+        lanes: [(PortId, PortId, NodeId, ConnectionId); 2],
+        options: AudioFeedbackOptions,
+    }
+
+    impl RelocationFixture {
+        fn new(first_closing: bool, remap_second: bool) -> Self {
+            let mut builder = GraphBuilder::new();
+            let output = || port(Direction::Output, PortRole::Main, stereo());
+            let main = || port(Direction::Input, PortRole::Main, stereo());
+            let lanes = std::array::from_fn(|index| {
+                let (src, sp) = builder.add_node(&node(NodeKind::Source, vec![output()]));
+                let (processor, p) = builder.add_node(&node(NodeKind::Processor, vec![
+                    main(), port(Direction::Input, PortRole::Sidechain, stereo()), output(),
+                ]));
+                let (sink, dp) = builder.add_node(&node(NodeKind::Sink, vec![main()]));
+                builder.connect(&conn(pref(src, sp[0]), pref(processor, p[0])));
+                builder.connect(&conn(pref(processor, p[2]), pref(sink, dp[0])));
+                // Keep IDs and declaration order identical in both graphs.
+                // Only the unrelated first loop loses its closing edge.
+                let mut back = if index == 0 && !first_closing {
+                    conn(pref(src, sp[0]), pref(processor, p[1]))
+                } else {
+                    let mut edge = conn(pref(processor, p[2]), pref(processor, p[1]));
+                    edge.delay = explicit(64);
+                    edge
+                };
+                if index == 1 && remap_second {
+                    back.channel_map = Some(ChannelMap { entries: vec![(0, 1), (1, 0)] });
+                }
+                (sp[0], dp[0], processor, builder.connect(&back))
+            });
+            let graph = validate_feedback(&builder.build());
+            let epoch = ClockEpochId::new(2);
+            let options = AudioFeedbackOptions {
+                capabilities: audio_caps(),
+                budget: FeedbackResourceBudget::new(1, 1, 2, 8192, 16384),
+                max_payload_bytes: 65536,
+                clock: ClockDomainId::SAMPLE_CLOCK,
+                epoch,
+                groups: graph.feedback_sccs().iter().map(|scc| AudioLoopDeclaration {
+                    members: scc.members.clone(),
+                    epoch,
+                    latency: LoopLatency::Declared { frames: 0 },
+                }).collect(),
+            };
+            Self { graph, lanes, options }
+        }
+
+        fn compile(&self, owner: &GraphRuntime, retain: impl IntoIterator<Item = ConnectionId>, reuse: bool)
+            -> ruviform_audio::typed::ContinuityCompiledPlan
+        {
+            let mut factory = MockFactory { reuse, ..MockFactory::default() };
+            for &(_, _, id, _) in &self.lanes {
+                factory.pending.insert(id, Box::new(AddEcho {
+                    contract: verified_contract(), latency: 0, offline: OfflineRenderSupport::Verified,
+                }));
+            }
+            owner.compile_with_delay_continuity(
+                &Compiler::new(config(BLOCK)), &self.graph, &mut factory, owner.next_generation().unwrap(),
+                common::continuity_intent(self.graph.spec(), 91, 2, retain), Some(&self.options),
+            ).unwrap()
+        }
+
+        fn process(&self, owner: &mut GraphRuntime, rt: &mut RtRuntime, base: u64, frames: usize)
+            -> [Vec<Vec<f32>>; 2]
+        {
+            let mut input = [[[0.0; BLOCK]; 2]; 2];
+            if base == 0 {
+                input[0][0][0] = 4.0;
+                input[0][1][0] = 8.0;
+                input[1][0][0] = 1.0;
+                input[1][1][0] = 2.0;
+            }
+            assert_no_alloc(|| {
+                for (i, &(src, _, _, _)) in self.lanes.iter().enumerate() {
+                    common::feed(rt, src, &[&input[i][0][..frames], &input[i][1][..frames]]);
+                }
+                rt.process_at(EngineFrame::new(self.options.epoch, base), frames, &RtContext::mint()).unwrap();
+            });
+            let result = self.lanes.map(|(_, sink, _, _)| common::drain(rt, sink));
+            owner.collect();
+            result
+        }
+    }
+
+    #[test]
+    fn continuity_moves_closing_ring_with_exact_stereo_recurrence() {
+        use ruviform_audio::typed::{DelayContinuityError, PrecommitPublishError};
+        let f = RelocationFixture::new(true, false);
+        let moved = RelocationFixture::new(false, false);
+        let (mut owner, mut rt) = GraphRuntime::new(&config(BLOCK), 8, 8);
+        let (mut oracle_owner, mut oracle) = GraphRuntime::new(&config(BLOCK), 8, 8);
+        let edge = f.lanes[1].3;
+        for state in [&mut owner, &mut oracle_owner] {
+            state.publish_with_precommit_retaining_delays(f.compile(state, [], false), || Ok::<_, ()>(())).unwrap();
+        }
+        assert_eq!(owner.published_plan().feedback.rings[1].connection, edge);
+        for (base, n) in [(0, 7), (7, 57)] {
+            assert_eq!(f.process(&mut owner, &mut rt, base, n), f.process(&mut oracle_owner, &mut oracle, base, n));
+        }
+        let changed = RelocationFixture::new(false, true);
+        let candidate = changed.compile(&owner, [edge], true);
+        assert!(matches!(owner.publish_with_precommit_retaining_delays(candidate, || -> Result<(), ()> {
+            panic!("changed closing channel map must reject")
+        }), Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(
+            DelayContinuityError::SignalChanged { connection }
+        ))) if connection == edge));
+        let candidate = moved.compile(&owner, [edge], true);
+        assert_eq!(candidate.plan().feedback.rings.len(), 1);
+        assert_eq!(candidate.plan().feedback.rings[0].connection, edge);
+        owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
+        let mut base = 64;
+        for (which, n) in [(false, 1), (false, 63), (true, 7), (true, 57), (true, 64)] {
+            if base == 128 {
+                // Relocate B back from slot 0 to 1. A's newly created
+                // closing ring must contain silence, not its old tail.
+                let candidate = f.compile(&owner, [edge], true);
+                assert_eq!(candidate.plan().feedback.rings[1].connection, edge);
+                owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
+            }
+            let target = if which { &f } else { &moved };
+            let actual = target.process(&mut owner, &mut rt, base, n);
+            let no_edit = f.process(&mut oracle_owner, &mut oracle, base, n);
+            assert_eq!(actual[1], no_edit[1]);
+            assert!(actual[0].iter().flatten().all(|&x| x.to_bits() == 0));
+            for (ch, samples) in actual[1].iter().enumerate() {
+                for (i, sample) in samples.iter().enumerate() {
+                    let frame = base + u64::try_from(i).unwrap();
+                    let amplitude = if ch == 0 { 1.0 } else { 2.0 };
+                    let echo = if frame % 64 == 0 {
+                        amplitude * [1.0f32, 0.5, 0.25, 0.125][usize::try_from(frame / 64).unwrap()]
+                    } else { 0.0 };
+                    assert_eq!(sample.to_bits(), echo.to_bits());
+                }
+            }
+            base += u64::try_from(n).unwrap();
+        }
+        assert_eq!(base, 256);
+        assert_eq!(owner.status().snapshot().fault_flags, 0);
+    }
+
     #[test]
     fn same_validated_loop_requires_explicit_admission_and_separates_delay_from_latency() {
         let fixture = fixture(64, Some(explicit(1)), false);

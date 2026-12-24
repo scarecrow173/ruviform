@@ -98,11 +98,14 @@ pub enum DelayContinuityError {
         /// Requested connection.
         connection: ConnectionId,
     },
-    /// The finite implementation does not carry history between arena slots.
+    /// Retained for source compatibility with the original same-slot contract.
+    /// Verified arena relocations no longer return this error.
     RingMoved {
         /// Requested connection.
         connection: ConnectionId,
     },
+    /// The proved ring assignment is not an injective in-bounds mapping.
+    InvalidPlacement,
     /// Identity, geometry, delay, processor or upstream structure changed.
     SignalChanged {
         /// Requested connection.
@@ -136,6 +139,7 @@ impl core::fmt::Display for DelayContinuityError {
             Self::RingMoved { connection } => {
                 write!(f, "connection {connection} changed delay arena slot")
             }
+            Self::InvalidPlacement => f.write_str("invalid delay continuity ring placement"),
             Self::SignalChanged { connection } => {
                 write!(
                     f,
@@ -252,9 +256,9 @@ impl ContinuityProvenance {
         previous_plan: &PreparedPlan,
         candidate: &CompiledPlan,
         registry: &BTreeMap<NodeId, InstalledInfo>,
-    ) -> Result<Vec<usize>, DelayContinuityError> {
+    ) -> Result<DelayPlacement, DelayContinuityError> {
         if self.intent.retain.is_empty() {
-            return Ok(Vec::new());
+            return Ok(DelayPlacement::default());
         }
         let previous = previous.ok_or(DelayContinuityError::NoPreviousProof)?;
         if previous.intent.owner != self.intent.owner
@@ -270,11 +274,12 @@ impl ContinuityProvenance {
             candidate,
             registry,
         };
-        self.intent
+        let moves = self.intent
             .retain
             .iter()
             .map(|id| comparison.validate_retained(*id))
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        DelayPlacement::new(moves, previous_plan.delays.len(), candidate.plan.delays.len())
     }
 
     fn connection(&self, id: ConnectionId) -> Option<&Connection> {
@@ -291,7 +296,7 @@ struct ContinuityComparison<'a> {
 }
 
 impl ContinuityComparison<'_> {
-    fn validate_retained(&self, id: ConnectionId) -> Result<usize, DelayContinuityError> {
+    fn validate_retained(&self, id: ConnectionId) -> Result<(usize, usize), DelayContinuityError> {
         let changed = || DelayContinuityError::SignalChanged { connection: id };
         let absent = || DelayContinuityError::NoDelay { connection: id };
         let old = self.old.connection(id).ok_or_else(changed)?;
@@ -301,15 +306,12 @@ impl ContinuityComparison<'_> {
         let (Some(old_line), Some(line)) = (old_binding.line, new_binding.line) else {
             return Err(absent());
         };
-        if old_line != line {
-            return Err(DelayContinuityError::RingMoved { connection: id });
-        }
-        let old_spec = self.old_plan.delays.get(line).ok_or_else(changed)?;
+        let old_spec = self.old_plan.delays.get(old_line).ok_or_else(changed)?;
         let new_spec = self.candidate.plan.delays.get(line).ok_or_else(changed)?;
         if old_spec.channels != new_spec.channels
             || old_spec.delay == 0
             || old_spec.delay != new_spec.delay
-            || self.old_plan.feedback.rings.get(line)
+            || self.old_plan.feedback.rings.get(old_line)
                 != self.candidate.plan.feedback.rings.get(line)
             || !self.same_connection(old, new)
             || !self.same_node(new.to().node)
@@ -317,7 +319,7 @@ impl ContinuityComparison<'_> {
             return Err(changed());
         }
         self.verify_upstream(id, new.from().node)?;
-        Ok(line)
+        Ok((old_line, line))
     }
 
     fn same_connection(&self, old: &Connection, new: &Connection) -> bool {
@@ -328,7 +330,20 @@ impl ContinuityComparison<'_> {
             && old.to() == new.to()
             && old.delay() == new.delay()
             && old.channel_map() == new.channel_map()
-            && self.old.audio_bindings.get(&old.id()) == self.new.audio_bindings.get(&new.id())
+            && self.same_delay_binding(old.id(), new.id())
+    }
+
+    fn same_delay_binding(&self, old: ConnectionId, new: ConnectionId) -> bool {
+        match (self.old.audio_bindings.get(&old), self.new.audio_bindings.get(&new)) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                // A slot number is a physical placement, not a signal
+                // identity. Every positive upstream ring must itself be
+                // explicitly retained and fully checked by validate_retained.
+                a.frames == b.frames && a.line.is_some() == b.line.is_some()
+            }
+            _ => false,
+        }
     }
 
     fn same_node(&self, node: NodeId) -> bool {
@@ -460,4 +475,89 @@ fn same_port(old: &PortSpec, new: &PortSpec) -> bool {
         && old.capabilities() == new.capabilities()
         && old.availability() == new.availability()
         && old.activation() == new.activation()
+}
+
+/// Complete, checked placement prepared away from RT. Each pair is
+/// (old index, new index); swaps implement all pairs simultaneously.
+#[derive(Default)]
+pub(super) struct DelayPlacement {
+    pub(super) moves: Vec<(usize, usize)>,
+    pub(super) swaps: Vec<(usize, usize)>,
+}
+
+impl DelayPlacement {
+    fn new(
+        moves: Vec<(usize, usize)>,
+        old_len: usize,
+        new_len: usize,
+    ) -> Result<Self, DelayContinuityError> {
+        let n = old_len.max(new_len);
+        let mut used = vec![false; n];
+        let mut desired = vec![None; n];
+        for &(source, destination) in &moves {
+            if source >= old_len
+                || destination >= new_len
+                || used[source]
+                || desired[destination].is_some()
+            {
+                return Err(DelayContinuityError::InvalidPlacement);
+            }
+            used[source] = true;
+            desired[destination] = Some(source);
+        }
+        // Complete the injection to a permutation. Unrequested new
+        // rings will clear, regardless of which spare storage they get.
+        let mut spare = used.iter().enumerate().filter(|&(_, occupied)| !occupied).map(|(i, _)| i);
+        let desired: Vec<_> = desired
+            .into_iter()
+            .map(|entry| entry.or_else(|| spare.next()).ok_or(DelayContinuityError::InvalidPlacement))
+            .collect::<Result<_, _>>()?;
+        let mut source_at: Vec<_> = (0..n).collect();
+        let mut position = source_at.clone();
+        let mut swaps = Vec::new();
+        for (destination, source) in desired.into_iter().enumerate() {
+            let current = position[source];
+            if current != destination {
+                let displaced = source_at[destination];
+                source_at.swap(current, destination);
+                position[source] = destination;
+                position[displaced] = current;
+                swaps.push((current, destination));
+            }
+        }
+        Ok(Self { moves, swaps })
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn relocation_validates_partial_injection_and_completes_cycles() {
+        // Two disjoint cycles, a 3-cycle and a 2-cycle, plus an
+        // independent move into an unused slot. Distinguishable
+        // histories make overwriting even one old slot detectable.
+        let moves = vec![(0, 1), (1, 2), (2, 0), (3, 4), (4, 3), (5, 6)];
+        let placement = DelayPlacement::new(moves.clone(), 6, 7).unwrap();
+        let mut histories = [11, 22, 33, 44, 55, 66, 77];
+        for &(a, b) in &placement.swaps {
+            histories.swap(a, b);
+        }
+        assert_eq!(histories, [33, 11, 22, 55, 44, 77, 66]);
+        assert_eq!(placement.moves, moves);
+        assert_eq!(placement.swaps.len(), 4);
+
+        for invalid in [
+            vec![(6, 0)],
+            vec![(0, 7)],
+            vec![(0, 0), (0, 1)],
+            vec![(0, 0), (1, 0)],
+        ] {
+            assert!(matches!(
+                DelayPlacement::new(invalid, 6, 7),
+                Err(DelayContinuityError::InvalidPlacement)
+            ));
+        }
+    }
 }
