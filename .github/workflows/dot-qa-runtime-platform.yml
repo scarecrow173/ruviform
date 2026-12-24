@@ -17,12 +17,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - issue: 1935
-            os: ubuntu-latest
-            sha: bad9a1e67c885a63398d0970ded9727b0bb6baa8
-          - issue: 1935
+          - issue: 1908
             os: windows-latest
-            sha: bad9a1e67c885a63398d0970ded9727b0bb6baa8
+            sha: df73ddf8d35f55873a2711e499aa2c02e472c2c6
+          - issue: 1908-wiring
+            os: windows-latest
+            sha: df73ddf8d35f55873a2711e499aa2c02e472c2c6
+          - issue: 1908-midi-e2e
+            os: windows-latest
+            sha: df73ddf8d35f55873a2711e499aa2c02e472c2c6
+          - issue: winmm-probe
+            os: windows-latest
+            sha: df73ddf8d35f55873a2711e499aa2c02e472c2c6
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
@@ -98,6 +104,34 @@ jobs:
           grep -F 'controller-not-armed' "$RUNNER_TEMP/virtual.log"
           # Preserve true hardware failures while allowing each lane to report.
           test "$midi_status$loop_status$audio_status$virtual_status" = 0000
+      - name: Verify canonical OS endpoint wiring visibility
+        if: matrix.issue == '1908-wiring'
+        shell: bash
+        run: |
+          set -o pipefail
+          unset RVF_MIDI_SYNC_LOOPBACK RVF_WMS_DIAGNOSTICS RUVIFORM_REAL_INPUT_UNPLUG_WINDOW_SECS
+          set +e
+          mise run test-os-endpoint-wiring 2>&1 | tee "$RUNNER_TEMP/wiring.log"
+          status=$?
+          set -e
+          echo "Manual endpoint wiring exit code: $status"
+          grep -F 'Manual hardware lane: libtest ok means harness returned' "$RUNNER_TEMP/wiring.log"
+          grep -E 'verdict: NotRun|verdict: Pass|environment_blocked|"verdict":"inactive"' "$RUNNER_TEMP/wiring.log"
+          test "$status" = 0
+      - name: Verify canonical OS endpoint MIDI E2E visibility
+        if: matrix.issue == '1908-midi-e2e'
+        shell: bash
+        run: |
+          set -o pipefail
+          unset RVF_MIDI_SYNC_LOOPBACK RVF_WMS_DIAGNOSTICS RUVIFORM_REAL_INPUT_UNPLUG_WINDOW_SECS
+          set +e
+          mise run test-os-endpoint-midi-e2e 2>&1 | tee "$RUNNER_TEMP/midi-e2e.log"
+          status=$?
+          set -e
+          echo "Manual endpoint MIDI E2E exit code: $status"
+          grep -F 'Manual hardware lane: libtest ok means harness returned' "$RUNNER_TEMP/midi-e2e.log"
+          grep -E 'verdict: NotRun|verdict: Pass' "$RUNNER_TEMP/midi-e2e.log"
+          test "$status" = 0
       - name: Pro Audio native Windows API comparison
         if: matrix.issue == 1913
         shell: bash
