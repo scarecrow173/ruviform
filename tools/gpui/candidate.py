@@ -30,7 +30,10 @@ TRIAL_BASE = "1504f2c1497db6186568bad3a290a1e5da116100"
 TRIAL_LOCK = "2bad63234affd75425570d128011569e40fb9c29"
 RF2 = "b3144f286b942fbb5f478da73db13a826cef054a"
 FORK = "https://github.com/scarecrow173/gpui-standalone"
+# The historical A/B replay retains its measured revision forever.
 FORK_REV = "7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
+# Expected approved dependency for --production, independent of the measured trial.
+PRODUCTION_REV = "a091c70f35f5cdb0a328c60b6df2e48114be515d"
 CHILD = "native-child-windows"
 CHECKSUM = {
     "gpui": "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c",
@@ -287,8 +290,8 @@ def main():
                 f"use isolated {tool} 1.100.0")
     out.mkdir(parents=True)
     if args.production:
-        lock = audit_graphs(out, ROOT, "production", True, FORK_REV)
-        receipt = {"mode": "production", "lock": lock, "git": FORK, "rev": FORK_REV}
+        lock = audit_graphs(out, ROOT, "production", True, PRODUCTION_REV)
+        receipt = {"mode": "production", "lock": lock, "git": FORK, "rev": PRODUCTION_REV}
         (out / "sources.json").write_text(json.dumps(receipt, indent=2), "utf-8")
         if args.validate:
             validate(ROOT)
