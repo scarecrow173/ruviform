@@ -1077,7 +1077,15 @@ pub trait NativeSurfaceSlot {
     fn set_clip(&mut self, slot: SurfaceSlotId, clip: Option<LogicalRect>)
     -> Result<(), SlotError>;
 
-    /// Applies explicit z-ordering.
+    /// Sets the numeric layer of a managed native surface slot.
+    /// Larger values are in front of smaller ones within the same owner
+    /// window and port. Zero is the default layer, between negative and
+    /// positive values. Equal values are ordered by ascending stable slot
+    /// index (lower index in front), not assignment or lease creation order.
+    /// Re-applying a value preserves relative managed order; a value set
+    /// before lease creation is applied on attachment and reattachment.
+    /// Ordering does not activate a window. Unmanaged sibling surfaces and
+    /// other owner windows are outside this ordering contract.
     ///
     /// # Errors
     /// Returns [`SlotError`] on a bad id or `Unsupported`.
