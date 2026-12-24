@@ -18,10 +18,10 @@ jobs:
       matrix:
         include:
           - issue: 1933
-            sha: 756c18345ab631b69203b47ebab193d5d268a95c
+            sha: 031c0aa5bc17c238ea204636bc9bdafbfb425436
             test: render::capture_loss::tests::capture_loss_without_focus_loss_cancels_only_old_drag
           - issue: 1931
-            sha: 7b1924889313a7b10947b9ef5c7ae7925fea80c0
+            sha: 5893d1626dd13a755bdeb380442bf584377a0f20
             test: render::tests::ordinary_components_publish_platform_accessibility_nodes
     env:
       MISE_ENV: ci
