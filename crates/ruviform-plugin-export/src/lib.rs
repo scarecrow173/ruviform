@@ -2847,10 +2847,6 @@ impl InstanceEntry {
             WireCommand::StartProcessing => EntryDispatch::Answer(self.start_processing()),
             WireCommand::StopProcessing => EntryDispatch::Answer(self.stop_processing()),
             WireCommand::DrainOutputReports => EntryDispatch::Answer(self.drain_output_reports()),
-            WireCommand::QueryEventLoss => EntryDispatch::Answer(
-                guarded(&mut *self.audio, |audio| audio.event_loss_stats())
-                    .map(WireReply::EventLoss),
-            ),
             WireCommand::QueryProvenance => EntryDispatch::Answer(Ok(WireReply::Provenance {
                 provenance: Box::new(self.provenance()),
             })),
@@ -3021,7 +3017,6 @@ impl InstanceEntry {
                 match result.as_ref().ok() {
                     Some(WireReply::Opened { gui, .. }) => self.gui_handle = Some(*gui),
                     Some(WireReply::Ok) if closing => self.gui_handle = None,
-                    _ if matches!(result, Err(HostError::WindowLost)) => self.gui_handle = None,
                     _ => {}
                 }
                 result

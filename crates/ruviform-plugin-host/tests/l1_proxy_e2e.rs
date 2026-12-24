@@ -359,43 +359,6 @@ fn pipeline_barrier(instance: &mut L1Instance) {
 /// Command parity (spec AC1): the L0 command series runs
 /// child-side and returns identical reply/error semantics.
 #[test]
-fn l1_state_budget_rejection_keeps_instance_live() {
-    let limit = wire::WIRE_MAX_STATE_ROUND_TRIP_BYTES as usize;
-    let oversized = format!("--state-size={}", limit + 1);
-    let mut instance = spawn_instance(&spec(&[oversized.as_str()]));
-    instance.execute(wire::Command::Initialize).unwrap();
-    assert_eq!(
-        instance.execute(wire::Command::SaveState),
-        Err(HostError::StateTooLarge)
-    );
-    assert_eq!(instance.lifecycle_state(), LifecycleState::Initialized);
-
-    let exact = vec![0x42; limit];
-    instance
-        .execute(wire::Command::RestoreState {
-            bytes: exact.clone(),
-        })
-        .unwrap();
-    assert_eq!(
-        instance.execute(wire::Command::SaveState),
-        Ok(wire::Reply::State {
-            bytes: exact.clone()
-        })
-    );
-    assert_eq!(
-        instance.execute(wire::Command::RestoreState {
-            bytes: vec![0x19; limit + 1]
-        }),
-        Err(HostError::StateTooLarge),
-    );
-    assert_eq!(instance.lifecycle_state(), LifecycleState::Initialized);
-    assert_eq!(
-        instance.execute(wire::Command::SaveState),
-        Ok(wire::Reply::State { bytes: exact })
-    );
-}
-
-#[test]
 fn command_parity_lifecycle_and_state() {
     let mut instance = spawn_instance(&spec(&[]));
     assert_eq!(instance.lifecycle_state(), LifecycleState::Created);

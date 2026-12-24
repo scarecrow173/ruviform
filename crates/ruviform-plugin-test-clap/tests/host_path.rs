@@ -1077,7 +1077,6 @@ fn editor_reports_fault_param_in_plain_domain() {
 #[test]
 fn editor_processes_audio_as_pass_through() {
     let mut plugin = prepared_editor_plugin();
-    assert_eq!(plugin.event_loss_stats().unwrap().input_skipped, 0);
 
     let (result, [left, right]) = drive_block(&mut *plugin, &[]);
     assert!(matches!(
@@ -1103,7 +1102,6 @@ fn editor_processes_audio_as_pass_through() {
     ));
     assert_eq!(left, vec![0.5_f32; FRAMES]);
     assert_eq!(right, vec![-0.25_f32; FRAMES]);
-    assert_eq!(plugin.event_loss_stats().unwrap().input_skipped, 1);
 }
 
 /// `test_editor` `error` mode through the production host bridge

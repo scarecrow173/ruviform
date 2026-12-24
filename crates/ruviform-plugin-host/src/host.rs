@@ -1412,27 +1412,6 @@ impl InProcessHost {
         }
     }
 
-    /// Observe the cumulative adapter-side event-loss counters.
-    /// `None` means the plugin does not instrument this boundary.
-    /// Non-RT only; a shared slot takes the same mutex as report drain.
-    ///
-    /// # Errors
-    /// Returns an invalid-handle or failed-instance error.
-    pub fn event_loss_stats(
-        &mut self,
-        handle: PluginHandle,
-    ) -> Result<Option<ruviform_plugin_core::EventLossStats>, HostError> {
-        let instance = self.instance_mut(handle)?;
-        match &mut instance.slot {
-            InstanceSlot::Plain { plugin, .. } => Ok(plugin.event_loss_stats()),
-            InstanceSlot::Shared(slot) => {
-                Self::shared_verb(slot, &mut instance.lifecycle, |_lifecycle, _slot, core| {
-                    Ok(core.plugin.event_loss_stats())
-                })
-            }
-        }
-    }
-
     /// Installs the instance's plugin→host GUI-request sink — the
     /// synchronous half of the neutral request channel (Issue #873)
     /// for formats whose request verbs need an inline verdict (VST3

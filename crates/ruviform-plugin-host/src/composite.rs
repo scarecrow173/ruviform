@@ -142,17 +142,7 @@ pub enum OutOfProcessIsolation {
     /// instance and one hung plugin wedges the shared serve loop
     /// for all of them. The shared stdio pipe also serializes
     /// large frames (e.g. a multi-MB `RestoreState` payload), so
-    /// one instance's bulk transfer can delay its siblings' replies,
-    /// including audio completions, even if neither plugin is wedged.
-    /// If the shared pipe/serve delay exceeds the receiving instance's
-    /// lookahead horizon (blocks × frames / sample rate), it can
-    /// produce consecutive stale/substituted audio blocks and
-    /// submit-backpressure drops. An 8 MiB or smaller transfer is
-    /// not necessarily safe: the bound depends on cadence, machine
-    /// and competing work, not blob size alone. Choose Dedicated for
-    /// deadline-sensitive processing that must be independent of
-    /// other instances' bulk state work; do not assume larger
-    /// lookahead or a particular size guarantees isolation.
+    /// one instance's bulk transfer can delay its siblings' replies.
     /// Isolation is state/attribution-granular, not address-space:
     /// a corrupting plugin could rewrite a co-resident instance's
     /// shm slots — the host's fail-closed out-slot checks confine
@@ -1262,26 +1252,6 @@ impl PluginHost {
                 Ok(ReportDrain::Drained)
             }
             Slot::OutOfProcessVideo(_) => Ok(ReportDrain::Unavailable),
-        }
-    }
-
-    /// Snapshot adapter-observed event losses without consuming output
-    /// reports. None is uninstrumented (including video), not a measured zero.
-    /// Non-RT only; L1 uses one deadline-bounded wire request.
-    ///
-    /// # Errors
-    /// Returns a stale/invalid handle, failed instance or IPC error.
-    pub fn event_loss_stats(
-        &mut self,
-        handle: PluginHandle,
-    ) -> Result<Option<ruviform_plugin_core::EventLossStats>, HostError> {
-        match self.slot_mut(handle)? {
-            Slot::InProcess(inner) => {
-                let inner = *inner;
-                self.l0.event_loss_stats(inner)
-            }
-            Slot::OutOfProcess(instance) => instance.event_loss_stats(),
-            Slot::OutOfProcessVideo(_) => Ok(None),
         }
     }
 

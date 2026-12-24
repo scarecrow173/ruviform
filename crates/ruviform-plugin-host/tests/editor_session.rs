@@ -612,65 +612,6 @@ fn resize_rejection_is_non_fatal_and_observable() {
 }
 
 #[test]
-fn observed_window_loss_terminates_once_for_every_live_session_verb() {
-    // The failing verb is the first observation in each independent session.
-    // No synthetic normal Hidden or Closed transition may follow it.
-    for verb in 0..5 {
-        let mut sessions = PluginEditorSessions::new();
-        let id = sessions.begin_session(instance()).unwrap();
-        let mut ops = FakeOps::ok();
-        let session = sessions.session_mut(id).unwrap();
-        session
-            .open(&mut ops, &lease(), SIZE, AttachMode::Docked)
-            .unwrap();
-        ops.size_result = Err(EditorOpError::WindowLost);
-        ops.visibility_result = Err(EditorOpError::WindowLost);
-        ops.focus_result = Err(EditorOpError::WindowLost);
-        ops.key_result = Err(EditorOpError::WindowLost);
-        ops.close_result = Err(EditorOpError::WindowLost);
-        let result = match verb {
-            0 => session.set_size(&mut ops, SIZE),
-            1 => session.set_visibility(&mut ops, false),
-            2 => session.set_focus(&mut ops, true),
-            3 => session.send_key(
-                &mut ops,
-                GuiKeyEvent {
-                    direction: GuiKeyDirection::Down,
-                    key: 'a',
-                    key_code: 0x41,
-                    modifiers: GuiModifiers::NONE,
-                },
-            ),
-            _ => session.close(&mut ops),
-        };
-        assert_eq!(
-            result,
-            Err(EditorSessionError::Ops(EditorOpError::WindowLost))
-        );
-        assert_eq!(session.state(), EditorSessionState::Closed);
-        assert!(session.concluded());
-        assert_eq!(
-            session.close(&mut ops),
-            Err(EditorSessionError::InvalidState)
-        );
-        session.notify_terminated(SessionFailCause::WindowLost);
-        assert_eq!(
-            session.drain_events(),
-            vec![
-                EditorSessionEvent::Attached {
-                    mode: AttachMode::Docked
-                },
-                EditorSessionEvent::Terminated {
-                    cause: SessionFailCause::WindowLost
-                },
-            ]
-        );
-        assert!(sessions.end_session(id).is_ok());
-        assert!(sessions.begin_session(instance()).is_ok());
-    }
-}
-
-#[test]
 fn second_live_session_on_instance_is_session_busy() {
     let mut sessions = PluginEditorSessions::new();
     let instance = instance();

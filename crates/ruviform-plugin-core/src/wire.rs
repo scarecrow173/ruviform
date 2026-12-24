@@ -201,9 +201,7 @@ use crate::{
 /// (rf#1754). Host and audio/video runners are upgraded as a matched set:
 /// the v18/v19 Hello and SHM version checks reject mixed peers. There is no
 /// version negotiation or implicit fallback to scanning or block results.
-/// `20` adds explicit state-size and native-window-loss replies,
-/// and adapter event-loss diagnostics. Host and runner update together.
-pub const WIRE_VERSION: u16 = 20;
+pub const WIRE_VERSION: u16 = 19;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the floating GUI mechanism: [`OpenGuiMode::Floating`] attach for
@@ -536,11 +534,6 @@ pub const WIRE_MAX_ELEMENTS: u32 = 1_024;
 /// Maximum byte length of an opaque plugin-state blob
 /// (`SaveState`/`RestoreState` replies and commands).
 pub const WIRE_MAX_STATE_BYTES: u32 = 16 * 1_024 * 1_024;
-
-/// Maximum state blob that fits both a `RestoreState` command and a
-/// `SaveState` reply, including the larger (18-byte) reply overhead.
-/// `CapturedState`'s provenance has its own additional envelope cost.
-pub const WIRE_MAX_STATE_ROUND_TRIP_BYTES: u32 = WIRE_MAX_PAYLOAD - 18;
 
 /// Maximum frame width/height dimension on the wire (pixels) — the
 /// video bound (wire v3, Issue #118) that keeps hostile dims out of
@@ -1415,8 +1408,6 @@ pub enum Command {
     ReenumerateParameters,
     /// Query the live control face at this instance's current activation (tag 38).
     QueryDeclaredTail,
-    /// Read the adapter's cumulative event loss without draining reports (tag 39).
-    QueryEventLoss,
     /// Deliver one pointer event to the open GUI → [`Reply::Ok`] —
     /// wire tag 37, wire v17 (rf#1242 Phase 3). Pointer delivery is
     /// HWND-message-level rather than a plugin-API hook — the formats
@@ -1546,9 +1537,6 @@ pub enum Reply {
     },
     /// Owner-side activation observation, not a block hint (tag 15).
     DeclaredTail(crate::DeclaredTail),
-    /// Snapshot of adapter-observed event loss (tag 16).
-    /// None means the boundary does not instrument loss.
-    EventLoss(Option<crate::EventLossStats>),
     /// `GetParameterSnapshot`/`ReenumerateParameters` result — wire tag 14,
     /// wire v13. The status carries owned rows, host-owned capability
     /// generation, enumeration revision and invalidation reason losslessly.
@@ -2378,7 +2366,6 @@ fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), WireError>
         Command::BeginStateCapture | Command::CaptureState { .. } => encode_capture(command, out),
         Command::QueryProvenance => push_u8(out, 34),
         Command::QueryDeclaredTail => push_u8(out, 38),
-        Command::QueryEventLoss => push_u8(out, 39),
         Command::GetParameterSnapshot | Command::ReenumerateParameters => {
             encode_parameter_snapshot_command(command, out);
         }
@@ -2504,7 +2491,6 @@ fn decode_command(verb: u8, reader: &mut Reader<'_>) -> Result<Command, WireErro
         32 | 33 => decode_state_capture_command(verb, reader),
         34 => Ok(Command::QueryProvenance),
         38 => Ok(Command::QueryDeclaredTail),
-        39 => Ok(Command::QueryEventLoss),
         35 => Ok(Command::GetParameterSnapshot),
         36 => Ok(Command::ReenumerateParameters),
         37 => Ok(Command::SendGuiPointer {
@@ -2609,15 +2595,6 @@ fn encode_reply(reply: &Reply, out: &mut Vec<u8>) -> Result<(), WireError> {
             push_u8(out, 15);
             encode_declared_tail(*value, out)?;
         }
-        Reply::EventLoss(stats) => {
-            push_u8(out, 16);
-            push_u8(out, u8::from(stats.is_some()));
-            if let Some(stats) = stats {
-                push_u64(out, stats.input_skipped);
-                push_u64(out, stats.output_skipped);
-                push_u64(out, stats.output_refused);
-            }
-        }
         Reply::ParameterSnapshot { status } => {
             push_u8(out, 14);
             encode_parameter_enumeration_status(status, out);
@@ -2714,15 +2691,6 @@ fn decode_reply(reader: &mut Reader<'_>) -> Result<Reply, WireError> {
             provenance: Box::new(decode_plugin_provenance(reader)?),
         }),
         15 => decode_declared_tail(reader).map(Reply::DeclaredTail),
-        16 => Ok(Reply::EventLoss(if decode_u8_flag(reader)? != 0 {
-            Some(crate::EventLossStats {
-                input_skipped: reader.read_u64()?,
-                output_skipped: reader.read_u64()?,
-                output_refused: reader.read_u64()?,
-            })
-        } else {
-            None
-        })),
         14 => Ok(Reply::ParameterSnapshot {
             status: decode_parameter_enumeration_status(reader)?,
         }),
@@ -3491,14 +3459,6 @@ pub fn encode_host_error(error: &HostError, out: &mut Vec<u8>) -> Result<(), Wir
             push_u8(out, 11);
             Ok(())
         }
-        HostError::StateTooLarge => {
-            push_u8(out, 12);
-            Ok(())
-        }
-        HostError::WindowLost => {
-            push_u8(out, 13);
-            Ok(())
-        }
         _ => Err(WireError::UnsupportedVariant),
     };
     if let Err(e) = result {
@@ -3537,8 +3497,6 @@ pub fn decode_host_error(reader: &mut Reader<'_>) -> Result<HostError, WireError
         9 => Ok(HostError::InstanceLimit),
         10 => Ok(HostError::InvalidValue),
         11 => Ok(HostError::PermissionDenied),
-        12 => Ok(HostError::StateTooLarge),
-        13 => Ok(HostError::WindowLost),
         _ => Err(WireError::Malformed),
     }
 }
@@ -5258,26 +5216,10 @@ pub fn read_message(reader: &mut impl Read, buf: &mut Vec<u8>) -> io::Result<Mes
     decode(buf).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// Maximum bytes in a successful state-capture envelope, which is
-/// larger than a legacy state reply by the provenance encoding.
-#[must_use]
-pub fn state_capture_blob_limit(provenance: &StateCaptureProvenance) -> u32 {
-    let extra = match provenance {
-        StateCaptureProvenance::VerifiedAgreement { .. } => 27,
-        StateCaptureProvenance::HostStableBoundary { .. }
-        | StateCaptureProvenance::Unverified { .. } => 2,
-    };
-    WIRE_MAX_STATE_ROUND_TRIP_BYTES - extra
-}
-
 /// Encodes `message` into `buf` (replaced wholesale) and writes the
 /// frame to `writer`, flushing so a blocked peer reader sees it
 /// immediately. The `buf` parameter lets a serving loop reuse one
 /// allocation across frames.
-///
-/// Successful oversized state replies are replaced by a correlated
-/// `StateTooLarge` reply; they must never poison the live transport.
-/// The raw codec remains available for malformed-frame tests.
 ///
 /// **RT contract:** non-RT — blocking `Write`/`flush` plus
 /// [`encode`]'s `buf` growth.
@@ -5315,33 +5257,6 @@ pub fn write_message(
     message: &Message,
     buf: &mut Vec<u8>,
 ) -> io::Result<()> {
-    let bounded;
-    let message = if let Message::Reply {
-        seq,
-        instance,
-        result: Ok(reply),
-    } = message
-    {
-        let too_large = match reply {
-            Reply::State { bytes } => bytes.len() > WIRE_MAX_STATE_ROUND_TRIP_BYTES as usize,
-            Reply::CapturedState { outcome } => {
-                outcome.bytes.len() > state_capture_blob_limit(&outcome.provenance) as usize
-            }
-            _ => false,
-        };
-        if too_large {
-            bounded = Message::Reply {
-                seq: *seq,
-                instance: *instance,
-                result: Err(HostError::StateTooLarge),
-            };
-            &bounded
-        } else {
-            message
-        }
-    } else {
-        message
-    };
     buf.clear();
     encode(message, buf).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     writer.write_all(buf)?;
@@ -5586,7 +5501,6 @@ mod tests {
             // Wire v12 (rf#1071) — instance-scoped provenance query.
             (Command::QueryProvenance, 0),
             (Command::QueryDeclaredTail, 0),
-            (Command::QueryEventLoss, 0),
             // Wire v13 (rf#1090) — parameter snapshot query/refresh.
             (Command::GetParameterSnapshot, 0),
             (Command::ReenumerateParameters, 0),
@@ -6885,7 +6799,7 @@ mod tests {
         // `FailureCause`/`diagnostics_id` ride the host-side
         // `HostError` only, so the variant itself never bumps
         // `WIRE_VERSION` (the current pin lives in
-        // `wire_version_is_v20`).
+        // `wire_version_is_v19`).
         let spawn_failed = HostError::SpawnFailed {
             cause: FailureCause::Handshake,
             diagnostics_id: 42,
@@ -7416,75 +7330,8 @@ mod tests {
     }
 
     #[test]
-    fn state_reply_budget_is_exact_and_nonfatal() {
-        let limit = WIRE_MAX_STATE_ROUND_TRIP_BYTES as usize;
-        for size in [limit, limit + 1] {
-            let message = Message::Reply {
-                seq: 9,
-                instance: 1,
-                result: Ok(Reply::State {
-                    bytes: vec![42; size],
-                }),
-            };
-            let mut frame = Vec::new();
-            write_message(&mut frame, &message, &mut Vec::new()).unwrap();
-            let reply = decode(&frame).unwrap();
-            if size == limit {
-                assert_eq!(
-                    frame.len(),
-                    WIRE_MAX_PAYLOAD as usize + WIRE_FRAME_HEADER_LEN
-                );
-                assert_eq!(reply, message);
-            } else {
-                assert_eq!(
-                    reply,
-                    Message::Reply {
-                        seq: 9,
-                        instance: 1,
-                        result: Err(HostError::StateTooLarge),
-                    }
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn event_loss_reply_distinguishes_measured_from_unavailable() {
-        for stats in [
-            None,
-            Some(crate::EventLossStats::default()),
-            Some(crate::EventLossStats {
-                input_skipped: 20,
-                output_skipped: 190_976,
-                output_refused: u64::MAX,
-            }),
-        ] {
-            let m = Message::Reply {
-                seq: 4,
-                instance: 1,
-                result: Ok(Reply::EventLoss(stats)),
-            };
-            let mut frame = Vec::new();
-            encode(&m, &mut frame).unwrap();
-            assert_eq!(decode(&frame).unwrap(), m);
-        }
-    }
-
-    #[test]
-    fn window_lost_error_roundtrips() {
-        let message = Message::Reply {
-            seq: 3,
-            instance: 1,
-            result: Err(HostError::WindowLost),
-        };
-        let mut frame = Vec::new();
-        encode(&message, &mut frame).unwrap();
-        assert_eq!(decode(&frame).unwrap(), message);
-    }
-
-    #[test]
-    fn wire_version_is_v20() {
-        assert_eq!(WIRE_VERSION, 20);
+    fn wire_version_is_v19() {
+        assert_eq!(WIRE_VERSION, 19);
     }
 
     #[test]
@@ -7586,7 +7433,7 @@ mod tests {
             decode(&raw_frame(KIND_REPLY, &payload)),
             Err(WireError::Truncated)
         );
-        for tag in [17_u8, u8::MAX] {
+        for tag in [16_u8, u8::MAX] {
             payload[tag_at] = tag;
             assert_eq!(
                 decode(&raw_frame(KIND_REPLY, &payload)),

@@ -323,8 +323,6 @@ pub enum EditorOpError {
     HostLost,
     /// The graphics device/driver was lost.
     GraphicsLost,
-    /// The native parent window or editor container was lost.
-    WindowLost,
     /// A plugin hook declined.
     Plugin,
     /// The session/editor is already closed.
@@ -517,7 +515,6 @@ fn fail_cause(error: EditorOpError) -> SessionFailCause {
         EditorOpError::Timeout => SessionFailCause::Timeout,
         EditorOpError::HostLost => SessionFailCause::HostLost,
         EditorOpError::GraphicsLost => SessionFailCause::GraphicsLost,
-        EditorOpError::WindowLost => SessionFailCause::WindowLost,
         EditorOpError::Plugin => SessionFailCause::PluginFailed,
         EditorOpError::Io => SessionFailCause::Transport,
         EditorOpError::Closed
@@ -1137,10 +1134,6 @@ impl PluginEditorSession {
                 self.state = EditorSessionState::Creating { request };
                 Ok(request)
             }
-            (EditorSessionState::Detaching { .. }, Err(EditorOpError::WindowLost)) => {
-                self.notify_terminated(SessionFailCause::WindowLost);
-                Err(EditorSessionError::Ops(EditorOpError::WindowLost))
-            }
             (EditorSessionState::Detaching { .. }, Err(error)) => {
                 self.mark_failed(fail_cause(error));
                 Err(EditorSessionError::Ops(error))
@@ -1311,27 +1304,11 @@ impl PluginEditorSession {
         }
         match ops.close(self.id) {
             Ok(()) => self.complete_close(request),
-            Err(EditorOpError::WindowLost) => {
-                self.observe_live_window_result(Err(EditorOpError::WindowLost))
-            }
             Err(error) => {
                 self.mark_failed(fail_cause(error));
                 Err(EditorSessionError::Ops(error))
             }
         }
-    }
-
-    /// Ordinary hook refusals leave the editor live. Positive evidence that
-    /// its HWND/slot has been lost is different: converge exactly once to a
-    /// terminal session without publishing a synthetic Hidden/Closed event.
-    fn observe_live_window_result(
-        &mut self,
-        result: Result<(), EditorOpError>,
-    ) -> Result<(), EditorSessionError> {
-        if result == Err(EditorOpError::WindowLost) {
-            self.notify_terminated(SessionFailCause::WindowLost);
-        }
-        result.map_err(EditorSessionError::Ops)
     }
 
     /// Resizes the editor. A plugin rejection is non-fatal: the session
@@ -1340,7 +1317,7 @@ impl PluginEditorSession {
     /// # Errors
     /// [`EditorSessionError::InvalidState`] unless attached/hidden;
     /// [`EditorSessionError::Ops`] on a refusal (e.g. plugin rejects the
-    /// size) — ordinary refusals leave the session unchanged; observed window loss terminates it.
+    /// size) — the session is left unchanged.
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn set_size<O: EditorSessionOps>(
@@ -1361,15 +1338,14 @@ impl PluginEditorSession {
         ) {
             return Err(EditorSessionError::InvalidState);
         }
-        let result = ops.set_size(self.id, size);
-        self.observe_live_window_result(result)
+        ops.set_size(self.id, size).map_err(EditorSessionError::Ops)
     }
 
     /// Shows/hides the editor (`Attached ↔ Hidden`).
     ///
     /// # Errors
     /// [`EditorSessionError::InvalidState`] unless attached/hidden;
-    /// [`EditorSessionError::Ops`] on a refusal (ordinary refusals keep the session; window loss terminates it).
+    /// [`EditorSessionError::Ops`] on a refusal (session unchanged).
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn set_visibility<O: EditorSessionOps>(
@@ -1382,8 +1358,8 @@ impl PluginEditorSession {
         else {
             return Err(EditorSessionError::InvalidState);
         };
-        let result = ops.set_visibility(self.id, visible);
-        self.observe_live_window_result(result)?;
+        ops.set_visibility(self.id, visible)
+            .map_err(EditorSessionError::Ops)?;
         // A no-op transition emits no event — event consumers count
         // real state changes only.
         let unchanged = matches!(self.state, EditorSessionState::Attached { .. }) == visible;
@@ -1420,8 +1396,8 @@ impl PluginEditorSession {
         ) {
             return Err(EditorSessionError::InvalidState);
         }
-        let result = ops.set_focus(self.id, focused);
-        self.observe_live_window_result(result)
+        ops.set_focus(self.id, focused)
+            .map_err(EditorSessionError::Ops)
     }
 
     /// Delivers one key event (press or release) to the editor —
@@ -1443,8 +1419,8 @@ impl PluginEditorSession {
         ) {
             return Err(EditorSessionError::InvalidState);
         }
-        let result = ops.send_key(self.id, event);
-        self.observe_live_window_result(result)
+        ops.send_key(self.id, event)
+            .map_err(EditorSessionError::Ops)
     }
 
     /// Directs keyboard focus to `target` — non-fatal like
@@ -1468,8 +1444,8 @@ impl PluginEditorSession {
         ) {
             return Err(EditorSessionError::InvalidState);
         }
-        let result = ops.set_focus_target(self.id, target);
-        self.observe_live_window_result(result)
+        ops.set_focus_target(self.id, target)
+            .map_err(EditorSessionError::Ops)
     }
 
     /// Opens (`open = true`) or closes a plugin-owned popup of
@@ -1495,8 +1471,8 @@ impl PluginEditorSession {
         ) {
             return Err(EditorSessionError::InvalidState);
         }
-        let result = ops.set_popup(self.id, kind, open);
-        self.observe_live_window_result(result)
+        ops.set_popup(self.id, kind, open)
+            .map_err(EditorSessionError::Ops)
     }
 
     /// Re-parents the editor under a new `lease` (dock move / float /
@@ -1558,10 +1534,6 @@ impl PluginEditorSession {
         let request = self.begin_recover(mode)?;
         if self.editor_live {
             if let Err(error) = ops.close(self.id) {
-                if error == EditorOpError::WindowLost {
-                    self.notify_terminated(SessionFailCause::WindowLost);
-                    return Err(EditorSessionError::Ops(error));
-                }
                 self.mark_failed(fail_cause(error));
                 return Err(EditorSessionError::Ops(error));
             }
@@ -1987,7 +1959,6 @@ fn map_host_error(error: HostError) -> EditorOpError {
         HostError::Unsupported => EditorOpError::Unsupported,
         HostError::InvalidHandle | HostError::Failed => EditorOpError::HostLost,
         HostError::PluginFailed => EditorOpError::Plugin,
-        HostError::WindowLost => EditorOpError::WindowLost,
         HostError::Ipc => EditorOpError::Io,
         HostError::InvalidValue => EditorOpError::InvalidValue,
         HostError::EndpointUnavailable => EditorOpError::InvalidState,

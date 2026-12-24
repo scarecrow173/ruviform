@@ -763,7 +763,6 @@ fn editor_state_survives_real_abi_change_restore_and_rejection() {
 #[test]
 fn editor_processes_audio_as_pass_through() {
     let mut plugin = prepared_editor_plugin();
-    assert_eq!(plugin.event_loss_stats().unwrap().input_skipped, 0);
 
     let events = [Event::new(
         0,
@@ -779,7 +778,6 @@ fn editor_processes_audio_as_pass_through() {
     ));
     assert_eq!(left, vec![0.5_f32; FRAMES]);
     assert_eq!(right, vec![-0.25_f32; FRAMES]);
-    assert_eq!(plugin.event_loss_stats().unwrap().input_skipped, 1);
 }
 
 /// `test_editor` `error` mode through the real ABI (Issue #885):

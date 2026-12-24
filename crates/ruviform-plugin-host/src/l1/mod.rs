@@ -2964,11 +2964,6 @@ impl L1Child {
                     None => return Err(HostError::Ipc),
                 }
             }
-            if let wire::Command::RestoreState { bytes } = &cmd
-                && bytes.len() > wire::WIRE_MAX_STATE_ROUND_TRIP_BYTES as usize
-            {
-                return Err(HostError::StateTooLarge);
-            }
             inner.waiters.insert(seq, waiter);
         }
         let sent = {
@@ -3594,16 +3589,6 @@ impl L1Instance {
             _ => self.instance,
         };
         self.child.request(instance, cmd)
-    }
-
-    /// Read adapter loss without draining queued reports. Non-RT only.
-    pub(crate) fn event_loss_stats(
-        &mut self,
-    ) -> Result<Option<ruviform_plugin_core::EventLossStats>, HostError> {
-        match self.execute(wire::Command::QueryEventLoss)? {
-            wire::Reply::EventLoss(stats) => Ok(stats),
-            _ => Err(HostError::Ipc),
-        }
     }
 
     /// Drains the child's plugin→host report backlog over the wire

@@ -1641,11 +1641,6 @@ pub enum HostError {
     /// host's defined rejection for spec-validation failures (e.g.
     /// an illegal `lookahead_blocks`), which register no record.
     Ipc,
-    /// State exceeds the published L1 frame budget. The instance
-    /// remains live; an oversized restore is rejected before sending.
-    StateTooLarge,
-    /// A native editor window disappeared during the operation.
-    WindowLost,
     /// A `plugin_id` was registered twice — e.g. the same id claimed
     /// by both an in-process factory and an out-of-process spec.
     DuplicatePluginId,
@@ -1717,8 +1712,6 @@ impl fmt::Display for HostError {
             Self::Unsupported => f.write_str("operation not supported by this plugin"),
             Self::Failed => f.write_str("instance is in the terminal failed state"),
             Self::Ipc => f.write_str("inter-process transport failed"),
-            Self::StateTooLarge => f.write_str("plugin state exceeds the L1 frame budget"),
-            Self::WindowLost => f.write_str("native editor window was lost"),
             Self::DuplicatePluginId => f.write_str("plugin id already registered"),
             Self::InstanceLimit => f.write_str("child instance registry is full"),
             Self::EndpointUnavailable => {
