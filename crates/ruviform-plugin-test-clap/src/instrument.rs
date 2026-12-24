@@ -88,6 +88,7 @@ use crate::instrument_core::TestInstrumentCore;
 pub(crate) struct TestInstrumentShared {
     probe_midi2: bool,
     probe_report_order: bool,
+    probe_note_dialect: bool,
     /// The neutral lifecycle state machine, shared across threads.
     lifecycle: AtomicLifecycle,
     /// The gain parameter's current plain value, mirrored for the
@@ -110,6 +111,7 @@ impl TestInstrumentShared {
         let shared = Self {
             probe_midi2: false,
             probe_report_order: false,
+            probe_note_dialect: false,
             lifecycle: AtomicLifecycle::new(),
             gain_mirror: ParamMirror::new(GAIN_PARAM.default_value),
         };
@@ -196,6 +198,7 @@ impl clack_plugin::entry::DefaultPluginFactory for TestInstrumentClapPlugin {
         let mut shared = TestInstrumentShared::initialize()?;
         shared.probe_midi2 = std::env::var_os("RUVIFORM_RF1332_PROBE").is_some();
         shared.probe_report_order = std::env::var_os("RUVIFORM_RF1986_REPORT_ORDER").is_some();
+        shared.probe_note_dialect = std::env::var_os("RUVIFORM_RF2052_NOTE_DIALECT").is_some();
         Ok(shared)
     }
 
@@ -302,12 +305,131 @@ fn probe_report_order(events: &mut Events<'_>) {
     }
 }
 
+// Independent, opt-in ABI probe: inspect the actual CLAP kind and
+// PCKN before any fixture-side canonical conversion. Each successfully
+// executed case emits a separate raw CC receipt *after* the report
+// submissions. Missing or rejected input cannot manufacture a receipt.
+fn probe_note_dialect(events: &mut Events<'_>) {
+    use clack_common::events::event_types::MidiEvent;
+    use clack_common::events::spaces::CoreEventSpace;
+    use clack_common::events::{Match, Pckn};
+
+    let mut input = events.input.iter();
+    let Some(first) = input.next() else { return };
+    let Some(CoreEventSpace::Midi(cc)) = first.as_core_event() else {
+        return;
+    };
+    let [0xB0, 7, marker] = cc.data() else {
+        return;
+    };
+    if first.header().time() != 2 || cc.port_index() != 0 {
+        return;
+    }
+    let target = Pckn::new(
+        Match::Specific(0),
+        Match::Specific(2),
+        Match::Specific(60),
+        Match::All,
+    );
+    if (50..=52).contains(&marker) {
+        let Some(event) = input.next() else { return };
+        if event.header().time() != 7 || input.next().is_some() {
+            return;
+        }
+        let matches_abi = match (marker, event.as_core_event()) {
+            (50, Some(CoreEventSpace::NoteOn(note))) => {
+                note.pckn() == target && note.velocity().to_bits() == 1.0_f64.to_bits()
+            }
+            (51 | 52, Some(CoreEventSpace::NoteOff(note))) => {
+                note.pckn() == target && note.velocity().to_bits() == 0.0_f64.to_bits()
+            }
+            _ => false,
+        };
+        if !matches_abi {
+            return;
+        }
+    } else {
+        if input.next().is_some() {
+            return;
+        }
+        let ok = emit_note_dialect_report(events.output, target, marker);
+        if !ok {
+            return;
+        }
+    }
+    let _ = events
+        .output
+        .try_push(MidiEvent::new(21, 0, [0xB0, 119, marker]));
+}
+
+fn emit_note_dialect_report(
+    output: &mut OutputEvents<'_>,
+    target: clack_common::events::Pckn,
+    marker: u8,
+) -> bool {
+    use clack_common::events::event_types::{
+        MidiEvent, NoteChokeEvent, NoteEndEvent, NoteOffEvent, NoteOnEvent,
+    };
+    use clack_common::events::{Match, Pckn};
+    let addressed = |id| {
+        Pckn::new(
+            Match::Specific(0),
+            Match::Specific(2),
+            Match::Specific(60),
+            Match::Specific(id),
+        )
+    };
+    match marker {
+        53 | 61 => output
+            .try_push(MidiEvent::new(7, 0, [0x92, 60, 127]))
+            .is_ok(),
+        54 => output.try_push(MidiEvent::new(7, 0, [0x92, 60, 0])).is_ok(),
+        55 => output.try_push(NoteOnEvent::new(7, target, 1.0)).is_ok(),
+        56 => output.try_push(NoteOnEvent::new(7, target, 0.0)).is_ok(),
+        57 => output.try_push(NoteOffEvent::new(7, target, 0.0)).is_ok(),
+        58 => output.try_push(MidiEvent::new(7, 0, [0x82, 60, 0])).is_ok(),
+        // The identity-bearing reports have no common v21
+        // representation. Choke here is an intentionally unsupported
+        // plugin-output event; End must never become a key release.
+        59 => {
+            output
+                .try_push(NoteOnEvent::new(7, addressed(7), 1.0))
+                .is_ok()
+                && output
+                    .try_push(NoteOnEvent::new(8, addressed(8), 1.0))
+                    .is_ok()
+                && output
+                    .try_push(NoteOffEvent::new(9, addressed(7), 0.0))
+                    .is_ok()
+                && output.try_push(NoteEndEvent::new(10, addressed(7))).is_ok()
+                && output
+                    .try_push(NoteChokeEvent::new(11, addressed(8)))
+                    .is_ok()
+        }
+        // A tiny, positive structured attack still rounds to zero
+        // in the neutral u32 field and must not become a release.
+        60 => output
+            .try_push(NoteOnEvent::new(7, target, 0.25 / f64::from(u32::MAX)))
+            .is_ok(),
+        _ => false,
+    }
+}
+
 impl PluginNotePortsImpl for TestInstrumentMainThread<'_> {
     fn count(&self, is_input: bool) -> u32 {
-        u32::from(is_input || self.shared.probe_midi2 || self.shared.probe_report_order)
+        u32::from(
+            is_input
+                || self.shared.probe_midi2
+                || self.shared.probe_report_order
+                || self.shared.probe_note_dialect,
+        )
     }
     fn get(&self, index: u32, is_input: bool, writer: &mut NotePortInfoWriter) {
-        if index != 0 || (!is_input && !self.shared.probe_midi2 && !self.shared.probe_report_order)
+        if index != 0
+            || (!is_input
+                && !self.shared.probe_midi2
+                && !self.shared.probe_report_order
+                && !self.shared.probe_note_dialect)
         {
             return;
         }
@@ -493,6 +615,9 @@ impl<'a> PluginAudioProcessor<'a, TestInstrumentShared, TestInstrumentMainThread
         }
         if self.shared.probe_report_order {
             probe_report_order(&mut events);
+        }
+        if self.shared.probe_note_dialect {
+            probe_note_dialect(&mut events);
         }
         let mut views = match audio.port_pair(0) {
             Some(mut pair) => {

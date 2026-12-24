@@ -15,6 +15,8 @@
 
 #![cfg(feature = "l1-runner")]
 
+mod note_dialect_contract;
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
@@ -4919,6 +4921,50 @@ fn real_midi2_raw_delivery_and_reverse_note_attribute() {
         ),
     ];
     assert_eq!(reports, [pair[0], pair[1], pair[0], pair[1]]);
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
+/// Exercise the same real ABI cases through the existing v21
+/// child, including its report drain and cumulative event loss.
+#[test]
+#[ignore = "requires the test_instrument cdylib and l1-runner"]
+fn real_clap_note_dialect_v21_l1() {
+    if !note_dialect_contract::in_probe_process("real_clap_note_dialect_v21_l1", true) {
+        return;
+    }
+    assert_fixture_present();
+    let (mut host, handle) = instrument_host();
+    note_dialect_contract::check(|events| {
+        let before = host.audio_counters(handle).unwrap().completed_blocks;
+        let (result, deltas) = host_block_transport(
+            &mut host,
+            handle,
+            &mut [0.0; FRAMES],
+            &mut [0.0; FRAMES],
+            EventList::new(events, FRAMES_U32).unwrap(),
+            None,
+        );
+        assert_ne!(
+            result.unwrap().status,
+            ruviform_plugin_core::ProcessStatus::Error
+        );
+        assert_eq!(deltas.dropped, 0);
+        let until = Instant::now() + Duration::from_secs(2);
+        while host.audio_counters(handle).unwrap().completed_blocks == before {
+            assert!(Instant::now() < until, "real ABI block did not complete");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            host.audio_counters(handle).unwrap().completed_blocks,
+            before + 1
+        );
+        let mut reports = Vec::new();
+        host.drain_output_reports(handle, &mut reports).unwrap();
+        (reports, host.event_loss_stats(handle).unwrap().unwrap())
+    });
     host.execute(HostCommand::StopProcessing { handle })
         .unwrap();
     host.execute(HostCommand::Deactivate { handle }).unwrap();

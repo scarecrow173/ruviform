@@ -14,6 +14,8 @@
 //! `target/<profile>/`; a missing binary is an assertion failure, never a
 //! silent skip.
 
+mod note_dialect_contract;
+
 use std::path::PathBuf;
 
 use ruviform_audio_core::{
@@ -1011,6 +1013,23 @@ fn note_off(offset: u32) -> Event {
             velocity: 0,
         },
     )
+}
+
+/// Actual CLAP input-kind and output-report contract; the fixture's
+/// normal instrument conversion would mask a typed zero-attack bug.
+#[test]
+fn real_clap_note_dialect_v21_l0() {
+    if !note_dialect_contract::in_probe_process("real_clap_note_dialect_v21_l0", false) {
+        return;
+    }
+    let mut plugin = prepared_instrument_plugin();
+    note_dialect_contract::check(|events| {
+        let (result, _) = drive_block(&mut *plugin, events);
+        assert_ne!(result.status, ruviform_plugin_core::ProcessStatus::Error);
+        let mut reports = Vec::new();
+        plugin.drain_output_reports(&mut reports);
+        (reports, plugin.event_loss_stats().unwrap())
+    });
 }
 
 /// `test_instrument` note lifecycle through the production host

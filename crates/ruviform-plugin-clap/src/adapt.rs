@@ -912,7 +912,8 @@ pub(crate) fn translate_events<'a>(
 ///
 /// Defined skips (`None`): a `ParamValue` for an unknown id, a
 /// `CLAP_INVALID_ID`, or a non-finite value; a note event with wild
-/// channel/key targeting or a non-finite velocity; every other core
+/// channel/key targeting, a supplier id, a non-finite velocity, or
+/// an attack rounding to canonical zero; every other core
 /// event type (note-end/choke/expression, param-mod, transport,
 /// sysex, `Midi`/`Midi2`) and non-core event spaces — none carries an
 /// honest canonical payload *here*: `Midi`/`Midi2` decode through
@@ -987,13 +988,14 @@ pub(crate) fn translate_output_notice(
 /// [`translate_output_event`]. Channel and key must be concrete —
 /// wild targeting has no canonical note payload — and `port_index`
 /// narrows to the MIDI group with [`Match::All`] read as
-/// [`MidiGroup::ZERO`] (the default port, same as the input path's
-/// "pckn applied as if global" convention). `note_id` has no
-/// canonical field and is a defined narrowing. Velocity is a `f64`
-/// unit value: non-finite is a defined skip, finite values clamp
-/// into `[0, 1]` and scale to canonical `u32` — the inverse of the
-/// input path's `unit_f64`, same round-then-saturate law as the
-/// VST3 bridge's `norm_f32_to_u32`.
+/// [`MidiGroup::ZERO`] (the legacy default port convention).
+/// A specified `note_id` has no v21 canonical note-state field and
+/// is a defined skip: erasing it could update a sibling voice.
+/// Velocity is a `f64` unit value: non-finite is a defined skip,
+/// finite values clamp into `[0, 1]` and scale to canonical `u32`.
+/// A structured attack that quantizes to zero is also a defined
+/// skip, because the legacy canonical NoteOn(0) means release.
+/// Neither loss is replaced with a fabricated event.
 ///
 /// **RT contract:** RT-suitable — pure, allocation-free.
 #[cfg(any(test, feature = "host"))]
@@ -1003,6 +1005,9 @@ fn translate_note_event(
     velocity: f64,
     on: bool,
 ) -> Option<Event> {
+    if matches!(pckn.note_id, Match::Specific(_)) {
+        return None;
+    }
     let channel = match pckn.channel {
         Match::Specific(channel) => u8::try_from(channel)
             .ok()
@@ -1024,6 +1029,9 @@ fn translate_note_event(
     }
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let velocity = (velocity.clamp(0.0, 1.0) * f64::from(u32::MAX)).round() as u32;
+    if on && velocity == 0 {
+        return None;
+    }
     let kind = if on {
         MidiKind::NoteOn { key, velocity }
     } else {
