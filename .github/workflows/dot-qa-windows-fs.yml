@@ -1,0 +1,57 @@
+name: dot-qa-windows-fs
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-windows-fs.yml
+permissions:
+  contents: read
+jobs:
+  windows-fs:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1929-1928-windows-fs'
+    name: windows-fs (${{ matrix.issue }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - issue: 1929
+            sha: e2de09909128ea9e7443da77a9ad045dd3c25651
+          - issue: 1928
+            sha: e68bdb97614d623ab86688e95c85f0abf869e9c3
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout exact product commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Verify exact product commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+          git rev-parse HEAD
+      - name: Set up locked CI toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust
+          cache_save: "false"
+      - name: Windows target lint
+        run: cargo clippy --locked --profile ci -p ruviform-io-file --all-targets -- -D warnings
+      - name: Windows filesystem qualification
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --profile ci -p ruviform-io-file | tee "$RUNNER_TEMP/io-file.log"
+          if [[ "${{ matrix.issue }}" == 1929 ]]; then
+            grep -F "test root_open_preserves_unpaired_surrogates_without_aliasing ... ok" "$RUNNER_TEMP/io-file.log"
+            grep -F "test vfs::windows::tests::nt_path_preserves_unpaired_surrogates_in_all_namespace_prefixes ... ok" "$RUNNER_TEMP/io-file.log"
+            grep -F "test vfs::windows::tests::nt_path_rejects_unrepresentable_names_before_open ... ok" "$RUNNER_TEMP/io-file.log"
+          else
+            grep -F "test staged_publish_supports_full_length_destination_components ... ok" "$RUNNER_TEMP/io-file.log"
+            grep -F "test staged_publish_measures_utf16_units_not_unicode_scalars ... ok" "$RUNNER_TEMP/io-file.log"
+          fi
