@@ -7245,13 +7245,21 @@ mod tests {
             } else {
                 b"old-mirror"
             };
-            assert_eq!(comp_wrapper.stored.borrow().as_slice(), component, "{point:?}");
+            assert_eq!(
+                comp_wrapper.stored.borrow().as_slice(),
+                component,
+                "{point:?}"
+            );
             assert_eq!(
                 ctrl_wrapper.component_state.borrow().as_slice(),
                 mirror,
                 "{point:?}"
             );
-            assert_eq!(*ctrl_wrapper.controller_state.borrow(), b"old-private", "{point:?}");
+            assert_eq!(
+                *ctrl_wrapper.controller_state.borrow(),
+                b"old-private",
+                "{point:?}"
+            );
             assert_eq!(log.borrow().as_slice(), &calls[..call_count], "{point:?}");
         }
     }
