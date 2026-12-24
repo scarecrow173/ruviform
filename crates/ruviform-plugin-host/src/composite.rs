@@ -1064,6 +1064,23 @@ impl PluginHost {
         }
     }
 
+    /// Internal editor observation seam: generation-checked, non-consuming
+    /// view of the L1 audio instance's published lifecycle. The reader
+    /// carries only this mint's mirror, never a child/process owner.
+    pub(crate) fn editor_session_lifecycle_reader(
+        &self,
+        handle: PluginHandle,
+    ) -> Option<Box<dyn Fn() -> LifecycleState>> {
+        let index = handle.slot() as usize;
+        if self.generations.get(index).copied() != Some(handle.generation()) {
+            return None;
+        }
+        match self.instances.get(index)?.as_ref()? {
+            Slot::OutOfProcess(instance) => Some(instance.editor_session_lifecycle_reader()),
+            Slot::InProcess(_) | Slot::OutOfProcessVideo(_) => None,
+        }
+    }
+
     /// The instance's negotiated capability mask — the `Hello`
     /// advertisement its L1 child carried (wire v6; `0` when the
     /// child advertised nothing). The GUI verb family gates per
@@ -4867,6 +4884,46 @@ mod tests {
         host.execute(HostCommand::Destroy { handle: h2 }).unwrap();
         assert!(route_pool(&host).is_empty());
         assert!(child.is_terminal());
+    }
+
+    /// Failed mirror publication precedes the terminal notification when
+    /// the driver has not yet supplied an exit status. A session observing
+    /// the exact mint does not need to race that status-dependent queue.
+    #[test]
+    fn editor_lifecycle_readers_observe_pending_child_exit_without_consuming() {
+        let child = L1Child::test_fixture(0);
+        let (mut host, first, second) = pooled_host(&child);
+        let first_reader = host.editor_session_lifecycle_reader(first).unwrap();
+        let second_reader = host.editor_session_lifecycle_reader(second).unwrap();
+        assert_eq!(first_reader(), LifecycleState::Created);
+        assert_eq!(second_reader(), LifecycleState::Created);
+
+        child.test_converge_without_exit();
+        assert_eq!(first_reader(), LifecycleState::Failed);
+        assert_eq!(second_reader(), LifecycleState::Failed);
+        assert!(host.try_recv_notification().is_none());
+
+        // The driver's later observed exit is still available to the
+        // original notification owner for both generations/handles.
+        child.test_converge();
+        let mut handles = Vec::new();
+        while let Some(HostNotification::InstanceFailed { handle, exit, .. }) =
+            host.try_recv_notification()
+        {
+            assert_eq!(exit.code, Some(1));
+            handles.push(handle);
+        }
+        assert_eq!(handles.len(), 2);
+        assert!(handles.contains(&first) && handles.contains(&second));
+        assert_eq!(first_reader(), LifecycleState::Failed);
+        assert_eq!(second_reader(), LifecycleState::Failed);
+
+        host.execute(HostCommand::Destroy { handle: first })
+            .unwrap();
+        host.execute(HostCommand::Destroy { handle: second })
+            .unwrap();
+        assert_eq!(first_reader(), LifecycleState::Destroyed);
+        assert_eq!(second_reader(), LifecycleState::Destroyed);
     }
 
     /// `Dedicated` is the capacity-1 route: the facade is the

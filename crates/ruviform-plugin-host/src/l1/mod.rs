@@ -3849,6 +3849,14 @@ impl L1Instance {
         data::mirror_decode(self.rt_state.load(Ordering::Acquire))
     }
 
+    /// Clone only the exact mint's atomic mirror for a UI-owned session
+    /// reader. It survives slot retirement, which publishes Destroyed,
+    /// but cannot keep the plugin instance or its process alive.
+    pub(crate) fn editor_session_lifecycle_reader(&self) -> Box<dyn Fn() -> LifecycleState> {
+        let mirror = Arc::clone(&self.rt_state);
+        Box::new(move || data::mirror_decode(mirror.load(Ordering::Acquire)))
+    }
+
     /// The `process` equivalent — the RT leg of the data plane.
     /// Stages the input into `staging_in[seq % D]`, submits the
     /// doorbell seq on the `submit` channel (`try_push` only), drains
