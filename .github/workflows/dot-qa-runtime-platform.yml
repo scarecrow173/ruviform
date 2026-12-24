@@ -19,20 +19,27 @@ jobs:
         include:
           - issue: 1935
             os: ubuntu-latest
-            sha: d9de9913c4e0d2f224f456606ab6deb88e611b0e
+            sha: 7c791e64a6905261ce53fa42cda72d9f3be80957
           - issue: 1935
             os: windows-latest
-            sha: d9de9913c4e0d2f224f456606ab6deb88e611b0e
-          - issue: 1908
+            sha: 7c791e64a6905261ce53fa42cda72d9f3be80957
+          - issue: winmm-probe
             os: windows-latest
             sha: 80c57da44fc938131e8d990b22076bcba4fab121
-          - issue: 1913
-            os: windows-latest
-            sha: a255b04075da2d82c4fd1b9b04a7fd759ef640d8
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
     steps:
+      - name: Checkout QA-only raw WinMM probe
+        if: matrix.issue == 'winmm-probe'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Preserve raw probe source
+        if: matrix.issue == 'winmm-probe'
+        shell: bash
+        run: cp qa/rf1908-raw-winmm.rs "$RUNNER_TEMP/rf1908-raw-winmm.rs"
       - name: Checkout exact product commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -104,3 +111,12 @@ jobs:
           cargo test --locked --profile ci -p ruviform-exec --test windows_mmcss -- --ignored --nocapture |& tee "$RUNNER_TEMP/mmcss.log"
           grep -F 'test public_pro_audio_matches_native_task_and_restores_priority ... ok' "$RUNNER_TEMP/mmcss.log"
           grep -E 'verdict: (Pass|NotRun)' "$RUNNER_TEMP/mmcss.log"
+      - name: Independent raw WinMM open diagnostic
+        if: matrix.issue == 'winmm-probe'
+        shell: bash
+        run: |
+          cp "$RUNNER_TEMP/rf1908-raw-winmm.rs" crates/ruviform-midi-device/tests/dot_raw_winmm_probe.rs
+          set -o pipefail
+          cargo test --locked --profile ci -p ruviform-midi-device --test dot_raw_winmm_probe -- --nocapture |& tee "$RUNNER_TEMP/raw-winmm.log"
+          grep -F 'test raw_gs_wavetable_open_flags ... ok' "$RUNNER_TEMP/raw-winmm.log"
+          grep -E 'raw WinMM (index=|NotRun:)' "$RUNNER_TEMP/raw-winmm.log"
