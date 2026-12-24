@@ -266,6 +266,14 @@ pub trait Plugin: PluginProcessor {
     /// Serializes plugin state into an opaque byte stream
     /// (plugin-defined encoding).
     ///
+    /// A host-provided serialization boundary must exclude concurrent
+    /// process calls on the same instance. Non-RT alone is not such a
+    /// boundary. The L1 runner serializes the complete byte exchange
+    /// against that instance's blocks without a lifecycle restart;
+    /// on Windows, overlapping submitted blocks receive an explicit
+    /// fallback instead of waiting on the state hook. This does not
+    /// elevate ad-hoc capture to a plugin-declared state agreement.
+    ///
     /// **RT contract:** non-RT only — may allocate.
     ///
     /// # Errors
@@ -280,6 +288,9 @@ pub trait Plugin: PluginProcessor {
     }
 
     /// Restores a byte stream produced by [`Plugin::save_state`].
+    ///
+    /// The same process-exclusion requirement as save applies to the
+    /// whole restore, including adapter readback and controller fold.
     ///
     /// **RT contract:** non-RT only — may allocate.
     ///
