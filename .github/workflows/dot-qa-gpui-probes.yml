@@ -10,44 +10,46 @@ permissions:
 jobs:
   gpui-probes:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1933-1931-gpui-probes'
-    name: gpui-probe (${{ matrix.issue }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    name: gpui-probe (1936, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - issue: 1933
-            sha: ce61a456631c53ffc0b76a35735447807064aec1
-            test: render::capture_loss::tests::capture_loss_without_focus_loss_cancels_only_old_drag
-          - issue: 1931
-            sha: 5893d1626dd13a755bdeb380442bf584377a0f20
-            test: render::tests::ordinary_components_publish_platform_accessibility_nodes
+        os: [windows-latest]
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       GIT_TERMINAL_PROMPT: "0"
+      EXACT_SHA: "e61738dd4d64bc82485f0cdd21007e7299591618"
+      TEST_NAME: "gpui_driver::surface::tests::native_sibling_z_values_not_assignment_order_and_release_reacquire"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ matrix.sha }}
+          ref: ${{ env.EXACT_SHA }}
           persist-credentials: false
       - name: Verify exact product commit
+        shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+          test "$(git rev-parse HEAD)" = "$EXACT_SHA"
           git rev-parse HEAD
       - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
-          tools: rust
+          tools: ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust sccache' || 'rust' }}
           cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        if: vars.CI_SCCACHE_DISABLE != '1'
+        with:
+          mode: read-only
       - uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
+        if: runner.os == 'Linux'
         with:
           profile: headless
-      - name: Install audio and linker dependencies
+      - name: Install audio and linker dependencies (Linux)
+        if: runner.os == 'Linux'
         run: bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends binutils lld libasound2-dev libudev-dev
-      - name: Run exact test through GPUI test backend
-        env:
-          TEST_NAME: ${{ matrix.test }}
+      - name: Run all GPUI lib tests through the simulated backend
+        shell: bash
         run: |
           set -o pipefail
           cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --lib -- --nocapture | tee "$RUNNER_TEMP/result.log"
