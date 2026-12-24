@@ -233,7 +233,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::time::{Duration, Instant};
@@ -302,6 +302,16 @@ impl PluginFormat {
         match self {
             Self::Vst3 => RUN_ID,
             Self::Clap => CLAP_RUN_ID,
+        }
+    }
+
+    /// The real embedded fixture editor's registered HWND class. The
+    /// window class is queryable cross-process; child caption text need
+    /// not be (GetWindowTextW is limited for foreign controls).
+    fn editor_hwnd_class(self) -> &'static str {
+        match self {
+            Self::Vst3 => "RuviformTestEditor",
+            Self::Clap => "RuviformClapTestEditor",
         }
     }
 
@@ -1253,6 +1263,7 @@ struct OosRoute {
     descriptor: PluginDescriptor,
     /// The L1 runner executable the route spawns.
     program: std::ffi::OsString,
+    editor_class: &'static str,
 }
 
 /// Bound on `Instantiate` retries after a pre-mint
@@ -1293,23 +1304,14 @@ fn oos_instantiate(host: &mut PluginHost, plugin_id: &str) -> Result<PluginHandl
     unreachable!("the loop exits only through `return`")
 }
 
-/// The runner executable the `l1-runner` feature builds — resolved
-/// as a `current_exe` sibling (the `cargo run`/`cargo build`
-/// layout) or its parent directory (the `cargo test` `deps/`
-/// layout). `None` means the artifact is absent — the honest
-/// capability-refusal input, never a fabricated claim.
+/// The runner executable the `l1-runner` feature builds — use the
+/// shared Cargo final-artifact lookup, including internal build-dir
+/// test layouts. `None` means the artifact is absent, never a fabricated
+/// capability claim.
 fn l1_runner_program(format: PluginFormat) -> Option<std::ffi::OsString> {
-    let file_name = format.l1_runner_file_name();
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    for candidate in [
-        dir.join(&file_name),
-        dir.parent().unwrap_or(dir.as_path()).join(&file_name),
-    ] {
-        if candidate.is_file() {
-            return Some(candidate.into_os_string());
-        }
-    }
-    None
+    ruviform_plugin_core::resolve_workspace_fixture_artifact(None, &format.l1_runner_file_name())
+        .ok()
+        .map(PathBuf::into_os_string)
 }
 
 /// The Issue #886 claim-gate probe — runs once per lane session,
@@ -1366,6 +1368,7 @@ fn probe_out_of_process_route(
     floating.then_some(OosRoute {
         descriptor,
         program,
+        editor_class: format.editor_hwnd_class(),
     })
 }
 
@@ -15963,10 +15966,8 @@ const OOS_WEDGE_STREAK: u32 = 12;
 
 /// The child-owned floating container class — `open_floating`'s
 /// `RuviformL1GuiContainer` toplevel in the L1 child process
-/// (`plugin-export/gui.rs`). The window oracle attributes it by
-/// `pid != own_pid`: no public child-pid accessor exists, so the
-/// class name plus foreign-pid membership is the honest
-/// substitute.
+/// (`plugin-export/gui.rs`). The independent process snapshot attributes it
+/// to the exact newly spawned dedicated runner.
 const OOS_CONTAINER_CLASS: &str = "RuviformL1GuiContainer";
 
 /// `test_editor`'s `Fault` parameter (`ParamId(0)`, plain `[0.0,9.0]`)
@@ -16121,37 +16122,167 @@ fn oos_arm_fault(host: &mut PluginHost, handle: PluginHandle, normalized: f64) -
     false
 }
 
-/// Bounded poll for the child-owned floating container — the L1
-/// child's `RuviformL1GuiContainer` toplevel attributed by
-/// `pid != own_pid` (no public child-pid accessor exists; the
-/// class + foreign-pid pair is the honest substitute). Returns the
-/// container HWND plus its enumerated children, or `None` when the
-/// window never appeared inside the bound.
+/// Identify the actual newly spawned runner. The dedicated lane owns a single
+/// direct child of the requested executable, never just any foreign PID.
+fn new_runner_pid(before: &[u32], after: &[u32]) -> Option<u32> {
+    let mut added = after.iter().copied().filter(|pid| !before.contains(pid));
+    let pid = added.next()?;
+    added.next().is_none().then_some(pid)
+}
+
+#[cfg(test)]
+#[test]
+fn runner_window_attribution_refuses_preexisting_or_ambiguous_children() {
+    assert_eq!(new_runner_pid(&[11], &[11]), None);
+    assert_eq!(new_runner_pid(&[11], &[11, 12]), Some(12));
+    assert_eq!(new_runner_pid(&[11], &[11, 12, 13]), None);
+}
+
+/// Attribute a real embedded fixture editor by native class, immediate
+/// parent, PID and UI-thread identity. Cross-process GetWindowTextW is
+/// not a reliable child-control identity oracle; retain it as diagnostics.
+fn fixture_child_matches(
+    child: &ChildWindowFacts,
+    observation: &ChildWindowObservation,
+    pid: u32,
+    editor_class: &str,
+) -> bool {
+    if !child.attach.parent_matches
+        || !child.attach.alive
+        || child.thread_id != observation.container_thread
+    {
+        return false;
+    }
+    let facts = oschild::inventory(child.hwnd);
+    facts.alive
+        && facts.process_id == Some(pid)
+        && facts.thread_id == Some(observation.container_thread)
+        && facts
+            .class_name
+            .as_ref()
+            .is_ok_and(|class| class.as_str() == editor_class)
+}
+
 #[cfg(windows)]
-fn oos_observe_floating_window() -> Option<(u64, ChildWindowObservation)> {
-    let own_pid = std::process::id();
-    let deadline = Instant::now() + OOS_NOTIFY_TIMEOUT;
-    loop {
-        let inv = ospres::inventory();
-        if let Some(window) = inv.windows.iter().find(|window| {
-            window.class_name.as_deref() == Some(OOS_CONTAINER_CLASS)
-                && window.pid.is_some_and(|pid| pid != own_pid)
-        }) {
-            return Some((window.hwnd, oschild::observe(window.hwnd)));
+#[test]
+#[ignore = "requires built real VST3/CLAP fixture and L1 runner artifacts"]
+fn native_l1_floating_window_roundtrip_real_abi() {
+    for format in [PluginFormat::Vst3, PluginFormat::Clap] {
+        let program = l1_runner_program(format).expect("dedicated L1 runner artifact");
+        let fixture = PathBuf::from(&program)
+            .parent()
+            .expect("runner parent directory")
+            .join(format.fixture_lib_name());
+        let library = PluginLibrary::load(format, &fixture)
+            .unwrap_or_else(|error| panic!("load real editor fixture: {error}"));
+        let descriptor = library
+            .descriptors()
+            .iter()
+            .find(|d| d.name == "test_editor")
+            .copied()
+            .expect("real test_editor descriptor");
+        let mut host = PluginHost::new();
+        let mut spec = OutOfProcessSpec::new(descriptor, program.clone());
+        spec.isolation = OutOfProcessIsolation::Dedicated;
+        host.register_out_of_process(spec).unwrap();
+        let before = ospres::runner_children(&program).unwrap();
+        let handle = oos_instantiate(&mut host, descriptor.id).unwrap();
+        let pid = new_runner_pid(&before, &ospres::runner_children(&program).unwrap())
+            .expect("one newly spawned dedicated runner");
+
+        let mut steps = Vec::new();
+        let mut failure = None;
+        assert!(
+            oos_drive_to_processing(&mut host, handle, &mut steps, &mut failure),
+            "{failure:?}; {steps:?}"
+        );
+        let mut sessions = PluginEditorSessions::new();
+        let id = sessions.begin_session(handle).unwrap();
+        let session = sessions.session_mut(id).unwrap();
+        session
+            .open(
+                &mut L1EditorOps::new(&mut host, handle),
+                &ParentSlotLease::new(0),
+                editor_size(),
+                AttachMode::Floating,
+            )
+            .unwrap();
+        let editor_class = format.editor_hwnd_class();
+        let (container, observation) = oos_observe_floating_window(pid, editor_class).unwrap();
+        let editor = observation
+            .children
+            .iter()
+            .find(|child| fixture_child_matches(child, &observation, pid, editor_class))
+            .expect("real embedded fixture child")
+            .hwnd;
+        // Open establishes the HWND; visibility is a separate explicit
+        // verb in this ownerless topology. The native visibility flag is
+        // not a claim about physical screen pixels or focus.
+        for visible in [true, false, true] {
+            session
+                .set_visibility(&mut L1EditorOps::new(&mut host, handle), visible)
+                .unwrap();
+            assert!(wait_real_condition(
+                || oschild::observe(container).children.iter().any(|child| {
+                    child.hwnd == editor
+                        && child.attach.alive
+                        && child.attach.parent_matches
+                        && child.attach.visible == visible
+                }),
+                OOS_NOTIFY_TIMEOUT,
+            ));
         }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
+        eprintln!(
+            "real ABI {}: runner={pid}, container={container}, children={}",
+            descriptor.id,
+            observation.children.len()
+        );
+        session
+            .close(&mut L1EditorOps::new(&mut host, handle))
+            .unwrap();
+        assert!(oos_wait_floating_gone(pid));
+        host.execute(HostCommand::StopProcessing { handle })
+            .unwrap();
+        host.execute(HostCommand::Deactivate { handle }).unwrap();
+        host.execute(HostCommand::Destroy { handle }).unwrap();
     }
 }
 
-/// Off-Windows stub — the claim gate keeps this unreachable (the
-/// capability is never claimed outside Windows), but the case must
-/// still compile per-target.
-#[cfg(not(windows))]
-fn oos_observe_floating_window() -> Option<(u64, ChildWindowObservation)> {
-    None
+/// Bounded poll of the exact child and class. The general 256-window
+/// presentation prefix is not an existence oracle. Both a missing and an
+/// ambiguous container are errors, including for a hidden floating window.
+fn oos_observe_floating_window(
+    pid: u32,
+    editor_class: &str,
+) -> Result<(u64, ChildWindowObservation), String> {
+    let deadline = Instant::now() + OOS_NOTIFY_TIMEOUT;
+    loop {
+        let windows = ospres::windows_for_process_class(pid, OOS_CONTAINER_CLASS)?;
+        match windows.as_slice() {
+            [window] => {
+                let observation = oschild::observe(*window);
+                if observation
+                    .children
+                    .iter()
+                    .any(|child| fixture_child_matches(child, &observation, pid, editor_class))
+                {
+                    return Ok((*window, observation));
+                }
+            }
+            [] => {}
+            _ => {
+                return Err(format!(
+                    "runner pid {pid}: multiple floating containers {windows:?}"
+                ));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "runner pid {pid}: no unique floating container with real editor child inside the bound; last containers {windows:?}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Bounded polls for the instance's `Failed` convergence and its
@@ -16230,6 +16361,11 @@ const OOS_RT_CALL_BOUND: Duration = Duration::from_millis(250);
 /// `Fail`, never absorbed.
 const OOS_RT_PUMP_JOIN_BOUND: Duration = Duration::from_secs(10);
 
+/// Bounded observation window for one actual delivery while the editor is attached.
+/// The paced pump may still be filling its lookahead or recovering backpressure
+/// when the GUI verbs finish; a premature stop was not evidence of an RT fault.
+const OOS_RT_ATTACHED_DELIVERY_BOUND: Duration = Duration::from_secs(2);
+
 /// What the detached-leg pump thread observed — the cross-thread
 /// half of `real-session-rt-boundary`'s oracle. Every field is a
 /// measurement, never a claim: `calls`/`continued`/`errors` count
@@ -16265,7 +16401,11 @@ struct RtPumpReport {
 /// call path). Buffers and views are stack/borrowed per call — no
 /// heap traffic in the loop; a view-construction failure counts as
 /// an honest error, never a panic.
-fn oos_rt_pump(mut endpoint: PluginEndpoint, stop: &AtomicBool) -> RtPumpReport {
+fn oos_rt_pump(
+    mut endpoint: PluginEndpoint,
+    stop: &AtomicBool,
+    completed: &AtomicU64,
+) -> RtPumpReport {
     let mut report = RtPumpReport::default();
     let wall = Instant::now();
     let in_left = [0.5_f32; OOS_FRAMES];
@@ -16317,43 +16457,80 @@ fn oos_rt_pump(mut endpoint: PluginEndpoint, stop: &AtomicBool) -> RtPumpReport 
                 report.first_error.get_or_insert_with(|| error.to_string());
             }
         }
+        // Publish after the measured call and its accounting; the caller
+        // may not treat an in-flight call as a real completed block.
+        completed.store(report.calls, Ordering::Release);
         std::thread::sleep(OOS_RT_PUMP_PERIOD);
     }
     report.wall_ns = u64::try_from(wall.elapsed().as_nanos()).unwrap_or(u64::MAX);
     report
 }
 
-/// Bounded absence poll — the inverse of
-/// [`oos_observe_floating_window`]: `true` once no
-/// `RuviformL1GuiContainer` toplevel with a foreign pid remains
-/// (the child's `CloseGui` teardown removed it). `false` means a
-/// container lingered at the deadline — an honest teardown
-/// failure, never synthesized.
-#[cfg(windows)]
-fn oos_wait_floating_gone() -> bool {
-    let own_pid = std::process::id();
+/// Conservative lower bound: the drop and passthrough counters can refer to
+/// the same call, so overlapping them is allowed only in the fail-safe
+/// direction. Never infer a real delivery from a successful call's status.
+fn pump_matched_lower_bound(calls: u64, passthrough: u64, dropped: u64) -> u64 {
+    calls.saturating_sub(passthrough).saturating_sub(dropped)
+}
+
+#[cfg(test)]
+#[test]
+fn short_rt_pump_window_cannot_be_misreported_as_delivery() {
+    assert_eq!(pump_matched_lower_bound(3, 2, 2), 0);
+    assert_eq!(pump_matched_lower_bound(4, 2, 2), 0);
+    assert_eq!(pump_matched_lower_bound(5, 2, 2), 1);
+}
+
+/// Wait for a genuine delivered block during the attached interval, not a
+/// blind sleep or a reduced oracle. The start reads counters before calls;
+/// the end reads calls before counters. Any overlap with an in-flight call
+/// therefore only underestimates delivery.
+fn wait_attached_pump_delivery(
+    host: &PluginHost,
+    handle: PluginHandle,
+    completed: &AtomicU64,
+    start_calls: u64,
+    start_passthrough: u64,
+    start_dropped: u64,
+) -> Option<u64> {
+    let deadline = Instant::now() + OOS_RT_ATTACHED_DELIVERY_BOUND;
+    loop {
+        let calls = completed
+            .load(Ordering::Acquire)
+            .saturating_sub(start_calls);
+        let counters = host.audio_counters(handle)?;
+        let matched = pump_matched_lower_bound(
+            calls,
+            counters
+                .passthrough_submits
+                .saturating_sub(start_passthrough),
+            counters.dropped_submits.saturating_sub(start_dropped),
+        );
+        if matched > 0 {
+            return Some(matched);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(OOS_RT_PUMP_PERIOD);
+    }
+}
+
+/// The same untruncated PID/class query proves absence after CloseGui.
+/// A native observation error cannot produce a successful close verdict.
+fn oos_wait_floating_gone(pid: u32) -> bool {
     let deadline = Instant::now() + OOS_NOTIFY_TIMEOUT;
     loop {
-        let inv = ospres::inventory();
-        if !inv.windows.iter().any(|window| {
-            window.class_name.as_deref() == Some(OOS_CONTAINER_CLASS)
-                && window.pid.is_some_and(|pid| pid != own_pid)
-        }) {
-            return true;
+        match ospres::windows_for_process_class(pid, OOS_CONTAINER_CLASS) {
+            Ok(windows) if windows.is_empty() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
         }
         if Instant::now() >= deadline {
             return false;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-/// Off-Windows stub — no container exists; the claim gate keeps
-/// this unreachable anyway (the capability is never claimed
-/// outside Windows).
-#[cfg(not(windows))]
-fn oos_wait_floating_gone() -> bool {
-    true
 }
 
 /// Records one session verb's step row driven under the running
@@ -16461,6 +16638,10 @@ fn oos_session_body(
     }
     steps.push(json!({ "step": "register_route", "verdict": "pass" }));
 
+    let before = match ospres::runner_children(&route.program) {
+        Ok(before) => before,
+        Err(error) => return fail(format!("runner process baseline: {error}")),
+    };
     let handle = match oos_instantiate(&mut host, route.descriptor.id) {
         Ok(handle) => {
             steps.push(json!({ "step": "instantiate", "verdict": "pass" }));
@@ -16474,6 +16655,23 @@ fn oos_session_body(
         }
     };
     extras.insert("plugin_id".to_string(), json!(route.descriptor.id));
+    let runner_pid = match ospres::runner_children(&route.program) {
+        Ok(after) => new_runner_pid(&before, &after),
+        Err(error) => {
+            record_obs_fail(&mut steps, &mut failure, "runner_pid", error);
+            None
+        }
+    };
+    if let Some(pid) = runner_pid {
+        steps.push(json!({ "step": "runner_pid", "verdict": "pass", "pid": pid }));
+    } else if failure.is_none() {
+        record_obs_fail(
+            &mut steps,
+            &mut failure,
+            "runner_pid",
+            "dedicated runner process is absent or ambiguous",
+        );
+    }
 
     // --- negotiated GUI_FLOATING gate (claim condition d re-checked
     // on the case's own spawn) -----------------------------------
@@ -16576,12 +16774,15 @@ fn oos_session_body(
 
     // --- child-owned floating window oracle ----------------------
     // The container toplevel lives in the *child* process —
-    // `ospres::inventory` attributes it by class + foreign pid;
+    // the independent query attributes it by the newly spawned runner PID and class;
     // `oschild::observe` then enumerates the fixture's editor child
     // HWND under it (query-only Win32, cross-process safe).
     if attached_ok {
-        match oos_observe_floating_window() {
-            Some((container, observation)) => {
+        match runner_pid
+            .ok_or_else(|| "no proven runner PID".to_string())
+            .and_then(|pid| oos_observe_floating_window(pid, route.editor_class))
+        {
+            Ok((container, observation)) => {
                 let child_hwnds: Vec<u64> = observation.children.iter().map(|c| c.hwnd).collect();
                 extras.insert("floating_container_hwnd".to_string(), json!(container));
                 extras.insert("floating_children".to_string(), json!(child_hwnds));
@@ -16601,14 +16802,8 @@ fn oos_session_body(
                     }));
                 }
             }
-            None => {
-                record_obs_fail(
-                    &mut steps,
-                    &mut failure,
-                    "floating_child_window",
-                    "no RuviformL1GuiContainer toplevel with a foreign pid \
-                     appeared inside the bound",
-                );
+            Err(error) => {
+                record_obs_fail(&mut steps, &mut failure, "floating_child_window", error);
             }
         }
     }
@@ -17958,6 +18153,10 @@ fn oos_rt_boundary_body(
     }
     steps.push(json!({ "step": "register_route", "verdict": "pass" }));
 
+    let before = match ospres::runner_children(&route.program) {
+        Ok(before) => before,
+        Err(error) => return fail(format!("runner process baseline: {error}")),
+    };
     let handle = match oos_instantiate(&mut host, route.descriptor.id) {
         Ok(handle) => {
             steps.push(json!({ "step": "instantiate", "verdict": "pass" }));
@@ -17971,6 +18170,23 @@ fn oos_rt_boundary_body(
         }
     };
     extras.insert("plugin_id".to_string(), json!(route.descriptor.id));
+    let runner_pid = match ospres::runner_children(&route.program) {
+        Ok(after) => new_runner_pid(&before, &after),
+        Err(error) => {
+            record_obs_fail(&mut steps, &mut failure, "runner_pid", error);
+            None
+        }
+    };
+    if let Some(pid) = runner_pid {
+        steps.push(json!({ "step": "runner_pid", "verdict": "pass", "pid": pid }));
+    } else if failure.is_none() {
+        record_obs_fail(
+            &mut steps,
+            &mut failure,
+            "runner_pid",
+            "dedicated runner process is absent or ambiguous",
+        );
+    }
 
     // --- negotiated GUI_FLOATING re-check on this spawn --------
     let floating = host
@@ -18128,12 +18344,14 @@ fn oos_rt_boundary_body(
         None
     };
     let stop = Arc::new(AtomicBool::new(false));
+    let completed = Arc::new(AtomicU64::new(0));
     let (report_tx, report_rx) = mpsc::channel::<RtPumpReport>();
     let pump_thread = if failure.is_none() {
         endpoint.map(|endpoint| {
             let stop = Arc::clone(&stop);
+            let completed = Arc::clone(&completed);
             std::thread::spawn(move || {
-                let report = oos_rt_pump(endpoint, &stop);
+                let report = oos_rt_pump(endpoint, &stop, &completed);
                 // The send is the join signal — a dead receiver
                 // only means the caller already gave up.
                 let _ = report_tx.send(report);
@@ -18206,11 +18424,26 @@ fn oos_rt_boundary_body(
         }
     }
 
+    let attached_start = if attached_ok {
+        host.audio_counters(handle).map(|counters| {
+            (
+                completed.load(Ordering::Acquire),
+                counters.passthrough_submits,
+                counters.dropped_submits,
+            )
+        })
+    } else {
+        None
+    };
+
     // --- child-owned floating window oracle — the same class +
-    // foreign-pid attribution the crash/hang cases use ---------
+    // exact child PID attribution the crash/hang cases use ---------
     if attached_ok {
-        match oos_observe_floating_window() {
-            Some((container, observation)) => {
+        match runner_pid
+            .ok_or_else(|| "no proven runner PID".to_string())
+            .and_then(|pid| oos_observe_floating_window(pid, route.editor_class))
+        {
+            Ok((container, observation)) => {
                 let child_hwnds: Vec<u64> = observation.children.iter().map(|c| c.hwnd).collect();
                 extras.insert("floating_container_hwnd".to_string(), json!(container));
                 extras.insert("floating_children".to_string(), json!(child_hwnds));
@@ -18230,14 +18463,8 @@ fn oos_rt_boundary_body(
                     }));
                 }
             }
-            None => {
-                record_obs_fail(
-                    &mut steps,
-                    &mut failure,
-                    "floating_child_window",
-                    "no RuviformL1GuiContainer toplevel with a foreign pid \
-                     appeared inside the bound",
-                );
+            Err(error) => {
+                record_obs_fail(&mut steps, &mut failure, "floating_child_window", error);
             }
         }
 
@@ -18283,6 +18510,26 @@ fn oos_rt_boundary_body(
                 sessions.session_mut(id).map(|session| {
                     session.set_focus(&mut L1EditorOps::new(&mut host, handle), true)
                 }),
+            );
+        }
+    }
+
+    if attached_ok && failure.is_none() {
+        let matched = attached_start.and_then(|(calls, passthrough, dropped)| {
+            wait_attached_pump_delivery(&host, handle, &completed, calls, passthrough, dropped)
+        });
+        if let Some(matched) = matched {
+            steps.push(json!({
+                "step": "attached_pump_delivery",
+                "verdict": "pass",
+                "matched_lower_bound": matched,
+            }));
+        } else {
+            record_obs_fail(
+                &mut steps,
+                &mut failure,
+                "attached_pump_delivery",
+                "no proven delivered block during the bounded attached editor interval",
             );
         }
     }
@@ -18376,7 +18623,7 @@ fn oos_rt_boundary_body(
         // included), or drops as backpressure; a dropped submit
         // can *also* substitute its output, so the subtraction
         // underestimates, never fabricates.
-        let matched_lb = calls.saturating_sub(passthrough).saturating_sub(dropped);
+        let matched_lb = pump_matched_lower_bound(calls, passthrough, dropped);
         extras.insert(
             "pump_counters".to_string(),
             json!({
@@ -18490,7 +18737,7 @@ fn oos_rt_boundary_body(
                 );
             }
         }
-        if oos_wait_floating_gone() {
+        if runner_pid.is_some_and(oos_wait_floating_gone) {
             steps.push(json!({ "step": "floating_window_gone", "verdict": "pass" }));
         } else {
             record_obs_fail(

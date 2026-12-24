@@ -120,6 +120,10 @@ pub enum ProcessOutcomeSubstitution {
     /// The block was never submitted to the child, so no child outcome
     /// can exist for it.
     SubmitDropped,
+    /// The child skipped the expected instance block to exclude an
+    /// in-flight state capture or restore. Its events were not applied.
+    /// A late reply outside the observation horizon is still `Missing`.
+    StateOperationInProgress,
 }
 
 /// A reason no trustworthy plugin process outcome was observed even
@@ -396,12 +400,15 @@ pub(crate) const BLOCK_SEQ_FLAG: u64 = 1 << 63;
 /// Marks a result-channel element as "the block was rejected" (the
 /// child answered a flagged `Reply{seq, Err}` instead of
 /// `BlockDone`). It lives below [`BLOCK_SEQ_FLAG`]; the two never
-/// collide because block counters use only the low 62 bits.
+/// collide because block counters use only the low 61 bits.
 const RESULT_FAILED: u64 = 1 << 62;
+/// The rejection was a deliberate state-operation exclusion, so the
+/// child certainly did not call the plugin or apply its input events.
+const RESULT_STATE_OPERATION: u64 = 1 << 61;
 
-/// Strips [`RESULT_FAILED`] from a result-channel element, keeping
+/// Strips both rejection flags from a result-channel element, keeping
 /// the doorbell seq (with [`BLOCK_SEQ_FLAG`]) it was pushed for.
-const SEQ_MASK: u64 = !RESULT_FAILED;
+const SEQ_MASK: u64 = !(RESULT_FAILED | RESULT_STATE_OPERATION);
 
 /// `true` when `seq` belongs to the doorbell space — the reader's
 /// `Reply` demux and `BlockDone` legality check.
@@ -447,6 +454,20 @@ pub(crate) fn armed_for(staging: Option<&Arc<Staging>>, submit: Submit) -> Optio
 /// with a flagged `Reply{seq, Err}` instead of `BlockDone`.
 pub(crate) const fn mark_failed(seq: u64) -> u64 {
     seq | RESULT_FAILED
+}
+
+/// A state-operation block rejection still completes the alternation
+/// gate as failed, while preserving its stronger non-delivery proof.
+pub(crate) const fn mark_state_operation(seq: u64) -> u64 {
+    mark_failed(seq) | RESULT_STATE_OPERATION
+}
+
+const fn rejected_provenance(el: u64) -> ProcessOutcomeProvenance {
+    if el & RESULT_STATE_OPERATION != 0 {
+        ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::StateOperationInProgress)
+    } else {
+        ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Rejected)
+    }
 }
 
 /// The wire `ProcessResult` status tags (same values the wire codec
@@ -2468,10 +2489,9 @@ impl RtLeg {
         // (strict alternation, producer-side).
         let block = self.next_block;
         self.next_block += 1;
-        // Block counters live below `RESULT_FAILED` — the result-
-        // channel packing (`mark_failed`) and the seq partition rely
-        // on it.
-        debug_assert!(block < RESULT_FAILED);
+        // Block counters live below both result-channel rejection
+        // flags; their packing and the seq partition rely on it.
+        debug_assert!(block < RESULT_STATE_OPERATION);
         let seq = block | BLOCK_SEQ_FLAG;
         let slot =
             usize::try_from(seq % u64::from(self.depth)).expect("slot index always fits usize");
@@ -2646,7 +2666,7 @@ impl RtLeg {
             };
             if el & RESULT_FAILED != 0 {
                 self.pass_through(outputs);
-                ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Rejected)
+                rejected_provenance(el)
             } else if submit_dropped {
                 self.pass_through(outputs);
                 ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
@@ -2712,7 +2732,7 @@ impl RtLeg {
                 self.pass_through(outputs);
                 return EndpointProcessOutcome::new(
                     ProcessResult::CONTINUE,
-                    ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Rejected),
+                    rejected_provenance(el),
                 );
             }
             let stage = &staging.outs[out_slot];
@@ -2791,8 +2811,8 @@ impl RtLeg {
     }
 
     /// Computes and bounds-checks the block shape — the wire
-    /// capacity rejections (`frames`/`channels`/`event_count`) are
-    /// `Err(Ipc)`: the block is unrepresentable on the transport.
+    /// Excess events are invalid input, not a failed transport.
+    /// Frame and channel capacity retain their established error shape.
     fn block_data<'a>(
         inputs: &'a [HostInput<'a>],
         outputs: &[HostOutput<'_>],
@@ -2801,10 +2821,10 @@ impl RtLeg {
         staging: &Staging,
     ) -> Result<BlockData<'a>, HostError> {
         let (frames, channels) = Self::block_shape(inputs, outputs);
-        if channels > wire::WIRE_MAX_CHANNELS as usize
-            || frames > staging.frame_capacity
-            || events.len() > wire::WIRE_MAX_EVENTS as usize
-        {
+        if events.len() > wire::WIRE_MAX_EVENTS as usize {
+            return Err(HostError::InvalidValue);
+        }
+        if channels > wire::WIRE_MAX_CHANNELS as usize || frames > staging.frame_capacity {
             return Err(HostError::Ipc);
         }
         Ok(BlockData {
@@ -4598,6 +4618,47 @@ mod tests {
         assert_eq!(obs.coverage.invalidated_frames, 8);
         assert_eq!(obs.coverage.validated_frames, 0);
         assert_eq!(obs.invalidations_total, 1);
+    }
+
+    /// A deliberate state exclusion frees the slot and reports a
+    /// stronger non-delivery result than an unknown plugin error in
+    /// both data modes. A frame-indexed rejected span must never be
+    /// promoted even if its staged bytes happen to match.
+    #[test]
+    fn state_operation_exclusion_is_explicit_in_both_data_modes() {
+        const DEPTH: u32 = 3;
+        let input = [0.5_f32; 8];
+        let seq = BLOCK_SEQ_FLAG;
+        for frame_indexed in [false, true] {
+            let (mut leg, mut submit_rx, mut result_tx, staging) =
+                metadata_leg_staging(DEPTH, 1, 8);
+            if !frame_indexed {
+                leg.set_frame_metadata_mode(FrameMetadataMode::Disabled);
+            }
+            let mut output = [0.0_f32; 8];
+            run_block_len(&mut leg, &input, &mut output).unwrap();
+            assert_eq!(submit_rx.try_pop().unwrap().seq, seq);
+            if frame_indexed {
+                stage_frame_output(&leg, &staging, seq, true);
+            }
+            result_tx.try_push(mark_state_operation(seq)).unwrap();
+            run_block_len(&mut leg, &input, &mut output).unwrap();
+            let outcome = run_block_len(&mut leg, &input, &mut output).unwrap();
+            assert_eq!(
+                outcome.provenance,
+                ProcessOutcomeProvenance::Substituted(
+                    ProcessOutcomeSubstitution::StateOperationInProgress
+                )
+            );
+            if frame_indexed {
+                assert_eq!(
+                    leg.frame_indexed_completion_state(seq),
+                    Some(FrameCompletionState::ResultFailed)
+                );
+                assert!(!staging.frame_output.frame_valid(0));
+            }
+            assert!(output.iter().all(|sample| *sample == 0.0));
+        }
     }
 
     /// A reader-transposed contributor whose completion is still pending

@@ -10,17 +10,17 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use tracing::Dispatch;
-use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::filter::EnvFilter;
 use tracing_subscriber::layer::{Layer, SubscriberExt};
 use tracing_subscriber::{Registry, fmt, registry};
 
 use super::config::{
-    DEFAULT_STDERR_QUEUE_CAPACITY, LogFormat, LoggingConfig, RotationPeriod, SinkConfig,
-    SinkDestination, SinkFailureMode, SpanEvents,
+    DEFAULT_STDERR_QUEUE_CAPACITY, LogFormat, LoggingConfig, SinkConfig, SinkDestination,
+    SinkFailureMode, SpanEvents,
 };
 use super::error::{LoggingBuildError, SinkFailure};
 use super::health::{HealthBuilder, LoggingHealth, SinkKind, SinkMetrics};
+use super::rolling::RollingFile;
 use super::writer::{self, BoundedSender, WriterGuard};
 
 /// Composable layer set returned by [`build_logging_layers`].
@@ -288,32 +288,16 @@ fn init_destination(
             max_files,
             queue_capacity,
         } => {
-            // Create the directory up front ourselves: `build()` would
-            // eventually do this inside `create_writer`, but it runs
-            // `prune_old_logs` *first* — which `eprintln!`s a spurious
-            // read error on a missing directory. Pre-creating keeps
-            // stderr clean and surfaces a plain io error for invalid or
-            // readonly directories.
-            std::fs::create_dir_all(directory)?;
-            let mut builder = RollingFileAppender::builder()
-                .rotation(rotation_period(*rotation))
-                .filename_prefix(filename_prefix)
-                .max_log_files(max_files.get());
-            if let Some(suffix) = filename_suffix {
-                builder = builder.filename_suffix(suffix);
-            }
-            let appender = builder.build(directory).map_err(io::Error::other)?;
-            Ok((SinkKind::RollingFile, Box::new(appender), *queue_capacity))
+            let writer = RollingFile::new(
+                directory.clone(),
+                filename_prefix.clone(),
+                filename_suffix.clone(),
+                *rotation,
+                *max_files,
+                Box::new(time::OffsetDateTime::now_utc),
+            )?;
+            Ok((SinkKind::RollingFile, Box::new(writer), *queue_capacity))
         }
-    }
-}
-
-fn rotation_period(period: RotationPeriod) -> Rotation {
-    match period {
-        RotationPeriod::Daily => Rotation::DAILY,
-        RotationPeriod::Hourly => Rotation::HOURLY,
-        RotationPeriod::Minutely => Rotation::MINUTELY,
-        RotationPeriod::Never => Rotation::NEVER,
     }
 }
 
