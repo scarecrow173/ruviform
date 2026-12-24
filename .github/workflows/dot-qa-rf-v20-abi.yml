@@ -21,11 +21,11 @@ jobs:
       - name: Checkout immutable product SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 953c85178fecf447e68869c4c7e7e0d45fd06416
+          ref: cf260b38e17d850e30f0e68cf81dd6852d4948f7
           persist-credentials: false
       - name: Verify SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = 953c85178fecf447e68869c4c7e7e0d45fd06416
+        run: test "$(git rev-parse HEAD)" = cf260b38e17d850e30f0e68cf81dd6852d4948f7
       - name: Setup locked toolchain
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
