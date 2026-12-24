@@ -1048,7 +1048,11 @@ mod gpui_driver {
             self.create_view_window(spec, ViewMount { host, theme: None })
         }
 
-        fn update_mounted_window(&mut self, window: WindowId, spec: ViewSpec) -> Result<(), UiError> {
+        fn update_mounted_window(
+            &mut self,
+            window: WindowId,
+            spec: ViewSpec,
+        ) -> Result<(), UiError> {
             self.update_view(window, spec)
         }
 
@@ -3234,8 +3238,8 @@ mod update_view_tests {
     use crate::GpuiDriver;
     use ruviform_ui::dock::ViewInstanceId;
     use ruviform_ui::view::{
-        A11ySpec, AttachEpochAllocator, ComponentKey, ComponentSpec, ComponentVisualState, PanelSpec,
-        ViewHost, ViewSpec,
+        A11ySpec, AttachEpochAllocator, ComponentKey, ComponentSpec, ComponentVisualState,
+        PanelSpec, ViewHost, ViewSpec,
     };
     use ruviform_ui::{UiError, WindowDriver, WindowId, WindowSpec};
 

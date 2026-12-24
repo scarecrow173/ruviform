@@ -185,7 +185,6 @@ fn assert_app_dispatch(
     assert!(gui.resolve_target(&TargetQuery::new(window, view)).is_ok());
 }
 
-
 // The callback owns only the driver-neutral port. Reserve a genuine
 // content-bearing window after startup and replace its spec before Ready.
 #[test]
@@ -214,8 +213,7 @@ fn application_can_mount_and_update_a_second_window_through_the_driver_port() {
                     let fixture =
                         include_str!("../../../ruviform-ui-test/tests/support/transport.json");
                     let mut host = ViewHost::new(view, epochs.mint());
-                    host.mount(serde_json::from_str(fixture).unwrap())
-                        .unwrap();
+                    host.mount(serde_json::from_str(fixture).unwrap()).unwrap();
                     let window = driver
                         .create_mounted_window(&WindowSpec::default(), host)
                         .unwrap();
