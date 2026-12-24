@@ -478,7 +478,7 @@ mod execution {
     fn compile_continuity(
         fixture: &Fixture,
         owner: &GraphRuntime,
-        retain: impl IntoIterator<Item = ruviform_graph::ConnectionId>,
+        retain: impl IntoIterator<Item = ConnectionId>,
         reuse: bool,
     ) -> ruviform_audio::typed::ContinuityCompiledPlan {
         let mut factory = fixture.factory();
@@ -585,7 +585,7 @@ mod execution {
             .connections()
             .iter()
             .filter(|e| e.delay() != EdgeDelay::Zero)
-            .map(|e| e.id());
+            .map(ruviform_graph::Connection::id);
         let candidate = compile_continuity(&fixture, &owner, all, true);
         owner
             .publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(()))
