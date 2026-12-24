@@ -235,6 +235,10 @@ impl DelayLine {
         self.ring.as_mut_slice().fill(0.0);
     }
 
+    pub(super) const fn matches_shape(&self, channels: u16, delay: usize) -> bool {
+        self.channels == channels && self.delay == delay
+    }
+
     /// Applied delay in frames.
     #[must_use]
     pub const fn delay(&self) -> usize {
