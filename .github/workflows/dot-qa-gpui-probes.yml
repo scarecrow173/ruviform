@@ -1,0 +1,55 @@
+name: dot-qa-gpui-probes
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-gpui-probes.yml
+permissions:
+  contents: read
+jobs:
+  gpui-probes:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1933-1931-gpui-probes'
+    name: gpui-probe (${{ matrix.issue }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - issue: 1933
+            sha: 756c18345ab631b69203b47ebab193d5d268a95c
+            test: render::capture_loss::tests::capture_loss_without_focus_loss_cancels_only_old_drag
+          - issue: 1931
+            sha: 7b1924889313a7b10947b9ef5c7ae7925fea80c0
+            test: render::tests::ordinary_components_publish_platform_accessibility_nodes
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Verify exact product commit
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+          git rev-parse HEAD
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          profile: headless
+      - name: Install audio and linker dependencies
+        run: bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends binutils lld libasound2-dev libudev-dev
+      - name: Run exact test through GPUI test backend
+        env:
+          TEST_NAME: ${{ matrix.test }}
+        run: |
+          set -o pipefail
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --lib -- "$TEST_NAME" --exact --nocapture | tee "$RUNNER_TEMP/result.log"
+          grep -F "test $TEST_NAME ... ok" "$RUNNER_TEMP/result.log"
+          grep -F "1 passed; 0 failed" "$RUNNER_TEMP/result.log"
