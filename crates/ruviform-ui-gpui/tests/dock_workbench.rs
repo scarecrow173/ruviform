@@ -561,19 +561,21 @@ mod clients {
         let sizes = [main, other].map(|w| s.frame(w).viewport);
         let position = Rc::new(Cell::new(Some(OFFSET)));
         let measured = position.clone();
-        s.app.borrow_mut().enable_cross_window(Some(move |_, w| {
-            let [width, height] = sizes[usize::from(w != main)];
-            // TestPlatform clients are small, positive and finite.
-            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let geometry = OsWindowGeometry {
-                origin_x: if w == main { 0 } else { measured.get()? },
-                origin_y: 0,
-                width: width.round() as u32,
-                height: height.round() as u32,
-                scale_factor: 1.,
-            };
-            Some(geometry)
-        }));
+        s.app.borrow_mut().enable_cross_window(Some(
+            move |_: &ruviform_ui_gpui::GpuiDriver, w: WindowId| {
+                let [width, height] = sizes[usize::from(w != main)];
+                // TestPlatform clients are small, positive and finite.
+                #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let geometry = OsWindowGeometry {
+                    origin_x: if w == main { 0 } else { measured.get()? },
+                    origin_y: 0,
+                    width: width.round() as u32,
+                    height: height.round() as u32,
+                    scale_factor: 1.,
+                };
+                Some(geometry)
+            },
+        ));
         tick(&mut s);
         (s, other, position)
     }
