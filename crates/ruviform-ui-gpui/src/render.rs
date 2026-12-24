@@ -2951,11 +2951,11 @@ mod tests {
     #[gpui::test]
     fn ordinary_components_publish_platform_accessibility_nodes(cx: &mut TestAppContext) {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../ruviform-ui-test/fixtures/driver-lab/parity/selection-command.json"
+            "../../ruviform-ui-test/fixtures/driver-lab/parity/selection-command.json"
         ))
         .unwrap();
         let inputs: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../ruviform-ui-test/fixtures/driver-lab/parity/input-command.json"
+            "../../ruviform-ui-test/fixtures/driver-lab/parity/input-command.json"
         ))
         .unwrap();
         let mut spec: ViewSpec = serde_json::from_value(fixture["view"].clone()).unwrap();
