@@ -986,6 +986,8 @@ pub(crate) struct TestStatefulCaptureComponent {
     state_gate_owner: RefCell<Option<std::thread::ThreadId>>,
     capture_ack: RefCell<Option<RvfCaptureAck>>,
     wrong_echo_armed: AtomicBool,
+    quiesced_process_gate: Option<std::path::PathBuf>,
+    quiesced_process_gate_seen: AtomicBool,
 }
 
 impl TestStatefulCaptureComponent {
@@ -996,6 +998,9 @@ impl TestStatefulCaptureComponent {
             state_gate_owner: RefCell::new(None),
             capture_ack: RefCell::new(None),
             wrong_echo_armed: AtomicBool::new(false),
+            quiesced_process_gate: std::env::var_os("RUVIFORM_FIXTURE_PROCESS_GATE_DIR")
+                .map(std::path::PathBuf::from),
+            quiesced_process_gate_seen: AtomicBool::new(false),
         }
     }
 
@@ -1197,6 +1202,12 @@ impl IComponentTrait for TestStatefulCaptureComponent {
     }
     #[expect(unsafe_code)]
     unsafe fn setActive(&self, state: TBool) -> tresult {
+        if state == 0 {
+            quiesced_capture_lifecycle_marker(
+                self.quiesced_process_gate.as_deref(),
+                "deactivate-called",
+            );
+        }
         unsafe { self.inner.setActive(state) }
     }
     #[expect(unsafe_code)]
@@ -1249,6 +1260,35 @@ fn state_exclusion_gate(phase: &str) {
     }
 }
 
+fn quiesced_capture_process_gate(dir: &std::path::Path) {
+    // Test-only opt-in: a real ABI process invocation is inside this
+    // barrier until the host's admission lease is observed by the test.
+    let armed = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join("process-armed"))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return,
+        Err(error) => panic!("cannot arm ABI process gate: {error}"),
+    };
+    drop(armed);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !dir.join("process-go").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ABI process gate never released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+fn quiesced_capture_lifecycle_marker(dir: Option<&std::path::Path>, name: &str) {
+    if let Some(dir) = dir {
+        std::fs::write(dir.join(name), b"called").expect("write ABI lifecycle marker");
+    }
+}
+
 impl IAudioProcessorTrait for TestStatefulCaptureComponent {
     #[expect(unsafe_code)]
     unsafe fn setBusArrangements(
@@ -1286,10 +1326,20 @@ impl IAudioProcessorTrait for TestStatefulCaptureComponent {
     }
     #[expect(unsafe_code)]
     unsafe fn setProcessing(&self, state: TBool) -> tresult {
+        if state == 0 {
+            quiesced_capture_lifecycle_marker(self.quiesced_process_gate.as_deref(), "stop-called");
+        }
         unsafe { self.inner.setProcessing(state) }
     }
     #[expect(unsafe_code)]
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        if let Some(dir) = &self.quiesced_process_gate
+            && !self
+                .quiesced_process_gate_seen
+                .swap(true, Ordering::Relaxed)
+        {
+            quiesced_capture_process_gate(dir);
+        }
         unsafe { self.inner.process(data) }
     }
     #[expect(unsafe_code)]

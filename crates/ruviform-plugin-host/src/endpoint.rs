@@ -262,6 +262,22 @@ impl PluginEndpoint {
         }
     }
 
+    /// Whether the L1 host-side capture admission gate is currently closed.
+    /// This diagnostic does not certify a child reply, a finished state hook
+    /// or a stable capture. It is false on non-L1 endpoints.
+    ///
+    /// **RT contract:** RT-suitable — one atomic read, no allocation or wait.
+    #[must_use]
+    pub fn quiesced_capture_admission_closed(&self) -> bool {
+        match &self.inner {
+            EndpointInner::L1(endpoint) => endpoint
+                .leg
+                .as_ref()
+                .is_some_and(RtLeg::capture_admission_closed),
+            EndpointInner::L0(_) => false,
+        }
+    }
+
     /// Latest host-observed frame-indexed ring state for this endpoint.
     /// The value is rewritten only while the opt-in observer is enabled
     /// and the endpoint runs in frame-indexed PCM mode.
