@@ -17,12 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - issue: 1925
-            sha: b09c3ca05e37d00c875864f3901ffaaf11c8f996
-            target: real_window_lifecycle
-            test: real_last_window_close_keeps_loop_alive_until_consumer_exit
           - issue: 1907
-            sha: 9b30d7f18739a85cb581a1660f2f5f0141800bf7
+            sha: 25d9a9261c489409eec13870417bac8230f456c1
             target: real_window
             test: application::application_can_mount_and_update_a_second_window_through_the_driver_port
     env:
