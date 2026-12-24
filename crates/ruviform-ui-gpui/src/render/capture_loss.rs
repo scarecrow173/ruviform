@@ -97,7 +97,9 @@ mod tests {
         let output = received.clone();
         let (view, cx) = cx.add_window_view(move |_, _| {
             RvfView::new(host(), ViewPalette::fallback(), move |intent| {
-                output.borrow_mut().push(intent.intent);
+                output.borrow_mut().push(
+                    serde_json::from_value(intent.params["intent"].clone()).unwrap(),
+                );
             })
         });
         view.update_in(cx, |_view, window, _cx| window.activate_window());
