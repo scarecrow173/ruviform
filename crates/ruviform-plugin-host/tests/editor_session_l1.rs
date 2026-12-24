@@ -656,6 +656,196 @@ mod windows {
         }
     }
 
+    fn arm_close_fault(host: &mut PluginHost, handle: PluginHandle, mode: u8) {
+        assert_eq!(
+            host.execute(HostCommand::RestoreState {
+                handle,
+                bytes: vec![b'R', b'F', b'C', mode, 0],
+            }),
+            Ok(HostReply::Ok)
+        );
+    }
+
+    fn assert_close_attempts(host: &mut PluginHost, handle: PluginHandle, mode: u8, attempts: u8) {
+        assert_eq!(
+            host.execute(HostCommand::SaveState { handle }),
+            Ok(HostReply::State {
+                bytes: vec![b'R', b'F', b'C', mode, attempts]
+            })
+        );
+    }
+
+    /// An ordinary close refusal keeps the L1 instance and adapter
+    /// editor live; the session itself is failed until retry/recovery.
+    #[test]
+    fn close_failure_retry_or_recover_preserves_session_contract() {
+        use ruviform_plugin_core::LifecycleState;
+        let plugin_failure = EditorSessionError::Ops(EditorOpError::Plugin);
+        let failure_event = EditorSessionEvent::Failed {
+            cause: SessionFailCause::PluginFailed,
+        };
+        for (mode, recover) in [(1, false), (1, true), (2, true)] {
+            let (mut host, handle) = gui_host();
+            arm_close_fault(&mut host, handle, mode);
+            let mut sessions = PluginEditorSessions::new();
+            let id = sessions.begin_session(handle).unwrap();
+            let session = sessions.session_mut(id).unwrap();
+            {
+                let mut ops = L1EditorOps::new(&mut host, handle);
+                session
+                    .open(&mut ops, &lease(), SIZE, AttachMode::Floating)
+                    .unwrap();
+                assert_eq!(session.close(&mut ops), Err(plugin_failure));
+                assert_eq!(
+                    session.state(),
+                    EditorSessionState::Failed {
+                        cause: SessionFailCause::PluginFailed
+                    }
+                );
+                assert!(!session.concluded());
+                assert_eq!(
+                    session.drain_events(),
+                    [
+                        EditorSessionEvent::Attached {
+                            mode: AttachMode::Floating
+                        },
+                        failure_event
+                    ]
+                );
+                // The public session is Failed, not attached; the live
+                // adapter can still service a size command on this fixture.
+                assert_eq!(
+                    session.set_size(&mut ops, SIZE),
+                    Err(EditorSessionError::InvalidState)
+                );
+                ops.set_size(id, SIZE).unwrap();
+            }
+            assert_eq!(
+                host.lifecycle_state(handle),
+                Some(LifecycleState::Initialized)
+            );
+            assert_close_attempts(&mut host, handle, mode, 1);
+            {
+                let mut ops = L1EditorOps::new(&mut host, handle);
+                match (mode, recover) {
+                    (2, _) => {
+                        assert_eq!(
+                            session.recover(&mut ops, &lease(), SIZE, AttachMode::Floating),
+                            Err(plugin_failure)
+                        );
+                        assert_eq!(session.drain_events(), [failure_event]);
+                        assert!(matches!(session.state(), EditorSessionState::Failed { .. }));
+                        // Old editor remains tracked and still responds.
+                        ops.set_size(id, SIZE).unwrap();
+                    }
+                    (_, true) => {
+                        session
+                            .recover(&mut ops, &lease(), SIZE, AttachMode::Floating)
+                            .unwrap();
+                        assert_eq!(
+                            session.state(),
+                            EditorSessionState::Attached {
+                                mode: AttachMode::Floating
+                            }
+                        );
+                        assert_eq!(
+                            session.drain_events(),
+                            [EditorSessionEvent::Recovered {
+                                mode: AttachMode::Floating
+                            }]
+                        );
+                    }
+                    _ => {
+                        session.close(&mut ops).unwrap();
+                        assert_eq!(session.state(), EditorSessionState::Closed);
+                        assert_eq!(session.drain_events(), [EditorSessionEvent::Closed]);
+                    }
+                }
+            }
+            assert_close_attempts(&mut host, handle, mode, 2);
+            if mode == 1 && recover {
+                let mut ops = L1EditorOps::new(&mut host, handle);
+                session.close(&mut ops).unwrap();
+                assert_eq!(session.drain_events(), [EditorSessionEvent::Closed]);
+            }
+            assert_eq!(
+                host.lifecycle_state(handle),
+                Some(LifecycleState::Initialized)
+            );
+            assert_eq!(pump_notifications(&mut host, &mut sessions), 0);
+            assert_eq!(
+                host.execute(HostCommand::Destroy { handle }),
+                Ok(HostReply::Ok)
+            );
+            assert_eq!(host.lifecycle_state(handle), None);
+            assert_eq!(
+                host.execute(HostCommand::Destroy { handle }),
+                Err(HostError::InvalidHandle)
+            );
+        }
+    }
+
+    /// A close hook that wedges during retire costs the full reply
+    /// deadline; Destroy is local reclamation. A synchronous CloseGui
+    /// timeout already converged the child, so a following Destroy
+    /// does not need another graceful UI retirement.
+    #[test]
+    fn close_failure_wedge_destroy_and_synchronous_timeout() {
+        use ruviform_plugin_core::LifecycleState;
+        let command_timeout = Duration::from_secs(2);
+        for destroy_first in [true, false] {
+            let mut spec = OutOfProcessSpec::new(GUI_DESCRIPTOR, runner_program());
+            spec.command_timeout = command_timeout;
+            let mut host = PluginHost::new();
+            host.register_out_of_process(spec).unwrap();
+            let handle = instantiate(&mut host);
+            host.execute(HostCommand::Initialize { handle }).unwrap();
+            arm_close_fault(&mut host, handle, 3);
+            let mut sessions = PluginEditorSessions::new();
+            let id = sessions.begin_session(handle).unwrap();
+            {
+                let mut ops = L1EditorOps::new(&mut host, handle);
+                sessions
+                    .session_mut(id)
+                    .unwrap()
+                    .open(&mut ops, &lease(), SIZE, AttachMode::Floating)
+                    .unwrap();
+            }
+            let started = Instant::now();
+            if destroy_first {
+                assert_eq!(
+                    host.execute(HostCommand::Destroy { handle }),
+                    Ok(HostReply::Ok)
+                );
+            } else {
+                assert_eq!(
+                    host.execute(HostCommand::CloseGui { handle }),
+                    Err(HostError::CommandTimeout)
+                );
+                assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Failed));
+            }
+            let elapsed = started.elapsed();
+            assert!(elapsed >= command_timeout, "early timeout: {elapsed:?}");
+            assert!(elapsed < command_timeout + Duration::from_secs(10));
+            let record = host
+                .diagnostics_for_handle(handle)
+                .expect("timeout diagnostics");
+            assert_eq!(record.cause, Some(FailureCause::Timeout));
+            if !destroy_first {
+                // The first timeout already initiated kill convergence.
+                assert_eq!(
+                    host.execute(HostCommand::Destroy { handle }),
+                    Ok(HostReply::Ok)
+                );
+            }
+            assert_eq!(host.lifecycle_state(handle), None);
+            assert_eq!(
+                host.execute(HostCommand::CloseGui { handle }),
+                Err(HostError::InvalidHandle)
+            );
+        }
+    }
+
     /// `pump_notifications` bridges the composite's `InstanceFailed`
     /// fan-out onto the registry's `Terminated{HostLost}` — open a
     /// floating session, kill the child, poll the pump, and the

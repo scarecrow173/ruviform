@@ -1137,6 +1137,11 @@ pub enum Command {
     /// keeps the command unanswered for the host's `command_timeout`
     /// → kill convergence rather than answering `Ok` into a
     /// permanently blocked control plane.
+    /// A returning close-hook error during retirement is not a wedge:
+    /// retirement still removes the surface registration, destroys any
+    /// live runner-owned container and drops the control face. A docked
+    /// parent belongs to the caller and is not destroyed by the runner.
+    /// This is best effort, not a guarantee that the plugin hook succeeded.
     ///
     /// The `Ok` guarantee is absolute in both directions (rf#1316
     /// round 8): `Reply::Ok` is only ever sent when teardown
@@ -1202,6 +1207,21 @@ pub enum Command {
     /// Close the plugin GUI → [`Reply::Ok`]. An instance with no
     /// live surface is `Err(HostError::InvalidValue)` — the defined
     /// value-domain refusal, not a protocol violation.
+    ///
+    /// If the close hook returns an ordinary `PluginFailed` while the
+    /// surface is still live, the runner retains its registration and
+    /// any owned container. The instance lifecycle is unchanged. Close
+    /// can be retried; subsequent control/editor commands may still be
+    /// serviced, subject to their own state/capability/plugin checks.
+    /// This retention is not a guarantee about plugin-internal state.
+    /// A successful retry clears the registration and folds the owned
+    /// container. Positive native-owner loss is `WindowLost`, not
+    /// retryable hook refusal.
+    ///
+    /// A hook that never returns leaves its reply outstanding and blocks
+    /// later marshals on the same UI pump, not the child command serve
+    /// loop itself. A destroy queued behind it cannot acknowledge
+    /// graceful retirement; see [`Self::DestroyInstance`].
     CloseGui,
     /// Register a new video plugin instance in the child under the
     /// envelope `instance` handle → [`Reply::Ok`] — the

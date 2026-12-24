@@ -75,6 +75,14 @@ pub enum HostCommand {
         handle: PluginHandle,
     },
     /// Terminal transition; frees the instance slot.
+    ///
+    /// On L1, retirement attempts to close a registered editor and
+    /// folds any runner-owned container even if the close hook returns
+    /// an ordinary error. A wedged UI hook prevents graceful retirement;
+    /// the synchronous command can consume the full configured
+    /// `command_timeout` plus kill/reap time. `Ok` acknowledges local
+    /// slot reclamation, not a successful plugin hook or remote teardown.
+    /// A timed-out child is killed, including its bundled co-residents.
     Destroy {
         /// Target instance.
         handle: PluginHandle,
@@ -136,6 +144,15 @@ pub enum HostCommand {
         size: GuiSize,
     },
     /// Close the plugin GUI.
+    ///
+    /// On the L1 runner, a returned `PluginFailed` from the close hook
+    /// while the native owner is still live retains the surface registration, runner-owned container and
+    /// instance lifecycle. The caller may retry close; the error is not
+    /// an acknowledgement of teardown. This does not guarantee that
+    /// arbitrary plugin-internal state is unchanged. Native-owner loss
+    /// is instead [`HostError::WindowLost`]; a post-mint deadline is
+    /// [`HostError::CommandTimeout`] and converges the child to failure.
+    /// See [`Self::Destroy`] for terminal retirement.
     CloseGui {
         /// Target instance.
         handle: PluginHandle,

@@ -3425,6 +3425,192 @@ mod rf1727_owner_probe {
         (!search.hwnd.is_null()).then(|| hwnd_u64(search.hwnd))
     }
 
+    // The close fixture is a window-independent plugin hook, but its
+    // real runner-owned top-level window is independently queried by
+    // PID/class and IsWindow. Do not substitute the GUI token as an OS
+    // handle or treat environment failure as success.
+    struct CloseFixture {
+        host: MiniHostReaper,
+        _segment: Shmem,
+        container: u64,
+        log: std::path::PathBuf,
+    }
+
+    impl CloseFixture {
+        fn new(tag: &str, mode: u8) -> Self {
+            let key = unique_key(tag);
+            let segment = create_segment(&key);
+            let log = lifecycle_log_path(tag);
+            let mut host = MiniHostReaper(MiniHost::spawn_with_env(
+                &[],
+                &[("RUVIFORM_GUI_CLOSE_LOG", log.to_str().unwrap())],
+            ));
+            host.0.expect_hello();
+            assert_eq!(host.0.create_instance(0, GUI_ID, &key), Ok(WireReply::Ok));
+            assert_eq!(
+                host.0.command(0, WireCommand::Initialize),
+                Ok(WireReply::Ok)
+            );
+            assert_eq!(
+                host.0.command(
+                    0,
+                    WireCommand::RestoreState {
+                        bytes: vec![b'R', b'F', b'C', mode, 0]
+                    }
+                ),
+                Ok(WireReply::Ok)
+            );
+            assert!(matches!(
+                try_open_gui_floating(&mut host.0, 0),
+                Ok(WireReply::Opened { .. })
+            ));
+            let pid = host.0.child.id();
+            let container = find_container_once(pid).expect("runner-owned container");
+            let facts = window_facts(container);
+            assert!(facts.alive);
+            assert_eq!(facts.pid, pid);
+            Self {
+                host,
+                _segment: segment,
+                container,
+                log,
+            }
+        }
+
+        fn command(&mut self, command: WireCommand) -> Result<WireReply, HostError> {
+            self.host.0.command(0, command)
+        }
+
+        fn assert_refusal_retains_surface(&mut self) {
+            assert_eq!(
+                self.command(WireCommand::CloseGui),
+                Err(HostError::PluginFailed)
+            );
+            assert!(window_facts(self.container).alive);
+            assert_eq!(
+                self.command(WireCommand::SetGuiSize {
+                    size: GuiSize {
+                        width: 320.0,
+                        height: 240.0
+                    }
+                }),
+                Ok(WireReply::Ok)
+            );
+            assert_eq!(
+                try_open_gui_floating(&mut self.host.0, 0),
+                Err(HostError::PluginFailed),
+                "duplicate open must not orphan the old editor"
+            );
+        }
+
+        fn assert_folded(&self) {
+            assert!(!window_facts(self.container).alive);
+            assert!(find_container_once(self.host.0.child.id()).is_none());
+        }
+
+        fn shutdown(&mut self) {
+            assert_alive(&mut self.host.0);
+            self.host.0.send(&Message::Shutdown);
+            assert_eq!(self.host.0.wait_exit().code(), Some(0));
+        }
+    }
+
+    impl Drop for CloseFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.log);
+        }
+    }
+
+    #[test]
+    fn close_failure_retains_window_until_retry_then_folds() {
+        let mut fixture = CloseFixture::new("close-once", 1);
+        fixture.assert_refusal_retains_surface();
+        assert_eq!(
+            fixture.command(WireCommand::SaveState),
+            Ok(WireReply::State {
+                bytes: vec![b'R', b'F', b'C', 1, 1]
+            })
+        );
+        assert_eq!(fixture.command(WireCommand::CloseGui), Ok(WireReply::Ok));
+        fixture.assert_folded();
+        assert_eq!(
+            fixture.command(WireCommand::CloseGui),
+            Err(HostError::InvalidValue)
+        );
+        assert_eq!(
+            fixture.command(WireCommand::DestroyInstance),
+            Ok(WireReply::Ok)
+        );
+        assert_eq!(lifecycle_log(&fixture.log), ["close", "close"]);
+        fixture.shutdown();
+    }
+
+    #[test]
+    fn close_failure_persistent_error_is_best_effort_retire_not_residue() {
+        let mut fixture = CloseFixture::new("close-always", 2);
+        for _ in 0..2 {
+            fixture.assert_refusal_retains_surface();
+        }
+        assert_eq!(
+            fixture.command(WireCommand::DestroyInstance),
+            Ok(WireReply::Ok)
+        );
+        fixture.assert_folded();
+        assert_eq!(lifecycle_log(&fixture.log), ["close", "close", "close"]);
+        assert_eq!(
+            fixture.command(WireCommand::CloseGui),
+            Err(HostError::InvalidHandle)
+        );
+        // The container is gone before process shutdown, not merely
+        // cleaned up by the operating system as a result of process exit.
+        fixture.shutdown();
+    }
+
+    #[test]
+    fn close_failure_inflight_wedge_defers_destroy_until_kill() {
+        let mut fixture = CloseFixture::new("close-wedge", 3);
+        fixture.host.0.send_command(0, WireCommand::CloseGui);
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if std::fs::read_to_string(&fixture.log)
+                .is_ok_and(|log| log.lines().any(|line| line == "close"))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "close hook never reached");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The positive hook marker establishes the interleaving: no
+        // arbitrary sleep is used to assume close has started.
+        assert!(!expect_scanned(fixture.host.0.scan()).is_empty());
+        assert!(window_facts(fixture.container).alive);
+        fixture.host.0.send_command(
+            0,
+            WireCommand::SetGuiSize {
+                size: GuiSize {
+                    width: 320.0,
+                    height: 240.0,
+                },
+            },
+        );
+        fixture.host.0.send_command(0, WireCommand::DestroyInstance);
+        assert!(matches!(
+            fixture
+                .host
+                .0
+                .inbound
+                .recv_timeout(Duration::from_millis(250)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(window_facts(fixture.container).alive);
+        assert_alive(&mut fixture.host.0);
+        // Raw wire has no host-owned timeout. Here the test supplies
+        // the OS kill; the composite-host test checks its real deadline.
+        fixture.host.0.child.kill().expect("kill wedged child");
+        assert!(!fixture.host.0.wait_exit().success());
+        assert!(!window_facts(fixture.container).alive);
+    }
+
     fn dispatch_probe(hwnd: u64, timeout_ms: u32) -> (bool, f64, u32) {
         let mut result = 0_usize;
         let start = Instant::now();
