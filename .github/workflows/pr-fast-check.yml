@@ -107,3 +107,30 @@ jobs:
           PACKAGE_ARGS: ${{ steps.scope.outputs.package_args }}
           NEED_PLUGIN_ABI: ${{ steps.scope.outputs.need_plugin_abi }}
         run: mise run verify-pr-fast
+
+  native-probe-callback:
+    if: ${{ github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1914-native-probe-erase' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 86071bdbc9e2efe0c1fd5f09348041b997d2d193
+          persist-credentials: false
+      - name: Verify exact product SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 86071bdbc9e2efe0c1fd5f09348041b997d2d193
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: 'false'
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Strict native PoC type-check and lint
+        run: cargo clippy --locked -p ruviform-poc-native-dock --features gpui --all-targets -- -D warnings
+      - name: Execute hidden callback ABI and reentrant hook recorder regressions
+        run: cargo test --locked -p ruviform-poc-native-dock --features gpui -- --nocapture
