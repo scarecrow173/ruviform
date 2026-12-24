@@ -118,11 +118,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: e4e47ace1d845e023680878d6cef662e1ccc1a5a
+          ref: cd30c6c978b02bcaab65e5f4522639a45d91199a
           persist-credentials: false
       - name: Verify exact product SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = e4e47ace1d845e023680878d6cef662e1ccc1a5a
+        run: test "$(git rev-parse HEAD)" = cd30c6c978b02bcaab65e5f4522639a45d91199a
       - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust sccache
