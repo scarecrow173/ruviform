@@ -1,0 +1,86 @@
+name: RF #2026 exact mounted event qualification
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+permissions:
+  contents: read
+concurrency:
+  group: rf2026-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  qualify:
+    if: ${{ github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf2026-ready-mounted-events' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      PRODUCT_SHA: 999a0bf23c90468debd95ebcaf0403b907a7d0da
+      BASELINE_SHA: a2c351e33fc77482b2f3a77daa82b52032902792
+      BURST_TEST: gpui_ready_event_burst_preserves_receipts_and_projection_order_between_windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact product SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - if: runner.os == 'Linux'
+        uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          profile: build
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends binutils lld libasound2-dev libudev-dev
+      - name: Reproduce same test against unchanged production checkout
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASELINE_SHA"
+          test "$(git rev-parse HEAD)" = "$BASELINE_SHA"
+          status=0
+          log="$RUNNER_TEMP/rf2026-old.log"
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --test scenario_contract "$BURST_TEST" -- --exact --nocapture >"$log" 2>&1 || status=$?
+          cat "$log"
+          test "$status" -ne 0
+          grep -F 'first ready receipt lost' "$log"
+          grep -F 'left: Pending' "$log"
+          grep -F 'right: Applied' "$log"
+          grep -F '0 passed; 1 failed' "$log"
+          git checkout --detach "$PRODUCT_SHA"
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+      - name: Strict GPUI host and scenario lint
+        id: strict
+        continue-on-error: true
+        run: cargo clippy --locked --profile ci -p ruviform-ui-gpui --features gpui-test --lib --test scenario_contract -- -D warnings
+      - name: Exact fixed burst and bounded backlog regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          listed="$(cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --test scenario_contract "$BURST_TEST" -- --exact --list)"
+          printf '%s\n' "$listed"
+          test "$(grep -c ': test$' <<< "$listed")" = 1
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --test scenario_contract -- --nocapture |& tee "$RUNNER_TEMP/rf2026-scenario.log"
+          grep -F "$BURST_TEST ... ok" "$RUNNER_TEMP/rf2026-scenario.log"
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --lib -- --nocapture |& tee "$RUNNER_TEMP/rf2026-lib.log"
+          grep -F 'pre_ready_and_plain_fixture_backlogs_stay_bounded ... ok' "$RUNNER_TEMP/rf2026-lib.log"
+      - name: Require exact strict verification
+        if: ${{ always() }}
+        shell: bash
+        run: test "${{ steps.strict.outcome }}" = success
