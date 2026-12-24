@@ -957,3 +957,422 @@ fn verify_long_destination(dir: &Path, name: &str) {
     fs::remove_file(&dest).unwrap();
     assert_eq!(fs::read_dir(dir).unwrap().count(), 0, "no staging residue");
 }
+
+// Native Windows held-parent, explicit file-sync contract. These require
+// local NTFS and real link/disposition/reparse semantics, not a mock or
+// silent fallback. Hosted Windows executes the entire ignored group.
+#[cfg(windows)]
+mod file_sync_parent {
+    use super::{DirGuard, workdir};
+    use ruviform_io_file::rooted::{RelativePath, RootedDir};
+    use ruviform_io_file::{
+        Durability, DurabilityEvidence, FileErrorKind, FileSyncPublishParent, PublishEffect,
+        PublishFailure, PublishFailureKind, PublishMode, PublishOptions, PublishParent,
+        PublishPhase, ReadLeafParent, SealedFile, TempState, VisibilityRequirement,
+    };
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+    use std::num::NonZeroU64;
+    use std::path::Path;
+    use std::sync::Barrier;
+
+    const OPTIONS: PublishOptions =
+        PublishOptions::new(PublishMode::CreateNew, Durability::FileSync);
+
+    fn parent(dir: &Path) -> (FileSyncPublishParent, ReadLeafParent) {
+        FileSyncPublishParent::open_selected_with_leaf_read(dir)
+            .expect("test requires local NTFS and actual native primitives")
+    }
+
+    fn stage(parent: &FileSyncPublishParent, leaf: &str, bytes: &[u8]) -> SealedFile {
+        let mut staged = parent
+            .stage_create_new(OsStr::new(leaf), NonZeroU64::new(32).unwrap())
+            .expect("stage");
+        staged.write_all(bytes).unwrap();
+        staged.seal()
+    }
+
+    fn readback(read: &ReadLeafParent, leaf: &str, expected: &[u8]) {
+        let (mut reader, len) = read.open_regular_leaf(OsStr::new(leaf)).unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(len, u64::try_from(expected.len()).unwrap());
+        assert_eq!(bytes, expected);
+    }
+
+    fn assert_collision(mut error: PublishFailure) {
+        assert_eq!(error.effect(), PublishEffect::Indeterminate);
+        assert_eq!(error.phase(), PublishPhase::Publish);
+        assert_eq!(error.durability(), DurabilityEvidence::FileSynced);
+        assert_eq!(error.info().temp_state(), TempState::Retained);
+        let recovered = error.take_recovery_handle().unwrap();
+        assert_eq!(
+            recovered.inspect().unwrap().temp_state(),
+            TempState::Retained
+        );
+        assert_eq!(recovered.cleanup().unwrap().temp_state(), TempState::Absent);
+    }
+
+    fn junction(target: &Path, link: &Path) {
+        // Directory junctions do not depend on developer-mode or the
+        // CreateSymbolicLink privilege. The test does not skip on failure.
+        let output = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "mklink /J: {output:?}");
+    }
+
+    #[test]
+    #[ignore = "requires local NTFS and native Windows file-link/disposition primitives"]
+    fn bounds_readbacks_and_file_sync_receipt() {
+        const PAYLOAD: &[u8] = b"Ruviform same-parent leaf\0\xff\n";
+        let dir = workdir("ntfs-bounds");
+        let _guard = DirGuard::new(dir.clone());
+        assert_eq!(
+            PublishParent::open_selected(&dir).unwrap_err().kind(),
+            FileErrorKind::Unsupported
+        );
+        let (parent, read) = parent(&dir);
+        assert_eq!(
+            parent
+                .stage_create_new(OsStr::new("clip"), NonZeroU64::MAX)
+                .unwrap_err()
+                .kind(),
+            FileErrorKind::InvalidInput
+        );
+        for leaf in ["", ".", "..", "a/b", "a\\b", "a:b", "CON", "a.", "a "] {
+            assert_eq!(
+                parent
+                    .stage_create_new(OsStr::new(leaf), NonZeroU64::new(32).unwrap())
+                    .unwrap_err()
+                    .kind(),
+                FileErrorKind::InvalidInput
+            );
+            let Err(error) = read.open_regular_leaf(OsStr::new(leaf)) else {
+                panic!("bad leaf accepted: {leaf}")
+            };
+            assert_eq!(error.kind(), FileErrorKind::InvalidInput);
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let mut staged = parent
+            .stage_create_new(OsStr::new("object.bin"), NonZeroU64::new(28).unwrap())
+            .unwrap();
+        let temp = staged.temp_path().unwrap().to_path_buf();
+        assert!(temp.exists());
+        assert!(!dir.join("object.bin").exists());
+        assert_eq!(
+            staged.seek(SeekFrom::Start(29)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(staged.stream_position().unwrap(), 0);
+        staged.write_all(PAYLOAD).unwrap();
+        assert_eq!(
+            staged.write(b"!").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(
+            fs::read(&temp).is_err(),
+            "exclusive stage not exposed for reading"
+        );
+        let mut sealed = staged.seal();
+        let mut before = Vec::new();
+        sealed
+            .open_readback()
+            .unwrap()
+            .read_to_end(&mut before)
+            .unwrap();
+        assert_eq!(before, PAYLOAD);
+        let receipt = sealed.publish(OPTIONS).unwrap();
+        assert_eq!(receipt.durability(), DurabilityEvidence::FileSynced);
+        assert_eq!(receipt.temp_state(), TempState::Absent);
+        assert!(!temp.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let (mut reader, len) = read.open_regular_leaf(OsStr::new("object.bin")).unwrap();
+        drop((parent, read));
+        let mut after = Vec::new();
+        reader.read_to_end(&mut after).unwrap();
+        assert_eq!(len, 28);
+        assert_eq!(after, PAYLOAD);
+        let fingerprint = after.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        assert_eq!(fingerprint, 0xa405_1198_af27_124f);
+        assert_eq!(fs::read(dir.join("object.bin")).unwrap(), PAYLOAD);
+    }
+
+    #[test]
+    #[ignore = "requires local NTFS and native Windows file-link/disposition primitives"]
+    fn collision_preserves_existing_and_single_atomic_contender_wins() {
+        let dir = workdir("ntfs-collision");
+        let _guard = DirGuard::new(dir.clone());
+        let (parent, read) = parent(&dir);
+        fs::write(dir.join("existing.bin"), b"sentinel").unwrap();
+        assert_collision(
+            stage(&parent, "existing.bin", b"replacement")
+                .publish(OPTIONS)
+                .unwrap_err(),
+        );
+        readback(&read, "existing.bin", b"sentinel");
+        fs::create_dir(dir.join("folder")).unwrap();
+        assert_collision(
+            stage(&parent, "folder", b"wrong")
+                .publish(OPTIONS)
+                .unwrap_err(),
+        );
+        assert!(dir.join("folder").is_dir());
+        let a = stage(&parent, "race.bin", b"first");
+        let b = stage(&parent, "race.bin", b"second");
+        let barrier = Barrier::new(2);
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                barrier.wait();
+                a.publish(OPTIONS)
+            });
+            let b = scope.spawn(|| {
+                barrier.wait();
+                b.publish(OPTIONS)
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let (winner, loser, bytes) = match (a, b) {
+            (Ok(winner), Err(loser)) => (winner, loser, &b"first"[..]),
+            (Err(loser), Ok(winner)) => (winner, loser, &b"second"[..]),
+            other => panic!("exactly one native publication must succeed: {other:?}"),
+        };
+        assert_eq!(winner.durability(), DurabilityEvidence::FileSynced);
+        assert_eq!(winner.temp_state(), TempState::Absent);
+        assert_collision(loser);
+        readback(&read, "race.bin", bytes);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+    }
+
+    #[test]
+    #[ignore = "requires local NTFS and native Windows file-link/disposition primitives"]
+    fn held_parent_survives_approved_spelling_swap_without_cleanup_redirection() {
+        let dir = workdir("ntfs-junction-swap");
+        let _guard = DirGuard::new(dir.clone());
+        let selected = dir.join("selected");
+        let other = dir.join("other");
+        let alias = dir.join("alias");
+        fs::create_dir(&selected).unwrap();
+        fs::create_dir(&other).unwrap();
+        junction(&selected, &alias);
+        let expected = RootedDir::open(&selected).unwrap();
+        let (parent, read) = parent(&alias);
+        read.verify_expected_directory(&expected).unwrap();
+        let staged = stage(&parent, "out.bin", b"selected");
+        let source_temp = staged
+            .temp_path()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_os_string();
+        // The held directory is the junction's initially selected target,
+        // not the junction's mutable spelling. Replace only our link.
+        fs::remove_dir(&alias).unwrap();
+        junction(&other, &alias);
+        fs::write(other.join(&source_temp), b"foreign stage").unwrap();
+        fs::write(other.join("out.bin"), b"other").unwrap();
+        let other_root = RootedDir::open(&other).unwrap();
+        assert_eq!(
+            read.verify_expected_directory(&other_root)
+                .unwrap_err()
+                .kind(),
+            FileErrorKind::IdentityMismatch
+        );
+        let Err(error) = read.open_regular_leaf(OsStr::new("out.bin")) else {
+            panic!("new alias target must not supply a leaf");
+        };
+        assert_eq!(error.kind(), FileErrorKind::NotFound);
+        assert_eq!(
+            staged.publish(OPTIONS).unwrap().temp_state(),
+            TempState::Absent
+        );
+        assert!(!selected.join(&source_temp).exists());
+        readback(&read, "out.bin", b"selected");
+        assert_eq!(fs::read(selected.join("out.bin")).unwrap(), b"selected");
+        assert_eq!(fs::read(other.join("out.bin")).unwrap(), b"other");
+        assert_eq!(
+            fs::read(other.join(&source_temp)).unwrap(),
+            b"foreign stage"
+        );
+        fs::remove_dir(&alias).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires local NTFS and native Windows file-link/disposition primitives"]
+    fn nested_approved_parent_identity_rename_and_reparse_refusal() {
+        let dir = workdir("ntfs-child");
+        let _guard = DirGuard::new(dir.clone());
+        let root = dir.join("approved");
+        let child = root.join("media/objects");
+        let other = dir.join("other");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir_all(other.join("media/objects")).unwrap();
+        fs::write(root.join("ordinary"), b"ordinary").unwrap();
+        let reparse = root.join("linked");
+        junction(&other, &reparse);
+        let expected = RootedDir::open(&root).unwrap();
+        for invalid in [
+            "",
+            "linked",
+            "linked/media",
+            "ordinary",
+            "ordinary/child",
+            "missing",
+        ] {
+            let rel = RelativePath::new(invalid).unwrap();
+            assert!(
+                FileSyncPublishParent::open_selected_child_with_leaf_read(&root, &expected, &rel)
+                    .is_err(),
+                "{invalid}"
+            );
+        }
+        let rel = RelativePath::new("media/objects").unwrap();
+        assert_eq!(
+            FileSyncPublishParent::open_selected_child_with_leaf_read(&other, &expected, &rel)
+                .unwrap_err()
+                .kind(),
+            FileErrorKind::IdentityMismatch
+        );
+        let (parent, read) =
+            FileSyncPublishParent::open_selected_child_with_leaf_read(&root, &expected, &rel)
+                .unwrap();
+        let moved = root.join("retained");
+        let held = match fs::rename(&child, &moved) {
+            Ok(()) => {
+                fs::create_dir(&child).unwrap();
+                fs::write(child.join("clip.bin"), b"replacement").unwrap();
+                moved.clone()
+            }
+            Err(error) => {
+                // Windows may deny a directory rename when a handle is
+                // open. Only expected share/access refusal is accepted;
+                // the separate junction swap test always replaces the
+                // original spelling successfully.
+                assert!(matches!(error.raw_os_error(), Some(5 | 32)), "{error}");
+                assert!(child.is_dir());
+                assert!(!moved.exists());
+                child.clone()
+            }
+        };
+        assert_eq!(
+            stage(&parent, "clip.bin", b"retained")
+                .publish(OPTIONS)
+                .unwrap()
+                .temp_state(),
+            TempState::Absent
+        );
+        readback(&read, "clip.bin", b"retained");
+        assert_eq!(fs::read(held.join("clip.bin")).unwrap(), b"retained");
+        if held == moved {
+            assert_eq!(fs::read(child.join("clip.bin")).unwrap(), b"replacement");
+        }
+        assert_eq!(
+            fs::read_dir(other.join("media/objects")).unwrap().count(),
+            0
+        );
+        let leaf_junction = held.join("foreign");
+        junction(&other, &leaf_junction);
+        let Err(error) = read.open_regular_leaf(OsStr::new("foreign")) else {
+            panic!("read followed reparse leaf")
+        };
+        assert_eq!(error.kind(), FileErrorKind::NotRegularFile);
+        assert_collision(
+            stage(&parent, "foreign", b"wrong")
+                .publish(OPTIONS)
+                .unwrap_err(),
+        );
+        assert!(leaf_junction.is_dir());
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+        fs::remove_dir(&leaf_junction).unwrap();
+        fs::remove_dir(&reparse).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires local NTFS and native Windows file-link/disposition primitives"]
+    fn file_symlink_neither_followed_nor_replaced() {
+        let dir = workdir("ntfs-symlink");
+        let _guard = DirGuard::new(dir.clone());
+        let (parent, read) = parent(&dir);
+        fs::write(dir.join("target.bin"), b"target").unwrap();
+        let link = dir.join("link.bin");
+        std::os::windows::fs::symlink_file(dir.join("target.bin"), &link)
+            .expect("Windows native fixture must support file symbolic links");
+        let Err(error) = read.open_regular_leaf(OsStr::new("link.bin")) else {
+            panic!("read followed symlink")
+        };
+        assert_eq!(error.kind(), FileErrorKind::NotRegularFile);
+        assert_collision(
+            stage(&parent, "link.bin", b"replacement")
+                .publish(OPTIONS)
+                .unwrap_err(),
+        );
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(dir.join("target.bin")).unwrap(), b"target");
+        assert_eq!(fs::read(&link).unwrap(), b"target");
+    }
+
+    #[test]
+    #[ignore = "requires local NTFS and native Windows file-link/disposition primitives"]
+    fn cancellation_validation_and_recovery_do_not_unlink_destination() {
+        let dir = workdir("ntfs-recovery");
+        let _guard = DirGuard::new(dir.clone());
+        let (parent, read) = parent(&dir);
+        let staged = stage(&parent, "abort.bin", b"abort");
+        let temp = staged.temp_path().unwrap().to_path_buf();
+        assert!(fs::rename(&temp, dir.join("attacker")).is_err());
+        assert!(fs::write(&temp, b"attacker").is_err());
+        assert_eq!(staged.abort().unwrap().temp_state(), TempState::Absent);
+        assert!(!temp.exists());
+        assert!(!dir.join("abort.bin").exists());
+        let staged = stage(&parent, "drop.bin", b"drop");
+        let temp = staged.temp_path().unwrap().to_path_buf();
+        drop(staged);
+        assert!(!temp.exists());
+        for options in [
+            PublishOptions::new(PublishMode::CreateNew, Durability::FileAndDirectorySync),
+            PublishOptions::new(PublishMode::CreateNew, Durability::BestEffort),
+            PublishOptions::new(PublishMode::Replace, Durability::FileSync),
+            OPTIONS.with_visibility(VisibilityRequirement::BestEffort),
+        ] {
+            let mut error = stage(&parent, "invalid.bin", b"invalid")
+                .publish(options)
+                .unwrap_err();
+            assert_eq!(error.kind(), PublishFailureKind::Unsupported);
+            assert_eq!(error.phase(), PublishPhase::Validate);
+            assert_eq!(error.effect(), PublishEffect::NotPublished);
+            assert_eq!(error.durability(), DurabilityEvidence::None);
+            assert_eq!(
+                error
+                    .take_recovery_handle()
+                    .unwrap()
+                    .cleanup()
+                    .unwrap()
+                    .temp_state(),
+                TempState::Absent
+            );
+            assert!(!dir.join("invalid.bin").exists());
+        }
+        fs::write(dir.join("keep.bin"), b"original").unwrap();
+        let error = stage(&parent, "keep.bin", b"staged")
+            .publish(OPTIONS)
+            .unwrap_err();
+        assert_eq!(error.effect(), PublishEffect::Indeterminate);
+        let temp = error.info().temp_path().unwrap().to_path_buf();
+        drop(error); // named recovery drop does not unlink
+        assert_eq!(fs::read(&temp).unwrap(), b"staged");
+        readback(&read, "keep.bin", b"original");
+        fs::remove_file(temp).unwrap(); // known fixture owned cleanup
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+}
