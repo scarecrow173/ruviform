@@ -72,7 +72,7 @@ impl GpuiDriver {
         let commit: super::ViewCommit = Box::new(move |driver, cx| {
             let op = mount.receipt().operation();
             let endpoints = mount.endpoints();
-            let published = mount.published_specs().map(Option::cloned);
+            let published = mount.published_specs().map(Option::<&ViewSpec>::cloned);
             let result = mount.finish(
                 now,
                 |hosts| {

@@ -446,6 +446,15 @@ impl DockExternalRelocator {
         if !workspace.is_registered(op.target) {
             return Err(Error::WindowLost(op.target));
         }
+        if workspace.pending.iter().any(|(token, pending)| {
+            *token != op.token.0
+                && ([op.source, op.target].contains(&pending.target.window())
+                    || workspace
+                        .owner_of(pending.view)
+                        .is_some_and(|owner| [op.source, op.target].contains(&owner)))
+        }) {
+            return Err(Error::Busy);
+        }
         if stamp.endpoints[0].is_none()
             || stamp.published[0].is_none()
             || (before[1].is_some() && stamp.published[1].is_none())

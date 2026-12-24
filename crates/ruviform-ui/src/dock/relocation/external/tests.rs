@@ -361,3 +361,47 @@ fn cancelled_or_stale_token_never_retires_a_newer_window_transfer() {
     );
     f.assert_old();
 }
+
+#[test]
+fn overlapping_external_model_token_and_lost_target_fail_closed() {
+    let mut f = Fixture::new(false);
+    let earlier = f
+        .workspace
+        .begin_move(id(3), DockTarget::Window(f.source))
+        .unwrap();
+    let request = f.request();
+    let rejected = f
+        .relocator
+        .prepare(
+            &mut f.workspace,
+            request,
+            |w| ViewHost::new(id(100 + w.get()), f.epochs.mint()),
+            |v| Some(definition(v)),
+        )
+        .err()
+        .unwrap();
+    assert!(matches!(rejected.cause, Error::Busy));
+    assert!(matches!(
+        rejected.rollback,
+        DockExternalRollback::Aborted { cleanup: None }
+    ));
+    assert!(f.workspace.is_transferring(id(3)));
+    assert!(!f.workspace.is_transferring(id(2)));
+    f.workspace.abort_move(earlier).unwrap();
+    f.assert_old();
+
+    let mount = f.prepare();
+    f.workspace
+        .remove_window(f.destination, crate::WindowCloseDisposition::DetachViews)
+        .unwrap();
+    let failure = mount
+        .finish(|| Duration::ZERO, |_| Ok(()), |op| f.authority(op))
+        .unwrap_err();
+    assert!(matches!(failure.cause, Error::WindowLost(w) if w == f.destination));
+    assert!(matches!(
+        failure.rollback,
+        DockExternalRollback::Aborted { cleanup: None }
+    ));
+    assert_eq!(f.workspace.owner_of(id(2)), Some(f.source));
+    assert!(!f.workspace.is_transferring(id(2)));
+}

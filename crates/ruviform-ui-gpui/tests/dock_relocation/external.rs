@@ -488,3 +488,64 @@ fn retired_endpoint_generation_cannot_commit() {
     app.check(app.source, 2);
     assert!(!app.authority.borrow().workspace.is_transferring(id(2)));
 }
+
+#[test]
+fn actual_closing_or_destroyed_target_keeps_source_and_never_calls_commit() {
+    use ruviform_ui::{CloseDecision, DriverEvent, WindowLifecycle};
+    for defer in [true, false] {
+        let mut app = External::new(false, false);
+        let mount = app.prepare(false);
+        let target = app.destination;
+        if defer {
+            app.observer.driver_mut().request_close(target);
+            app.observer.settle(|event, driver| {
+                if matches!(event, DriverEvent::Windowed { window, event: WindowLifecycle::CloseRequested } if window == target) {
+                    driver.respond_close(target, CloseDecision::Defer).unwrap();
+                }
+            });
+            app.check(target, 3);
+        } else {
+            app.observer.driver_mut().destroy_window(target).unwrap();
+            app.observer.settle(|_, _| {});
+            assert!(!app.observer.driver().windows().contains(&target));
+        }
+        let (result, attempts) = app.publish(mount, Duration::ZERO, false);
+        assert_eq!(attempts, 0);
+        assert!(matches!(
+            result.unwrap_err().rollback,
+            DockExternalRollback::Aborted { cleanup: None }
+        ));
+        app.check(app.source, 2);
+        assert_eq!(
+            app.authority.borrow().workspace.owner_of(id(2)),
+            Some(app.source)
+        );
+        assert!(!app.authority.borrow().workspace.is_transferring(id(2)));
+        if defer {
+            app.check(target, 3);
+        }
+    }
+}
+
+#[test]
+fn provisional_publication_before_ready_is_not_a_commit() {
+    let mut app = External::new(false, false);
+    let pending = app
+        .observer
+        .driver_mut()
+        .create_window(&WindowSpec::default())
+        .unwrap();
+    app.authority
+        .borrow_mut()
+        .workspace
+        .register_window(pending);
+    app.destination = pending;
+    let mount = app.prepare(true);
+    let (result, attempts) = app.publish(mount, Duration::ZERO, false);
+    assert_eq!(attempts, 0);
+    let error = result.unwrap_err();
+    assert_eq!(error.cleanup_window(), Some(pending));
+    app.observer.settle(|_, _| {});
+    assert!(!app.observer.driver().windows().contains(&pending));
+    app.check(app.source, 2);
+}
