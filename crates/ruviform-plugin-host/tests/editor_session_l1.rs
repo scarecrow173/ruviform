@@ -759,33 +759,15 @@ mod windows {
         );
     }
 
-    /// Real Windows parent liveness through the real runner/wire and session.
-    /// The plugin is the runner's deterministic GuiPlugin, not a physical
-    /// VST3/CLAP editor; there is deliberately no screen/input assertion.
-    #[expect(unsafe_code)]
-    #[test]
-    fn destroyed_native_owner_is_window_lost_not_success_or_child_death() {
-        use ruviform_plugin_core::LifecycleState;
-        use windows_sys::Win32::Foundation::HWND;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, IsWindow, WS_POPUP,
-        };
-        struct Owner(HWND);
-        impl Drop for Owner {
-            fn drop(&mut self) {
-                if !self.0.is_null() {
-                    // SAFETY: the test owns this hidden HWND on its current thread.
-                    unsafe {
-                        DestroyWindow(self.0);
-                    }
-                }
-            }
-        }
-        for first_verb in 0..4 {
-            let (mut host, instance) = gui_host();
+    struct HiddenOwner(windows_sys::Win32::Foundation::HWND);
+
+    impl HiddenOwner {
+        #[expect(unsafe_code)]
+        fn new() -> Self {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
             let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
             // SAFETY: hidden predefined window on this test's thread.
-            let mut owner = Owner(unsafe {
+            let owner = Self(unsafe {
                 CreateWindowExW(
                     0,
                     class.as_ptr(),
@@ -798,10 +780,44 @@ mod windows {
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
-                    std::ptr::null(),
+                    std::ptr::null_mut(),
                 )
             });
             assert!(!owner.0.is_null());
+            owner
+        }
+
+        #[expect(unsafe_code)]
+        fn destroy(&mut self) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsWindow};
+            // SAFETY: the same thread that created the foreign owner destroys it.
+            assert_ne!(unsafe { DestroyWindow(self.0) }, 0);
+            assert_eq!(unsafe { IsWindow(self.0) }, 0);
+            self.0 = std::ptr::null_mut();
+        }
+    }
+
+    impl Drop for HiddenOwner {
+        #[expect(unsafe_code)]
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: the test owns this hidden HWND on its current thread.
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0);
+                }
+            }
+        }
+    }
+
+    /// Real Windows parent liveness through the real runner/wire and session.
+    /// The plugin is the runner's deterministic `GuiPlugin`, not a physical
+    /// VST3/CLAP editor; there is deliberately no screen/input assertion.
+    #[test]
+    fn destroyed_native_owner_is_window_lost_not_success_or_child_death() {
+        use ruviform_plugin_core::LifecycleState;
+        for first_verb in 0..4 {
+            let (mut host, instance) = gui_host();
+            let mut owner = HiddenOwner::new();
             let parent = owner.0 as u64;
             let mut sessions = PluginEditorSessions::new();
             let id = sessions.begin_session(instance).unwrap();
@@ -817,10 +833,7 @@ mod windows {
                     .unwrap();
                 session.set_size(&mut ops, SIZE).unwrap();
             }
-            // SAFETY: the same thread that created the foreign owner destroys it.
-            assert_ne!(unsafe { DestroyWindow(owner.0) }, 0);
-            assert_eq!(unsafe { IsWindow(owner.0) }, 0);
-            owner.0 = std::ptr::null_mut();
+            owner.destroy();
             let session = sessions.session_mut(id).unwrap();
             let failure = {
                 let mut ops = L1EditorOps::with_redeemer(
@@ -939,6 +952,234 @@ mod windows {
         );
         host.execute(HostCommand::Destroy { handle: instance })
             .unwrap();
+    }
+
+    fn arm_close_fault(host: &mut PluginHost, handle: PluginHandle, mode: u8) {
+        assert_eq!(
+            host.execute(HostCommand::RestoreState {
+                handle,
+                bytes: vec![b'R', b'F', b'C', mode, 0],
+            }),
+            Ok(HostReply::Ok)
+        );
+    }
+
+    fn assert_close_attempts(host: &mut PluginHost, handle: PluginHandle, mode: u8, attempts: u8) {
+        assert_eq!(
+            host.execute(HostCommand::SaveState { handle }),
+            Ok(HostReply::State {
+                bytes: vec![b'R', b'F', b'C', mode, attempts]
+            })
+        );
+    }
+
+    fn assert_destroy_reclaims_handle(host: &mut PluginHost, handle: PluginHandle) {
+        assert_eq!(
+            host.execute(HostCommand::Destroy { handle }),
+            Ok(HostReply::Ok)
+        );
+        assert_eq!(host.lifecycle_state(handle), None);
+        assert_eq!(
+            host.execute(HostCommand::Destroy { handle }),
+            Err(HostError::InvalidHandle)
+        );
+    }
+
+    /// An ordinary close refusal keeps the L1 instance and adapter
+    /// editor live; the session itself is failed until retry/recovery.
+    #[test]
+    fn close_failure_retry_or_recover_preserves_session_contract() {
+        use ruviform_plugin_core::LifecycleState;
+        let plugin_failure = EditorSessionError::Ops(EditorOpError::Plugin);
+        let failure_event = EditorSessionEvent::Failed {
+            cause: SessionFailCause::PluginFailed,
+        };
+        for (mode, recover) in [(1, false), (1, true), (2, true)] {
+            let (mut host, handle) = gui_host();
+            arm_close_fault(&mut host, handle, mode);
+            let mut sessions = PluginEditorSessions::new();
+            let id = sessions.begin_session(handle).unwrap();
+            let session = sessions.session_mut(id).unwrap();
+            {
+                let mut ops = L1EditorOps::new(&mut host, handle);
+                session
+                    .open(&mut ops, &lease(), SIZE, AttachMode::Floating)
+                    .unwrap();
+                assert_eq!(session.close(&mut ops), Err(plugin_failure));
+                assert_eq!(
+                    session.state(),
+                    EditorSessionState::Failed {
+                        cause: SessionFailCause::PluginFailed
+                    }
+                );
+                assert!(!session.concluded());
+                assert_eq!(
+                    session.drain_events(),
+                    [
+                        EditorSessionEvent::Attached {
+                            mode: AttachMode::Floating
+                        },
+                        failure_event
+                    ]
+                );
+                // The public session is Failed, not attached; the live
+                // adapter can still service a size command on this fixture.
+                assert_eq!(
+                    session.set_size(&mut ops, SIZE),
+                    Err(EditorSessionError::InvalidState)
+                );
+                ops.set_size(id, SIZE).unwrap();
+            }
+            assert_eq!(
+                host.lifecycle_state(handle),
+                Some(LifecycleState::Initialized)
+            );
+            assert_close_attempts(&mut host, handle, mode, 1);
+            {
+                let mut ops = L1EditorOps::new(&mut host, handle);
+                match (mode, recover) {
+                    (2, _) => {
+                        assert_eq!(
+                            session.recover(&mut ops, &lease(), SIZE, AttachMode::Floating),
+                            Err(plugin_failure)
+                        );
+                        assert_eq!(session.drain_events(), [failure_event]);
+                        assert!(matches!(session.state(), EditorSessionState::Failed { .. }));
+                        // Old editor remains tracked and still responds.
+                        ops.set_size(id, SIZE).unwrap();
+                    }
+                    (_, true) => {
+                        session
+                            .recover(&mut ops, &lease(), SIZE, AttachMode::Floating)
+                            .unwrap();
+                        assert_eq!(
+                            session.state(),
+                            EditorSessionState::Attached {
+                                mode: AttachMode::Floating
+                            }
+                        );
+                        assert_eq!(
+                            session.drain_events(),
+                            [EditorSessionEvent::Recovered {
+                                mode: AttachMode::Floating
+                            }]
+                        );
+                    }
+                    _ => {
+                        session.close(&mut ops).unwrap();
+                        assert_eq!(session.state(), EditorSessionState::Closed);
+                        assert_eq!(session.drain_events(), [EditorSessionEvent::Closed]);
+                    }
+                }
+            }
+            assert_close_attempts(&mut host, handle, mode, 2);
+            if mode == 1 && recover {
+                let mut ops = L1EditorOps::new(&mut host, handle);
+                session.close(&mut ops).unwrap();
+                assert_eq!(session.drain_events(), [EditorSessionEvent::Closed]);
+            }
+            assert_eq!(
+                host.lifecycle_state(handle),
+                Some(LifecycleState::Initialized)
+            );
+            assert_eq!(pump_notifications(&mut host, &mut sessions), 0);
+            assert_destroy_reclaims_handle(&mut host, handle);
+        }
+    }
+
+    /// A close hook that wedges during retire costs the full reply
+    /// deadline; `Destroy` is local reclamation. A synchronous `CloseGui`
+    /// timeout already converged the child, so a following `Destroy`
+    /// does not need another graceful UI retirement.
+    #[test]
+    fn close_failure_wedge_destroy_and_synchronous_timeout() {
+        use ruviform_plugin_core::LifecycleState;
+        let command_timeout = Duration::from_secs(2);
+        for destroy_first in [true, false] {
+            let mut spec = OutOfProcessSpec::new(GUI_DESCRIPTOR, runner_program());
+            spec.command_timeout = command_timeout;
+            let mut host = PluginHost::new();
+            host.register_out_of_process(spec).unwrap();
+            let handle = instantiate(&mut host);
+            host.execute(HostCommand::Initialize { handle }).unwrap();
+            // A co-resident stays registered after the target's Destroy.
+            // Its notification and diagnostics prove process-wide kill;
+            // destroying the last observed slot would drop its notification.
+            let sibling = instantiate(&mut host);
+            host.execute(HostCommand::Initialize { handle: sibling })
+                .unwrap();
+            assert!(matches!(
+                host.runner_sharing(handle),
+                Ok(ruviform_plugin_host::RunnerSharing::Bundled { co_residents: 1 })
+            ));
+            arm_close_fault(&mut host, handle, 3);
+            let mut sessions = PluginEditorSessions::new();
+            let id = sessions.begin_session(handle).unwrap();
+            {
+                let mut ops = L1EditorOps::new(&mut host, handle);
+                sessions
+                    .session_mut(id)
+                    .unwrap()
+                    .open(&mut ops, &lease(), SIZE, AttachMode::Floating)
+                    .unwrap();
+            }
+            let started = Instant::now();
+            if destroy_first {
+                assert_eq!(
+                    host.execute(HostCommand::Destroy { handle }),
+                    Ok(HostReply::Ok)
+                );
+            } else {
+                assert_eq!(
+                    host.execute(HostCommand::CloseGui { handle }),
+                    Err(HostError::CommandTimeout)
+                );
+                assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Failed));
+            }
+            let elapsed = started.elapsed();
+            assert!(elapsed >= command_timeout, "early timeout: {elapsed:?}");
+            assert!(elapsed < command_timeout + Duration::from_secs(10));
+            assert_eq!(host.lifecycle_state(sibling), Some(LifecycleState::Failed));
+            let deadline = Instant::now() + NOTIFY_TIMEOUT;
+            loop {
+                if let Some(HostNotification::InstanceFailed {
+                    handle: failed,
+                    cause,
+                    exit,
+                    ..
+                }) = host.try_recv_notification()
+                {
+                    assert_eq!(cause, FailureCause::Timeout);
+                    if failed == sibling {
+                        assert!(exit.code.is_some_and(|code| code != 0));
+                        break;
+                    }
+                    assert_eq!(failed, handle);
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "missing sibling failure notification"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            let record = host
+                .diagnostics_for_handle(sibling)
+                .expect("timeout diagnostics after notification");
+            assert_eq!(record.cause, Some(FailureCause::Timeout));
+            if !destroy_first {
+                // The first timeout already initiated kill convergence.
+                assert_eq!(
+                    host.execute(HostCommand::Destroy { handle }),
+                    Ok(HostReply::Ok)
+                );
+            }
+            assert_eq!(host.lifecycle_state(handle), None);
+            assert_eq!(
+                host.execute(HostCommand::CloseGui { handle }),
+                Err(HostError::InvalidHandle)
+            );
+            assert_destroy_reclaims_handle(&mut host, sibling);
+        }
     }
 
     /// `pump_notifications` bridges the composite's `InstanceFailed`

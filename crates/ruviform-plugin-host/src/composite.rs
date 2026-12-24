@@ -1044,7 +1044,13 @@ impl PluginHost {
     /// **RT contract:** non-RT only — may allocate, spawn child
     /// processes and call non-RT hooks; L1 commands wait at most the
     /// spec's `command_timeout` per post-mint reply (`Instantiate`'s
-    /// pre-mint stages wait `spawn_timeout` each).
+    /// pre-mint stages wait `spawn_timeout` each). A synchronous L1
+    /// `Destroy` is not an immediate cancellation of a UI hook: if
+    /// retirement is blocked it can consume the entire `command_timeout`
+    /// plus convergence/kill/reap time. A prior synchronous command
+    /// which already timed out will have begun child convergence; its
+    /// later `Destroy` reclaims the failed local generation instead of
+    /// waiting for that hook again. See [`HostCommand::Destroy`].
     ///
     /// # Errors
     ///
@@ -1055,8 +1061,10 @@ impl PluginHost {
     /// verbs the negotiated capability gate refuses (wire v15:
     /// `OpenGui{Floating}` needs `GUI_FLOATING`, `OpenGui{Docked}`
     /// needs `GUI_DOCKED`, the post-open family needs either bit)
-    /// and for other defined refusals, `Ipc` for
-    /// spawn/handshake/timeout failures and `DuplicatePluginId` is
+    /// and for other defined refusals, `CommandTimeout` for an initiating
+    /// post-mint command that exhausts its reply deadline (`Destroy`
+    /// still reclaims its slot), `Ipc` for transport failure and other
+    /// waiters affected by convergence, and `DuplicatePluginId` is
     /// the registration-time rejection.
     pub fn execute(&mut self, command: HostCommand) -> Result<HostReply, HostError> {
         match command {

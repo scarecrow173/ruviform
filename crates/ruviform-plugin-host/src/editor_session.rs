@@ -1376,8 +1376,19 @@ impl PluginEditorSession {
 
     /// Full close: `begin_close` + `ops.close` + `complete_close`.
     ///
-    /// On adapter refusal the session lands `Failed` and the error is
-    /// returned.
+    /// On an ordinary plugin close-hook refusal (`Ops(Plugin)`), the
+    /// session lands `Failed{PluginFailed}` and retains the fact that an
+    /// editor may be live; it does not emit `Closed`. In the L1 runner
+    /// the close did not retire the surface or change instance lifecycle.
+    /// The caller may retry this method or use [`Self::recover`] to close
+    /// the tracked editor before opening anew. `Failed` is not an
+    /// attached session: ordinary session resize/input methods remain
+    /// state-gated, even if the adapter could still service those verbs.
+    ///
+    /// A lost native owner (`WindowLost`) instead terminates the session.
+    /// L1 command expiry maps to `HostLost` and converges the child to
+    /// failure; retry/recovery is not a way to resurrect that instance.
+    /// Deliver host failure notifications using [`pump_notifications`].
     ///
     /// A `Failed` session whose open was refused has no adapter editor,
     /// so it concludes without an adapter `close` call.
@@ -1625,7 +1636,13 @@ impl PluginEditorSession {
     /// Recovers a `Failed` session: `begin_recover` + `ops.open` +
     /// `complete_attach`. If reparent or close failed while the previous
     /// adapter editor may still be live, close it first. A failed cleanup
-    /// keeps the editor tracked and refuses the new open.
+    /// keeps the editor tracked and refuses the new open. Recovery from
+    /// `Failed{PluginFailed}` after a close refusal therefore retries
+    /// close, then opens a new editor with the requested lease/size/mode;
+    /// it is not a change of state alone or a guarantee of retaining
+    /// the editor's private UI state. A successful attach emits
+    /// `Recovered`. An L1 child that timed out or terminated must be
+    /// replaced, not recovered in place.
     ///
     /// # Errors
     /// [`EditorSessionError::InvalidState`] unless `Failed`;

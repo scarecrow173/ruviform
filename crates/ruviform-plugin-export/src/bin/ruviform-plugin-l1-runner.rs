@@ -607,6 +607,21 @@ struct GuiPlugin {
     view: Option<GuiHandle>,
     /// `GuiHandle` mint sequence — 1, 2, … per accepted open.
     gui_seq: u32,
+    /// Opt-in close fault from the fixture's private state blob. The
+    /// unarmed fixture still declines `SaveState`/`RestoreState` as before.
+    close_fault: Option<u8>,
+    close_attempts: u8,
+}
+
+impl GuiPlugin {
+    fn new() -> Self {
+        Self {
+            view: None,
+            gui_seq: 0,
+            close_fault: None,
+            close_attempts: 0,
+        }
+    }
 }
 
 impl PluginProcessor for GuiPlugin {
@@ -670,10 +685,49 @@ impl Plugin for GuiPlugin {
         Ok(gui)
     }
 
+    // Test fixture state, not a product plugin setting. RFC + mode
+    // (1 = fail first, 2 = fail always, 3 = wedge) + close-attempt count.
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), HostError> {
+        let [b'R', b'F', b'C', mode @ 1..=3, attempts] = state else {
+            return Err(HostError::Unsupported);
+        };
+        self.close_fault = Some(*mode);
+        self.close_attempts = *attempts;
+        Ok(())
+    }
+
+    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        self.close_fault
+            .map(|mode| vec![b'R', b'F', b'C', mode, self.close_attempts])
+            .ok_or(HostError::Unsupported)
+    }
+
     fn close_gui(&mut self) -> Result<(), HostError> {
-        if self.view.take().is_none() {
+        if self.view.is_none() {
             return Err(HostError::Unsupported);
         }
+        if let Some(mode) = self.close_fault {
+            self.close_attempts = self.close_attempts.saturating_add(1);
+            // Optional cross-process evidence; raw-wire tests observe
+            // the attempt even if retirement drops the control face.
+            if let Some(path) = std::env::var_os("RUVIFORM_GUI_CLOSE_LOG") {
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .map_err(|_| HostError::PluginFailed)?;
+                writeln!(file, "close").map_err(|_| HostError::PluginFailed)?;
+            }
+            if mode == 3 {
+                loop {
+                    std::thread::park();
+                }
+            }
+            if mode == 2 || (mode == 1 && self.close_attempts == 1) {
+                return Err(HostError::PluginFailed);
+            }
+        }
+        self.view = None;
         Ok(())
     }
 
@@ -743,10 +797,7 @@ impl PluginFactory for GuiFactory {
     }
 
     fn create(&self) -> Box<dyn ruviform_plugin_core::ErasedPlugin> {
-        erase(GuiPlugin {
-            view: None,
-            gui_seq: 0,
-        })
+        erase(GuiPlugin::new())
     }
 
     fn create_faces(&self) -> Option<PluginInstanceFaces> {
@@ -755,14 +806,8 @@ impl PluginFactory for GuiFactory {
         // `process` is a `CONTINUE` no-op that never touches them, so
         // the two faces are independent instances.
         Some(PluginInstanceFaces {
-            control: Box::new(ControlFaceFromSendErased(erase_sendable(GuiPlugin {
-                view: None,
-                gui_seq: 0,
-            }))),
-            audio: Box::new(AudioFaceFromErased(erase(GuiPlugin {
-                view: None,
-                gui_seq: 0,
-            }))),
+            control: Box::new(ControlFaceFromSendErased(erase_sendable(GuiPlugin::new()))),
+            audio: Box::new(AudioFaceFromErased(erase(GuiPlugin::new()))),
         })
     }
 }
