@@ -41,6 +41,7 @@ pub use feedback::{
 pub use geometry::ProcessorIoGeometry;
 pub use io::{InputView, NodeIo, OutputView};
 pub use runtime::{
-    ActivationError, GraphProcessor, GraphRuntime, NodeEvent, OfflineRenderSupport, ProcessError,
-    RtRuntime, RuntimeCommand, RuntimeFault, SharedStatus, SharedStatusSnapshot,
+    ActivationError, GraphProcessor, GraphRuntime, NodeEvent, OfflineRenderSupport,
+    PrecommitPublishError, ProcessError, RtRuntime, RuntimeCommand, RuntimeFault, SharedStatus,
+    SharedStatusSnapshot,
 };
