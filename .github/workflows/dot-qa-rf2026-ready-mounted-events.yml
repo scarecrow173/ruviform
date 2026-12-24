@@ -20,7 +20,7 @@ jobs:
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
-      PRODUCT_SHA: 999a0bf23c90468debd95ebcaf0403b907a7d0da
+      PRODUCT_SHA: fac32589d8b050a9d36c136d132a28d327be5dae
       BASELINE_SHA: a2c351e33fc77482b2f3a77daa82b52032902792
       BURST_TEST: gpui_ready_event_burst_preserves_receipts_and_projection_order_between_windows
     steps:
