@@ -1231,10 +1231,8 @@ fn drain_output_reports_chunks_over_wire_max_events() {
 /// the subsequent Failed result cannot duplicate or erase it.
 #[test]
 fn drain_output_reports_keeps_received_prefix_on_child_exit() {
-    let mut instance = processing_instance(&[
-        "--reports-per-block=1100",
-        "--crash-on-second-report-drain",
-    ]);
+    let mut instance =
+        processing_instance(&["--reports-per-block=1100", "--crash-on-second-report-drain"]);
     let input = [0.5_f32; 8];
     let mut output = [0.0_f32; 8];
     run_block(&mut instance, &input, &mut output).unwrap();
