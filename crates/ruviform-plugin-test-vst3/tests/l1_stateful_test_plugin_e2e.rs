@@ -655,6 +655,103 @@ fn real_stateful_test_plugin_l1_rejects_malformed_state() {
     assert_eq!(host.lifecycle_state(handle), None);
 }
 
+/// A valid component payload and corrupted controller payload are a
+/// late plugin-ABI failure, not a malformed adapter-frame rejection.
+/// Verify that the error does not imply a no-op, that the earlier
+/// component/mirror change reached live audio, and that an explicit
+/// known-good restore recovers it at a stable boundary.
+#[test]
+#[ignore = "requires the workspace-built test-fixture cdylib and the `l1-runner`-feature L1 runner — `mise run test-l1-real-plugin` builds both and selects this test"]
+fn real_stateful_test_plugin_l1_late_restore_failure_is_not_atomic() {
+    assert_fixture_present();
+    let expected = expected_descriptor();
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, expected.id);
+    host.execute(HostCommand::Initialize { handle }).unwrap();
+    host.execute(HostCommand::Activate {
+        handle,
+        config: config(),
+    })
+    .unwrap();
+
+    // Every state operation below is at an activated, non-processing
+    // boundary. This isolates the partial-application contract from
+    // concurrent state access.
+    let initial = save_state(&mut host, handle);
+    assert_eq!(component_gain(&initial), 1.0);
+    let mut corrupt = initial.clone();
+    corrupt[4..24].copy_from_slice(&rfst_v2_payload(1.75));
+    corrupt[47] ^= 1;
+    let before_restore = begin_capture(&mut host, handle).token();
+    assert_eq!(
+        host.execute(HostCommand::RestoreState {
+            handle,
+            bytes: corrupt,
+        }),
+        Err(HostError::PluginFailed)
+    );
+    // A failed restore can still change state. The agreement issued for
+    // the earlier state must not be reused to certify the partial state.
+    assert_eq!(
+        host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed {
+                token: before_restore,
+            },
+        }),
+        Err(HostError::InvalidValue)
+    );
+    let partial = save_state(&mut host, handle);
+    assert_eq!(component_gain(&partial), 1.75);
+    assert_eq!(&partial[4..24], &rfst_v2_payload(1.75));
+    // The fixture's controller state is its normalized component
+    // mirror. Independent private/mirror fields are covered by the
+    // adapter COM-double test.
+    assert_eq!(&partial[28..48], &rfst_v2_payload(0.875));
+    assert_ne!(partial, initial);
+
+    // Reconciliation, not rollback: a new agreement at this stable live
+    // boundary captures the actual bytes, not the prior checkpoint or
+    // the rejected request. The provenance attests the capture boundary.
+    let token = begin_capture(&mut host, handle).token();
+    let reconciled = match host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::Agreed { token },
+    }) {
+        Ok(HostReply::CapturedState { outcome }) => outcome,
+        other => panic!("unexpected reconciliation reply: {other:?}"),
+    };
+    assert!(matches!(
+        reconciled.provenance,
+        StateCaptureProvenance::VerifiedAgreement {
+            token: echoed,
+            lifecycle: LifecycleState::Activated,
+        } if echoed == token
+    ));
+    assert_eq!(reconciled.bytes, partial);
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+    assert!(wait_for_gain_output(&mut host, handle, 0.875, -0.4375));
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+
+    host.execute(HostCommand::RestoreState {
+        handle,
+        bytes: initial.clone(),
+    })
+    .unwrap();
+    assert_eq!(save_state(&mut host, handle), initial);
+    host.execute(HostCommand::StartProcessing { handle })
+        .unwrap();
+    assert!(wait_for_gain_output(&mut host, handle, 0.5, -0.25));
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
 /// Migration and forward-compat degrade through the L1 wire: a
 /// framed blob whose payloads are the legacy 16-byte v1 layout
 /// restores (`Migrated`) and the next `SaveState` re-serializes the
