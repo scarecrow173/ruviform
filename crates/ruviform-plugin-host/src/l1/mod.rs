@@ -3644,8 +3644,11 @@ impl L1Instance {
     /// reply carries fewer than `WIRE_MAX_EVENTS` events, appending
     /// them to `out` oldest-first. One host-level pull therefore
     /// retrieves a backlog larger than a single bounded reply — the
-    /// child chunks child-side and this loop re-asks. Lifecycle-
-    /// ungated like the L0 drain: the report buffer is plugin state,
+    /// child chunks child-side and this loop re-asks. A valid reply's
+    /// events have already been consumed by the child, so a later
+    /// error preserves the appended prefix; the missing tail is
+    /// unknown. Only a short reply proves the drain completed.
+    /// Lifecycle-ungated like the L0 drain: the report buffer is plugin state,
     /// not a lifecycle transition (`post_command_state`'s wildcard
     /// leaves the mirror alone).
     ///
