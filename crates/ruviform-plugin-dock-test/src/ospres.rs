@@ -184,6 +184,18 @@ pub(crate) fn inventory() -> Inventory {
     platform::inventory()
 }
 
+/// Enumerate a dedicated child's matching top-level windows before imposing
+/// the general presentation inventory's capacity. An empty result is real
+/// absence only if the OS enumeration succeeded.
+pub(crate) fn windows_for_process_class(pid: u32, class: &str) -> Result<Vec<u64>, String> {
+    platform::windows_for_process_class(pid, class)
+}
+
+/// Query-only snapshot of matching direct runner children of this harness.
+pub(crate) fn runner_children(program: &std::ffi::OsStr) -> Result<Vec<u32>, String> {
+    platform::runner_children(program)
+}
+
 /// Presentation attributes for one HWND — see the module docs.
 /// Never mutates any window.
 pub(crate) fn attributes(hwnd: u64) -> PresentationAttributes {
@@ -195,9 +207,16 @@ pub(crate) fn attributes(hwnd: u64) -> PresentationAttributes {
 mod platform {
     use std::ffi::c_void;
 
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, RECT, SetLastError};
     use windows_sys::Win32::Graphics::Gdi::{
         CreateRectRgn, DeleteObject, GetRgnBox, GetUpdateRect, GetWindowRgn,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -283,6 +302,109 @@ mod platform {
             total,
             truncated,
         }
+    }
+
+    /// Walk the complete enumeration but retain only the specific runner's
+    /// window class. No arbitrary foreign process or capacity prefix can
+    /// satisfy or hide the oracle.
+    pub(super) fn windows_for_process_class(pid: u32, class: &str) -> Result<Vec<u64>, String> {
+        struct Query<'a> {
+            pid: u32,
+            class: &'a str,
+            matches: Vec<u64>,
+            failed: bool,
+        }
+        unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
+            // SAFETY: the query lives throughout synchronous EnumWindows.
+            let query = unsafe { &mut *(lparam as *mut Query<'_>) };
+            let mut pid = 0;
+            // SAFETY: pid is a valid output; HWND came from enumeration.
+            let tid = unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+            if tid == 0 || pid != query.pid {
+                return 1;
+            }
+            // A class query failure must not silently turn a still-live
+            // candidate into absence.
+            match class_name(hwnd) {
+                Some(class) if class == query.class => {
+                    if query.matches.try_reserve(1).is_err() {
+                        query.failed = true;
+                        return 0;
+                    }
+                    query.matches.push(hwnd as usize as u64);
+                }
+                None if unsafe { IsWindow(hwnd) } != 0 => {
+                    query.failed = true;
+                    return 0;
+                }
+                _ => {}
+            }
+            1
+        }
+        let mut query = Query {
+            pid,
+            class,
+            matches: Vec::new(),
+            failed: false,
+        };
+        // SAFETY: query lives across the synchronous callback walk.
+        if unsafe { EnumWindows(Some(collect), &raw mut query as LPARAM) } == 0 || query.failed {
+            return Err("complete process/window-class enumeration failed".into());
+        }
+        Ok(query.matches)
+    }
+
+    struct ProcessSnapshot(HANDLE);
+
+    impl Drop for ProcessSnapshot {
+        fn drop(&mut self) {
+            // SAFETY: this wrapper owns exactly one valid snapshot handle.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    pub(super) fn runner_children(program: &std::ffi::OsStr) -> Result<Vec<u32>, String> {
+        let exe_name = std::path::Path::new(program)
+            .file_name()
+            .ok_or("runner executable has no filename")?
+            .to_string_lossy();
+        // SAFETY: process-only snapshot, no target process handles or memory.
+        let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(last_error("CreateToolhelp32Snapshot"));
+        }
+        let snapshot = ProcessSnapshot(handle);
+        let mut entry = PROCESSENTRY32W::default();
+        entry.dwSize = u32::try_from(std::mem::size_of::<PROCESSENTRY32W>())
+            .map_err(|_| "PROCESSENTRY32W size")?;
+        // SAFETY: this wrapper owns a live snapshot; entry size is initialized.
+        let mut ok = unsafe { Process32FirstW(snapshot.0, &raw mut entry) };
+        if ok == 0 {
+            return Err(last_error("Process32FirstW"));
+        }
+        let mut pids = Vec::new();
+        while ok != 0 {
+            if entry.th32ParentProcessID == std::process::id() {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if name.eq_ignore_ascii_case(&exe_name) {
+                    pids.push(entry.th32ProcessID);
+                }
+            }
+            // SAFETY: entry remains writable and snapshot valid.
+            ok = unsafe { Process32NextW(snapshot.0, &raw mut entry) };
+        }
+        // SAFETY: querying the last error of the final enumeration operation.
+        if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
+            return Err(last_error("Process32NextW"));
+        }
+        Ok(pids)
     }
 
     /// Presentation attributes for one HWND — every query family
@@ -535,6 +657,72 @@ mod platform {
         let code = unsafe { GetLastError() };
         format!("{call} failed (win32 error {code})")
     }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::process::{Command, Stdio};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_POPUP,
+        };
+
+        #[test]
+        fn native_process_snapshot_attributes_a_new_direct_child() {
+            let program = std::ffi::OsStr::new("cmd.exe");
+            let before = runner_children(program).unwrap();
+            // Keep the independently spawned command waiting on its private
+            // stdin. No GUI session, network, or external machine is needed.
+            let mut child = Command::new(program)
+                .args(["/d", "/q", "/c", "set /p rvf_wait="])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let observed = runner_children(program);
+            let _ = child.kill();
+            let _ = child.wait();
+            assert!(!before.contains(&pid));
+            assert!(observed.unwrap().contains(&pid));
+        }
+
+        #[test]
+        fn hidden_native_window_exists_in_exact_process_class_query() {
+            let name: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
+            // SAFETY: create an unowned hidden predefined window on this test
+            // thread; no activation, pixel capture, or desktop input.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    name.as_ptr(),
+                    std::ptr::null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    64,
+                    64,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            let pid = std::process::id();
+            let class = class_name(hwnd).expect("predefined window class");
+            let observed = windows_for_process_class(pid, &class);
+            // SAFETY: this test is the window owner.
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+            assert!(observed.unwrap().contains(&(hwnd as usize as u64)));
+            assert!(
+                !windows_for_process_class(pid, &class)
+                    .unwrap()
+                    .contains(&(hwnd as usize as u64))
+            );
+        }
+    }
 }
 
 /// Non-Windows stub — the `NativePluginDock` capability (and thus
@@ -555,6 +743,14 @@ mod platform {
             total: 0,
             truncated: false,
         }
+    }
+
+    pub(super) fn windows_for_process_class(_pid: u32, _class: &str) -> Result<Vec<u64>, String> {
+        Err("native window enumeration is Windows-only".into())
+    }
+
+    pub(super) fn runner_children(_program: &std::ffi::OsStr) -> Result<Vec<u32>, String> {
+        Err("native process enumeration is Windows-only".into())
     }
 
     pub(super) fn attributes(_hwnd: u64) -> PresentationAttributes {
