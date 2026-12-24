@@ -1330,23 +1330,14 @@ fn oos_instantiate(host: &mut PluginHost, plugin_id: &str) -> Result<PluginHandl
     unreachable!("the loop exits only through `return`")
 }
 
-/// The runner executable the `l1-runner` feature builds — resolved
-/// as a `current_exe` sibling (the `cargo run`/`cargo build`
-/// layout) or its parent directory (the `cargo test` `deps/`
-/// layout). `None` means the artifact is absent — the honest
-/// capability-refusal input, never a fabricated claim.
+/// The runner executable the `l1-runner` feature builds — use the
+/// shared Cargo final-artifact lookup, including internal build-dir
+/// test layouts. `None` means the artifact is absent, never a fabricated
+/// capability claim.
 fn l1_runner_program(format: PluginFormat) -> Option<std::ffi::OsString> {
-    let file_name = format.l1_runner_file_name();
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    for candidate in [
-        dir.join(&file_name),
-        dir.parent().unwrap_or(dir.as_path()).join(&file_name),
-    ] {
-        if candidate.is_file() {
-            return Some(candidate.into_os_string());
-        }
-    }
-    None
+    ruviform_plugin_core::resolve_workspace_fixture_artifact(None, &format.l1_runner_file_name())
+        .ok()
+        .map(PathBuf::into_os_string)
 }
 
 /// The Issue #886 claim-gate probe — runs once per lane session,
