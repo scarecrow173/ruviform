@@ -24,7 +24,7 @@ fn build_chain_runtime(
     max_frames: usize,
 ) -> (
     GraphRuntime,
-    ruviform_audio::typed::RtRuntime,
+    RtRuntime,
     common::Chain,
     Arc<Mutex<Vec<String>>>,
 ) {
@@ -324,7 +324,7 @@ fn rt_stale_install_defers_drop() {
     assert_eq!(two.removes.len(), 1);
     assert!(matches!(
         graph.publish(two),
-        Err(ruviform_audio::typed::ActivationError::CommandChannelFull)
+        Err(ActivationError::CommandChannelFull)
     ));
     assert_eq!(graph.generation(), 1);
     factory.reuse = true;
