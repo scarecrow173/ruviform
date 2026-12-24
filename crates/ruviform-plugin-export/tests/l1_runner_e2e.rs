@@ -2400,7 +2400,7 @@ fn e2e_owner_affinity_mock_gui_reopen_retire() {
 /// not imply those artifacts, while the direct downstream ABI lane
 /// builds them first. A missing artifact under an explicit ignored run
 /// is a failure, never a silent pass.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn real_abi_runner(stem: &str, build_hint: &str) -> std::path::PathBuf {
     let path = std::path::Path::new(RUNNER)
         .parent()
@@ -4987,7 +4987,7 @@ fn command_control_drop_panic_never_answers_success() {
 /// hooks append `<tag>` to `<dir>/armed` then block on `<dir>/go`
 /// (rf#1316 round 6). Removed first so a stale `go`/`armed` never
 /// leaks into the run.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn gate_dir(tag: &str) -> std::path::PathBuf {
     let dir = ruviform_test_support::test_tmp_dir()
         .join(format!("rvpe-gate-{}-{tag}", std::process::id()));
@@ -4998,7 +4998,7 @@ fn gate_dir(tag: &str) -> std::path::PathBuf {
 
 /// Reads the gate's `armed` file — one hook tag per line, in the order
 /// the gated hooks reached the barrier. Absent → empty.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn gate_armed(dir: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(dir.join("armed"))
         .unwrap_or_default()
@@ -5010,7 +5010,7 @@ fn gate_armed(dir: &std::path::Path) -> Vec<String> {
 /// Waits (bounded) until the gate's `armed` file holds `tag` — proof
 /// the named hook is genuinely in flight, blocked on `go`. Panics on
 /// timeout so a missed barrier fails loudly rather than hanging.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn wait_armed(dir: &std::path::Path, tag: &str) {
     let deadline = Instant::now() + TIMEOUT;
     loop {
@@ -5023,14 +5023,14 @@ fn wait_armed(dir: &std::path::Path, tag: &str) {
 }
 
 /// Releases every currently-blocked gated hook — creates `go`.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn gate_open(dir: &std::path::Path) {
     std::fs::write(dir.join("go"), b"").expect("open gate");
 }
 
 /// Re-arms the gate — removes `go` so the next gated hook blocks again
 /// (`armed` keeps accumulating across cycles).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn gate_close(dir: &std::path::Path) {
     let _ = std::fs::remove_file(dir.join("go"));
 }
@@ -5595,7 +5595,7 @@ fn e2e_destroy_cancels_held_trailing_op() {
 /// gated hook holds the UI side, the reply it gates *cannot* arrive,
 /// so a bounded silence is a deterministic proof of ordering, not a
 /// timing guess.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn expect_silence(host: &mut MiniHost, window: Duration) {
     match host.inbound.recv_timeout(window) {
         Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -5615,18 +5615,18 @@ fn expect_silence(host: &mut MiniHost, window: Duration) {
 /// lets the retire finish and the `Ok` lands. This is the ordering
 /// the round-6 fire-and-forget retire could not express.
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn e2e_destroy_reply_waits_for_ui_retire_ack() {
     gated_destroy_ack("retire", false);
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn remint_only_after_ack_initializes_a_fresh_instance() {
     gated_destroy_ack("remint", true);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn gated_destroy_ack(tag: &str, remint: bool) {
     const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
     let key = unique_key(tag);
@@ -5677,6 +5677,13 @@ fn gated_destroy_ack(tag: &str, remint: bool) {
     // The command loop is alive and only the destroy is outstanding —
     // `Scan` answers while the retire stays wedged.
     assert_alive(&mut host);
+
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Err(HostError::Ipc),
+        "a live owner seat cannot be reminted before its retirement reply"
+    );
 
     // Release the retire: `deactivate_control`/`close_gui`/`Drop` run,
     // `RetireDone` posts, and only then does the destroy `Ok` land.
@@ -5824,7 +5831,7 @@ fn e2e_held_start_processing_revalidates_after_deactivate() {
 /// until the gate opens), proving reply emission is never queued
 /// behind a potentially infinite wait.
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn e2e_shutdown_flushes_replies_before_ui_join() {
     const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
     let key = unique_key("lc-flush");
@@ -5879,6 +5886,99 @@ fn e2e_shutdown_flushes_replies_before_ui_join() {
     );
 }
 
+/// Linux exit must cancel the outstanding wire op before the owner
+/// barrier, and wait until the actual state hook ends before invoking
+/// StopProcessing/deactivation/Drop. The gate and hook log provide
+/// deterministic ordering, not a sleep-based race oracle.
+#[test]
+#[cfg(target_os = "linux")]
+fn linux_shutdown_does_not_overlap_audio_teardown_with_state_hook() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-shut-proc");
+    let _segment = create_segment(&key);
+    let gate = gate_dir("shutdown-processing");
+    let path = lifecycle_log_path("shutdown-processing");
+    gate_open(&gate);
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[
+            ("RUVIFORM_LIFECYCLE_GATE_DIR", gate.to_str().unwrap()),
+            ("RUVIFORM_LIFECYCLE_LOG", path.to_str().unwrap()),
+        ],
+    );
+    host.expect_hello();
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, 512).unwrap();
+    assert_eq!(
+        host.command(instance, WireCommand::Activate { config }),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::StartProcessing),
+        Ok(WireReply::Ok)
+    );
+    gate_close(&gate);
+    let seq = host.send_command(instance, WireCommand::RestoreState { bytes: Vec::new() });
+    wait_armed(&gate, "c.restore_state");
+    host.send(&Message::Shutdown);
+    assert_eq!(
+        host.recv_reply(seq, instance),
+        Err(HostError::InvalidHandle)
+    );
+    assert!(host.child.try_wait().unwrap().is_none());
+    let lines = lifecycle_log(&path);
+    for forbidden in [
+        "a.stop_processing",
+        "a.deactivate_audio",
+        "a.drop",
+        "c.deactivate_control",
+        "c.drop",
+    ] {
+        assert!(
+            !lines.iter().any(|line| line == forbidden),
+            "hook overlapped armed state: {lines:?}"
+        );
+    }
+    gate_open(&gate);
+    assert_eq!(host.wait_exit().code(), Some(0));
+    let lines = lifecycle_log(&path);
+    let pos = |name: &str| lines.iter().position(|line| line == name).unwrap();
+    assert!(pos("c.restore_state") < pos("a.stop_processing"));
+    assert!(pos("a.stop_processing") < pos("a.deactivate_audio"));
+    assert!(pos("a.deactivate_audio") < pos("a.drop"));
+    assert!(pos("a.drop") < pos("c.deactivate_control"));
+    assert!(pos("c.deactivate_control") < pos("c.drop"));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(gate).unwrap();
+}
+
+/// A destructor failure during normal Linux shutdown must still
+/// make the process fail, even though the event loop no longer reads
+/// owner messages. Prior to the owner split this was an inline panic.
+#[test]
+#[cfg(target_os = "linux")]
+fn linux_control_drop_panic_during_shutdown_is_fatal() {
+    let key = unique_key("lc-exit-panic");
+    let _segment = create_segment(&key);
+    let mut host = MiniHost::spawn_with_env(&[], &[("RUVIFORM_LIFECYCLE_DROP_PANIC", "1")]);
+    host.expect_hello();
+    assert_eq!(
+        host.create_instance(0, "dev.ruviform.mock.lifecycle", &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(host.command(0, WireCommand::Initialize), Ok(WireReply::Ok));
+    host.send(&Message::Shutdown);
+    assert!(!host.wait_exit().success());
+}
+
 /// rf#1316 round 7/8 (REQUIRED 4a): UI-thread death by *panic* is
 /// detected and converges fail-closed. The control face's `Drop`
 /// panics inside `retire_control` — outside every per-hook `guarded` —
@@ -5890,7 +5990,7 @@ fn e2e_shutdown_flushes_replies_before_ui_join() {
 /// teardown is unconfirmed and the destroy contract forbids claiming
 /// it finished (rf#1316 round 8).
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn e2e_ui_thread_panic_death_fails_closed() {
     const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
     let key = unique_key("lc-panidie");
@@ -6006,18 +6106,18 @@ fn e2e_gui_surface_folds_on_eof() {
 /// is only possible if emission precedes the wait and the answer is
 /// the honest error rather than a false `Ok` or a silent drop.
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn e2e_wedged_retire_shutdown_never_answers_ok() {
     wedged_retire("wedged", false);
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn e2e_wedged_retire_eof_never_answers_ok() {
     wedged_retire("wedged-eof", true);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn wedged_retire(tag: &str, eof: bool) {
     const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
     // Always release the gate and reap our child, even after a failed
@@ -6173,7 +6273,7 @@ fn e2e_snapshot_query_held_behind_reenumerate() {
 /// fresh child and prove the skipped instance resumes without a
 /// lifecycle reset. The ABI tests separately exercise real plugins.
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[expect(clippy::too_many_lines)]
 fn e2e_state_exchange_excludes_only_its_own_process_blocks() {
     const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
@@ -6308,12 +6408,48 @@ fn e2e_state_exchange_excludes_only_its_own_process_blocks() {
     }
 }
 
+/// Linux's owner can be indefinitely stalled while the command loop
+/// still serves. The host observes a missing reply, then terminates
+/// the child; no false success or spontaneous process exit is allowed.
+#[test]
+#[cfg(target_os = "linux")]
+fn linux_hung_state_owner_keeps_child_responsive_until_parent_kill() {
+    const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
+    let key = unique_key("lc-hung-state");
+    let _segment = create_segment(&key);
+    let gate = gate_dir("hung-state");
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[("RUVIFORM_LIFECYCLE_GATE_DIR", gate.to_str().unwrap())],
+    );
+    host.expect_hello();
+    let instance = 0;
+    assert_eq!(
+        host.create_instance(instance, LIFECYCLE_ID, &key),
+        Ok(WireReply::Ok)
+    );
+    assert_eq!(
+        host.command(instance, WireCommand::Initialize),
+        Ok(WireReply::Ok)
+    );
+    let _seq = host.send_command(instance, WireCommand::RestoreState { bytes: Vec::new() });
+    wait_armed(&gate, "c.restore_state");
+    expect_silence(&mut host, Duration::from_millis(500));
+    assert_alive(&mut host);
+    assert!(host.child.try_wait().unwrap().is_none());
+    host.child
+        .kill()
+        .expect("kill child with wedged state owner");
+    assert!(!host.wait_exit().success());
+    std::fs::remove_dir_all(gate).unwrap();
+}
+
 /// Actual cdylib VST3/CLAP fixtures, production ABI adapter, production
 /// runner and two real instances. Block inside the state call itself,
 /// including the VST3 distributed readback arm, and show the skipped
 /// parameter event did not change state or audio. This is native hosted
 /// non-GUI ABI evidence, not a physical-device or display measurement.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[expect(clippy::too_many_lines)]
 fn real_abi_state_exclusion_lane(program: &std::path::Path, vst3: bool) {
     let arms = if vst3 {
@@ -6450,7 +6586,7 @@ fn real_abi_state_exclusion_lane(program: &std::path::Path, vst3: bool) {
 
 #[test]
 #[ignore = "requires the workspace-built VST3 fixture cdylib and l1-runner"]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn e2e_vst3_state_exchange_excludes_own_audio_real_abi() {
     let runner = real_abi_runner(
         "ruviform-plugin-test-vst3-l1-runner",
@@ -6461,7 +6597,7 @@ fn e2e_vst3_state_exchange_excludes_own_audio_real_abi() {
 
 #[test]
 #[ignore = "requires the workspace-built CLAP fixture cdylib and l1-runner"]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn e2e_clap_state_exchange_excludes_own_audio_real_abi() {
     let runner = real_abi_runner(
         "ruviform-plugin-test-clap-l1-runner",
