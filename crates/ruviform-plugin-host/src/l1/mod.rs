@@ -88,7 +88,8 @@
 //! converge the same way: the converging thread itself kills the
 //! child through `Shared.child` — that is what unwedges a driver
 //! blocked in a pipe `write_all` on a live-but-not-reading child —
-//! and pending waiters wake `Err(HostError::Ipc)`. Frames targeting
+//! and pending sibling waiters wake `Err(HostError::Ipc)`. The post-mint
+//! request whose own deadline expires returns `HostError::CommandTimeout`. Frames targeting
 //! registered-but-not-live entries (`Creating`/`Destroying`/
 //! `Failed`) or removed instances are inert drops — never
 //! violations; a `BlockDone{i, seq}` whose doorbell is still in
@@ -2998,7 +2999,7 @@ impl L1Child {
     /// `spawn_timeout`, the video `Render` window passes
     /// `render_timeout`. Timeout behavior is identical: waiter
     /// removal, child-scope `converge_child`,
-    /// `Err(HostError::CommandTimeout)` after mint (pre-mint remains Ipc).
+    /// `Err(HostError::CommandTimeout)` after mint (pre-mint remains `Ipc`).
     ///
     /// **RT contract:** non-RT only — waits at most `timeout`.
     pub(crate) fn request_timed(

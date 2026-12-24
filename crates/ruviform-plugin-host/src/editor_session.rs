@@ -1986,7 +1986,9 @@ fn capabilities_from_bits(bits: u32) -> EditorCapabilities {
 fn map_host_error(error: HostError) -> EditorOpError {
     match error {
         HostError::Unsupported => EditorOpError::Unsupported,
-        HostError::InvalidHandle | HostError::Failed => EditorOpError::HostLost,
+        HostError::InvalidHandle | HostError::Failed | HostError::CommandTimeout => {
+            EditorOpError::HostLost
+        }
         HostError::PluginFailed => EditorOpError::Plugin,
         HostError::WindowLost => EditorOpError::WindowLost,
         HostError::Ipc => EditorOpError::Io,
