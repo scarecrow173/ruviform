@@ -1819,7 +1819,10 @@ mod tests {
             probe.layout_hkl.set(hkl);
             let outcome = typed_drive_inner(&probe, 0xBEEF, "ka", &mut |_| panic!("must not pump"));
             assert!(matches!(outcome, OsImeOutcome::EnvironmentBlocked { .. }));
-            assert!(probe.calls.borrow().is_empty(), "wrong profile touched focus/context");
+            assert!(
+                probe.calls.borrow().is_empty(),
+                "wrong profile touched focus/context"
+            );
         }
         probe.layout_hkl.set(Some(0xe001_0411));
         probe.layout_ime.set(false);
