@@ -337,7 +337,11 @@ impl GpuiSurfaceAdapter {
             .bindings
             .values()
             .filter(|b| b.window == owner && b.id != slot)
-            .filter_map(|b| b.container.as_ref().map(|c| (Reverse(b.z), b.id.index(), c)))
+            .filter_map(|b| {
+                b.container
+                    .as_ref()
+                    .map(|c| (Reverse(b.z), b.id.index(), c))
+            })
             .collect();
         siblings.push((Reverse(z), slot.index(), container));
         siblings.sort_unstable_by_key(|&(z, index, _)| (z, index));
@@ -1517,8 +1521,8 @@ mod backend {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
-        EndDeferWindowPos, GetClassInfoW, HWND_TOP, IsWindow, MoveWindow, RegisterClassW,
-        SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, ShowWindow, WNDCLASSW, WS_CHILD,
+        EndDeferWindowPos, GetClassInfoW, HWND_TOP, IsWindow, MoveWindow, RegisterClassW, SW_HIDE,
+        SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, ShowWindow, WNDCLASSW, WS_CHILD,
         WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
     };
 
@@ -1914,8 +1918,8 @@ mod tests {
         BLACK_BRUSH, CreateRectRgn, DeleteObject, GetRgnBox, GetStockObject, GetWindowRgn,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GCL_HBRBACKGROUND, GCL_STYLE, GetClassLongPtrW,
-        GW_CHILD, GW_HWNDNEXT, GetClassNameW, GetWindow, WS_DISABLED, WS_POPUP,
+        CreateWindowExW, DestroyWindow, GCL_HBRBACKGROUND, GCL_STYLE, GW_CHILD, GW_HWNDNEXT,
+        GetClassLongPtrW, GetClassNameW, GetWindow, WS_DISABLED, WS_POPUP,
     };
 
     use std::time::Duration;
@@ -2705,7 +2709,6 @@ mod tests {
         assert_eq!(sibling_tokens(&parent), [token_a, current_b, token_c]);
         assert_eq!(sibling_tokens(&other_parent), [token_other]);
     }
-
 
     // Issue #1728 core negative control: after `begin_lease_retirement`
     // the lease is logically dead — validate/redeem/release all refuse
