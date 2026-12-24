@@ -561,7 +561,7 @@ mod clients {
         let sizes = [main, other].map(|w| s.frame(w).viewport);
         let position = Rc::new(Cell::new(Some(OFFSET)));
         let measured = position.clone();
-        s.app.borrow_mut().enable_cross_window(move |_, w| {
+        s.app.borrow_mut().enable_cross_window(Some(move |_, w| {
             let [width, height] = sizes[usize::from(w != main)];
             // TestPlatform clients are small, positive and finite.
             #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -573,7 +573,7 @@ mod clients {
                 scale_factor: 1.,
             };
             Some(geometry)
-        });
+        }));
         tick(&mut s);
         (s, other, position)
     }

@@ -8,8 +8,10 @@
 //! floating window also returns Mixer; closing the main window exits the demo.
 //! This button is an explicit command, not a desktop drag or a native editor.
 //!
-//! Windows only: append `-- --cross-window` to the run command. First
-//! float Mixer with its button. Arrange both windows fully visible and
+//! Windows or EWMH X11: append `-- --cross-window` to the run command.
+//! On Windows first float Mixer with its button. On X11 the measured
+//! path supports one scale-1 monitor with a zero desktop viewport.
+//! Arrange windows fully visible and
 //! non-overlapping; this fixture cannot infer other apps covering them.
 //! Wait for "Measured all exposed clients" in the terminal,
 //! then drag a tab to the other window. Secondary close returns all
@@ -67,17 +69,17 @@ fn main() {
     let cross = std::env::args_os()
         .skip(1)
         .any(|arg| arg == "--cross-window");
-    if cross && !cfg!(windows) {
-        // Linux/X11 identifies a client by PID here, not by a unique window.
-        eprintln!("Unsupported: --cross-window requires measured per-window clients on Windows");
+    if cross && !cfg!(any(windows, target_os = "linux")) {
+        eprintln!("Unsupported: --cross-window requires Windows or measured EWMH X11 clients");
         std::process::exit(2);
     }
     let mut driver = GpuiDriver::new();
     let start = Instant::now();
     let app = Workbench::open(&mut driver, move || start.elapsed());
     if cross {
-        app.borrow_mut()
-            .enable_cross_window(|drv, w| drv.window_geometry(w).ok());
+        let probe = (!cfg!(target_os = "linux"))
+            .then_some(|drv: &GpuiDriver, w| drv.window_geometry(w).ok());
+        app.borrow_mut().enable_cross_window(probe);
     }
     driver.run(None, Workbench::handler(&app)).expect("GPUI");
 }
