@@ -1633,14 +1633,20 @@ pub enum HostError {
     /// [`HostError::PluginFailed`]: no plugin hook declined — the
     /// execution context itself (e.g. an L1 child process) is gone.
     Failed,
-    /// Inter-process (L1) transport failure: transport I/O or a
-    /// command-reply timeout on a live child — the post-mint
-    /// surface. A *pre-mint* spawn/create-instance attempt failure
+    /// Inter-process (L1) transport failure: transport I/O or
+    /// convergence of a pending waiter on a lost child. A *pre-mint*
+    /// spawn/create-instance attempt failure
     /// carries its classified cause and diagnostics id in
     /// [`HostError::SpawnFailed`] instead; `Ipc` also remains the
     /// host's defined rejection for spec-validation failures (e.g.
     /// an illegal `lookahead_blocks`), which register no record.
     Ipc,
+    /// This post-mint command exceeded its configured reply deadline.
+    /// The child has been failed/terminated; a healthy-but-slow hook
+    /// is indistinguishable from a wedge at this boundary. Recreate
+    /// the instance if retrying. Local-only: the host, not the wire
+    /// peer, attributes its own deadline.
+    CommandTimeout,
     /// State exceeds the published L1 frame budget. The instance
     /// remains live; an oversized restore is rejected before sending.
     StateTooLarge,
@@ -1721,6 +1727,9 @@ impl fmt::Display for HostError {
             Self::Unsupported => f.write_str("operation not supported by this plugin"),
             Self::Failed => f.write_str("instance is in the terminal failed state"),
             Self::Ipc => f.write_str("inter-process transport failed"),
+            Self::CommandTimeout => {
+                f.write_str("plugin command reply deadline expired; child terminated")
+            }
             Self::StateTooLarge => f.write_str("plugin state exceeds the L1 frame budget"),
             Self::WindowLost => f.write_str("native editor window was lost"),
             Self::StateOperationInProgress => {

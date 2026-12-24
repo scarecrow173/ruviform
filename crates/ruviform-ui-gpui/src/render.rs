@@ -16,6 +16,7 @@
 mod accessibility;
 mod actions;
 mod appearance;
+mod capture_loss;
 mod splitter;
 mod tab_drag;
 mod text_area;
@@ -2212,6 +2213,8 @@ impl Render for RvfView {
         // anywhere in the window (window-wide mouse-up continuation).
         let root = div()
             .size_full()
+            .relative()
+            .child(Self::capture_loss_observer(cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseDownEvent, _w, _cx| {
