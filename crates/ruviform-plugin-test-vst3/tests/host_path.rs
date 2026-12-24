@@ -1615,6 +1615,51 @@ fn instrument_note_lifecycle_releases_to_silence() {
     }
 }
 
+/// The existing #1332 raw ABI probe attests the exact two attacks and two
+/// releases. The MIDI1 running-status release must use the same typed VST3
+/// `NoteOff` as an explicit release. PCM alone cannot distinguish them because
+/// the fixture's neutral note renderer also accepts MIDI1 zero-velocity `On`.
+#[test]
+fn real_vst3_legacy_zero_release_l0() {
+    const FLAG: &str = "RUVIFORM_RF1332_PROBE";
+    if std::env::var_os(FLAG).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "real_vst3_legacy_zero_release_l0", "--nocapture"])
+            .env(FLAG, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let key = NoteKey::new(60).unwrap();
+    let attack = midi(
+        4,
+        MidiKind::NoteOn {
+            key,
+            velocity: u32::MAX,
+        },
+    );
+    let explicit = midi(6, MidiKind::NoteOff { key, velocity: 0 });
+    let legacy = midi(6, MidiKind::NoteOn { key, velocity: 0 });
+    let mut plugin = prepared_instrument_plugin();
+    let _ = drive_block(&mut *plugin, &[attack, attack, explicit, legacy]);
+    let mut reports = Vec::new();
+    plugin.drain_output_reports(&mut reports);
+    let ack = midi(
+        19,
+        MidiKind::NoteOn {
+            key: NoteKey::new(62).unwrap(),
+            velocity: u32::MAX,
+        },
+    );
+    assert_eq!(
+        reports,
+        [ack],
+        "legacy zero release did not reach typed VST3 NoteOff"
+    );
+    println!("raw VST3 ABI acknowledged both releases");
+}
+
 use std::sync::Arc;
 
 use ruviform_audio_plugin_bridge::{
