@@ -171,15 +171,133 @@ impl PublishParent {
     }
 }
 
+/// Explicit opt-in held-parent atomic `CreateNew` publication with
+/// [`FileSync`](crate::Durability::FileSync) only. Unlike [`PublishParent`],
+/// this contract does not require anonymous staging or directory sync.
+/// Supported initially on local NTFS on Windows (RS1 or newer).
+///
+/// Staging uses an exclusively created and held named sibling. Its name
+/// may be visible, but no other file's contents are used or replaced.
+/// A crash or dropping a named recovery handle may leave that stage.
+/// The final name is never written in place or removed by cleanup.
+/// A successful receipt reports file sync, not directory-entry or
+/// power-loss durability. Other publish options are refused.
+///
+/// Non-RT only.
+pub struct FileSyncPublishParent {
+    #[cfg(windows)]
+    inner: windows::Parent,
+    #[cfg(not(windows))]
+    _unavailable: (),
+}
+
+impl fmt::Debug for FileSyncPublishParent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileSyncPublishParent")
+            .finish_non_exhaustive()
+    }
+}
+
+impl FileSyncPublishParent {
+    /// Selects one explicitly approved directory for file-synced
+    /// publication and single-leaf reading. Both retain the same object.
+    /// # Errors
+    /// Returns [`FileErrorKind::Unsupported`] outside the supported
+    /// platform/filesystem scope, or acquisition I/O errors.
+    pub fn open_selected_with_leaf_read(path: &Path) -> Result<(Self, ReadLeafParent), FileError> {
+        #[cfg(windows)]
+        {
+            let inner = windows::Parent::open(path).map_err(crate::rooted::ops_error)?;
+            let read = inner.read_port();
+            Ok((Self { inner }, read))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Err(FileError::from_kind(FileErrorKind::Unsupported))
+        }
+    }
+
+    /// Selects an existing non-empty child locator under the approved
+    /// root, checking that the root matches the independently held
+    /// `expected_root`. Only no-follow single-component acquisitions
+    /// within that volume are allowed. Intermediate directory handles
+    /// exclude concurrent rename/write during acquisition. The final
+    /// held object, not the path, is used for all later operations.
+    /// # Errors
+    /// Invalid locators, root identity mismatch, reparse point traversal,
+    /// unsupported primitives and other acquisition I/O errors all fail
+    /// without creating a stage or using a path-based fallback.
+    pub fn open_selected_child_with_leaf_read(
+        approved_root: &Path,
+        expected_root: &RootedDir,
+        child: &RelativePath,
+    ) -> Result<(Self, ReadLeafParent), FileError> {
+        #[cfg(windows)]
+        {
+            // Revalidate the full portable grammar, including locators
+            // constructed from directory listings.
+            let relative = child.components().collect::<Vec<_>>().join("/");
+            if relative.is_empty() {
+                return Err(FileError::from_kind(FileErrorKind::InvalidInput));
+            }
+            let child = RelativePath::new(&relative)?;
+            let inner = windows::Parent::open_child(approved_root, expected_root, &child)?;
+            let read = inner.read_port();
+            Ok((Self { inner }, read))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (approved_root, expected_root, child);
+            Err(FileError::from_kind(FileErrorKind::Unsupported))
+        }
+    }
+
+    /// Opens an exclusive named stage for a single portable leaf.
+    /// Bounded writes and seeks and sealed readback address that handle.
+    /// Publish must request `CreateNew`, `RequireAtomic`, `FileSync`.
+    /// Native publication errors, including collisions, are classified
+    /// as [`PublishEffect::Indeterminate`](crate::PublishEffect::Indeterminate).
+    /// No path-based fallback or final-leaf cleanup is performed.
+    /// # Errors
+    /// Invalid leaf names and limits outside a signed 64-bit extent are
+    /// rejected before touching the held directory. Unsupported
+    /// primitives and staging I/O errors are reported without fallback.
+    pub fn stage_create_new(
+        &self,
+        leaf: &OsStr,
+        max_bytes: NonZeroU64,
+    ) -> Result<StagedFile, FileError> {
+        let leaf = portable_leaf(leaf)?;
+        if max_bytes.get() > i64::MAX.unsigned_abs() {
+            return Err(FileError::from_kind(FileErrorKind::InvalidInput));
+        }
+        #[cfg(windows)]
+        {
+            self.inner
+                .stage(leaf, max_bytes)
+                .map_err(FileError::from_ops_error)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (leaf, max_bytes);
+            Err(FileError::from_kind(FileErrorKind::Unsupported))
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows;
+
 /// Read-only access to single regular leaves in an explicitly selected
 /// directory. Obtained only by the joint acquisition, not by converting
 /// another capability. No path traversal, listing or write operations.
 ///
 /// Non-RT only.
 pub struct ReadLeafParent {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     dir: std::sync::Arc<std::fs::File>,
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     _unavailable: (),
 }
 
@@ -200,14 +318,14 @@ impl ReadLeafParent {
     /// # Errors
     ///
     /// Returns [`FileErrorKind::IdentityMismatch`] for different directory
-    /// objects, [`FileErrorKind::Unsupported`] outside Linux, or an error
+    /// objects, [`FileErrorKind::Unsupported`] on unavailable platforms, or an error
     /// obtaining the identity of a held object.
     pub fn verify_expected_directory(&self, expected: &RootedDir) -> Result<(), FileError> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
-            expected.verify_selected_linux_dir(&self.dir)
+            expected.verify_selected_dir(&self.dir)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = expected;
             Err(FileError::from_kind(FileErrorKind::Unsupported))
@@ -231,7 +349,7 @@ impl ReadLeafParent {
         name: &OsStr,
     ) -> Result<(impl Read + Seek + Send + use<>, u64), FileError> {
         let leaf = portable_leaf(name)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let (file, probe) = crate::vfs::open_selected_parent_leaf(&self.dir, OsStr::new(leaf))
                 .map_err(crate::rooted::ops_error)?;
@@ -243,7 +361,7 @@ impl ReadLeafParent {
                 .ok_or_else(|| FileError::from_kind(FileErrorKind::Io))?;
             Ok((file, byte_len))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = leaf;
             Err::<(std::fs::File, u64), _>(FileError::from_kind(FileErrorKind::Unsupported))
@@ -304,7 +422,7 @@ mod linux {
         ) -> Result<Self, FileError> {
             let diagnostic = std::path::absolute(approved_root).map_err(ops_error)?;
             let root = crate::vfs::open_selected_publish_parent(&diagnostic).map_err(ops_error)?;
-            expected_root.verify_selected_linux_dir(&root)?;
+            expected_root.verify_selected_dir(&root)?;
             require_local_family(&root).map_err(ops_error)?;
 
             let dir = crate::vfs::open_selected_publish_child(&root, child)
@@ -631,6 +749,13 @@ mod tests {
             portable_leaf(OsStr::new("clip-01.wav")).unwrap(),
             "clip-01.wav"
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn file_sync_parent_does_not_fall_back_to_path_access() {
+        let error = FileSyncPublishParent::open_selected_with_leaf_read(Path::new("")).unwrap_err();
+        assert_eq!(error.kind(), FileErrorKind::Unsupported);
     }
 
     #[cfg(not(target_os = "linux"))]

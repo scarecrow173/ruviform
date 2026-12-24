@@ -969,6 +969,18 @@ if [[ ${MISE_ENV:-} == ci && ${RUNNER_OS:-} == Linux ]]; then
   fi
   cargo test "${held_parent[@]}" -- --ignored --test-threads=1
 fi
+
+# FileSync held-parent contract has its own Windows-only native scope.
+if [[ ${MISE_ENV:-} == ci && ${RUNNER_OS:-} == Windows ]]; then
+  file_sync_parent=(--locked --profile ci -p ruviform-io-file --test os_publish file_sync_parent::)
+  test_list="$(cargo test "${file_sync_parent[@]}" -- --ignored --list)"
+  selected=$(grep -c '^file_sync_parent::[^:]*: test$' <<< "$test_list" || true)
+  if [[ $selected != 6 ]]; then
+    printf 'Expected 6 Windows held-file-sync tests, got %s:\n%s\n' "$selected" "$test_list" >&2
+    exit 1
+  fi
+  cargo test "${file_sync_parent[@]}" -- --ignored --test-threads=1
+fi
 '''
 env = { CARGO_INCREMENTAL = '{% if env.MISE_ENV is defined and env.MISE_ENV == "ci" %}0{% else %}{{ env.CARGO_INCREMENTAL | default(value="1") }}{% endif %}' }
 

@@ -57,7 +57,7 @@ use windows_sys::Win32::Foundation::{
     HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    DELETE, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_ID_128, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -280,7 +280,7 @@ fn unicode_string(buf: &[u16]) -> UNICODE_STRING {
 }
 
 #[expect(unsafe_code, reason = "RtlNtStatusToDosErrorNoTeb is ntdll FFI")]
-fn nt_error(status: NTSTATUS) -> io::Error {
+pub(crate) fn nt_error(status: NTSTATUS) -> io::Error {
     // SAFETY: pure status→code mapping function in ntdll.
     let code = unsafe { RtlNtStatusToDosErrorNoTeb(status) };
     io::Error::from_raw_os_error(i32::try_from(code).unwrap_or(i32::MAX))
@@ -300,11 +300,15 @@ fn object_attributes(root: RawHandle, name: &UNICODE_STRING, attributes: u32) ->
 /// `NtOpenFile` on an absolute NT path (trusted path only — the
 /// caller's trust boundary). `FILE_DIRECTORY_FILE` refuses
 /// non-directories.
+fn open_path_dir(path: &Path) -> io::Result<OwnedHandle> {
+    open_path_dir_with_share(path, SHARE_ALL)
+}
+
 #[expect(
     unsafe_code,
     reason = "NtOpenFile is NT syscall FFI; see SAFETY comments"
 )]
-fn open_path_dir(path: &Path) -> io::Result<OwnedHandle> {
+fn open_path_dir_with_share(path: &Path, share: FILE_SHARE_MODE) -> io::Result<OwnedHandle> {
     let name_buf = nt_path(path)?;
     let name = unicode_string(&name_buf);
     let attrs = OBJECT_ATTRIBUTES {
@@ -325,7 +329,7 @@ fn open_path_dir(path: &Path) -> io::Result<OwnedHandle> {
             DIR_ACCESS,
             &raw const attrs,
             &raw mut sb,
-            SHARE_ALL,
+            share,
             FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
         )
     };
@@ -492,11 +496,19 @@ fn create_dir_rel(dir: RawHandle, name: &OsStr) -> io::Result<OwnedHandle> {
 /// a regular file — refuses any existing name (including reparse
 /// points); `ShareAccess=0` keeps the new file exclusively ours while
 /// open.
+fn create_file_rel(dir: RawHandle, name: &OsStr) -> io::Result<RawHandle> {
+    create_file_rel_with_access(dir, name, FILE_ACCESS)
+}
+
 #[expect(
     unsafe_code,
     reason = "NtCreateFile is NT syscall FFI; see SAFETY comments"
 )]
-fn create_file_rel(dir: RawHandle, name: &OsStr) -> io::Result<RawHandle> {
+fn create_file_rel_with_access(
+    dir: RawHandle,
+    name: &OsStr,
+    access: FILE_ACCESS_RIGHTS,
+) -> io::Result<RawHandle> {
     let name_buf = wide_component(name);
     let name = unicode_string(&name_buf);
     let attrs = object_attributes(dir, &name, OBJ_ATTRS);
@@ -508,7 +520,7 @@ fn create_file_rel(dir: RawHandle, name: &OsStr) -> io::Result<RawHandle> {
     let status = unsafe {
         NtCreateFile(
             &raw mut handle,
-            FILE_ACCESS,
+            access,
             &raw const attrs,
             &raw mut sb,
             &raw const alloc,
@@ -543,6 +555,98 @@ fn delete_rel(dir: RawHandle, name: &OsStr) -> io::Result<()> {
         return Err(nt_error(status));
     }
     Ok(())
+}
+
+// Held file-sync publication uses the same no-follow primitives, but
+// retains the actual directory and source file instead of a diagnostic
+// path or a reopened temp name.
+
+pub(crate) fn open_selected_file_sync_dir(path: &Path, lock_ancestry: bool) -> io::Result<File> {
+    if !supports_dont_reparse() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows no-reparse primitive unavailable",
+        ));
+    }
+    let share = if lock_ancestry {
+        FILE_SHARE_READ
+    } else {
+        SHARE_ALL
+    };
+    let handle = open_path_dir_with_share(path, share)?;
+    require_real_directory(handle.as_raw_handle())?;
+    Ok(handle.into())
+}
+
+pub(crate) fn open_selected_file_sync_child(
+    parent: &File,
+    name: &OsStr,
+    lock_ancestry: bool,
+) -> io::Result<File> {
+    let share = if lock_ancestry {
+        FILE_SHARE_READ
+    } else {
+        SHARE_ALL
+    };
+    let handle = open_rel_impl(
+        parent.as_raw_handle(),
+        name,
+        DIR_ACCESS,
+        share,
+        FILE_DIRECTORY_FILE,
+        OBJ_ATTRS,
+    )?;
+    require_real_directory(handle.as_raw_handle())?;
+    Ok(handle.into())
+}
+
+fn require_real_directory(handle: RawHandle) -> io::Result<()> {
+    let attrs = basic_info(handle)?.FileAttributes;
+    if attrs & FILE_ATTRIBUTE_DIRECTORY == 0 || attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "not a real directory",
+        ));
+    }
+    Ok(())
+}
+
+#[expect(unsafe_code, reason = "fresh raw HANDLE ownership transfers to File")]
+pub(crate) fn create_selected_file_sync_stage(parent: &File, name: &OsStr) -> io::Result<File> {
+    let handle = create_file_rel_with_access(
+        parent.as_raw_handle(),
+        name,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+    )?;
+    // SAFETY: successful FILE_CREATE returns a fresh exclusively owned synchronous handle.
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+#[expect(unsafe_code, reason = "fresh raw HANDLE ownership transfers to File")]
+pub(crate) fn open_selected_file_sync_leaf(
+    parent: &File,
+    name: &OsStr,
+) -> io::Result<(File, VfsProbe)> {
+    let attributes = open_any_leaf(parent.as_raw_handle(), name)?;
+    if probe_handle(attributes.as_raw_handle())?.kind != VfsKind::File {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            "not a regular leaf",
+        ));
+    }
+    // The initial classification is only diagnostic. The actual read
+    // open remains no-follow and is probed again on the owned handle,
+    // even if another process replaces the name between the opens.
+    let handle = open_leaf_rel(parent.as_raw_handle(), name)?;
+    // SAFETY: open_leaf_rel returned a fresh owned handle, even if the
+    // following metadata query fails.
+    let file = unsafe { File::from_raw_handle(handle) };
+    let probe = probe_handle(file.as_raw_handle())?;
+    Ok((file, probe))
+}
+
+pub(crate) fn file_sync_dir_probe(dir: &File) -> io::Result<VfsProbe> {
+    probe_handle(dir.as_raw_handle())
 }
 
 // ------------------------------------------------------------------

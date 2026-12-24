@@ -209,6 +209,24 @@ impl StagedFile {
         }
     }
 
+    /// Owns a named stage and a diagnostic destination. The adapter,
+    /// not these path spellings, retains the actual parent and stage.
+    #[cfg(windows)]
+    pub(crate) fn held_named(
+        ops: Box<dyn PlatformFileOps>,
+        destination: std::path::PathBuf,
+    ) -> Self {
+        let info = RecoveryInfo::new(
+            OperationId::next(),
+            destination,
+            ops.temp_path().map(Path::to_path_buf),
+            TempState::Retained,
+        );
+        Self {
+            owner: StageOwner::new(ops, info),
+        }
+    }
+
     /// Test-support constructor: injects the adapter and snapshot
     /// directly (used by the fault-injection mock — `cfg(test)` unit
     /// tests and the opt-in `fault-injection` feature facade).
