@@ -1,5 +1,5 @@
 //! Generic host-owned logging adapter — Issue #276 (OBS-01), on the standard
-//! `tracing` / `tracing-subscriber` / `tracing-appender` stack.
+//! `tracing` / `tracing-subscriber` stack.
 //!
 //! Non-RT Ruviform code and consumers emit ordinary `tracing` events/spans
 //! directly; this module does **not** introduce a Ruviform-specific logger or
@@ -54,10 +54,9 @@
 //!   failures, and channel disconnects. The logger's own failures are
 //!   **never** fed back through the logging pipeline itself (no recursive
 //!   logging); they are only observable through [`LoggingHealth`].
-//!   One upstream caveat: `tracing-appender` reports a *rotation-time*
-//!   file-creation failure to stderr itself and keeps writing to the
-//!   previous file — that path cannot reach our counters. Write errors
-//!   that do surface through `Write` are counted as `write_failures`.
+//!   A rotation-time file-creation failure is reported as a write failure,
+//!   never as a successful event in a previous generation. The next event
+//!   retries opening the applicable UTC generation.
 //! - Each sink is drained by a dedicated background worker thread. Dropping
 //!   the returned [`WriterGuard`]s signals shutdown; the worker drains and
 //!   flushes before exiting and the guard joins it with a bounded timeout
@@ -77,6 +76,7 @@ mod build;
 mod config;
 mod error;
 mod health;
+mod rolling;
 mod writer;
 
 pub use build::{
