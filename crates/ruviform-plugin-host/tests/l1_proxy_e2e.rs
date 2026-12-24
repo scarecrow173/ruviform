@@ -3706,6 +3706,84 @@ mod composite_e2e {
         }
     }
 
+    /// A candidate uses the registration's own arguments and deadline, but
+    /// failure terminates only its dedicated child, not the established pool.
+    #[test]
+    fn dedicated_candidate_restore_timeout_keeps_bundled_pool_live() {
+        use ruviform_plugin_host::RunnerSharing;
+
+        let mut host = PluginHost::new();
+        let mut route = OutOfProcessSpec::new(WORKER_DESCRIPTOR, worker_program());
+        route.args = vec![OsString::from("--restore-delay-ms=1500")];
+        route.command_timeout = Duration::from_millis(750);
+        host.register_out_of_process(route).unwrap();
+
+        let a = instantiate(&mut host, WORKER_DESCRIPTOR.id);
+        let b = instantiate(&mut host, WORKER_DESCRIPTOR.id);
+        for handle in [a, b] {
+            drive_to_processing(&mut host, handle);
+            assert_eq!(
+                host.runner_sharing(handle),
+                Ok(RunnerSharing::Bundled { co_residents: 1 })
+            );
+        }
+        let HostReply::Instantiated { handle: candidate } =
+            host.instantiate_dedicated(WORKER_DESCRIPTOR.id).unwrap()
+        else {
+            panic!("unexpected dedicated instantiate reply");
+        };
+        assert_eq!(host.runner_sharing(candidate), Ok(RunnerSharing::Dedicated));
+        host.execute(HostCommand::Initialize { handle: candidate })
+            .unwrap();
+        assert_eq!(
+            host.execute(HostCommand::RestoreState {
+                handle: candidate,
+                bytes: vec![0xa4, 0x22],
+            }),
+            Err(HostError::CommandTimeout)
+        );
+        wait_host_failed(&host, candidate);
+        let (failed, exit, cause) = wait_host_notification(&mut host);
+        assert_eq!(failed, candidate);
+        assert_eq!(cause, FailureCause::Timeout);
+        assert!(exit.code.is_some() || exit.signal.is_some());
+        host.execute(HostCommand::Destroy { handle: candidate })
+            .unwrap();
+        assert_eq!(host.lifecycle_state(candidate), None);
+
+        for handle in [a, b] {
+            assert_eq!(
+                host.lifecycle_state(handle),
+                Some(LifecycleState::Processing)
+            );
+            assert_eq!(
+                host.runner_sharing(handle),
+                Ok(RunnerSharing::Bundled { co_residents: 1 })
+            );
+            assert_eq!(
+                host.execute(HostCommand::SaveState { handle }),
+                Ok(HostReply::State {
+                    bytes: vec![0x11, 0x22, 0x33, 0x44]
+                })
+            );
+        }
+        interleave_disjoint_blocks(&mut host, a, b);
+        let ordinary = instantiate(&mut host, WORKER_DESCRIPTOR.id);
+        assert_eq!(
+            host.runner_sharing(ordinary),
+            Ok(RunnerSharing::Bundled { co_residents: 2 })
+        );
+        host.execute(HostCommand::Destroy { handle: ordinary })
+            .unwrap();
+        for handle in [a, b] {
+            host.execute(HostCommand::StopProcessing { handle })
+                .unwrap();
+            host.execute(HostCommand::Deactivate { handle }).unwrap();
+            host.execute(HostCommand::Destroy { handle }).unwrap();
+        }
+        assert_no_notification(&mut host);
+    }
+
     /// Shutdown-on-empty through the public route: the first
     /// `Destroy` reclaims its slot but the shared child keeps
     /// serving the sibling (`live_count != 0` — observed as `b`

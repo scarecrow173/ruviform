@@ -2408,6 +2408,12 @@ pub(crate) struct VideoInstanceParts {
 }
 
 impl L1Child {
+    /// Test-only observation reads the actual spawned OS child handle.
+    #[cfg(test)]
+    pub(crate) fn test_process_id(&self) -> Option<u32> {
+        self.shared.child_lock().map(|child| child.id())
+    }
+
     /// Spawns a fresh child — driver + reader threads, the process
     /// itself, the `Hello` version gate — the shareable unit a
     /// dedicated [`L1Instance::spawn`] (and later a T3 pool slot)

@@ -25,7 +25,32 @@ impl PresetClassId {
         Self(id)
     }
 
+    /// Converts a native VST3 component descriptor ID reported by
+    /// this platform's Ruviform VST3 adapter into preset display order.
+    ///
+    /// Accepts exactly 32 ASCII hexadecimal digits, in either case.
+    /// Windows presents the first three COM GUID fields in native
+    /// little-endian memory order; other platforms use display order.
+    /// No separators, braces, whitespace or incomplete IDs are accepted.
+    ///
+    /// The caller has to establish that this is the selected **VST3**
+    /// component's native descriptor on the current platform. This
+    /// is not a format detector, class-membership or artifact check,
+    /// nor a parser for already canonical preset identifiers.
+    #[must_use]
+    pub fn from_native_descriptor_id(id: &str) -> Option<Self> {
+        let native = Self::parse(id.as_bytes()).ok()?;
+        Some(if cfg!(windows) {
+            Self::from_com(native.0)
+        } else {
+            native
+        })
+    }
+
     fn parse(hex: &[u8]) -> Result<Self, PresetError> {
+        if hex.len() != 32 || !hex.iter().all(u8::is_ascii_hexdigit) {
+            return Err(PresetError::InvalidFormat);
+        }
         let mut bytes = [0; 16];
         for (slot, pair) in bytes.iter_mut().zip(hex.as_chunks::<2>().0) {
             let digit = |b: u8| {
