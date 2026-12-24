@@ -108,7 +108,7 @@ jobs:
           NEED_PLUGIN_ABI: ${{ steps.scope.outputs.need_plugin_abi }}
         run: mise run verify-pr-fast
 
-  close-failure-contract:
+  canonical-export-lint:
     if: ${{ github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1990-close-failure' }}
     runs-on: windows-latest
     timeout-minutes: 40
@@ -118,11 +118,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: f5f1b07ba83d735bc2e19105d8c33c16b42df143
+          ref: fce85c750903b2a14ae80e87d354e2cf3c8ede90
           persist-credentials: false
       - name: Verify exact product SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = f5f1b07ba83d735bc2e19105d8c33c16b42df143
+        run: test "$(git rev-parse HEAD)" = fce85c750903b2a14ae80e87d354e2cf3c8ede90
       - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust sccache
@@ -130,19 +130,5 @@ jobs:
       - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           mode: read-only
-      - name: Real L1 runner and independent Win32 retention/retire/kill oracle
-        run: cargo test --locked -p ruviform-plugin-export --test l1_runner_e2e close_failure_ -- --nocapture --test-threads=1
-      - name: Composite-host retry, recovery, and deadline semantics
-        run: cargo test --locked -p ruviform-plugin-host --test editor_session_l1 close_failure_ -- --nocapture --test-threads=1
-      - name: Recheck inherited native-owner fixture and state-exclusion oracle
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo test --locked -p ruviform-plugin-host --test editor_session_l1 destroyed_native_owner_is_window_lost_not_success_or_child_death -- --nocapture --test-threads=1
-          cargo test --locked -p ruviform-plugin-export --test l1_runner_e2e e2e_state_exchange_excludes_only_its_own_process_blocks -- --nocapture --test-threads=1
-      - name: Windows-target strict Clippy
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo clippy --locked -p ruviform-plugin-export --test l1_runner_e2e --bin ruviform-plugin-l1-runner -- -D warnings
-          cargo clippy --locked -p ruviform-plugin-host --test editor_session_l1 -- -D warnings
+      - name: Canonical package lint (the Issue 1993 entry)
+        run: mise run lint ruviform-plugin-export
