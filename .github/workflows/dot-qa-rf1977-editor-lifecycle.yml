@@ -23,14 +23,14 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_BUILD_JOBS: '2'
       GIT_TERMINAL_PROMPT: '0'
-      PRODUCT_SHA: 710a994870c791c7599f9fa39abf8d5f66b05c75
+      PRODUCT_SHA: bd8c30a2c48e36a89d39cdd60b5ff8294175389e
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 710a994870c791c7599f9fa39abf8d5f66b05c75
+          ref: bd8c30a2c48e36a89d39cdd60b5ff8294175389e
           persist-credentials: false
       - name: Assert immutable tested source
         run: |
