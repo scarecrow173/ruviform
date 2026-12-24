@@ -4,7 +4,13 @@ set -euo pipefail
 
 run_cases() {
   local pkg="$1" target="$2" selector="$3" expected="$4" match="$5" listed output status=0
-  local args=(--locked -p "$pkg" --test "$target" "$selector")
+  local args=(--locked -p "$pkg")
+  if [[ "$target" == --lib ]]; then
+    args+=(--lib)
+  else
+    args+=(--test "$target")
+  fi
+  args+=("$selector")
   local opts=(--ignored)
   [[ "$match" != exact ]] || opts+=(--exact)
   listed="$(cargo test "${args[@]}" -- "${opts[@]}" --list)"
@@ -54,6 +60,7 @@ case "${1:-}" in
     set_pair vst3 "${CARGO_TARGET_DIR:-target}"
     set_pair clap "${CARGO_TARGET_DIR:-target}"
     run_cases "$host" "$supervisor" real_abi_gui_less_ 2 prefix
+    run_cases "$host" --lib composite::dedicated_candidate_tests::dedicated_candidate_real_ 2 prefix
     if [[ "$RUNNER_OS" == Windows ]]; then
       run_cases "$host" "$supervisor" real_abi_floating_close_recreate_keeps_channels_healthy_vst3_and_clap 1 exact
       for case in \
