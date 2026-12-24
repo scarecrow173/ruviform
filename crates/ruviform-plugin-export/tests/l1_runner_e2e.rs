@@ -6002,7 +6002,10 @@ fn e2e_gui_healthy_occupied_hook_serializes_sibling_editor_verbs() {
     );
     assert_eq!(host.create_instance(0, GUI_ID, &a_key), Ok(WireReply::Ok));
     assert_eq!(host.create_instance(1, GUI_ID, &b_key), Ok(WireReply::Ok));
-    assert_eq!(dedicated.create_instance(0, GUI_ID, &c_key), Ok(WireReply::Ok));
+    assert_eq!(
+        dedicated.create_instance(0, GUI_ID, &c_key),
+        Ok(WireReply::Ok)
+    );
 
     for result in [
         try_open_gui_floating(&mut host, 0),
@@ -6064,5 +6067,7 @@ fn e2e_gui_healthy_occupied_hook_serializes_sibling_editor_verbs() {
     assert_eq!(host.wait_exit().code(), Some(0));
     assert_eq!(dedicated.wait_exit().code(), Some(0));
     std::fs::remove_dir_all(&gate).unwrap();
-    eprintln!("rf#1971: occupied hook, queued sibling, independent child, healthy recovery observed");
+    eprintln!(
+        "rf#1971: occupied hook, queued sibling, independent child, healthy recovery observed"
+    );
 }

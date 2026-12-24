@@ -150,7 +150,7 @@ pub enum OutOfProcessIsolation {
     /// A successful reply does not guarantee timely editor response.
     /// The asynchronous marshal leaves the command serve loop free to
     /// process audio doorbells, not the shared UI owner queue.
-    /// Choose [`Dedicated`](Self::Dedicated) when an editor must not
+    /// Choose [`Dedicated`](OutOfProcessIsolation::Dedicated) when an editor must not
     /// wait behind co-resident editor hooks; neither mode guarantees
     /// an absolute response time.
     /// Isolation is state/attribution-granular, not address-space:
