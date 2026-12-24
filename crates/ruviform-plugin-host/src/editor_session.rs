@@ -45,8 +45,8 @@ use std::time::{Duration, Instant};
 use ruviform_plugin_core::wire;
 use ruviform_plugin_core::{
     GuiFocusTarget, GuiKeyEvent, GuiPopupKind, GuiRequest, GuiRequestRefusal, GuiRequestSink,
-    GuiRequestVerdict, GuiSize, HostError, ParentLease, ParentSlotLease, PluginEditorSessionId,
-    PluginHandle,
+    GuiRequestVerdict, GuiSize, HostError, LifecycleState, ParentLease, ParentSlotLease,
+    PluginEditorSessionId, PluginHandle,
 };
 
 use crate::command::{HostCommand, HostReply};
@@ -294,8 +294,14 @@ pub enum EditorSessionEvent {
     },
     /// The editor closed gracefully — normal terminal event.
     Closed,
-    /// The session terminated abnormally (destroy/crash/loss) — fires
-    /// exactly once, then the session is `Closed`.
+    /// A live session was lost (instance destroy, host crash, child
+    /// exit, window/slot loss). Emitted exactly once when the UI driver
+    /// observes the terminal condition; the session then is `Closed`.
+    /// Ordinary L1 convenience methods attach an instance-lifecycle
+    /// observer, checked by `tick` and `drain_events`. This does not
+    /// consume or guarantee a separate child-exit notification.
+    /// A bare asynchronous driver must deliver its own loss observations
+    /// through `notify_terminated`.
     Terminated {
         /// Why it terminated.
         cause: SessionFailCause,
@@ -537,6 +543,18 @@ fn fail_cause(error: EditorOpError) -> SessionFailCause {
 ///
 /// **RT contract:** non-RT only — UI-thread only.
 pub trait EditorSessionOps {
+    /// Internal optional observation seam. On the non-RT UI path the
+    /// standard L1 ops provide a reader of the exact instance's terminal
+    /// lifecycle snapshot, independent of the host notification queue.
+    /// Other adapters keep the explicit driver-notification contract.
+    #[doc(hidden)]
+    fn instance_lifecycle_reader(
+        &self,
+        _instance: PluginHandle,
+    ) -> Option<Box<dyn Fn() -> LifecycleState>> {
+        None
+    }
+
     /// Reports what this adapter can do for `session`.
     ///
     /// # Errors
@@ -769,6 +787,12 @@ enum PendingAttach {
 /// **Terminal-event-once:** `notify_terminated` emits
 /// [`EditorSessionEvent::Terminated`] exactly once and lands the session
 /// in `Closed`; repeated notifies and late callbacks are ignored.
+/// Standard L1 synchronous operations automatically bind the non-consuming
+/// instance lifecycle reader. Existing UI timer ticks, event drains, and
+/// later synchronous verbs reconcile a failed/destroyed instance without
+/// a separate host notification pump. There is no background mutation or
+/// timer on the UI state machine. Bare asynchronous begin/complete drivers
+/// with no bound reader still supply their own termination notifications.
 ///
 /// **RT contract:** non-RT only — UI-thread only.
 #[derive(Debug)]
@@ -795,6 +819,9 @@ pub struct PluginEditorSession {
     /// that was merely *born* `Closed` and has not opened yet. Only a
     /// concluded session frees its instance binding.
     concluded: bool,
+    /// A termination (rather than a graceful close) frees the registry's
+    /// binding even when this session observed it before the registry did.
+    terminated: bool,
     /// Wall-clock deadline policy for in-flight requests — `None`
     /// leaves requests unbounded (the pre-hardening behavior).
     deadline_policy: Option<SessionDeadlinePolicy>,
@@ -803,6 +830,18 @@ pub struct PluginEditorSession {
     /// `in_flight()`; re-armed by every `next_request`.
     deadline_at: Option<Duration>,
     events: Vec<EditorSessionEvent>,
+    /// An observation of the exact host mint, not of the notification
+    /// receiver or a reusable slot. Does not retain the child itself.
+    instance_lifecycle: Option<InstanceLifecycleReader>,
+}
+
+struct InstanceLifecycleReader(Box<dyn Fn() -> LifecycleState>);
+
+impl fmt::Debug for InstanceLifecycleReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InstanceLifecycleReader")
+            .finish_non_exhaustive()
+    }
 }
 
 impl PluginEditorSession {
@@ -825,12 +864,14 @@ impl PluginEditorSession {
             pending_attach: PendingAttach::None,
             editor_live: false,
             concluded: false,
+            terminated: false,
             deadline_policy: Some(SessionDeadlinePolicy {
                 timeout: DEFAULT_REQUEST_TIMEOUT,
                 clock: Box::new(MonotonicSessionClock::new()),
             }),
             deadline_at: None,
             events: Vec::new(),
+            instance_lifecycle: None,
         }
     }
 
@@ -850,7 +891,9 @@ impl PluginEditorSession {
         self.instance
     }
 
-    /// The current state.
+    /// The last state reconciled by the UI driver. The ordinary non-RT
+    /// mutable observations (`tick`, `drain_events`, synchronous verbs)
+    /// also check the automatically bound L1 lifecycle reader.
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     #[must_use]
@@ -869,11 +912,40 @@ impl PluginEditorSession {
         self.concluded
     }
 
-    /// Drains pending events.
+    /// Drains pending events, first reconciling any bound L1 instance
+    /// loss. A consumer that polls events does not need a second manual
+    /// host notification pump for the session to terminate.
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn drain_events(&mut self) -> Vec<EditorSessionEvent> {
+        self.observe_instance_lifecycle();
         std::mem::take(&mut self.events)
+    }
+
+    fn observe_instance_lifecycle(&mut self) -> bool {
+        let lost = !self.concluded
+            && self.instance_lifecycle.as_ref().is_some_and(|reader| {
+                matches!(
+                    (reader.0)(),
+                    LifecycleState::Failed | LifecycleState::Destroyed
+                )
+            });
+        if lost {
+            self.notify_terminated(SessionFailCause::HostLost);
+        }
+        lost
+    }
+
+    fn before_ops<O: EditorSessionOps>(&mut self, ops: &O) -> Result<(), EditorSessionError> {
+        if self.instance_lifecycle.is_none() && !self.concluded {
+            self.instance_lifecycle = ops
+                .instance_lifecycle_reader(self.instance)
+                .map(InstanceLifecycleReader);
+        }
+        if self.observe_instance_lifecycle() {
+            return Err(EditorSessionError::Ops(EditorOpError::HostLost));
+        }
+        Ok(())
     }
 
     fn next_request(&mut self) -> u64 {
@@ -1161,6 +1233,11 @@ impl PluginEditorSession {
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn notify_terminated(&mut self, cause: SessionFailCause) {
+        self.instance_lifecycle = None;
+        if self.concluded {
+            return;
+        }
+        self.terminated = true;
         if matches!(self.state, EditorSessionState::Closed) {
             // Nothing live to terminate — a never-opened or already
             // converged session is poisoned so it can never be opened.
@@ -1216,11 +1293,15 @@ impl PluginEditorSession {
     ///
     /// Call periodically from the GUI timer; a request that is never
     /// ticked stays in flight (monitoring is the driver's job). A
-    /// late `complete_*` after a timeout is `StaleRequest`, so
-    /// terminal events never duplicate.
+    /// bound L1 loss is reconciled first, with its terminal event rather
+    /// than a timeout. A late `complete_*` after convergence is
+    /// `StaleRequest`, so terminal events never duplicate.
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn tick(&mut self) -> bool {
+        if self.observe_instance_lifecycle() {
+            return false;
+        }
         let expired = self.deadline_policy.as_ref().is_some_and(|policy| {
             self.in_flight()
                 && self
@@ -1280,6 +1361,7 @@ impl PluginEditorSession {
             return Err(EditorSessionError::InvalidValue);
         }
         let request = self.begin_open(mode)?;
+        self.before_ops(ops)?;
         match ops.open(self.id, lease, size, mode) {
             Ok(capabilities) => {
                 self.complete_attach(request, Ok(()))?;
@@ -1306,6 +1388,7 @@ impl PluginEditorSession {
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn close<O: EditorSessionOps>(&mut self, ops: &mut O) -> Result<(), EditorSessionError> {
+        self.before_ops(ops)?;
         let request = self.begin_close()?;
         if !self.editor_live {
             return self.complete_close(request);
@@ -1323,7 +1406,7 @@ impl PluginEditorSession {
     }
 
     /// Ordinary hook refusals leave the editor live. Positive evidence that
-    /// its HWND/slot has been lost is different: converge exactly once to a
+    /// its native owner/slot has been lost is different: converge once to a
     /// terminal session without publishing a synthetic Hidden/Closed event.
     fn observe_live_window_result(
         &mut self,
@@ -1356,6 +1439,7 @@ impl PluginEditorSession {
         {
             return Err(EditorSessionError::InvalidValue);
         }
+        self.before_ops(ops)?;
         if !matches!(
             self.state,
             EditorSessionState::Attached { .. } | EditorSessionState::Hidden { .. }
@@ -1378,6 +1462,7 @@ impl PluginEditorSession {
         ops: &mut O,
         visible: bool,
     ) -> Result<(), EditorSessionError> {
+        self.before_ops(ops)?;
         let (EditorSessionState::Attached { mode } | EditorSessionState::Hidden { mode }) =
             self.state
         else {
@@ -1415,6 +1500,7 @@ impl PluginEditorSession {
         ops: &mut O,
         focused: bool,
     ) -> Result<(), EditorSessionError> {
+        self.before_ops(ops)?;
         if !matches!(
             self.state,
             EditorSessionState::Attached { .. } | EditorSessionState::Hidden { .. }
@@ -1438,6 +1524,7 @@ impl PluginEditorSession {
         ops: &mut O,
         event: GuiKeyEvent,
     ) -> Result<(), EditorSessionError> {
+        self.before_ops(ops)?;
         if !matches!(
             self.state,
             EditorSessionState::Attached { .. } | EditorSessionState::Hidden { .. }
@@ -1463,6 +1550,7 @@ impl PluginEditorSession {
         ops: &mut O,
         target: GuiFocusTarget,
     ) -> Result<(), EditorSessionError> {
+        self.before_ops(ops)?;
         if !matches!(
             self.state,
             EditorSessionState::Attached { .. } | EditorSessionState::Hidden { .. }
@@ -1490,6 +1578,7 @@ impl PluginEditorSession {
         kind: GuiPopupKind,
         open: bool,
     ) -> Result<(), EditorSessionError> {
+        self.before_ops(ops)?;
         if !matches!(
             self.state,
             EditorSessionState::Attached { .. } | EditorSessionState::Hidden { .. }
@@ -1520,6 +1609,7 @@ impl PluginEditorSession {
     ) -> Result<(), EditorSessionError> {
         // The adapter performs one atomic reparent. A rejected lease can
         // leave the old editor live: never publish Detached before commit.
+        self.before_ops(ops)?;
         let request = match self.state {
             EditorSessionState::Attached { .. } | EditorSessionState::Hidden { .. } => {
                 self.begin_detach()?
@@ -1556,6 +1646,7 @@ impl PluginEditorSession {
         {
             return Err(EditorSessionError::InvalidValue);
         }
+        self.before_ops(ops)?;
         let request = self.begin_recover(mode)?;
         if self.editor_live {
             if let Err(error) = ops.close(self.id) {
@@ -1624,6 +1715,7 @@ impl PluginEditorSession {
             return Err(EditorSessionError::InvalidValue);
         }
         let request = self.begin_open(preferred)?;
+        self.before_ops(ops)?;
         match ops.open(self.id, lease, size, preferred) {
             Ok(capabilities) => {
                 self.complete_attach(request, Ok(()))?;
@@ -1663,7 +1755,11 @@ impl PluginEditorSession {
 /// (indices recycle with a bumped generation on [`Self::end_session`]),
 /// enforces at most one live (non-`Closed`) session per plugin instance,
 /// and converges a destroyed instance's live sessions on
-/// [`Self::notify_terminated`].
+/// [`Self::notify_terminated`] or the automatically bound L1 observation
+/// seam when the UI driver calls [`Self::tick_all`] or drains events on
+/// a session. The separate host notification queue remains available to
+/// diagnostics/supervision consumers; session reconciliation does not
+/// depend on being its sole receiver.
 ///
 /// **RT contract:** non-RT only — UI-thread only.
 #[derive(Debug, Default)]
@@ -1701,7 +1797,10 @@ impl PluginEditorSessions {
         instance: PluginHandle,
     ) -> Result<PluginEditorSessionId, EditorSessionError> {
         if let Some(&old) = self.by_instance.get(&instance) {
-            let old_live = self.sessions.get(&old).is_some_and(|s| !s.concluded());
+            let old_live = self.sessions.get_mut(&old).is_some_and(|session| {
+                session.observe_instance_lifecycle();
+                !session.concluded()
+            });
             if old_live {
                 return Err(EditorSessionError::SessionBusy);
             }
@@ -1754,12 +1853,18 @@ impl PluginEditorSessions {
         self.sessions.get_mut(&id)
     }
 
-    /// The live session id for `instance`, if any.
+    /// Session binding for `instance`, if any. Graceful close keeps
+    /// the binding until retirement; observed abnormal termination frees
+    /// it even when the session reconciled independently of the registry.
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     #[must_use]
     pub fn session_for_instance(&self, instance: PluginHandle) -> Option<PluginEditorSessionId> {
-        self.by_instance.get(&instance).copied()
+        self.by_instance.get(&instance).copied().filter(|id| {
+            self.sessions
+                .get(id)
+                .is_some_and(|session| !session.terminated)
+        })
     }
 
     /// Ends `id`: removes the session and frees its slot index (bumping
@@ -1808,8 +1913,10 @@ impl PluginEditorSessions {
 
     /// Evaluates every session's deadline policy once — sessions
     /// whose in-flight request passed its deadline converge to
-    /// `Failed{Timeout}`. Returns the number of requests that timed
-    /// out. Drivers call this from their periodic GUI timer.
+    /// `Failed{Timeout}`. Reconciles bound L1 instance losses before
+    /// evaluating deadlines. Returns only the number of requests that
+    /// timed out, not the number of terminated sessions.
+    /// Drivers call this from their periodic GUI timer.
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn tick_all(&mut self) -> usize {
@@ -1986,7 +2093,9 @@ fn capabilities_from_bits(bits: u32) -> EditorCapabilities {
 fn map_host_error(error: HostError) -> EditorOpError {
     match error {
         HostError::Unsupported => EditorOpError::Unsupported,
-        HostError::InvalidHandle | HostError::Failed => EditorOpError::HostLost,
+        HostError::InvalidHandle | HostError::Failed | HostError::CommandTimeout => {
+            EditorOpError::HostLost
+        }
         HostError::PluginFailed => EditorOpError::Plugin,
         HostError::WindowLost => EditorOpError::WindowLost,
         HostError::Ipc => EditorOpError::Io,
@@ -2359,6 +2468,18 @@ impl<'a> L1EditorOps<'a> {
 }
 
 impl EditorSessionOps for L1EditorOps<'_> {
+    fn instance_lifecycle_reader(
+        &self,
+        instance: PluginHandle,
+    ) -> Option<Box<dyn Fn() -> LifecycleState>> {
+        // Never attach a reader from a different instance/mint to this
+        // session, even if the caller reused a numeric slot.
+        if instance != self.instance {
+            return None;
+        }
+        self.host.editor_session_lifecycle_reader(instance)
+    }
+
     fn capabilities(
         &self,
         _session: PluginEditorSessionId,
@@ -2588,8 +2709,12 @@ impl EditorSessionOps for L1EditorOps<'_> {
 /// every other notification kind is consumed for its own contract.
 /// Returns how many `InstanceFailed` notifications were delivered.
 ///
-/// The pump belongs to the caller that owns the registry — the ops
-/// adapter never subscribes to notifications itself.
+/// The pump belongs to the caller that owns the registry. It is retained
+/// for custom/bare asynchronous drivers; an L1 session whose ordinary
+/// synchronous ops bound the lifecycle reader terminates on its own UI
+/// tick/event drain even if the host's queue was consumed elsewhere.
+/// Session termination is logical host loss, not an observed OS exit
+/// status: the separate queue/diagnostic contract still applies.
 ///
 /// **RT contract:** non-RT only — UI-thread only; `try_recv` never
 /// blocks on an empty queue.

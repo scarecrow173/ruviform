@@ -128,6 +128,7 @@ struct Flags {
     /// Die upon receiving message N (before dispatch).
     crash_after_msgs: Option<u64>,
     state_size: Option<usize>,
+    restore_delay_ms: u64,
     /// Exit code used with `crash_after_msgs` (default 3).
     crash_exit_code: i32,
     /// Stop answering commands after message N.
@@ -224,6 +225,7 @@ fn parse_flags() -> Flags {
     let mut flags = Flags {
         crash_after_msgs: None,
         state_size: None,
+        restore_delay_ms: 0,
         crash_exit_code: 3,
         hang_after_msgs: None,
         gui_capable: false,
@@ -287,6 +289,8 @@ fn parse_flags() -> Flags {
             flags.fail_stop_processing = true;
         } else if arg == "--fail-restore" {
             flags.fail_restore = true;
+        } else if let Some(value) = arg.strip_prefix("--restore-delay-ms=") {
+            flags.restore_delay_ms = value.parse().unwrap_or(0);
         } else if let Some(value) = arg.strip_prefix("--state-size=") {
             flags.state_size = value.parse().ok();
         } else if arg == "--state-unsupported" {
@@ -524,22 +528,7 @@ impl WorkerEntry {
                 let events: Vec<Event> = self.pending_reports.drain(..take).collect();
                 Ok(wire::Reply::Reports { events })
             }
-            wire::Command::RestoreState { bytes } => {
-                self.capture_issuer.invalidate();
-                // `--state-unsupported` is evaluated before
-                // `--fail-restore` — both set answers
-                // `Err(Unsupported)` deterministically (a stateless
-                // plugin's declaration outranks an injected hook
-                // failure). Neither flag commits `self.state`.
-                if flags.state_unsupported {
-                    return Err(HostError::Unsupported);
-                }
-                if flags.fail_restore {
-                    return Err(HostError::PluginFailed);
-                }
-                self.state.clone_from(bytes);
-                Ok(wire::Reply::Ok)
-            }
+            wire::Command::RestoreState { bytes } => self.restore_state(bytes, flags),
             wire::Command::OpenGui { mode, parent, .. }
                 if flags.dock_lease_probe || flags.gui_capable =>
             {
@@ -555,6 +544,22 @@ impl WorkerEntry {
             // violated the contract.
             _ => Err(HostError::Unsupported),
         }
+    }
+
+    fn restore_state(&mut self, bytes: &[u8], flags: &Flags) -> Result<wire::Reply, HostError> {
+        self.capture_issuer.invalidate();
+        std::thread::sleep(std::time::Duration::from_millis(flags.restore_delay_ms));
+        // A stateless declaration outranks the injected hook failure.
+        // Neither failure commits the incoming state.
+        if flags.state_unsupported {
+            return Err(HostError::Unsupported);
+        }
+        if flags.fail_restore {
+            return Err(HostError::PluginFailed);
+        }
+        self.state.clear();
+        self.state.extend_from_slice(bytes);
+        Ok(wire::Reply::Ok)
     }
 
     fn begin_state_capture(&mut self, flags: &Flags) -> Result<wire::Reply, HostError> {
