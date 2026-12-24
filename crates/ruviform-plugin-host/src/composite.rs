@@ -1255,6 +1255,26 @@ impl PluginHost {
         }
     }
 
+    /// Snapshot adapter-observed event losses without consuming output
+    /// reports. None is uninstrumented (including video), not a measured zero.
+    /// Non-RT only; L1 uses one deadline-bounded wire request.
+    ///
+    /// # Errors
+    /// Returns a stale/invalid handle, failed instance or IPC error.
+    pub fn event_loss_stats(
+        &mut self,
+        handle: PluginHandle,
+    ) -> Result<Option<ruviform_plugin_core::EventLossStats>, HostError> {
+        match self.slot_mut(handle)? {
+            Slot::InProcess(inner) => {
+                let inner = *inner;
+                self.l0.event_loss_stats(inner)
+            }
+            Slot::OutOfProcess(instance) => instance.event_loss_stats(),
+            Slot::OutOfProcessVideo(_) => Ok(None),
+        }
+    }
+
     /// The consumer-facing plugin→host dirty-notification pull
     /// (Issue #891): L0 slots drain through [`InProcessHost`]'s
     /// direct call; L1 audio slots pull over the wire
