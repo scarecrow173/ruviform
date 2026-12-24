@@ -1345,13 +1345,13 @@ fn gui_size_component(value: f64) -> u32 {
     value.round().clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
-/// The PCKN targeting for a channel-voice note event: channel and
-/// key concrete, port/note-id wild (this bridge declares no note
-/// ports and tracks no note identity — `Match::All` is the honest
-/// "unconstrained" answer, not a fabricated id).
+/// The PCKN targeting for a legacy channel-voice note: the bridge's
+/// single note stream uses port 0. CLAP requires concrete port,
+/// channel and key for NoteOn; only the unavailable note id remains
+/// wild. No supplier identity is fabricated.
 fn note_pckn(channel: u8, key: u8) -> Pckn {
     Pckn::new(
-        Match::All,
+        Match::Specific(0),
         Match::Specific(u16::from(channel)),
         Match::Specific(u16::from(key)),
         Match::All,
@@ -1477,6 +1477,17 @@ fn push_midi_event(
     {
         let channel = midi.channel.get();
         match midi.kind {
+            // The canonical legacy NoteOn with velocity zero is a
+            // release. A structured CLAP NoteOn(0) is instead a
+            // legitimate attack, so lower this before crossing the ABI.
+            MidiKind::NoteOn { key, velocity: 0 } => {
+                buffer.push(&NoteOffEvent::new(
+                    offset,
+                    note_pckn(channel, key.get()),
+                    0.0,
+                ));
+                stats.translated = stats.translated.saturating_add(1);
+            }
             MidiKind::NoteOn { key, velocity } => {
                 buffer.push(&NoteOnEvent::new(
                     offset,
