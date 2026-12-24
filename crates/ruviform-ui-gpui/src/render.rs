@@ -14,6 +14,7 @@
 //! **RT contract:** non-RT only.
 
 mod actions;
+mod accessibility;
 mod appearance;
 mod splitter;
 mod tab_drag;
@@ -28,7 +29,8 @@ use gpui::{
     App, Bounds, Canvas, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, LineLayout, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba,
-    ScrollDelta, ScrollEvent, SharedString, Styled, Subscription, UTF16Selection, Window,
+    ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    UTF16Selection, Window,
     WrappedLine, canvas, div, fill, point, px, rgb, size,
 };
 use ruviform_ui::behavior::{
@@ -349,7 +351,7 @@ struct SlotProjection {
 /// Fader/Knob controls share the Panel's remaining height through
 /// `flex_grow` and keep the `min_h` floor (Issue #478 unifies the
 /// floor with the viz slot's). The child fills the slot.
-fn grow_slot(child: impl IntoElement) -> impl IntoElement {
+fn grow_slot(child: impl IntoElement) -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -361,7 +363,7 @@ fn grow_slot(child: impl IntoElement) -> impl IntoElement {
 /// Slot for a viz paint canvas. A canvas has no intrinsic size and a
 /// block child with auto height paints at 0 px, so the canvas fills
 /// this flex column (`size_full`) and the slot owns the minimum height.
-fn viz_slot<T: 'static>(paint: Canvas<T>) -> impl IntoElement {
+fn viz_slot<T: 'static>(paint: Canvas<T>) -> gpui::Div {
     grow_slot(paint.size_full())
 }
 
@@ -1229,7 +1231,7 @@ impl RvfView {
         let focus = self.control_focus(&key, cx);
         let focus_down = focus.clone();
         let accent = self.palette.accent;
-        div()
+        accessibility::slider(self, spec, &key, cx)
             .size_full()
             .flex()
             .when(is_seek, |d| d.h(px(24.0)))
@@ -1314,7 +1316,7 @@ impl RvfView {
         let focus = self.control_focus(&key, cx);
         let focus_down = focus.clone();
         let accent = self.palette.accent;
-        div()
+        accessibility::switch(self, spec, &key, on, cx)
             .w(px(32.0))
             .h(px(24.0))
             .bg(color)
@@ -1476,7 +1478,7 @@ impl RvfView {
                 });
             },
         );
-        viz_slot(paint)
+        accessibility::component(viz_slot(paint), &spec.key, &spec.a11y, gpui::Role::Image, None)
     }
 
     /// Level bars per channel band. Peaks grow from the band floor and
@@ -1514,7 +1516,9 @@ impl RvfView {
                 });
             },
         );
-        viz_slot(paint)
+        accessibility::component(
+            viz_slot(paint), &spec.key, &spec.a11y, gpui::Role::Image, None,
+        )
     }
 
     /// Tick marks along a baseline with labels above each mark. Major
@@ -1588,7 +1592,7 @@ impl RvfView {
             },
         )
         .size_full();
-        div()
+        accessibility::component(div(), &spec.key, &spec.a11y, gpui::Role::Image, None)
             .relative()
             .w_full()
             .h(px(24.0))
@@ -1598,9 +1602,15 @@ impl RvfView {
 
     /// Static label text in the primary text color.
     fn label_element(&self, spec: &LabelSpec) -> impl IntoElement {
-        div()
-            .text_color(self.palette.text_primary)
-            .child(spec.text.clone())
+        accessibility::component(
+            div(),
+            &spec.key,
+            &spec.a11y,
+            gpui::Role::Label,
+            Some(&spec.text),
+        )
+        .text_color(self.palette.text_primary)
+        .child(spec.text.clone())
     }
 
     /// Measures an element whose renderer is a `div` tree rather than a
@@ -1766,7 +1776,7 @@ impl RvfView {
         .w(px(1.0))
         .h(px(14.0))
         .flex_shrink_0();
-        let field = div()
+        let field = accessibility::input(spec, &key, &plan.text, cx)
             .relative()
             .flex()
             .items_center()
@@ -1833,7 +1843,9 @@ impl RvfView {
                 });
             },
         );
-        viz_slot(paint)
+        accessibility::component(
+            viz_slot(paint), &spec.key, &spec.a11y, gpui::Role::Image, None,
+        )
     }
 
     fn split_element(
@@ -1872,7 +1884,8 @@ impl RvfView {
         if let Some(binding) = binding {
             el = self.add_splitter(el, s, binding, cx);
         }
-        el.into_any_element()
+        accessibility::component(el, &s.key, &s.a11y, gpui::Role::Group, None)
+            .into_any_element()
     }
 
     fn tabs_element(
@@ -1911,6 +1924,11 @@ impl RvfView {
         }
         for (i, tab) in t.tabs.iter().enumerate() {
             let mut tab_el = div()
+                .id(tab.key.0.clone())
+                .accessibility_id(tab.key.0.clone())
+                .role(gpui::Role::Tab)
+                .aria_label(tab.title.clone())
+                .aria_selected(i == active)
                 .px(px(self.palette.space_md))
                 .py(px(self.palette.space_sm))
                 .text_color(if i == active {
@@ -1936,6 +1954,11 @@ impl RvfView {
                         }
                     }),
                 );
+                let entity = cx.entity().downgrade();
+                let action_key = t.key.clone();
+                tab_el = tab_el.on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                    let _ = entity.update(cx, |this, cx| this.select_tab(&action_key, i, cx));
+                });
             }
             header = header.child(tab_el);
         }
@@ -1946,6 +1969,8 @@ impl RvfView {
                 .measure(t, drag, header, child)
                 .into_any_element();
         }
+        let header =
+            accessibility::component(header, &t.key, &t.a11y, gpui::Role::TabList, None);
         let mut body = div().size_full().flex().flex_col().child(header);
         if let Some(tab) = t.tabs.get(active) {
             body = body.child(self.element_for(&tab.child, window, cx));
@@ -1966,12 +1991,18 @@ impl RvfView {
         self.bounds.borrow_mut().note_rendered(spec.key());
         match spec {
             ComponentSpec::Panel(p) => {
-                let mut el = div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .bg(self.palette.surface_bg)
-                    .text_color(self.palette.text_primary);
+                let mut el = accessibility::component(
+                    div(),
+                    &p.key,
+                    &p.a11y,
+                    gpui::Role::Group,
+                    p.title.as_deref(),
+                )
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(self.palette.surface_bg)
+                .text_color(self.palette.text_primary);
                 for child in &p.children {
                     el = el.child(self.element_for(child, window, cx));
                 }
@@ -2022,7 +2053,8 @@ impl RvfView {
                 }) {
                     el = el.child(crate::gpui_driver::mounted_image::element(image, s.fit));
                 }
-                el.into_any_element()
+                accessibility::component(el, &s.key, &s.a11y, gpui::Role::Image, None)
+                    .into_any_element()
             }
             ComponentSpec::NativeSlot(n) => self.native_slot_element(n),
             other => div()
@@ -2053,6 +2085,7 @@ impl RvfView {
         if let Some([w, h]) = spec.min_size {
             el = el.min_w(px(w as f32)).min_h(px(h as f32));
         }
+        let el = accessibility::component(el, &spec.key, &spec.a11y, gpui::Role::Group, None);
         let Some(proj) = self.slots.clone() else {
             return el.into_any_element();
         };
@@ -2900,6 +2933,75 @@ mod tests {
         .expect("mount");
         host.drain_events();
         host
+    }
+
+    // Inspect the actual AccessKit TreeUpdate assembled by GPUI,
+    // not the neutral ViewHost accessibility snapshot.
+    #[gpui::test]
+    fn ordinary_components_publish_platform_accessibility_nodes(cx: &mut TestAppContext) {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../ruviform-ui-test/fixtures/driver-lab/parity/selection-command.json"
+        ))
+        .unwrap();
+        let inputs: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../ruviform-ui-test/fixtures/driver-lab/parity/input-command.json"
+        ))
+        .unwrap();
+        let mut spec: ViewSpec = serde_json::from_value(fixture["view"].clone()).unwrap();
+        let ComponentSpec::Panel(panel) = &mut spec.root else {
+            panic!("fixture panel");
+        };
+        let ComponentSpec::Fader(mut gain) = fader_spec("probe-gain") else {
+            unreachable!();
+        };
+        gain.a11y.label = Some("Probe gain".to_owned());
+        panel.children.push(ComponentSpec::Fader(gain));
+        panel.children.push(
+            serde_json::from_value(inputs["view"]["root"]["children"][2].clone()).unwrap(),
+        );
+        let mut host = ViewHost::new(ViewInstanceId::new(1).unwrap(), AttachEpoch::new(1));
+        host.mount(spec).unwrap();
+        let (_, cx) = cx.add_window_view(|_, _| {
+            RvfView::new(host, ViewPalette::fallback(), |_| {})
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree: serde_json::Value = cx.update(|window, _| {
+            serde_json::from_str(&window.debug_a11y_tree_json().expect("AccessKit update"))
+                .unwrap()
+        });
+        let nodes = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .collect::<Vec<_>>();
+        let find = |role: &str, label: &str| {
+            nodes
+                .iter()
+                .copied()
+                .find(|n| n["aria"]["role"] == role && n["aria"]["label"] == label)
+                .unwrap_or_else(|| panic!("missing {role} {label}: {tree}"))
+        };
+        let slider = find("Slider", "Probe gain");
+        assert_eq!(slider["aria"]["numeric_value"], 0.5);
+        assert_eq!(slider["aria"]["min_numeric_value"], 0.0);
+        assert_eq!(slider["aria"]["max_numeric_value"], 1.0);
+        let button = find("Button", "Run");
+        assert!(
+            button["aria"]["on_action"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "Click")
+        );
+        let table = find("Table", "jobs");
+        assert_eq!(table["children"].as_array().unwrap().len(), 4);
+        assert!(nodes.iter().any(|n| n["aria"]["role"] == "ColumnHeader"));
+        assert!(nodes.iter().any(|n| n["aria"]["role"] == "Cell"));
+        let _ = find("TabList", "mixer tabs");
+        assert_eq!(find("Tab", "Mixer")["aria"]["selected"], true);
+        assert_eq!(find("Tab", "Routing")["aria"]["selected"], false);
+        let _ = find("TextInput", "Name");
     }
 
     /// The fail-closed readiness truth table: `Visible` is allowed

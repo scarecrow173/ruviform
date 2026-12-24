@@ -551,7 +551,20 @@ impl RvfView {
         let up = key.clone();
         let wheel = key.clone();
         let accent = self.palette.accent;
-        let input = div()
+        let input = super::accessibility::component(
+            div(),
+            &key,
+            &spec.a11y,
+            gpui::Role::TextInput,
+            Some(&spec.label),
+        );
+        let input = if let Some(presentation) = self.presentation(&key) {
+            use gpui::StatefulInteractiveElement as _;
+            input.aria_value(presentation.text.into_owned())
+        } else {
+            input
+        };
+        let input = input
             .w_full()
             .h(px(112.))
             .overflow_hidden()

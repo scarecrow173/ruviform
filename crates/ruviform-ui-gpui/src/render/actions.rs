@@ -2,10 +2,12 @@
 //! separate from the host's optimistic selection and receipt state.
 use super::{
     ButtonSpec, ComponentKey, Context, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, RvfView, SharedString, Styled,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, RvfView, Styled,
     Subscription, TableSpec, Window, div, px, table_plan,
 };
-use gpui::StatefulInteractiveElement;
+use gpui::{AccessibleAction, Role, StatefulInteractiveElement};
+
+use super::accessibility;
 
 pub(super) struct ActionFocus {
     pub(super) focus: FocusHandle,
@@ -118,24 +120,47 @@ impl RvfView {
         let count = plan.rows.len();
         let focus = (spec.selection.is_some() && count > 0)
             .then(|| self.action_handle(&spec.key, window, cx));
-        let row = move |cells: Vec<Option<String>>, color: Hsla| {
+        let columns = spec.columns.len();
+        let row = move |index: usize, cells: Vec<Option<String>>, color: Hsla, header: bool| {
             div()
+                .id(("row", index))
+                .role(Role::Row)
+                .aria_row_index(index)
                 .flex()
                 .flex_row()
                 .flex_shrink_0()
                 .border_b_1()
                 .border_color(palette.border)
-                .children(cells.into_iter().map(|cell| {
-                    div()
+                .children(cells.into_iter().enumerate().map(|(column, cell)| {
+                    let mut child = div()
+                        .id(("cell", column))
+                        .role(if header { Role::ColumnHeader } else { Role::Cell })
+                        .aria_column_index(column)
                         .flex_grow(1.0)
                         .px(px(palette.space_sm))
-                        .text_color(color)
-                        .child(cell.unwrap_or_default())
+                        .text_color(color);
+                    if let Some(cell) = cell {
+                        child = child.aria_value(cell.clone()).child(cell);
+                    }
+                    child
                 }))
         };
-        let mut body = div().flex().flex_col().child(row(
+        let mut body = accessibility::component(
+            div(),
+            &spec.key,
+            &spec.a11y,
+            Role::Table,
+            None,
+        )
+        .aria_row_count(count + 1)
+        .aria_column_count(columns)
+        .flex()
+        .flex_col()
+        .child(row(
+            0,
             plan.header.into_iter().map(Some).collect(),
             self.palette.text_dim,
+            true,
         ));
         let mut cursor = None;
         if let Some(handle) = &focus {
@@ -155,7 +180,7 @@ impl RvfView {
                 }));
         }
         for (index, cells) in plan.rows.into_iter().enumerate() {
-            let mut line = row(cells, self.palette.text_primary);
+            let mut line = row(index + 1, cells, self.palette.text_primary, false);
             if let Some(handle) = &focus {
                 let key = spec.key.clone();
                 let handle = handle.clone();
@@ -169,6 +194,15 @@ impl RvfView {
                         this.select_row(&key, index, cx);
                     }),
                 );
+                let entity = cx.entity().downgrade();
+                let action_key = spec.key.clone();
+                line = line
+                    .aria_selected(selected == Some(index))
+                    .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                        let _ = entity.update(cx, |this, cx| {
+                            this.select_row(&action_key, index, cx);
+                        });
+                    });
                 if selected == Some(index) {
                     line = line.bg(self.palette.surface_raised);
                 }
@@ -186,8 +220,7 @@ impl RvfView {
         }
         if focus.is_some() {
             let state = &self.actions[&spec.key];
-            body.id(SharedString::from(format!("table:{}", spec.key)))
-                .max_h(window.viewport_size().height)
+            body.max_h(window.viewport_size().height)
                 .overflow_y_scroll()
                 .track_scroll(&state.scroll)
                 .into_any_element()
@@ -206,7 +239,23 @@ impl RvfView {
         let kb = key.clone();
         let focus = self.action_handle(&key, window, cx);
         let accent = self.palette.accent;
-        div()
+        let element = accessibility::component(
+            div(),
+            &key,
+            &spec.a11y,
+            Role::Button,
+            Some(&spec.label),
+        );
+        let element = if self.host.input_enabled(&key) == Some(true) {
+            let entity = cx.entity().downgrade();
+            let action_key = key.clone();
+            element.on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                let _ = entity.update(cx, |this, cx| this.invoke(&action_key, cx));
+            })
+        } else {
+            element
+        };
+        element
             .px(px(self.palette.space_md))
             .py(px(self.palette.space_sm))
             .bg(self.palette.surface_raised)
