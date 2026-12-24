@@ -80,8 +80,12 @@ impl RollingFile {
     fn prune(&self) {
         // Retention remains best effort, matching the existing policy,
         // but a blocked new generation never prunes old logs.
-        let Ok(entries) = fs::read_dir(&self.directory) else {
-            return;
+        let entries = match fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                eprintln!("Error reading the log directory/files: {error}");
+                return;
+            }
         };
         let mut files: Vec<_> = entries
             .filter_map(|entry| {
@@ -195,7 +199,20 @@ fn named_generation(
     if !suffix.is_empty() {
         name = name.strip_suffix(suffix)?.strip_suffix('.')?;
     }
+    let widths: &[usize] = match rotation {
+        RotationPeriod::Daily | RotationPeriod::Never => &[4, 2, 2],
+        RotationPeriod::Hourly => &[4, 2, 2, 2],
+        RotationPeriod::Minutely => &[4, 2, 2, 2, 2],
+    };
     let mut fields = name.split('-');
+    if fields.clone().count() != widths.len()
+        || !fields
+            .clone()
+            .zip(widths)
+            .all(|(field, &width)| field.len() == width && field.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
     let year = fields.next()?.parse().ok()?;
     let month = Month::try_from(fields.next()?.parse::<u8>().ok()?).ok()?;
     let day = fields.next()?.parse().ok()?;
@@ -320,6 +337,31 @@ mod tests {
                 .unwrap();
             Box::new(move || drop(held))
         });
+    }
+
+    #[test]
+    fn retention_without_prefix_or_suffix_never_prunes_non_generation_files() {
+        let dir = tempfile::tempdir_in(ruviform_test_support::test_tmp_dir()).unwrap();
+        let old = dir.path().join("2025-12-31");
+        let unrelated = dir.path().join("2026-1-1");
+        let notes = dir.path().join("notes.txt");
+        for path in [&old, &unrelated, &notes] {
+            fs::write(path, b"keep identity").unwrap();
+        }
+        let sink = RollingFile::new(
+            dir.path().to_path_buf(),
+            String::new(),
+            None,
+            RotationPeriod::Daily,
+            NonZeroUsize::new(1).unwrap(),
+            Box::new(|| OffsetDateTime::from_unix_timestamp(1_767_225_600).unwrap()),
+        )
+        .unwrap();
+        assert!(!old.exists(), "old valid generation must be pruned");
+        assert_eq!(fs::read(unrelated).unwrap(), b"keep identity");
+        assert_eq!(fs::read(notes).unwrap(), b"keep identity");
+        assert!(dir.path().join("2026-01-01").is_file());
+        drop(sink);
     }
 
     #[test]
