@@ -2848,7 +2848,7 @@ impl InstanceEntry {
             WireCommand::StopProcessing => EntryDispatch::Answer(self.stop_processing()),
             WireCommand::DrainOutputReports => EntryDispatch::Answer(self.drain_output_reports()),
             WireCommand::QueryEventLoss => EntryDispatch::Answer(
-                guarded(&mut *self.audio, |audio| audio.event_loss_stats())
+                guarded(&mut *self.audio, ErasedAudioPlugin::event_loss_stats)
                     .map(WireReply::EventLoss),
             ),
             WireCommand::QueryProvenance => EntryDispatch::Answer(Ok(WireReply::Provenance {
