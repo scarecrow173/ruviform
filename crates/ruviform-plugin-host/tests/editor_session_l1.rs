@@ -47,7 +47,6 @@ const GUI_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
 /// floating-only child even on Windows. Unlike the production runner,
 /// `--gui-capable` without `--dock-lease-probe` advertises
 /// `GUI_FLOATING` and deliberately not `GUI_DOCKED`.
-#[cfg(windows)]
 const WORKER_DESCRIPTOR: PluginDescriptor = PluginDescriptor {
     id: "org.ruviform.test.l1-test-worker",
     name: "L1 Test Worker",
@@ -282,6 +281,232 @@ fn l1_editor_ops_holds_the_gate_where_the_mechanism_is_absent() {
         }),
         Err(HostError::Unsupported)
     );
+}
+
+// The deterministic executable speaks real L1 IPC and advertises the
+// GUI vocabulary without needing a native display. These cases qualify
+// lifecycle observation, not an editor ABI or physical window.
+mod host_lifecycle {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use ruviform_plugin_core::LifecycleState;
+    use ruviform_plugin_host::{
+        EditorSessionError, EditorSessionEvent, EditorSessionState, HostNotification,
+        OutOfProcessIsolation, PluginEditorSessionId, RunnerSharing, SessionFailCause,
+        pump_notifications,
+    };
+
+    use super::*;
+
+    const DEADLINE: Duration = Duration::from_secs(10);
+
+    fn bundled_worker() -> PluginHost {
+        let mut spec = OutOfProcessSpec::new(
+            WORKER_DESCRIPTOR,
+            env!("CARGO_BIN_EXE_l1-test-worker").into(),
+        );
+        spec.isolation = OutOfProcessIsolation::Bundled;
+        spec.args.push("--gui-capable".into());
+        let mut host = PluginHost::new();
+        host.register_out_of_process(spec).unwrap();
+        host
+    }
+
+    fn mint(host: &mut PluginHost) -> PluginHandle {
+        let HostReply::Instantiated { handle } = host
+            .execute(HostCommand::Instantiate {
+                plugin_id: WORKER_DESCRIPTOR.id.into(),
+            })
+            .unwrap()
+        else {
+            panic!("worker instance was not minted");
+        };
+        host.execute(HostCommand::Initialize { handle }).unwrap();
+        handle
+    }
+
+    fn open(
+        host: &mut PluginHost,
+        sessions: &mut PluginEditorSessions,
+        instance: PluginHandle,
+    ) -> PluginEditorSessionId {
+        let id = sessions.begin_session(instance).unwrap();
+        let session = sessions.session_mut(id).unwrap();
+        session
+            .open(
+                &mut L1EditorOps::new(host, instance),
+                &lease(),
+                SIZE,
+                AttachMode::Floating,
+            )
+            .unwrap();
+        assert_eq!(
+            session.drain_events(),
+            vec![EditorSessionEvent::Attached {
+                mode: AttachMode::Floating
+            }]
+        );
+        id
+    }
+
+    fn assert_host_lost(
+        sessions: &mut PluginEditorSessions,
+        id: PluginEditorSessionId,
+        instance: PluginHandle,
+    ) {
+        let session = sessions.session_mut(id).unwrap();
+        assert_eq!(
+            session.drain_events(),
+            vec![EditorSessionEvent::Terminated {
+                cause: SessionFailCause::HostLost,
+            }]
+        );
+        assert_eq!(session.state(), EditorSessionState::Closed);
+        assert!(session.concluded());
+        assert_eq!(session.drain_events(), [] as [EditorSessionEvent; 0]);
+        assert_eq!(sessions.session_for_instance(instance), None);
+    }
+
+    #[test]
+    fn bundled_death_reconciles_on_events_verbs_and_tick_without_manual_pump() {
+        let mut host = bundled_worker();
+        let handles = [mint(&mut host), mint(&mut host), mint(&mut host)];
+        assert_eq!(
+            host.runner_sharing(handles[0]),
+            Ok(RunnerSharing::Bundled { co_residents: 2 })
+        );
+        let mut sessions = PluginEditorSessions::new();
+        let ids = handles.map(|handle| open(&mut host, &mut sessions, handle));
+        host.kill_child(handles[0]).unwrap();
+        let deadline = Instant::now() + DEADLINE;
+        while handles
+            .iter()
+            .any(|handle| host.lifecycle_state(*handle) != Some(LifecycleState::Failed))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "child convergence did not arrive"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // No tick, no manual pump, and no host verb after the child died.
+        assert_host_lost(&mut sessions, ids[0], handles[0]);
+
+        // A different consumer now drains the original notifications. It
+        // receives all three despite the first session already terminating.
+        let mut notices = Vec::new();
+        let deadline = Instant::now() + DEADLINE;
+        while notices.len() < handles.len() {
+            if let Some(HostNotification::InstanceFailed { handle, .. }) =
+                host.try_recv_notification()
+            {
+                assert!(!notices.contains(&handle));
+                notices.push(handle);
+            } else {
+                assert!(Instant::now() < deadline, "missing host notification");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(handles.iter().all(|handle| notices.contains(handle)));
+
+        // First later verb sees the terminal mirror, rather than reviving
+        // or indefinitely keeping a Failed session for this dead instance.
+        assert_eq!(
+            sessions
+                .session_mut(ids[1])
+                .unwrap()
+                .set_visibility(&mut L1EditorOps::new(&mut host, handles[1]), false),
+            Err(EditorSessionError::Ops(EditorOpError::HostLost))
+        );
+        assert_host_lost(&mut sessions, ids[1], handles[1]);
+
+        // Existing GUI timer also works after the queue is empty, without
+        // counting the terminal event as a request timeout.
+        assert_eq!(sessions.tick_all(), 0);
+        assert_host_lost(&mut sessions, ids[2], handles[2]);
+        assert_eq!(pump_notifications(&mut host, &mut sessions), 0);
+        for (id, handle) in ids.into_iter().zip(handles) {
+            host.execute(HostCommand::Destroy { handle }).unwrap();
+            let session = sessions.session_mut(id).unwrap();
+            assert_eq!(session.drain_events(), [] as [EditorSessionEvent; 0]);
+            sessions.end_session(id).unwrap();
+        }
+    }
+
+    #[test]
+    fn destroy_and_graceful_close_preserve_terminal_semantics_and_mint_identity() {
+        let mut host = bundled_worker();
+        let mut sessions = PluginEditorSessions::new();
+        let first = mint(&mut host);
+        let old = sessions.begin_session(first).unwrap();
+        let session = sessions.session_mut(old).unwrap();
+
+        // Bind during a refused open, then recover against that same
+        // live mint. A recoverable editor failure is not host death.
+        let mut ops = L1EditorOps::new(&mut host, first);
+        assert_eq!(
+            session.open(&mut ops, &lease(), SIZE, AttachMode::Docked),
+            Err(EditorSessionError::Ops(EditorOpError::Unsupported))
+        );
+        session
+            .recover(&mut ops, &lease(), SIZE, AttachMode::Floating)
+            .unwrap();
+        drop(ops);
+        assert_eq!(
+            session.drain_events(),
+            vec![
+                EditorSessionEvent::Failed {
+                    cause: SessionFailCause::Unsupported,
+                },
+                EditorSessionEvent::Recovered {
+                    mode: AttachMode::Floating,
+                },
+            ]
+        );
+
+        // Explicitly destroying a still-live session is terminal loss of
+        // that editor, but not a failed-child notification.
+        host.execute(HostCommand::Destroy { handle: first })
+            .unwrap();
+        assert_host_lost(&mut sessions, old, first);
+        assert!(host.try_recv_notification().is_none());
+
+        let second = mint(&mut host);
+        assert_eq!(second.slot(), first.slot());
+        assert_ne!(second, first, "the slot must have a fresh generation");
+        let new = open(&mut host, &mut sessions, second);
+        assert_ne!(new, old);
+        assert_eq!(
+            sessions.session_mut(old).unwrap().drain_events(),
+            [] as [EditorSessionEvent; 0]
+        );
+        assert_eq!(
+            sessions.session(new).unwrap().state(),
+            EditorSessionState::Attached {
+                mode: AttachMode::Floating
+            }
+        );
+
+        // A graceful editor close is exactly one Closed, not an abnormal
+        // Terminated just because its instance is later Destroyed.
+        let session = sessions.session_mut(new).unwrap();
+        session
+            .close(&mut L1EditorOps::new(&mut host, second))
+            .unwrap();
+        assert_eq!(session.drain_events(), vec![EditorSessionEvent::Closed]);
+        assert_eq!(sessions.session_for_instance(second), Some(new));
+        host.execute(HostCommand::Destroy { handle: second })
+            .unwrap();
+        assert_eq!(
+            sessions.session_mut(new).unwrap().drain_events(),
+            [] as [EditorSessionEvent; 0]
+        );
+        assert!(host.try_recv_notification().is_none());
+        sessions.end_session(old).unwrap();
+        sessions.end_session(new).unwrap();
+    }
 }
 
 #[cfg(windows)]
@@ -654,6 +879,66 @@ mod windows {
             host.execute(HostCommand::Destroy { handle: instance })
                 .unwrap();
         }
+    }
+
+    /// The real Windows runner/GUI-thread mechanism also binds the reader
+    /// through natural session open. This is the built-in deterministic
+    /// GUI plugin, not a physical VST3/CLAP editor.
+    #[test]
+    fn natural_real_runner_session_terminates_on_event_drain_after_child_death() {
+        use ruviform_plugin_core::LifecycleState;
+
+        let (mut host, instance) = gui_host();
+        let mut sessions = PluginEditorSessions::new();
+        let id = sessions.begin_session(instance).unwrap();
+        let session = sessions.session_mut(id).unwrap();
+        session
+            .open(
+                &mut L1EditorOps::new(&mut host, instance),
+                &lease(),
+                SIZE,
+                AttachMode::Floating,
+            )
+            .unwrap();
+        assert_eq!(
+            session.drain_events(),
+            vec![EditorSessionEvent::Attached {
+                mode: AttachMode::Floating
+            }]
+        );
+
+        host.kill_child(instance).unwrap();
+        let deadline = Instant::now() + NOTIFY_TIMEOUT;
+        while host.lifecycle_state(instance) != Some(LifecycleState::Failed) {
+            assert!(Instant::now() < deadline, "child did not converge");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let session = sessions.session_mut(id).unwrap();
+        assert_eq!(
+            session.drain_events(),
+            vec![EditorSessionEvent::Terminated {
+                cause: SessionFailCause::HostLost,
+            }]
+        );
+        assert_eq!(session.state(), EditorSessionState::Closed);
+        assert_eq!(sessions.session_for_instance(instance), None);
+
+        // Even when the traditional queue bridge is run afterwards, the
+        // session must not emit an additional terminal event.
+        let deadline = Instant::now() + NOTIFY_TIMEOUT;
+        loop {
+            if pump_notifications(&mut host, &mut sessions) != 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing original notification");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            sessions.session_mut(id).unwrap().drain_events(),
+            [] as [EditorSessionEvent; 0]
+        );
+        host.execute(HostCommand::Destroy { handle: instance })
+            .unwrap();
     }
 
     fn arm_close_fault(host: &mut PluginHost, handle: PluginHandle, mode: u8) {

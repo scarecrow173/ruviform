@@ -93,6 +93,18 @@ pub enum HostCommand {
         handle: PluginHandle,
     },
     /// Restore a previously saved state byte stream.
+    ///
+    /// An error is not a promise that the instance was left unchanged.
+    /// A distributed VST3 restore, for example, can fail after the
+    /// component state has been applied. The generic host error does
+    /// not identify which plugin hooks completed or guarantee rollback.
+    /// A restore dispatched to the instance invalidates its pending
+    /// state-capture agreement before executing the plugin hook, including
+    /// when that hook declines. Do not reuse a pre-restore agreement.
+    /// To reconcile a failure, obtain a new capture at a stable boundary
+    /// or explicitly restore a known-good blob (recreate/reinitialize
+    /// if recovery cannot be confirmed); never assume that host metadata
+    /// still describes the live instance.
     RestoreState {
         /// Target instance.
         handle: PluginHandle,
