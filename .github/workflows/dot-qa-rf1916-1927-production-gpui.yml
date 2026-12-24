@@ -36,13 +36,15 @@ jobs:
           test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
           test "$(grep -Fc "rev=$FORK_SHA#$FORK_SHA" Cargo.lock)" = 19
           python -m unittest discover -s tools/gpui -p test_candidate.py
-          rustc --version || true
       - name: Set up locked CI toolchain
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust sccache
           cache_save: "false"
           cargo_cache_suffix: ui-gpui
+      - name: Verify selected native Rust toolchain
+        shell: bash
+        run: rustc --version --verbose
       - name: Install GPUI Linux build and offscreen dependencies
         run: |
           bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
@@ -111,15 +113,7 @@ jobs:
           $code = $LASTEXITCODE
           $out | Write-Host
           $trace = $out -join [Environment]::NewLine
-          if ($code -ne 0 -or $trace -notmatch '(?m)^\[wm-close\] exited code=0\s*
-        if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: offscreen-evidence-attempt-${{ github.run_attempt }}
-          path: evidence/issue-314-offscreen-xvfb/
-          if-no-files-found: warn
-          retention-days: 30
- -or $trace -notmatch '\[probe\] PASS' -or @($out | Where-Object { $_ -match "^\[wm-close\] WM_CLOSE ->" }).Count -ne 4 -or @($out | Where-Object { $_ -match "^\[wm-close\] after 'veto': process alive=True window still open=True" }).Count -ne 2) {
+          if ($code -ne 0 -or $trace -notmatch '(?m)^\[wm-close\] exited code=0\s*$' -or $trace -notmatch '\[probe\] PASS' -or @($out | Where-Object { $_ -match "^\[wm-close\] WM_CLOSE ->" }).Count -ne 4 -or @($out | Where-Object { $_ -match "^\[wm-close\] after 'veto': process alive=True window still open=True" }).Count -ne 2) {
             throw 'Synthetic lifecycle not qualified. No physical input is claimed.'
           }
       - name: Upload offscreen evidence
