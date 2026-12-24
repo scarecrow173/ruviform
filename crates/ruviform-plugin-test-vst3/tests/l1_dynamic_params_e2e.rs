@@ -28,7 +28,8 @@ use ruviform_plugin_core::{
     ProcessConfig, RescanAspects,
 };
 use ruviform_plugin_host::{
-    EndpointBounds, HostCommand, HostReply, OutOfProcessSpec, PluginHandle, PluginHost, ReportDrain,
+    EndpointBounds, HostCommand, HostReply, OutOfProcessIsolation, OutOfProcessSpec, PluginHandle,
+    PluginHost, ReportDrain,
 };
 use ruviform_rt::RtContext;
 
@@ -58,6 +59,12 @@ fn assert_rows(snapshot: &ParameterSnapshot, ids: &[u32]) {
 }
 
 fn initialize_fixture() -> (PluginHost, PluginHandle) {
+    initialize_fixture_with_isolation(OutOfProcessIsolation::Bundled)
+}
+
+fn initialize_fixture_with_isolation(
+    isolation: OutOfProcessIsolation,
+) -> (PluginHost, PluginHandle) {
     let runner = Path::new(env!("CARGO_BIN_EXE_ruviform-plugin-test-vst3-l1-runner"));
     assert!(runner.is_file(), "missing runner: {}", runner.display());
     let fixture = runner.parent().unwrap().join(format!(
@@ -79,11 +86,9 @@ fn initialize_fixture() -> (PluginHost, PluginHandle) {
         features: &["Fx"],
     };
     let mut host = PluginHost::new();
-    host.register_out_of_process(OutOfProcessSpec::new(
-        descriptor,
-        runner.as_os_str().to_owned(),
-    ))
-    .unwrap();
+    let mut spec = OutOfProcessSpec::new(descriptor, runner.as_os_str().to_owned());
+    spec.isolation = isolation;
+    host.register_out_of_process(spec).unwrap();
     let HostReply::Instantiated { handle } = host
         .execute(HostCommand::Instantiate {
             plugin_id: descriptor.id.to_owned(),
@@ -193,6 +198,151 @@ fn initialized_fault_injection_restore_publishes_removal_and_readd() {
         host.execute(HostCommand::Destroy { handle }),
         Ok(HostReply::Ok)
     );
+}
+
+fn restore_and_verify_blob(host: &mut PluginHost, handle: PluginHandle, payload: [u8; 7]) {
+    assert_eq!(
+        host.execute(HostCommand::RestoreState {
+            handle,
+            bytes: payload.to_vec(),
+        }),
+        Ok(HostReply::Ok)
+    );
+    // Single-component adapter framing: component payload, then empty
+    // controller payload. Test bytes are independent of its encoder.
+    let mut expected = vec![7, 0, 0, 0];
+    expected.extend_from_slice(&payload);
+    expected.extend_from_slice(&[0; 4]);
+    assert_eq!(
+        host.execute(HostCommand::SaveState { handle }),
+        Ok(HostReply::State { bytes: expected })
+    );
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Activated)
+    );
+}
+
+fn assert_rescan_invalidated(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    current_generation: CapabilityGeneration,
+) {
+    let mut notices = Vec::new();
+    assert_eq!(
+        host.drain_param_notices(handle, &mut notices),
+        Ok(ReportDrain::Drained)
+    );
+    assert!(notices.iter().any(|notice| matches!(notice,
+            ParamNotice::RescanRequested { aspects } if aspects.contains(RescanAspects::ALL))));
+    assert_eq!(
+        host.execute(HostCommand::GetParameterSnapshot { handle }),
+        Ok(HostReply::ParameterSnapshot {
+            status: ParameterEnumerationStatus::Invalidated {
+                last_generation: current_generation,
+                reason: ParameterInvalidationReason::StructuralChange,
+            },
+        })
+    );
+}
+
+#[test]
+#[ignore = "requires the real VST3 fixture and runner built by `mise run test-l1-real-plugin`"]
+fn activated_v2_restore_distinguishes_available_changed_and_unavailable_parameters() {
+    for isolation in [
+        OutOfProcessIsolation::Bundled,
+        OutOfProcessIsolation::Dedicated,
+    ] {
+        let (mut host, handle) = initialize_fixture_with_isolation(isolation);
+        let query = HostCommand::GetParameterSnapshot { handle };
+        let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), FRAMES, FRAMES).unwrap();
+        assert_eq!(
+            host.execute(HostCommand::Activate { handle, config }),
+            Ok(HostReply::Ok)
+        );
+        let old = snapshot(host.execute(query.clone()).unwrap());
+        assert_rows(&old, &[0, 1]);
+
+        // V1 remains initialized-only, even if presented to this new
+        // fixture. The previous state and published metadata stay intact.
+        let original_blob = host.execute(HostCommand::SaveState { handle }).unwrap();
+        assert_eq!(
+            host.execute(HostCommand::RestoreState {
+                handle,
+                bytes: b"RFDP\x01\x02\x00".to_vec(),
+            }),
+            Err(HostError::PluginFailed)
+        );
+        assert_eq!(
+            host.execute(HostCommand::SaveState { handle }),
+            Ok(original_blob)
+        );
+
+        // V2 unchanged metadata is a real successful state hook.
+        restore_and_verify_blob(&mut host, handle, *b"RFDP\x02\x01\x00");
+        let mut notices = Vec::new();
+        assert_eq!(
+            host.drain_param_notices(handle, &mut notices),
+            Ok(ReportDrain::Drained)
+        );
+        assert_eq!(notices, []);
+        let same = snapshot(
+            host.execute(HostCommand::ReenumerateParameters { handle })
+                .unwrap(),
+        );
+        assert_eq!(same.generation(), old.generation());
+        assert_eq!(same.params(), old.params());
+        assert_eq!(same.enumeration_revision(), old.enumeration_revision() + 1);
+
+        // Layout change returns successfully before the control surface
+        // reports different IDs. No processing callback is needed.
+        restore_and_verify_blob(&mut host, handle, *b"RFDP\x02\x02\x00");
+        assert_rescan_invalidated(&mut host, handle, same.generation());
+        let changed = snapshot(
+            host.execute(HostCommand::ReenumerateParameters { handle })
+                .unwrap(),
+        );
+        assert_rows(&changed, &[0, 2]);
+        assert_eq!(changed.generation().get(), same.generation().get() + 1);
+
+        // This hook also returns successfully and really saved the new
+        // state. Subsequent authoritative enumeration, not restore, fails.
+        restore_and_verify_blob(&mut host, handle, *b"RFDP\x02\x02\x01");
+        assert_rescan_invalidated(&mut host, handle, changed.generation());
+        let invalidated = host.execute(query.clone()).unwrap();
+        assert_eq!(
+            host.execute(HostCommand::ReenumerateParameters { handle }),
+            Err(HostError::PluginFailed)
+        );
+        assert_eq!(host.execute(query.clone()), Ok(invalidated));
+        assert_eq!(
+            host.lifecycle_state(handle),
+            Some(LifecycleState::Activated)
+        );
+
+        restore_and_verify_blob(&mut host, handle, *b"RFDP\x02\x02\x00");
+        // A second notice is required to honestly report the recovery.
+        assert_rescan_invalidated(&mut host, handle, changed.generation());
+        let recovered = snapshot(
+            host.execute(HostCommand::ReenumerateParameters { handle })
+                .unwrap(),
+        );
+        assert_rows(&recovered, &[0, 2]);
+        assert_eq!(recovered.generation().get(), changed.generation().get() + 1);
+        assert_eq!(
+            recovered.enumeration_revision(),
+            changed.enumeration_revision() + 1
+        );
+        assert_eq!(snapshot(host.execute(query).unwrap()), recovered);
+        assert_eq!(
+            host.execute(HostCommand::Deactivate { handle }),
+            Ok(HostReply::Ok)
+        );
+        assert_eq!(
+            host.execute(HostCommand::Destroy { handle }),
+            Ok(HostReply::Ok)
+        );
+    }
 }
 
 const FRAMES: u32 = 64;
