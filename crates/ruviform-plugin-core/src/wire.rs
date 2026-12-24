@@ -5586,7 +5586,6 @@ mod tests {
             // Wire v12 (rf#1071) — instance-scoped provenance query.
             (Command::QueryProvenance, 0),
             (Command::QueryDeclaredTail, 0),
-            (Command::QueryEventLoss, 0),
             // Wire v13 (rf#1090) — parameter snapshot query/refresh.
             (Command::GetParameterSnapshot, 0),
             (Command::ReenumerateParameters, 0),
@@ -7450,6 +7449,12 @@ mod tests {
 
     #[test]
     fn event_loss_reply_distinguishes_measured_from_unavailable() {
+        let command = Message::Command {
+            seq: 4,
+            instance: 1,
+            cmd: Command::QueryEventLoss,
+        };
+        assert_eq!(roundtrip(&command), command);
         for stats in [
             None,
             Some(crate::EventLossStats::default()),

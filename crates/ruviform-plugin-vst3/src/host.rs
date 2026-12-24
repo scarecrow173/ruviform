@@ -6483,7 +6483,7 @@ mod tests {
         let events = [note, foreign];
         let list = EventList::new(&events, FRAMES_U32).unwrap();
         assert_eq!(plugin.event_loss_stats().unwrap().input_skipped, 0);
-        for _ in 0..MAX_EVENTS_PER_BLOCK + 1 {
+        for _ in 0..=MAX_EVENTS_PER_BLOCK {
             let (result, _) = drive_block(&mut *plugin, list, None);
             assert_eq!(result.status, ProcessStatus::Continue);
         }
