@@ -49,7 +49,12 @@ impl GraphProcessor for Gain {
         let input = io.input(0).unwrap();
         let mut output = io.output(0).unwrap();
         for ch in 0..2 {
-            for (dst, src) in output.channel_mut(ch).unwrap().iter_mut().zip(input.channel(ch).unwrap()) {
+            for (dst, src) in output
+                .channel_mut(ch)
+                .unwrap()
+                .iter_mut()
+                .zip(input.channel(ch).unwrap())
+            {
                 *dst = *src * self.gain;
             }
         }
@@ -99,7 +104,10 @@ impl Fixture {
     fn new() -> Self {
         let mut builder = GraphBuilder::new();
         let branches = [branch(&mut builder, 3), branch(&mut builder, 5)];
-        Self { graph: builder.build(), branches }
+        Self {
+            graph: builder.build(),
+            branches,
+        }
     }
 
     fn shared_slow() -> Self {
@@ -124,7 +132,10 @@ impl Fixture {
                 delay: 3,
             }
         });
-        Self { graph: builder.build(), branches }
+        Self {
+            graph: builder.build(),
+            branches,
+        }
     }
 
     fn compile(
@@ -133,27 +144,37 @@ impl Fixture {
         intent: DelayContinuityIntent,
         replace: Option<(NodeId, f32, u32)>,
     ) -> ContinuityCompiledPlan {
-        let mut factory = |node: &NodeSpec, old: Option<&InstalledInfo>| -> Result<PrepareOutcome, FactoryError> {
+        let mut factory = |node: &NodeSpec,
+                           old: Option<&InstalledInfo>|
+         -> Result<PrepareOutcome, FactoryError> {
             if node.kind() != NodeKind::Processor {
                 return Ok(PrepareOutcome::Boundary);
             }
-            if let Some((id, gain, latency)) = replace && id == node.id() {
+            if let Some((id, gain, latency)) = replace
+                && id == node.id()
+            {
                 return Ok(PrepareOutcome::New(Box::new(Gain { gain, latency })));
             }
             if old.is_some() {
                 return Ok(PrepareOutcome::Reuse);
             }
-            let latency = self.branches.iter().find(|b| b.slow == node.id()).map_or(0, |b| b.delay);
+            let latency = self
+                .branches
+                .iter()
+                .find(|b| b.slow == node.id())
+                .map_or(0, |b| b.delay);
             Ok(PrepareOutcome::New(Box::new(Gain { gain: 1.0, latency })))
         };
-        owner.compile_with_delay_continuity(
-            &Compiler::new(config()),
-            &validate(&self.graph),
-            &mut factory,
-            owner.next_generation().unwrap(),
-            intent,
-            None,
-        ).unwrap()
+        owner
+            .compile_with_delay_continuity(
+                &Compiler::new(config()),
+                &validate(&self.graph),
+                &mut factory,
+                owner.next_generation().unwrap(),
+                intent,
+                None,
+            )
+            .unwrap()
     }
 
     fn intent(&self, retain: impl IntoIterator<Item = ConnectionId>) -> DelayContinuityIntent {
@@ -164,7 +185,9 @@ impl Fixture {
         let (mut owner, rt) = GraphRuntime::new(&config(), capacity, 8);
         let plan = self.compile(&owner, self.intent([]), None);
         assert_eq!(plan.plan().delays.len(), 2);
-        owner.publish_with_precommit_retaining_delays(plan, || Ok::<_, ()>(())).unwrap();
+        owner
+            .publish_with_precommit_retaining_delays(plan, || Ok::<_, ()>(()))
+            .unwrap();
         (owner, rt)
     }
 }
@@ -190,10 +213,23 @@ fn drive(f: &Fixture, rt: &mut RtRuntime, start: u64, frames: usize, epoch: u64)
     let zero = [0.0; MAX];
     assert_no_alloc::assert_no_alloc(|| {
         for (b, branch) in f.branches.iter().enumerate() {
-            common::feed(rt, branch.source, &[&input[b][0][..frames], &input[b][1][..frames]]);
-            common::feed(rt, branch.silent_source, &[&zero[..frames], &zero[..frames]]);
+            common::feed(
+                rt,
+                branch.source,
+                &[&input[b][0][..frames], &input[b][1][..frames]],
+            );
+            common::feed(
+                rt,
+                branch.silent_source,
+                &[&zero[..frames], &zero[..frames]],
+            );
         }
-        rt.process_at(EngineFrame::new(ClockEpochId::new(epoch), start), frames, &RtContext::mint()).unwrap();
+        rt.process_at(
+            EngineFrame::new(ClockEpochId::new(epoch), start),
+            frames,
+            &RtContext::mint(),
+        )
+        .unwrap();
     });
     let mut output = [[[0.0; MAX]; 2]; 2];
     for (b, branch) in f.branches.iter().enumerate() {
@@ -206,18 +242,34 @@ fn drive(f: &Fixture, rt: &mut RtRuntime, start: u64, frames: usize, epoch: u64)
 }
 
 fn assert_pcm(a: &Output, b: &Output) {
-    assert_eq!(a.map(|planes| planes.map(|p| p.map(f32::to_bits))), b.map(|planes| planes.map(|p| p.map(f32::to_bits))));
+    assert_eq!(
+        a.map(|planes| planes.map(|p| p.map(f32::to_bits))),
+        b.map(|planes| planes.map(|p| p.map(f32::to_bits)))
+    );
 }
 
-fn expected(f: &Fixture, output: &Output, start: u64, frames: usize, resets: [u64; 2], gains: [f32; 2]) {
+fn expected(
+    f: &Fixture,
+    output: &Output,
+    start: u64,
+    frames: usize,
+    resets: [u64; 2],
+    gains: [f32; 2],
+) {
     for (b, planes) in output.iter().enumerate() {
         let delay = u64::from(f.branches[b].delay);
         for (ch, plane) in planes.iter().enumerate() {
             for (i, &actual) in plane[..frames].iter().enumerate() {
                 let frame = start + u64::try_from(i).unwrap();
-                let want = frame.checked_sub(delay).filter(|&source| source >= resets[b])
+                let want = frame
+                    .checked_sub(delay)
+                    .filter(|&source| source >= resets[b])
                     .map_or(0.0, |source| sample(b, ch, source) * gains[b]);
-                assert_eq!(actual.to_bits(), want.to_bits(), "branch {b} channel {ch} frame {frame}");
+                assert_eq!(
+                    actual.to_bits(),
+                    want.to_bits(),
+                    "branch {b} channel {ch} frame {frame}"
+                );
             }
         }
     }
@@ -250,33 +302,51 @@ fn delay_continuity_non_target_pcm_is_bit_exact_and_replaced_target_clears() {
     let f = Fixture::new();
     let (mut owner, mut active) = f.runtime(8);
     let (mut reference_owner, mut reference) = f.runtime(8);
-    let mut cursor = warm(&f, &mut owner, &mut active, &mut reference_owner, &mut reference);
+    let mut cursor = warm(
+        &f,
+        &mut owner,
+        &mut active,
+        &mut reference_owner,
+        &mut reference,
+    );
     owner.collect();
     reference_owner.collect();
     let target = f.branches[1];
-    let plan = f.compile(&owner, f.intent([f.branches[0].compensated]), Some((target.fast, 2.0, 0)));
+    let plan = f.compile(
+        &owner,
+        f.intent([f.branches[0].compensated]),
+        Some((target.fast, 2.0, 0)),
+    );
     let calls = Cell::new(0);
-    owner.publish_with_precommit_retaining_delays(plan, || {
-        calls.set(calls.get() + 1);
-        // The old graph may keep processing during the external commit.
-        let old = drive(&f, &mut active, cursor, 2, 1);
-        let oracle = drive(&f, &mut reference, cursor, 2, 1);
-        assert_pcm(&old, &oracle);
-        cursor += 2;
-        Ok::<_, ()>(())
-    }).unwrap();
+    owner
+        .publish_with_precommit_retaining_delays(plan, || {
+            calls.set(calls.get() + 1);
+            // The old graph may keep processing during the external commit.
+            let old = drive(&f, &mut active, cursor, 2, 1);
+            let oracle = drive(&f, &mut reference, cursor, 2, 1);
+            assert_pcm(&old, &oracle);
+            cursor += 2;
+            Ok::<_, ()>(())
+        })
+        .unwrap();
     assert_eq!(calls.get(), 1);
     let switch = cursor;
     for frames in [1, 3, 8, 2, 7] {
         let block = drive(&f, &mut active, cursor, frames, 1);
         let no_edit = drive(&f, &mut reference, cursor, frames, 1);
-        assert_eq!(block[0].map(|p| p.map(f32::to_bits)), no_edit[0].map(|p| p.map(f32::to_bits)));
+        assert_eq!(
+            block[0].map(|p| p.map(f32::to_bits)),
+            no_edit[0].map(|p| p.map(f32::to_bits))
+        );
         expected(&f, &block, cursor, frames, [0, switch], [1.0, 2.0]);
         owner.collect();
         reference_owner.collect();
         cursor += u64::try_from(frames).unwrap();
     }
-    assert_eq!(owner.status().snapshot().fault_flags & RuntimeFault::DelayContinuityLost as u64, 0);
+    assert_eq!(
+        owner.status().snapshot().fault_flags & RuntimeFault::DelayContinuityLost as u64,
+        0
+    );
 }
 
 fn reject_callback() -> Result<(), ()> {
@@ -284,9 +354,12 @@ fn reject_callback() -> Result<(), ()> {
 }
 
 fn assert_signal_changed(error: PrecommitPublishError<()>, connection: ConnectionId) {
-    assert!(matches!(error, PrecommitPublishError::Activation(ActivationError::DelayContinuity(
+    assert!(
+        matches!(error, PrecommitPublishError::Activation(ActivationError::DelayContinuity(
         DelayContinuityError::SignalChanged { connection: actual }
-    )) if actual == connection), "{error:?}");
+    )) if actual == connection),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -294,7 +367,13 @@ fn delay_continuity_scope_identity_processor_and_callback_rejections_preserve_ol
     let f = Fixture::new();
     let (mut owner, mut active) = f.runtime(8);
     let (mut reference_owner, mut reference) = f.runtime(8);
-    let mut cursor = warm(&f, &mut owner, &mut active, &mut reference_owner, &mut reference);
+    let mut cursor = warm(
+        &f,
+        &mut owner,
+        &mut active,
+        &mut reference_owner,
+        &mut reference,
+    );
     owner.collect();
     reference_owner.collect();
     let a = f.branches[0];
@@ -304,16 +383,24 @@ fn delay_continuity_scope_identity_processor_and_callback_rejections_preserve_ol
     let candidate = f.compile(&owner, intent, None);
     assert!(matches!(
         owner.publish_with_precommit_retaining_delays(candidate, reject_callback),
-        Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::ScopeChanged)))
+        Err(PrecommitPublishError::Activation(
+            ActivationError::DelayContinuity(DelayContinuityError::ScopeChanged)
+        ))
     ));
     let mut intent = f.intent([a.compensated]);
     intent.owner = 18;
     let candidate = f.compile(&owner, intent, None);
     assert!(matches!(
         owner.publish_with_precommit_retaining_delays(candidate, reject_callback),
-        Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::ScopeChanged)))
+        Err(PrecommitPublishError::Activation(
+            ActivationError::DelayContinuity(DelayContinuityError::ScopeChanged)
+        ))
     ));
-    for (node_key, port_key, edge_key) in [(true, false, false), (false, true, false), (false, false, true)] {
+    for (node_key, port_key, edge_key) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         let mut intent = f.intent([a.compensated]);
         if node_key {
             *intent.nodes.get_mut(&a.fast).unwrap() += 10_000;
@@ -325,29 +412,57 @@ fn delay_continuity_scope_identity_processor_and_callback_rejections_preserve_ol
             *intent.connections.get_mut(&a.compensated).unwrap() += 10_000;
         }
         let candidate = f.compile(&owner, intent, None);
-        assert_signal_changed(owner.publish_with_precommit_retaining_delays(candidate, reject_callback).unwrap_err(), a.compensated);
+        assert_signal_changed(
+            owner
+                .publish_with_precommit_retaining_delays(candidate, reject_callback)
+                .unwrap_err(),
+            a.compensated,
+        );
     }
     let candidate = f.compile(&owner, f.intent([a.compensated]), Some((a.fast, 3.0, 0)));
-    assert_signal_changed(owner.publish_with_precommit_retaining_delays(candidate, reject_callback).unwrap_err(), a.compensated);
+    assert_signal_changed(
+        owner
+            .publish_with_precommit_retaining_delays(candidate, reject_callback)
+            .unwrap_err(),
+        a.compensated,
+    );
     let candidate = f.compile(&owner, f.intent([a.compensated]), Some((a.slow, 1.0, 4)));
-    assert_signal_changed(owner.publish_with_precommit_retaining_delays(candidate, reject_callback).unwrap_err(), a.compensated);
+    assert_signal_changed(
+        owner
+            .publish_with_precommit_retaining_delays(candidate, reject_callback)
+            .unwrap_err(),
+        a.compensated,
+    );
 
     let candidate = f.compile(&owner, f.intent([a.compensated]), Some((b.fast, 4.0, 0)));
     let calls = Cell::new(0);
-    assert!(matches!(owner.publish_with_precommit_retaining_delays(candidate, || { calls.set(1); Err("abort") }),
-        Err(PrecommitPublishError::Precommit("abort"))));
+    assert!(matches!(
+        owner.publish_with_precommit_retaining_delays(candidate, || {
+            calls.set(1);
+            Err("abort")
+        }),
+        Err(PrecommitPublishError::Precommit("abort"))
+    ));
     assert_eq!(calls.get(), 1);
     assert_eq!(owner.generation(), 1);
     assert_eq!(owner.registry().len(), 4);
     assert_eq!(owner.allocator().next, 4);
     assert_eq!(owner.status().snapshot().active_generation, 1);
     for frames in [5, 3] {
-        assert_pcm(&drive(&f, &mut active, cursor, frames, 1), &drive(&f, &mut reference, cursor, frames, 1));
+        assert_pcm(
+            &drive(&f, &mut active, cursor, frames, 1),
+            &drive(&f, &mut reference, cursor, frames, 1),
+        );
         cursor += u64::try_from(frames).unwrap();
     }
     let retry = f.compile(&owner, f.intent([a.compensated, b.compensated]), None);
-    owner.publish_with_precommit_retaining_delays(retry, || Ok::<_, ()>(())).unwrap();
-    assert_pcm(&drive(&f, &mut active, cursor, 7, 1), &drive(&f, &mut reference, cursor, 7, 1));
+    owner
+        .publish_with_precommit_retaining_delays(retry, || Ok::<_, ()>(()))
+        .unwrap();
+    assert_pcm(
+        &drive(&f, &mut active, cursor, 7, 1),
+        &drive(&f, &mut reference, cursor, 7, 1),
+    );
 }
 
 #[test]
@@ -360,13 +475,19 @@ fn delay_continuity_legacy_and_clock_discontinuity_clear_and_foreign_candidate_r
     other.collect();
     let [a, b] = f.branches;
     let foreign = f.compile(&other, f.intent([a.compensated]), None);
-    assert!(matches!(owner.publish_with_precommit_retaining_delays(foreign, reject_callback),
-        Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::ForeignRuntime)))));
+    assert!(matches!(
+        owner.publish_with_precommit_retaining_delays(foreign, reject_callback),
+        Err(PrecommitPublishError::Activation(
+            ActivationError::DelayContinuity(DelayContinuityError::ForeignRuntime)
+        ))
+    ));
 
     // Same exact semantic set is structurally eligible, but an actual
     // clock epoch discontinuity resets the rings before activation.
     let candidate = f.compile(&owner, f.intent([a.compensated, b.compensated]), None);
-    owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
+    owner
+        .publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(()))
+        .unwrap();
     let block = drive(&f, &mut active, cursor, MAX, 2);
     expected(&f, &block, cursor, MAX, [cursor, cursor], [1., 1.]);
     owner.collect();
@@ -374,19 +495,33 @@ fn delay_continuity_legacy_and_clock_discontinuity_clear_and_foreign_candidate_r
     // Ordinary publish uses existing zero-history initialization, and
     // invalidates the previous opt-in proof even when the same graph is reused.
     let mut factory = |node: &NodeSpec, _: Option<&InstalledInfo>| {
-        Ok(if node.kind() == NodeKind::Processor { PrepareOutcome::Reuse } else { PrepareOutcome::Boundary })
+        Ok(if node.kind() == NodeKind::Processor {
+            PrepareOutcome::Reuse
+        } else {
+            PrepareOutcome::Boundary
+        })
     };
-    let old = Compiler::new(config()).compile(&validate(&f.graph), &mut factory,
-        owner.registry(), owner.allocator(), owner.next_generation().unwrap()).unwrap();
+    let old = Compiler::new(config())
+        .compile(
+            &validate(&f.graph),
+            &mut factory,
+            owner.registry(),
+            owner.allocator(),
+            owner.next_generation().unwrap(),
+        )
+        .unwrap();
     owner.publish(old).unwrap();
     let start = cursor + u64::try_from(MAX).unwrap();
     let block = drive(&f, &mut active, start, MAX, 2);
     expected(&f, &block, start, MAX, [start, start], [1., 1.]);
     let candidate = f.compile(&owner, f.intent([a.compensated]), None);
-    assert!(matches!(owner.publish_with_precommit_retaining_delays(candidate, reject_callback),
-        Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::NoPreviousProof)))));
+    assert!(matches!(
+        owner.publish_with_precommit_retaining_delays(candidate, reject_callback),
+        Err(PrecommitPublishError::Activation(
+            ActivationError::DelayContinuity(DelayContinuityError::NoPreviousProof)
+        ))
+    ));
 }
-
 
 #[test]
 fn delay_continuity_full_batch_queue_refusal_and_fresh_retry() {
@@ -395,26 +530,42 @@ fn delay_continuity_full_batch_queue_refusal_and_fresh_retry() {
     let f = Fixture::shared_slow();
     let (mut owner, mut active) = f.runtime(1);
     let (mut reference_owner, mut reference) = f.runtime(1);
-    let mut cursor = warm(&f, &mut owner, &mut active, &mut reference_owner, &mut reference);
+    let mut cursor = warm(
+        &f,
+        &mut owner,
+        &mut active,
+        &mut reference_owner,
+        &mut reference,
+    );
     owner.collect();
     reference_owner.collect();
     let [a, b] = f.branches;
     let candidate = f.compile(&owner, f.intent([a.compensated, b.compensated]), None);
     assert!(matches!(
         owner.publish_with_precommit_retaining_delays(candidate, reject_callback),
-        Err(PrecommitPublishError::Activation(ActivationError::CommandChannelFull))
+        Err(PrecommitPublishError::Activation(
+            ActivationError::CommandChannelFull
+        ))
     ));
     assert_eq!(owner.generation(), 1);
     assert_eq!(owner.registry().len(), 1);
-    assert_pcm(&drive(&f, &mut active, cursor, 7, 1), &drive(&f, &mut reference, cursor, 7, 1));
+    assert_pcm(
+        &drive(&f, &mut active, cursor, 7, 1),
+        &drive(&f, &mut reference, cursor, 7, 1),
+    );
     cursor += 7;
     owner.collect();
     reference_owner.collect();
     let retry = f.compile(&owner, f.intent([a.compensated]), None);
-    owner.publish_with_precommit_retaining_delays(retry, || Ok::<_, ()>(())).unwrap();
+    owner
+        .publish_with_precommit_retaining_delays(retry, || Ok::<_, ()>(()))
+        .unwrap();
     let block = drive(&f, &mut active, cursor, MAX, 1);
     let oracle = drive(&f, &mut reference, cursor, MAX, 1);
-    assert_eq!(block[0].map(|p| p.map(f32::to_bits)), oracle[0].map(|p| p.map(f32::to_bits)));
+    assert_eq!(
+        block[0].map(|p| p.map(f32::to_bits)),
+        oracle[0].map(|p| p.map(f32::to_bits))
+    );
     expected(&f, &block, cursor, MAX, [0, cursor], [1.0, 1.0]);
 }
 
@@ -431,22 +582,100 @@ fn delay_continuity_moved_ring_and_removed_history_are_never_misretained() {
     // slot 1 to slot 0. The finite same-slot contract must refuse b.
     let moved = f.compile(&owner, f.intent([b.compensated]), Some((a.slow, 1.0, 0)));
     assert_eq!(moved.plan().delays.len(), 1);
-    assert!(matches!(owner.publish_with_precommit_retaining_delays(moved, reject_callback),
-        Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::RingMoved { connection }))) if connection == b.compensated));
-    assert_pcm(&drive(&f, &mut active, cursor, 4, 1), &drive(&f, &mut oracle, cursor, 4, 1));
+    assert!(
+        matches!(owner.publish_with_precommit_retaining_delays(moved, reject_callback),
+        Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::RingMoved { connection }))) if connection == b.compensated)
+    );
+    assert_pcm(
+        &drive(&f, &mut active, cursor, 4, 1),
+        &drive(&f, &mut oracle, cursor, 4, 1),
+    );
     cursor += 4;
     owner.collect();
     oracle_owner.collect();
     let removed = f.compile(&owner, f.intent([]), Some((a.slow, 1.0, 0)));
-    owner.publish_with_precommit_retaining_delays(removed, || Ok::<_, ()>(())).unwrap();
+    owner
+        .publish_with_precommit_retaining_delays(removed, || Ok::<_, ()>(()))
+        .unwrap();
     let _ = drive(&f, &mut active, cursor, 4, 1);
     cursor += 4;
     owner.collect();
-    let recreate = f.compile(&owner, f.intent([a.compensated]), Some((a.slow, 1.0, a.delay)));
-    assert!(matches!(owner.publish_with_precommit_retaining_delays(recreate, reject_callback),
-        Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::NoDelay { connection }))) if connection == a.compensated));
+    let recreate = f.compile(
+        &owner,
+        f.intent([a.compensated]),
+        Some((a.slow, 1.0, a.delay)),
+    );
+    assert!(
+        matches!(owner.publish_with_precommit_retaining_delays(recreate, reject_callback),
+        Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::NoDelay { connection }))) if connection == a.compensated)
+    );
     let recreate = f.compile(&owner, f.intent([]), Some((a.slow, 1.0, a.delay)));
-    owner.publish_with_precommit_retaining_delays(recreate, || Ok::<_, ()>(())).unwrap();
+    owner
+        .publish_with_precommit_retaining_delays(recreate, || Ok::<_, ()>(()))
+        .unwrap();
     let block = drive(&f, &mut active, cursor, MAX, 1);
     expected(&f, &block, cursor, MAX, [cursor, cursor], [1., 1.]);
+}
+
+
+#[test]
+fn delay_continuity_pending_and_superseded_retention_cannot_authorize_later_plan() {
+    let f = Fixture::new();
+    let (mut owner, mut active) = f.runtime(8);
+    let (mut oracle_owner, mut oracle) = f.runtime(8);
+    let [a, b] = f.branches;
+    let both = || f.intent([a.compensated, b.compensated]);
+    // Published seed has not reached RT yet: the candidate must not
+    // stage a future retention command or call the external commit.
+    let pending = f.compile(&owner, both(), None);
+    assert!(matches!(
+        owner.publish_with_precommit_retaining_delays(pending, reject_callback),
+        Err(PrecommitPublishError::Activation(
+            ActivationError::PreviousGenerationPending { published: 1, active: 0 }
+        ))
+    ));
+    let mut cursor = warm(&f, &mut owner, &mut active, &mut oracle_owner, &mut oracle);
+    let candidate = f.compile(&owner, both(), None);
+    let stale = f.compile(&owner, both(), None);
+    owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
+    assert!(matches!(
+        owner.publish_with_precommit_retaining_delays(stale, reject_callback),
+        Err(PrecommitPublishError::Activation(ActivationError::GenerationNotFresh { .. }))
+    ));
+    let still_pending = f.compile(&owner, both(), None);
+    assert!(matches!(
+        owner.publish_with_precommit_retaining_delays(still_pending, reject_callback),
+        Err(PrecommitPublishError::Activation(ActivationError::PreviousGenerationPending { .. }))
+    ));
+    let block = drive(&f, &mut active, cursor, 4, 1);
+    let expected_block = drive(&f, &mut oracle, cursor, 4, 1);
+    assert_pcm(&block, &expected_block);
+    cursor += 4;
+    owner.collect();
+    oracle_owner.collect();
+
+    // The next opted-in plan is superseded without an RT activation.
+    // Its queued retain commands must be stale, not authority to carry
+    // history into a later ordinary publication.
+    let candidate = f.compile(&owner, both(), None);
+    owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
+    let mut factory = |node: &NodeSpec, _: Option<&InstalledInfo>| {
+        Ok(if node.kind() == NodeKind::Processor {
+            PrepareOutcome::Reuse
+        } else {
+            PrepareOutcome::Boundary
+        })
+    };
+    let later = Compiler::new(config()).compile(
+        &validate(&f.graph),
+        &mut factory,
+        owner.registry(),
+        owner.allocator(),
+        owner.next_generation().unwrap(),
+    ).unwrap();
+    owner.publish(later).unwrap();
+    let block = drive(&f, &mut active, cursor, MAX, 1);
+    expected(&f, &block, cursor, MAX, [cursor, cursor], [1., 1.]);
+    assert!(owner.status().snapshot().stale_commands >= 2);
+    assert_eq!(owner.status().snapshot().fault_flags & RuntimeFault::DelayContinuityLost as u64, 0);
 }
