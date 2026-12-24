@@ -774,13 +774,15 @@ fn real_last_window_close_keeps_loop_alive_until_consumer_exit() {
             let original = driver.create_window(&WindowSpec::default())?;
             let mut destroyed_at: Option<Instant> = None;
             let mut reopened = false;
-            Ok(move |event, driver: &mut dyn ruviform_ui::WindowDriver| {
-                match event {
+            Ok(
+                move |event, driver: &mut dyn ruviform_ui::WindowDriver| match event {
                     DriverEvent::Windowed {
                         window,
                         event: WindowLifecycle::CloseRequested,
                     } if window == original => {
-                        driver.respond_close(window, CloseDecision::Approve).unwrap();
+                        driver
+                            .respond_close(window, CloseDecision::Approve)
+                            .unwrap();
                     }
                     DriverEvent::Windowed {
                         window,
@@ -791,7 +793,8 @@ fn real_last_window_close_keeps_loop_alive_until_consumer_exit() {
                     }
                     DriverEvent::Tick
                         if !reopened
-                            && destroyed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(2)) =>
+                            && destroyed_at
+                                .is_some_and(|at| at.elapsed() >= Duration::from_secs(2)) =>
                     {
                         assert!(driver.windows().is_empty());
                         let replacement = driver.create_window(&WindowSpec::default()).unwrap();
@@ -799,8 +802,8 @@ fn real_last_window_close_keeps_loop_alive_until_consumer_exit() {
                         reopened = true;
                     }
                     _ => {}
-                }
-            })
+                },
+            )
         },
         |gui, reserved| -> Result<(), ScenarioError> {
             let original = reserved[0];
