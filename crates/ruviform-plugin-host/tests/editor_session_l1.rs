@@ -973,6 +973,18 @@ mod windows {
         );
     }
 
+    fn assert_destroy_reclaims_handle(host: &mut PluginHost, handle: PluginHandle) {
+        assert_eq!(
+            host.execute(HostCommand::Destroy { handle }),
+            Ok(HostReply::Ok)
+        );
+        assert_eq!(host.lifecycle_state(handle), None);
+        assert_eq!(
+            host.execute(HostCommand::Destroy { handle }),
+            Err(HostError::InvalidHandle)
+        );
+    }
+
     /// An ordinary close refusal keeps the L1 instance and adapter
     /// editor live; the session itself is failed until retry/recovery.
     #[test]
@@ -1071,21 +1083,13 @@ mod windows {
                 Some(LifecycleState::Initialized)
             );
             assert_eq!(pump_notifications(&mut host, &mut sessions), 0);
-            assert_eq!(
-                host.execute(HostCommand::Destroy { handle }),
-                Ok(HostReply::Ok)
-            );
-            assert_eq!(host.lifecycle_state(handle), None);
-            assert_eq!(
-                host.execute(HostCommand::Destroy { handle }),
-                Err(HostError::InvalidHandle)
-            );
+            assert_destroy_reclaims_handle(&mut host, handle);
         }
     }
 
     /// A close hook that wedges during retire costs the full reply
-    /// deadline; Destroy is local reclamation. A synchronous CloseGui
-    /// timeout already converged the child, so a following Destroy
+    /// deadline; `Destroy` is local reclamation. A synchronous `CloseGui`
+    /// timeout already converged the child, so a following `Destroy`
     /// does not need another graceful UI retirement.
     #[test]
     fn close_failure_wedge_destroy_and_synchronous_timeout() {
@@ -1174,10 +1178,7 @@ mod windows {
                 host.execute(HostCommand::CloseGui { handle }),
                 Err(HostError::InvalidHandle)
             );
-            assert_eq!(
-                host.execute(HostCommand::Destroy { handle: sibling }),
-                Ok(HostReply::Ok)
-            );
+            assert_destroy_reclaims_handle(&mut host, sibling);
         }
     }
 
