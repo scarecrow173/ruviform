@@ -18,7 +18,11 @@
 
 `run`/`run_video` ベースの runner は**引数を取らない**。v1 の `--ruviform-plugin-id`/`--ruviform-shm-key` bootstrap フラグは wire v2（Issue #117）で廃止済み — プラグイン id と shm セグメント名はインスタンス毎の `CreateInstance`/`CreateVideoInstance` payload が持つ。`--ruviform-*` を含む任意の argv 入力は usage エラー（stderr + exit 2・`Hello` 非送出）。host は `spec.args` を runner の argv へそのまま前置するため、`run*` ベースの runner では `OutOfProcessSpec::args`/`VideoOutOfProcessSpec::args` は空を維持する。
 
-起動直後に `Hello { version: WIRE_VERSION, capabilities: 0 }` を最初のフレームとして emit する。バージョン交渉機構は存在しない — `Hello.version` は `WIRE_VERSION` との厳密一致で親側が検証し（Issue #119 の単一最新版方針）、不一致は handshake 失敗（child kill + `HostError::Ipc`）として扱われる。
+起動直後に `Hello { version: WIRE_VERSION, capabilities }` を最初のフレームとして emit する。
+v21 では Linux/Windows の audio runner のみ独立 state-control owner の bit 0x40 を
+広告する。macOS の inline owner と video runner は広告しない。バージョン交渉はなく、
+`Hello.version` は `WIRE_VERSION` との厳密一致で親側が検証し、不一致は handshake の
+pre-mint 失敗（child kill + reap）として扱われる。
 
 **factory 選択は `plugin_id` のみ**: `run`/`run_video` は create payload の `plugin_id` で内蔵 factory を選択する（host は handshake の `Scanned` 応答を descriptor 全体で field-match するが、wire の `CreateInstance`/`CreateVideoInstance` が受け渡すのは `plugin_id` のみ）。同一 id を持つ factory を 1 binary に 2 つ内蔵するのは authoring error — `position` が先頭一致を返すため 2 個目は到達不能。
 

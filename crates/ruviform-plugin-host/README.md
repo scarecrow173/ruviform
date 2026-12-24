@@ -151,6 +151,8 @@ video instance は RT leg・endpoint 経路を持たず、`prepare_endpoint`/
 を呼ぶ。実際のインスタンスと activation が一致し、同じ有効な宣言の場合だけ
 `true` になる。エラー・未取得・失効は明示ゼロではない。RT callback やスキャンで呼ばない。
 
-wire v19 は #119 の単一版ペアとして配布する。外部で保持した v18 runner は
-対応する v18 host に残し、更新時は host と runner の双方を同じ RF コミットから
-再ビルドして runner の識別情報を再取得する。v18 と v19 の混在・自動交渉はしない。
+wire v21 は #119 の単一版ペアとして配布する。旧世代の runner は対応する旧 host
+に残し、更新時は host と runner の双方を同じ RF コミットから再ビルドして識別情報を
+再取得する。v20 と v21 の混在・自動交渉はしない。Bundled の quiesced state
+capture は実 child が v21 の state isolation bit (0x40) を広告する場合のみ許可する
+（Linux/Windows）。未広告時は Dedicated の既存契約のみ。

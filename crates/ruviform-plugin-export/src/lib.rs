@@ -178,20 +178,23 @@ const EXIT_USAGE: u8 = 2;
 /// plugin editor accepts an embedded parent; the plugin's own open hook
 /// remains the per-instance verdict. The video runner always passes `0`:
 /// its dispatch owns none of the GUI, audio state-capture, or audio
-/// provenance legs.
-#[cfg(windows)]
-const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_GUI_FLOATING
-    | wire::WIRE_CAPABILITY_GUI_DOCKED
-    | wire::WIRE_CAPABILITY_STATE_CAPTURE
-    | wire::WIRE_CAPABILITY_PROVENANCE
-    | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
-    | wire::WIRE_CAPABILITY_DECLARED_TAIL;
-/// The non-Windows counterpart — see the Windows arm above.
-#[cfg(not(windows))]
+/// provenance legs. Only Windows and Linux have the independent
+/// state-control owner needed to advertise
+/// [`wire::WIRE_CAPABILITY_QUIESCED_STATE_ISOLATION`].
 const AUDIO_HELLO_CAPABILITIES: u32 = wire::WIRE_CAPABILITY_STATE_CAPTURE
     | wire::WIRE_CAPABILITY_PROVENANCE
     | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
-    | wire::WIRE_CAPABILITY_DECLARED_TAIL;
+    | wire::WIRE_CAPABILITY_DECLARED_TAIL
+    | if cfg!(windows) {
+        wire::WIRE_CAPABILITY_GUI_FLOATING | wire::WIRE_CAPABILITY_GUI_DOCKED
+    } else {
+        0
+    }
+    | if cfg!(any(windows, target_os = "linux")) {
+        wire::WIRE_CAPABILITY_QUIESCED_STATE_ISOLATION
+    } else {
+        0
+    };
 
 /// The child-process entry point — a plugin binary calls this from
 /// `main` and returns the result as the process exit code.
@@ -4348,23 +4351,12 @@ mod tests {
     /// those mechanisms.
     #[test]
     fn audio_hello_capabilities_advertise_audio_mechanisms() {
+        // Independent literal bitmasks pin legacy mechanisms and bit 6.
         #[cfg(windows)]
-        assert_eq!(
-            AUDIO_HELLO_CAPABILITIES,
-            wire::WIRE_CAPABILITY_GUI_FLOATING
-                | wire::WIRE_CAPABILITY_GUI_DOCKED
-                | wire::WIRE_CAPABILITY_STATE_CAPTURE
-                | wire::WIRE_CAPABILITY_PROVENANCE
-                | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
-                | wire::WIRE_CAPABILITY_DECLARED_TAIL
-        );
-        #[cfg(not(windows))]
-        assert_eq!(
-            AUDIO_HELLO_CAPABILITIES,
-            wire::WIRE_CAPABILITY_STATE_CAPTURE
-                | wire::WIRE_CAPABILITY_PROVENANCE
-                | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
-                | wire::WIRE_CAPABILITY_DECLARED_TAIL
-        );
+        assert_eq!(AUDIO_HELLO_CAPABILITIES, 0x7f);
+        #[cfg(target_os = "linux")]
+        assert_eq!(AUDIO_HELLO_CAPABILITIES, 0x6e);
+        #[cfg(not(any(windows, target_os = "linux")))]
+        assert_eq!(AUDIO_HELLO_CAPABILITIES, 0x2e);
     }
 }

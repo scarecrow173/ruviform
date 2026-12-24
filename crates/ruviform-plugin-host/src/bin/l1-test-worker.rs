@@ -27,6 +27,7 @@
 //! | `--sleep-ms=M` | sleep `M` ms then exit 0 — the heir mode used by `--leave-heir-after-msgs`/`--spawn-heir`; not meant to be spawned directly by tests |
 //! | `--hello-version=V` | `Hello.version` override (default [`wire::WIRE_VERSION`]) for the version-mismatch handshake test |
 //! | `--fail-stop-processing` | `StopProcessing` commits `Processing → Activated` then replies `Err(HostError::PluginFailed)` — the real runner's commit-then-advisory shape (a hook error arrives post-commit), exercising the host-side mirror fix |
+//! | `--crash-on-save-state` | Exit immediately on a `SaveState` command (unadvertised capability negative control) |
 //! | `--fail-restore` | `RestoreState` replies `Err(HostError::PluginFailed)` without committing — `state` keeps its previous blob (the conservative keep-the-checkpoint attempt failure); loses to `--state-unsupported` when both are set |
 //! | `--state-unsupported` | `RestoreState` replies `Err(HostError::Unsupported)` without committing — a stateless plugin's declaration; evaluated before `--fail-restore` so both flags together deterministically answer `Err(Unsupported)` |
 //! | `--fail-initialize` | `Initialize` replies `Err(HostError::PluginFailed)` without committing — the entry stays `Created` (the real runner's `InitFailed` destination), so `Destroy` stays legal |
@@ -169,6 +170,8 @@ struct Flags {
     /// `RestoreState` replies `Err(PluginFailed)` without committing
     /// — `self.state` keeps its previous blob.
     fail_restore: bool,
+    /// Exit if the denied state-read hook is ever reached.
+    crash_on_save_state: bool,
     /// `RestoreState` replies `Err(Unsupported)` without committing —
     /// a stateless plugin's declaration. Evaluated before
     /// `fail_restore` so both flags together deterministically answer
@@ -240,6 +243,7 @@ fn parse_flags() -> Flags {
         hello_version: wire::WIRE_VERSION,
         fail_stop_processing: false,
         fail_restore: false,
+        crash_on_save_state: false,
         state_unsupported: false,
         fail_initialize: false,
         fail_start_processing: false,
@@ -287,6 +291,8 @@ fn parse_flags() -> Flags {
             flags.hello_version = value.parse().unwrap_or(wire::WIRE_VERSION);
         } else if arg == "--fail-stop-processing" {
             flags.fail_stop_processing = true;
+        } else if arg == "--crash-on-save-state" {
+            flags.crash_on_save_state = true;
         } else if arg == "--fail-restore" {
             flags.fail_restore = true;
         } else if let Some(value) = arg.strip_prefix("--restore-delay-ms=") {
@@ -503,9 +509,14 @@ impl WorkerEntry {
                     wire::Reply::Ok
                 })
             }
-            wire::Command::SaveState => Ok(wire::Reply::State {
-                bytes: self.state.clone(),
-            }),
+            wire::Command::SaveState => {
+                if flags.crash_on_save_state {
+                    std::process::exit(42);
+                }
+                Ok(wire::Reply::State {
+                    bytes: self.state.clone(),
+                })
+            }
             wire::Command::BeginStateCapture => self.begin_state_capture(flags),
             wire::Command::CaptureState { mode } => self.capture_state(*mode, flags),
             wire::Command::GetParameterSnapshot => Ok(wire::Reply::ParameterSnapshot {
