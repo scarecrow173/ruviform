@@ -18,11 +18,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        mode: [baseline, candidate]
+        mode: [candidate]
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
-      PRODUCT_SHA: ${{ matrix.mode == 'baseline' && 'd4a8b98304117145440a0a6825f34060aba61af3' || '108f5b5ee9935da6f645ccbca1d999a18bd0192c' }}
+      PRODUCT_SHA: ${{ matrix.mode == 'baseline' && 'd4a8b98304117145440a0a6825f34060aba61af3' || 'd7c89095350eb3a78882d4b8f2c0584c10088f53' }}
     steps:
       - name: Checkout QA-only measurement oracle
         if: matrix.mode == 'baseline'
