@@ -29,7 +29,10 @@ use std::{
 use x11rb::{
     connection::Connection,
     image::{Image, PixelLayout},
-    protocol::xproto::{AtomEnum, ConnectionExt, MapState},
+    protocol::xproto::{
+        AtomEnum, ClientMessageData, ClientMessageEvent, ConfigureWindowAux, ConnectionExt,
+        EventMask, MapState,
+    },
     rust_connection::RustConnection,
 };
 
@@ -267,6 +270,112 @@ fn xid(conn: &RustConnection, root: u32, title: &str) -> u32 {
     matches[0]
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Client {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+fn client(conn: &RustConnection, root: u32, xid: u32) -> Client {
+    let pos = conn
+        .translate_coordinates(xid, root, 0, 0)
+        .unwrap()
+        .reply()
+        .unwrap();
+    let size = conn.get_geometry(xid).unwrap().reply().unwrap();
+    Client {
+        x: i32::from(pos.dst_x),
+        y: i32::from(pos.dst_y),
+        w: i32::from(size.width),
+        h: i32::from(size.height),
+    }
+}
+
+fn arrange(gui: &mut RealOsGuiTest, conn: &RustConnection, screen: usize, [a, b]: [u32; 2]) {
+    let display = &conn.setup().roots[screen];
+    let root = display.root;
+    let manager = conn
+        .intern_atom(false, b"_NET_SUPPORTING_WM_CHECK")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    let wm = conn
+        .get_property(false, root, manager, AtomEnum::WINDOW, 0, 1)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .value32()
+        .is_some_and(|mut iter| iter.next().is_some());
+    let moveresize = conn
+        .intern_atom(false, b"_NET_MOVERESIZE_WINDOW")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    // EWMH 4.2: StaticGravity, x/y/w/h present, pager/test positioning.
+    // https://specifications.freedesktop.org/wm/latest/ar01s04.html
+    for (xid, x) in [(a, 64), (b, 960)] {
+        if wm {
+            let message = ClientMessageEvent::new(
+                32,
+                xid,
+                moveresize,
+                ClientMessageData::from([10 | (0xf << 8) | (2 << 12), x, 80, 420, 240]),
+            );
+            conn.send_event(
+                false,
+                root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                message,
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        } else {
+            conn.configure_window(
+                xid,
+                &ConfigureWindowAux::new()
+                    .x(i32::try_from(x).unwrap())
+                    .y(80)
+                    .width(420)
+                    .height(240),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        }
+    }
+    conn.flush().unwrap();
+    let valid = || {
+        let aa = client(conn, root, a);
+        let bb = client(conn, root, b);
+        [aa, bb].iter().all(|c| {
+            c.x >= 0
+                && c.y >= 0
+                && c.w > 0
+                && c.h > 0
+                && c.x + c.w <= i32::from(display.width_in_pixels)
+                && c.y + c.h <= i32::from(display.height_in_pixels)
+        }) && aa.x + aa.w < bb.x
+            && (aa.w, aa.h) == (bb.w, bb.h)
+    };
+    assert!(
+        settle_until(gui, |_| valid(), 60).unwrap(),
+        "actual unoccluded client rectangles: {:?} {:?}",
+        client(conn, root, a),
+        client(conn, root, b)
+    );
+    println!(
+        "actual arranged X11 clients {:?} {:?}",
+        client(conn, root, a),
+        client(conn, root, b)
+    );
+    gui.settle().unwrap();
+}
+
 struct Frame {
     width: u16,
     height: u16,
@@ -344,21 +453,8 @@ fn external_authority_real_x11_two_windows_commit_then_paint() {
             let root = conn.setup().roots[screen].root;
             let [a, b] = [xid(&conn, root, SOURCE), xid(&conn, root, TARGET)];
             assert_ne!(a, b);
-            let a_pos = conn
-                .translate_coordinates(a, root, 0, 0)
-                .unwrap()
-                .reply()
-                .unwrap();
-            let b_pos = conn
-                .translate_coordinates(b, root, 0, 0)
-                .unwrap()
-                .reply()
-                .unwrap();
+            arrange(gui, &conn, screen, [a, b]);
             let before = [read_pixels(&conn, screen, a), read_pixels(&conn, screen, b)];
-            assert!(
-                i32::from(a_pos.dst_x) + i32::from(before[0].width) <= i32::from(b_pos.dst_x),
-                "unoccluded disjoint client areas"
-            );
             // Demand genuinely different initial payload pixels, then verify
             // both actual windows change after semantic authority commit.
             assert!(changed(&before[0], &before[1]) > 64);
