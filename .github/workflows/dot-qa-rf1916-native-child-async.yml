@@ -1,0 +1,79 @@
+name: dot-qa-rf1916-native-child-async
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-rf1916-native-child-async.yml
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  GIT_TERMINAL_PROMPT: '0'
+  FORK_SHA: a5331aef36d00cbe9e67316afc4af9bd9ba87a41
+  OLD_SHA: a091c70f35f5cdb0a328c60b6df2e48114be515d
+jobs:
+  native-child:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1916-native-child-async'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: scarecrow173/gpui-standalone
+          ref: a5331aef36d00cbe9e67316afc4af9bd9ba87a41
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exact native fork identity and toolchain
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FORK_SHA"
+          git rev-parse HEAD
+          rustc --version --verbose
+          rustc --version --verbose | tr -d '\r' | grep -Fx 'host: x86_64-pc-windows-msvc'
+      - name: Real GPUI desktop asynchronous native child repaint, DComp ON and OFF
+        id: positive
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          for mode in 0 1; do
+            GPUI_DISABLE_DIRECT_COMPOSITION="$mode" cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::native_child_repaint_tests::native_child_async_repaint -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee "child-$mode.log"
+            grep -F 'async child repaint: clip=false' "child-$mode.log"
+            grep -F 'async child repaint: clip=true' "child-$mode.log"
+            grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' "child-$mode.log"
+          done
+          cargo test --locked -p gpui_renderer_d3d11 --features native-child-windows --test native_children -- --nocapture
+      - name: Negative control - actual old ValidateRect path in real GPUI parent
+        if: steps.positive.outcome == 'success'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          p=crates/gpui_platform_windows/src
+          cp "$p/native_child_repaint_tests.rs" "$RUNNER_TEMP/native_child_repaint_tests.rs"
+          git checkout --detach "$OLD_SHA"
+          test "$(git rev-parse HEAD)" = "$OLD_SHA"
+          cp "$RUNNER_TEMP/native_child_repaint_tests.rs" "$p/"
+          # The old implementation has no named validation helper. Expose the
+          # exact old API only for the test's immediate update-region oracle;
+          # old product draw and message-loop code remain unmodified.
+          cat >> "$p/events.rs" <<'EOF'
+          fn validate_parent_frame(parent: HWND) {
+              unsafe { ValidateRect(Some(parent), None) }.ok().log_err();
+          }
+          #[cfg(all(test, feature = "native-child-windows"))]
+          #[path = "native_child_repaint_tests.rs"]
+          mod native_child_repaint_tests;
+          EOF
+          set +e
+          GPUI_DISABLE_DIRECT_COMPOSITION=0 cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::native_child_repaint_tests::native_child_async_repaint -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee old-child.log
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -ne 0
+          grep -F 'child update region was erased' old-child.log
+          grep -E '^test result: FAILED\. 0 passed; 1 failed; 0 ignored' old-child.log
