@@ -982,6 +982,8 @@ fn capture_fields_valid(scope: u32, boundary: u32, reserved: u32) -> bool {
 /// the factory instantiates it under the unchanged `test_stateful` CID.
 pub(crate) struct TestStatefulCaptureComponent {
     inner: crate::preset::TestStatefulComponent,
+    #[cfg(any(windows, target_os = "linux"))]
+    state_gate_owner: RefCell<Option<std::thread::ThreadId>>,
     capture_ack: RefCell<Option<RvfCaptureAck>>,
     wrong_echo_armed: AtomicBool,
     quiesced_process_gate: Option<std::path::PathBuf>,
@@ -992,11 +994,24 @@ impl TestStatefulCaptureComponent {
     pub(crate) fn new() -> Self {
         Self {
             inner: crate::preset::TestStatefulComponent::new(),
+            #[cfg(any(windows, target_os = "linux"))]
+            state_gate_owner: RefCell::new(None),
             capture_ack: RefCell::new(None),
             wrong_echo_armed: AtomicBool::new(false),
             quiesced_process_gate: std::env::var_os("RUVIFORM_FIXTURE_PROCESS_GATE_DIR")
                 .map(std::path::PathBuf::from),
             quiesced_process_gate_seen: AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn assert_state_gate_owner(&self) {
+        if let Some(owner) = *self.state_gate_owner.borrow() {
+            assert_eq!(
+                owner,
+                std::thread::current().id(),
+                "VST3 control hook changed owner"
+            );
         }
     }
 
@@ -1129,10 +1144,17 @@ impl IRvfStateCaptureTrait for TestStatefulCaptureComponent {
 impl IPluginBaseTrait for TestStatefulCaptureComponent {
     #[expect(unsafe_code)]
     unsafe fn initialize(&self, context: *mut FUnknown) -> tresult {
-        unsafe { self.inner.initialize(context) }
+        let result = unsafe { self.inner.initialize(context) };
+        #[cfg(any(windows, target_os = "linux"))]
+        if result == kResultOk && std::env::var_os("RUVIFORM_FIXTURE_STATE_GATE_DIR").is_some() {
+            *self.state_gate_owner.borrow_mut() = Some(std::thread::current().id());
+        }
+        result
     }
     #[expect(unsafe_code)]
     unsafe fn terminate(&self) -> tresult {
+        #[cfg(any(windows, target_os = "linux"))]
+        self.assert_state_gate_owner();
         unsafe { self.inner.terminate() }
     }
 }
@@ -1190,8 +1212,11 @@ impl IComponentTrait for TestStatefulCaptureComponent {
     }
     #[expect(unsafe_code)]
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
-        #[cfg(windows)]
-        state_exclusion_gate("restore");
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            self.assert_state_gate_owner();
+            state_exclusion_gate("restore");
+        }
         let armed = Self::inspect_wrong_echo_control(state);
         let result = unsafe { self.inner.setState(state) };
         if result == kResultOk
@@ -1203,16 +1228,19 @@ impl IComponentTrait for TestStatefulCaptureComponent {
     }
     #[expect(unsafe_code)]
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
-        #[cfg(windows)]
-        state_exclusion_gate("save");
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            self.assert_state_gate_owner();
+            state_exclusion_gate("save");
+        }
         unsafe { self.inner.getState(state) }
     }
 }
 
-/// Windows L1 state-exclusion fixture barrier. Only test subprocesses
+/// L1 deferred-owner state-exclusion fixture barrier. Only test subprocesses
 /// explicitly given this environment enter it; regular plugin behavior and
 /// the audio hook are untouched. Arm inside the real non-RT ABI state call.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn state_exclusion_gate(phase: &str) {
     if std::env::var("RUVIFORM_FIXTURE_STATE_GATE_PHASE").as_deref() != Ok(phase) {
         return;
@@ -1306,7 +1334,9 @@ impl IAudioProcessorTrait for TestStatefulCaptureComponent {
     #[expect(unsafe_code)]
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         if let Some(dir) = &self.quiesced_process_gate
-            && !self.quiesced_process_gate_seen.swap(true, Ordering::Relaxed)
+            && !self
+                .quiesced_process_gate_seen
+                .swap(true, Ordering::Relaxed)
         {
             quiesced_capture_process_gate(dir);
         }

@@ -20,7 +20,7 @@ jobs:
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
-      PRODUCT_SHA: d1cb53fb5942355efed38fb3a34683d60bdd2bd9
+      PRODUCT_SHA: e67bb6b3416e6a1e6da0c07084f73120e38ea31b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
