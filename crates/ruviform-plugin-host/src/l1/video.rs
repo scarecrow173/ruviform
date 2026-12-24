@@ -224,7 +224,7 @@ impl VideoL1Instance {
     /// Defined rejections resolved without touching the wire:
     /// `Failed` instance → `Err(HostError::Failed)`;
     /// `Destroying`/removed entry → `Err(Ipc)`. A reply that never
-    /// arrives inside `command_timeout` is `Err(HostError::Ipc)`
+    /// arrives inside `command_timeout` is `Err(HostError::CommandTimeout)`
     /// plus child-scope convergence — a timeout is unattributable,
     /// so the whole child goes `Failed`, not this instance alone.
     ///

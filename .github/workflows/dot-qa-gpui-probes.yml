@@ -10,19 +10,20 @@ permissions:
 jobs:
   gpui-probes:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1933-1931-gpui-probes'
-    name: gpui-probe (1971, ${{ matrix.os }})
+    name: report-drain-probe (1979, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [ubuntu-latest, windows-latest]
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
       GIT_TERMINAL_PROMPT: "0"
-      EXACT_SHA: "d1ace02a9fed0ec73c06dfbfa9746e37c5131945"
-      TEST_NAME: "e2e_gui_healthy_occupied_hook_serializes_sibling_editor_verbs"
+      EXACT_SHA: "209ea9a5a73fd66d71c261f18cef13a991b4f964"
+      TEST_NAME: "drain_output_reports_keeps_received_prefix_on_child_exit"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -41,10 +42,22 @@ jobs:
         if: vars.CI_SCCACHE_DISABLE != '1'
         with:
           mode: read-only
-      - name: Run healthy occupied L1 editor hook wire regression
+      - name: Deterministic child 1100 report prefix and complete-drain control
         shell: bash
         run: |
           set -o pipefail
-          cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e "$TEST_NAME" -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/result.log"
-          grep -F "rf#1971: occupied hook, queued sibling, independent child, healthy recovery observed" "$RUNNER_TEMP/result.log"
-          grep -E "test result: ok\. 1 passed; 0 failed" "$RUNNER_TEMP/result.log"
+          cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e drain_output_reports -- --nocapture 2>&1 | tee "$RUNNER_TEMP/worker.log"
+          grep -F "test drain_output_reports_keeps_received_prefix_on_child_exit ... ok" "$RUNNER_TEMP/worker.log"
+          grep -F "test drain_output_reports_chunks_over_wire_max_events ... ok" "$RUNNER_TEMP/worker.log"
+          grep -E "test result: ok\. [1-9][0-9]* passed; 0 failed" "$RUNNER_TEMP/worker.log"
+      - name: Build actual VST3 fixture cdylib and fixed runner
+        shell: bash
+        run: cargo build --locked --profile ci -p ruviform-plugin-vst3 --features host --lib --bin ruviform-plugin-vst3-l1-runner
+      - name: Actual VST3 ABI output prefix on child crash, and producer cap control
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e real_adapter_l1_report -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/abi.log"
+          grep -F "test real_adapter_l1_report_prefix_survives_second_drain_child_exit ... ok" "$RUNNER_TEMP/abi.log"
+          grep -F "test real_adapter_l1_report_order_and_overflow ... ok" "$RUNNER_TEMP/abi.log"
+          grep -E "test result: ok\. 2 passed; 0 failed" "$RUNNER_TEMP/abi.log"
