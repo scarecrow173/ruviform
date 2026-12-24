@@ -184,3 +184,80 @@ fn assert_app_dispatch(
     assert!(!events.contains(&WindowLifecycleEvent::Destroyed));
     assert!(gui.resolve_target(&TargetQuery::new(window, view)).is_ok());
 }
+
+// The callback owns only the driver-neutral port. Reserve a genuine
+// content-bearing window after startup and replace its spec before Ready.
+#[test]
+fn application_can_mount_and_update_a_second_window_through_the_driver_port() {
+    let (created_tx, created_rx) = mpsc::channel();
+    let view = ViewInstanceId::new(1907).unwrap();
+    RealOsGuiTest::run_with_app(
+        RealWindowOptions {
+            startup_settle_ticks: super::STARTUP_SETTLE_TICKS,
+            ..RealWindowOptions::default()
+        },
+        move |driver| {
+            let first = driver.create_window(&WindowSpec::default())?;
+            let mut epochs = AttachEpochAllocator::new();
+            let mut created = false;
+            Ok(move |event, driver: &mut dyn WindowDriver| {
+                if !created
+                    && matches!(
+                        event,
+                        DriverEvent::Windowed {
+                            window,
+                            event: WindowLifecycle::Ready,
+                        } if window == first
+                    )
+                {
+                    let fixture =
+                        include_str!("../../../ruviform-ui-test/tests/support/transport.json");
+                    let mut host = ViewHost::new(view, epochs.mint());
+                    host.mount(serde_json::from_str(fixture).unwrap()).unwrap();
+                    let window = driver
+                        .create_mounted_window(&WindowSpec::default(), host)
+                        .unwrap();
+                    let update = fixture.replace("transport_play", "transport_play_updated");
+                    driver
+                        .update_mounted_window(window, serde_json::from_str(&update).unwrap())
+                        .unwrap();
+                    assert!(matches!(
+                        driver.update_mounted_window(first, serde_json::from_str(fixture).unwrap()),
+                        Err(UiError::Unsupported { .. })
+                    ));
+                    created = true;
+                    created_tx.send(window).unwrap();
+                }
+            })
+        },
+        |gui, ids| {
+            let window = created_rx
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .expect("consumer created the second window");
+            assert_ne!(window, ids[0]);
+            assert!(
+                settle_until(
+                    gui,
+                    |g| {
+                        g.window_events(window)
+                            .contains(&WindowLifecycleEvent::Ready)
+                    },
+                    60
+                )
+                .unwrap()
+            );
+            gui.settle().unwrap();
+            let target = gui.resolve_target(&TargetQuery::new(window, view)).unwrap();
+            assert!(
+                gui.observe(&target, &ComponentKey::from("transport_play"))
+                    .is_err()
+            );
+            gui.invoke(&target, &ComponentKey::from("transport_play_updated"))
+                .unwrap();
+            gui.settle().unwrap();
+            let actions = gui.drain_intents();
+            assert_eq!(actions.len(), 1);
+        },
+    )
+    .expect("content mounts require a real OS session");
+}

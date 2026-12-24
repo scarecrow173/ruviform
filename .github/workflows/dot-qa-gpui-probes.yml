@@ -21,7 +21,7 @@ jobs:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       GIT_TERMINAL_PROMPT: "0"
-      EXACT_SHA: "e61738dd4d64bc82485f0cdd21007e7299591618"
+      EXACT_SHA: "c78d4c98b84df6e03c54d679153299da725e3e18"
       TEST_NAME: "gpui_driver::surface::tests::native_sibling_z_values_not_assignment_order_and_release_reacquire"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
