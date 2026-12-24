@@ -1732,7 +1732,8 @@ run = '''
 set -euo pipefail
 source tools/test-tmp.sh
 ruviform_test_tmp_parse_fixed ${1+"$@"}
-cargo test -p ruviform-audio-device --features real-device --test real_input_e2e -- --ignored --test-threads=1
+printf '%s\n' 'Manual hardware lane: libtest ok means harness returned; read verdict / evidence: Pass, NotRun (including inactive), or Fail.' >&2
+cargo test -p ruviform-audio-device --features real-device --test real_input_e2e -- --ignored --test-threads=1 --nocapture
 '''
 
 [tasks.lint-audio-real-input]
@@ -1761,7 +1762,8 @@ run = '''
 set -euo pipefail
 source tools/test-tmp.sh
 ruviform_test_tmp_parse_fixed ${1+"$@"}
-cargo test -p ruviform-audio-device --features real-device --test virtual_endpoint -- --ignored --test-threads=1
+printf '%s\n' 'Manual hardware lane: libtest ok means harness returned; read verdict / evidence: Pass, NotRun (including inactive), or Fail.' >&2
+cargo test -p ruviform-audio-device --features real-device --test virtual_endpoint -- --ignored --test-threads=1 --nocapture
 '''
 
 # Virtual audio driver build lane (Issue #977 Slice B stage 1): builds
@@ -1821,7 +1823,8 @@ run = '''
 set -euo pipefail
 source tools/test-tmp.sh
 ruviform_test_tmp_parse_fixed ${1+"$@"}
-cargo test -p ruviform-midi-device -p ruviform-audio-plugin-bridge -- --ignored --test-threads=1
+printf '%s\n' 'Manual hardware lane: libtest ok means harness returned; read verdict / evidence: Pass, NotRun (including inactive), or Fail.' >&2
+cargo test -p ruviform-midi-device -p ruviform-audio-plugin-bridge -- --ignored --test-threads=1 --nocapture
 '''
 
 # Virtual-endpoint MIDI lane (Issue #629 closeout slice / AC6): the
@@ -1853,7 +1856,8 @@ run = '''
 set -euo pipefail
 source tools/test-tmp.sh
 ruviform_test_tmp_parse_fixed ${1+"$@"}
-cargo test -p ruviform-midi-device --test loopback -- --ignored --test-threads=1
+printf '%s\n' 'Manual hardware lane: libtest ok means harness returned; read verdict / evidence: Pass, NotRun (including inactive), or Fail.' >&2
+cargo test -p ruviform-midi-device --test loopback -- --ignored --test-threads=1 --nocapture
 '''
 
 # OS-endpoint wiring lane (Issue #629 AC6 residual / AC3 wiring
@@ -1893,7 +1897,8 @@ run = '''
 set -euo pipefail
 source tools/test-tmp.sh
 ruviform_test_tmp_parse_fixed ${1+"$@"}
-cargo test -p ruviform-audio-test --test os_endpoint -- --ignored --test-threads=1
+printf '%s\n' 'Manual hardware lane: libtest ok means harness returned; read verdict / evidence: Pass, NotRun (including inactive), or Fail.' >&2
+cargo test -p ruviform-audio-test --test os_endpoint -- --ignored --test-threads=1 --nocapture
 '''
 
 # OS-endpoint MIDI e2e lane (Issue #253 virtual-first slice — lane
@@ -1936,7 +1941,8 @@ set -euo pipefail
 source tools/test-tmp.sh
 ruviform_test_tmp_parse_fixed ${1+"$@"}
 cargo build -p ruviform-plugin-test-vst3 --features l1-runner
-cargo test -p ruviform-plugin-test-vst3 --features l1-runner --test os_endpoint_midi_e2e -- --ignored --test-threads=1
+printf '%s\n' 'Manual hardware lane: libtest ok means harness returned; read verdict / evidence: Pass, NotRun (including inactive), or Fail.' >&2
+cargo test -p ruviform-plugin-test-vst3 --features l1-runner --test os_endpoint_midi_e2e -- --ignored --test-threads=1 --nocapture
 '''
 
 # RF-SCRIPT-01 PoC（Issue #559）— poc/script-coexist は `[workspace]` を持つ

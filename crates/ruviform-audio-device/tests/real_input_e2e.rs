@@ -245,7 +245,7 @@ fn real_input_stream_captures_planar_audio() {
     let host = match default_host() {
         Ok(host) => host,
         Err(error) => {
-            println!("  default_host() failed: {error}");
+            println!("verdict: NotRun — default_host() failed: {error}");
             return;
         }
     };
@@ -264,7 +264,7 @@ fn real_input_stream_captures_planar_audio() {
     println!("  device: \"{name}\"");
 
     let Some(format) = negotiate_input_format(device.as_ref()) else {
-        println!("  no F32-openable input format — cannot capture");
+        println!("verdict: NotRun — no F32-openable input format — cannot capture");
         return;
     };
     println!("  negotiated format: {format:?}");
@@ -349,6 +349,7 @@ fn real_input_stream_captures_planar_audio() {
             "frame_position jumped without a ClockDiscontinuity report"
         );
     }
+    println!("verdict: Pass — input callbacks and available timestamp/format assertions verified");
 }
 
 /// The duplex-domain check: input and output streams opened on the
@@ -368,7 +369,7 @@ fn real_duplex_streams_agree_on_clock_domain() {
     let host = match default_host() {
         Ok(host) => host,
         Err(error) => {
-            println!("  default_host() failed: {error}");
+            println!("verdict: NotRun — default_host() failed: {error}");
             return;
         }
     };
@@ -378,16 +379,16 @@ fn real_duplex_streams_agree_on_clock_domain() {
         return;
     };
     let Some(output_device) = host.default_output_device().ok().flatten() else {
-        println!("  SKIP: no default output device — duplex check impossible");
+        println!("verdict: NotRun — no default output device — duplex check impossible");
         return;
     };
 
     let Some(input_format) = negotiate_input_format(input_device.as_ref()) else {
-        println!("  SKIP: no F32-openable input format");
+        println!("verdict: NotRun — no F32-openable input format");
         return;
     };
     let Some(output_format) = negotiate_output_format(output_device.as_ref()) else {
-        println!("  SKIP: no F32-openable output format");
+        println!("verdict: NotRun — no F32-openable output format");
         return;
     };
 
@@ -461,6 +462,7 @@ fn real_duplex_streams_agree_on_clock_domain() {
         Err(error) => println!("  output.output_latency(): query failed: {error}"),
     }
     // Streams drop unstarted — opening was the whole check.
+    println!("verdict: Pass — duplex clock-domain observation and UNKNOWN rejection verified");
 }
 
 /// The output-direction latency observation (Issue #251 Stage W
@@ -488,14 +490,14 @@ fn real_output_stream_observes_latency() {
     let host = match default_host() {
         Ok(host) => host,
         Err(error) => {
-            println!("  default_host() failed: {error}");
+            println!("verdict: NotRun — default_host() failed: {error}");
             return;
         }
     };
     println!("  host: {}", host.name());
 
     let Some(output_device) = host.default_output_device().ok().flatten() else {
-        println!("  SKIP: no default output device — output latency check impossible");
+        println!("verdict: NotRun — no default output device — output latency check impossible");
         return;
     };
     let name = output_device
@@ -504,7 +506,7 @@ fn real_output_stream_observes_latency() {
     println!("  device: \"{name}\"");
 
     let Some(output_format) = negotiate_output_format(output_device.as_ref()) else {
-        println!("  SKIP: no F32-openable output format");
+        println!("verdict: NotRun — no F32-openable output format");
         return;
     };
     println!("  negotiated format: {output_format:?}");
@@ -568,6 +570,7 @@ fn real_output_stream_observes_latency() {
         OUT_PLAYBACK_SOME.load(Ordering::Relaxed) > 0,
         "output callbacks fired but the backend never populated timestamp.playback"
     );
+    println!("verdict: Pass — real output callbacks carried playback timestamps");
 }
 
 /// The format-mismatch verification: configs the port's negotiation
@@ -589,7 +592,7 @@ fn real_input_open_rejects_unsupported_configs() {
     let host = match default_host() {
         Ok(host) => host,
         Err(error) => {
-            println!("  default_host() failed: {error}");
+            println!("verdict: NotRun — default_host() failed: {error}");
             return;
         }
     };
@@ -607,7 +610,7 @@ fn real_input_open_rejects_unsupported_configs() {
         Err(error) => panic!("supported_input_formats() failed: {error}"),
     };
     let Some(format) = negotiate_input_format(device.as_ref()) else {
-        println!("  SKIP: no F32-openable input format — rejection rows need an openable baseline");
+        println!("verdict: NotRun — no F32-openable input format — rejection rows need an openable baseline");
         return;
     };
     println!("  baseline format: {format:?}");
@@ -698,7 +701,7 @@ fn real_input_open_rejects_unsupported_configs() {
     }
 
     assert!(checked >= 4, "too few rejection rows verifiable: {checked}");
-    println!("  {checked} rejection rows verified — all Err(UnsupportedConfig)");
+    println!("verdict: Pass — {checked} rejection rows verified — all Err(UnsupportedConfig)");
 }
 
 /// Opens `config` against `device` and asserts the answer is exactly
@@ -801,18 +804,18 @@ fn largest_buffer_bound(supported: &[SupportedInputFormat], format: &AudioFormat
 ///      (`Ok` or `Err(StreamInvalidated)`), while `now()` is a pure
 ///      QPC read expected to keep answering `Ok`.
 ///
-/// Not armed: prints the manual procedure and passes — a plain
+/// Not armed: prints an explicit NotRun and the manual procedure — a plain
 /// `mise run test-audio-real-input` never stalls here (the matrix
 /// records this row `NotRun` then).
 #[test]
 #[ignore = "real-device lane, interactive: unplugs the device under test — arm with RUVIFORM_REAL_INPUT_UNPLUG_WINDOW_SECS=<seconds>"]
 fn real_input_device_removal_notifies_typed_error() {
     let Ok(armed) = std::env::var("RUVIFORM_REAL_INPUT_UNPLUG_WINDOW_SECS") else {
-        println!("real_input_e2e: device-removal check — SKIP (not armed)");
+        println!("verdict: NotRun — real_input_e2e device-removal check not armed");
         println!("  Manual procedure for an attended run:");
         println!("    1. `set RUVIFORM_REAL_INPUT_UNPLUG_WINDOW_SECS=60`");
         println!(
-            "    2. `mise run test-audio-real-input` (or `cargo test -p ruviform-audio-device --features real-device --test real_input_e2e -- --ignored --test-threads=1`)"
+            "    2. `mise run test-audio-real-input` (or `cargo test -p ruviform-audio-device --features real-device --test real_input_e2e -- --ignored --test-threads=1 --nocapture`)"
         );
         println!("    3. Unplug the device — or set another endpoint as the default");
         println!("       capture device (Sound > Recording) — when the prompt appears;");
@@ -828,7 +831,7 @@ fn real_input_device_removal_notifies_typed_error() {
     let host = match default_host() {
         Ok(host) => host,
         Err(error) => {
-            println!("  default_host() failed: {error}");
+            println!("verdict: NotRun — default_host() failed: {error}");
             return;
         }
     };
@@ -841,7 +844,7 @@ fn real_input_device_removal_notifies_typed_error() {
         .unwrap_or_else(|_| "<name query failed>".to_owned());
     println!("  device: \"{name}\"");
     let Some(format) = negotiate_input_format(device.as_ref()) else {
-        println!("  no F32-openable input format — cannot capture");
+        println!("verdict: NotRun — no F32-openable input format — cannot capture");
         return;
     };
     EXPECTED_CHANNELS.store(format.layout.channels() as usize, Ordering::Relaxed);
@@ -913,11 +916,11 @@ fn real_input_device_removal_notifies_typed_error() {
         // operator DID unplug and this still reports zero, that is a
         // finding to write into the record by hand.
         println!(
-            "  NOT-EXERCISED: no StreamInvalidated observed in the window (error events={events}) — record as unexercised, not pass"
+            "verdict: NotRun — no StreamInvalidated observed in the window (error events={events}) — unexercised, not pass"
         );
         return;
     }
-    println!("  StreamInvalidated arrived on the error callback — removal notification verified");
+    println!("verdict: Pass — StreamInvalidated arrived on the error callback");
 }
 
 /// Writes a line to the real console even when `cargo test` captures
@@ -980,11 +983,11 @@ fn default_input_device(host: &ruviform_audio_device::Host) -> Option<Box<dyn De
     match host.default_input_device() {
         Ok(Some(device)) => Some(device),
         Ok(None) => {
-            println!("  SKIP: no default input device on this host");
+            println!("verdict: NotRun — no default input device on this host");
             None
         }
         Err(error) => {
-            println!("  SKIP: default_input_device() failed: {error}");
+            println!("verdict: NotRun — default_input_device() failed: {error}");
             None
         }
     }
