@@ -377,7 +377,7 @@ mod platform {
         }
         let snapshot = ProcessSnapshot(handle);
         let mut entry = PROCESSENTRY32W::default();
-        entry.dwSize = u32::try_from(std::mem::size_of::<PROCESSENTRY32W>())
+        entry.dwSize = u32::try_from(size_of::<PROCESSENTRY32W>())
             .map_err(|_| "PROCESSENTRY32W size")?;
         // SAFETY: this wrapper owns a live snapshot; entry size is initialized.
         let mut ok = unsafe { Process32FirstW(snapshot.0, &raw mut entry) };
