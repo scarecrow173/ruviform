@@ -1,0 +1,132 @@
+name: dot-qa-rf1966-windows-regressions
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-rf1966-windows-regressions.yml
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  GIT_TERMINAL_PROMPT: '0'
+  FORK_SHA: a091c70f35f5cdb0a328c60b6df2e48114be515d
+  PRODUCT_SHA: cd1a065dd17132d91c701e137baca3080aa3e60c
+jobs:
+  fork:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1966-win-fork-and-hwnd-regressions'
+    name: Windows fork exact unit and simulated tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: scarecrow173/gpui-standalone
+          ref: a091c70f35f5cdb0a328c60b6df2e48114be515d
+          persist-credentials: false
+      - name: Verify fork and use its pinned native Windows Rust
+        id: fork_pin
+        run: |
+          test "$(git rev-parse HEAD)" = "$FORK_SHA"
+          git rev-parse HEAD
+          rustup show
+          rustc --version --verbose
+          rustc --version --verbose | tr -d '\r' | grep -Fx 'host: x86_64-pc-windows-msvc'
+      - name: GPUI simulated capture-loss and reentrant frame regression
+        run: |
+          set -euo pipefail
+          failed=0
+          for testcase in nested_windows_frame_preserves_callbacks_until_app_is_available capture_loss_releases_hitbox_without_clicking_or_resurrecting_drag; do
+            if cargo test --locked -p gpui --lib "$testcase" -- --nocapture 2>&1 | tee "$testcase.log" && \
+              grep -E "^test .*::$testcase \.\.\. ok" "$testcase.log" && \
+              grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' "$testcase.log"; then
+              :
+            else
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Win32 capture chord and minimized callback state regressions
+        if: ${{ !cancelled() && steps.fork_pin.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::capture_tests:: -- --nocapture 2>&1 | tee capture.log
+          grep -F 'test events::capture_tests::nc_move_reports_the_owned_chord_and_cancel_clears_it ... ok' capture.log
+          grep -F 'test events::capture_tests::capture_lasts_until_every_owned_button_is_up ... ok' capture.log
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored' capture.log
+          cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::minimize_tests:: -- --nocapture 2>&1 | tee minimize.log
+          grep -F 'test events::minimize_tests::duplicate_minimize_preserves_callback_for_restore ... ok' minimize.log
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' minimize.log
+      - name: Native child region geometry oracle (no desktop or GPU)
+        if: ${{ !cancelled() && steps.fork_pin.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cargo test --locked -p gpui_renderer_d3d11 --features native-child-windows --test native_children -- --nocapture 2>&1 | tee regions.log
+          grep -F 'test shaped_child_exposes_clipped_band_and_space_between_rectangles ... ok' regions.log
+          grep -E '^test result: ok\. 3 passed; 0 failed; 0 ignored' regions.log
+  product:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1966-win-fork-and-hwnd-regressions'
+    name: Windows exact product hidden HWND and synthetic close
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      MISE_ENV: ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cd1a065dd17132d91c701e137baca3080aa3e60c
+          persist-credentials: false
+      - name: Verify exact merged RF source and exact fork pin
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          git rev-parse HEAD
+          test "$(grep -Fc "rev=$FORK_SHA#$FORK_SHA" Cargo.lock)" = 19
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: "false"
+      - name: Start read-only compiler cache
+        uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Confirm native Windows MSVC
+        id: product_pin
+        shell: bash
+        run: |
+          rustc --version --verbose
+          rustc --version --verbose | tr -d '\r' | grep -Fx 'host: x86_64-pc-windows-msvc'
+      - name: Native hidden HWND slot lifecycle and region tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --lib gpui_driver::surface::tests:: -- --test-threads=1 --nocapture 2>&1 | tee hidden-hwnd.log
+          grep -F 'test gpui_driver::surface::tests::clip_clear_removes_os_region ... ok' hidden-hwnd.log
+          grep -F 'test gpui_driver::surface::tests::geometry_move_reprojects_stored_clip ... ok' hidden-hwnd.log
+          grep -F 'test gpui_driver::surface::tests::shared_surface_drives_real_hwnd_lifecycle ... ok' hidden-hwnd.log
+          grep -E '^test result: ok\. 23 passed; 0 failed; 0 ignored' hidden-hwnd.log
+      - name: Build the production-feature GPUI lifecycle probe
+        id: build_probe
+        if: ${{ !cancelled() && steps.product_pin.outcome == 'success' }}
+        shell: pwsh
+        run: cargo build --locked --profile ci -p ruviform-ui-gpui --features gpui --example window_lifecycle_probe
+      - name: Synthetic WM_CLOSE with exact decision trace (not physical input)
+        if: ${{ !cancelled() && steps.build_probe.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $root = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+          $exe = (Resolve-Path (Join-Path $root 'ci/examples/window_lifecycle_probe.exe')).Path
+          $out = @(powershell -NoProfile -ExecutionPolicy Bypass -File tools/gpui/wm-close.ps1 -Exe $exe -Steps "veto,veto,veto,main" -StartWaitMs 15000)
+          $code = $LASTEXITCODE
+          $out | Write-Host
+          $trace = $out -join [Environment]::NewLine
+          if ($code -ne 0 -or $trace -notmatch '(?m)^\[wm-close\] exited code=0\s*$' -or $trace -notmatch '\[probe\] PASS' -or @($out | Where-Object { $_ -match "^\[wm-close\] WM_CLOSE ->" }).Count -ne 4 -or @($out | Where-Object { $_ -match "^\[wm-close\] after 'veto': process alive=True window still open=True" }).Count -ne 2) {
+            throw 'Synthetic lifecycle was not qualified; see actual output. Missing desktop/renderer means NotRun, not a pass.'
+          }
