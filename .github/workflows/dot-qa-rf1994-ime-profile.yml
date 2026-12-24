@@ -22,7 +22,7 @@ jobs:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       BASE_SHA: fce85c750903b2a14ae80e87d354e2cf3c8ede90
-      PRODUCT_SHA: dfd245433c99ada23c09c11082ed621b5fd46481
+      PRODUCT_SHA: 6326fbfd432568f0559b98efd95c15cf89c2b55f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: runner.os == 'Windows'
