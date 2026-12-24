@@ -48,7 +48,7 @@ jobs:
       - name: Build actual stateful VST3 and CLAP fixtures and runners
         shell: bash
         run: cargo build --locked --profile ci -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
-      - name: Real VST3 and CLAP dedicated candidates: PID, state, PCM and termination
+      - name: Real VST3 and CLAP dedicated candidates (PID, state, PCM and termination)
         shell: bash
         run: |
           set -euo pipefail
