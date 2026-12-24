@@ -6884,6 +6884,16 @@ mod tests {
     }
 
     #[test]
+    fn initiating_deadline_is_host_local_only() {
+        let mut payload = vec![0xAA];
+        assert_eq!(
+            encode_host_error(&HostError::CommandTimeout, &mut payload),
+            Err(WireError::UnsupportedVariant)
+        );
+        assert_eq!(payload, [0xAA]);
+    }
+
+    #[test]
     fn encode_rejects_spawn_failed_and_restores_out() {
         // `SpawnFailed` (Issue #121) is a local-only diagnostics
         // payload — like `EndpointUnavailable` it has no wire

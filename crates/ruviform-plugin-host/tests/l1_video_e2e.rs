@@ -1787,7 +1787,7 @@ fn render_wedge_uses_render_timeout() {
                 at: render_at(),
             },
         ),
-        HostError::Ipc,
+        HostError::CommandTimeout,
     );
     // The 2 s render timeout fired — never the 10 s default
     // command timeout.
@@ -1824,7 +1824,7 @@ fn command_wedge_uses_command_timeout() {
     let start = Instant::now();
     expect_err(
         vex(&mut host, VideoHostCommand::StartProcessing { handle }),
-        HostError::Ipc,
+        HostError::CommandTimeout,
     );
     assert!(
         start.elapsed() < Duration::from_secs(8),

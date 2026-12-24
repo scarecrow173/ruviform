@@ -517,6 +517,11 @@ pub trait PluginProcessor {
     /// to the producer's declared bound and are dropped (counted) past
     /// it.
     ///
+    /// This is a local producer hook, without a transport-error result.
+    /// Remote host adapters own their delivery/completeness contract;
+    /// a successful producer drain is not proof that a remote consumer
+    /// received every report.
+    ///
     /// The default implementation reports nothing — plugins without
     /// a reporting surface keep the previous behavior unchanged.
     ///

@@ -4925,6 +4925,91 @@ fn real_midi2_raw_delivery_and_reverse_note_attribute() {
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
 
+/// Two actual CLAP process blocks without an intervening report drain.
+/// The later block has smaller relative offsets, so globally sorting
+/// the backlog would reverse the two correctly decoded event groups.
+#[test]
+#[ignore = "requires the test_instrument cdylib and l1-runner"]
+fn real_clap_l1_reports_preserve_backlog_block_order() {
+    use ruviform_media_core::MidiValue;
+    const FLAG: &str = "RUVIFORM_RF1986_REPORT_ORDER";
+    if std::env::var_os(FLAG).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "real_clap_l1_reports_preserve_backlog_block_order",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(FLAG, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    assert_fixture_present();
+    let (mut host, handle) = instrument_host();
+    for marker in [61, 62] {
+        let before = host.audio_counters(handle).unwrap().completed_blocks;
+        let events = [cc(2, 7, MidiValue::from_u7(marker))];
+        let (result, deltas) = host_block_transport(
+            &mut host,
+            handle,
+            &mut [0.0; FRAMES],
+            &mut [0.0; FRAMES],
+            EventList::new(&events, FRAMES_U32).unwrap(),
+            None,
+        );
+        result.unwrap();
+        assert_eq!(deltas.dropped, 0);
+        // No extra audio submits or report drains: await this exact
+        // correlated child completion before issuing the next block.
+        let until = Instant::now() + Duration::from_secs(2);
+        while host.audio_counters(handle).unwrap().completed_blocks == before {
+            assert!(Instant::now() < until, "real ABI block did not complete");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            host.audio_counters(handle).unwrap().completed_blocks,
+            before + 1
+        );
+    }
+    let mut expected = Vec::new();
+    for (offset, key) in [(20, 62), (20, 63), (4, 64), (4, 65)] {
+        let key = NoteKey::new(key).unwrap();
+        let event = |kind| {
+            Event::new(
+                offset,
+                EventKind::Midi(MidiEvent {
+                    group: MidiGroup::new(5).unwrap(),
+                    channel: MidiChannel::new(2).unwrap(),
+                    kind,
+                }),
+            )
+        };
+        expected.push(event(MidiKind::NoteAttribute {
+            key,
+            attribute_type: 3,
+            data: 0x5678,
+        }));
+        expected.push(event(MidiKind::NoteOn {
+            key,
+            velocity: MidiValue::from_u16(0x4000),
+        }));
+    }
+    let mut reports = Vec::new();
+    host.drain_output_reports(handle, &mut reports).unwrap();
+    assert_eq!(reports, expected);
+    let stats = host.event_loss_stats(handle).unwrap().unwrap();
+    assert_eq!(stats.input_skipped, 0);
+    assert_eq!(stats.output_skipped, 0);
+    assert_eq!(stats.output_refused, 0);
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
 /// Bind state to the actual editor, not `test_stateful` or a loopback codec.
 #[cfg(feature = "c5-fixture")]
 #[test]

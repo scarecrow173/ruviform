@@ -678,16 +678,20 @@ pub fn run_selected_with_format(
         )
     };
 
+    // Preserve already observed case results when a live session, rather
+    // than its startup environment, fails at teardown or loses the UI pump.
+    let mut executed_reports = None;
     let outcome = RealOsGuiTest::run(mounts, RealWindowOptions::default(), |gui| {
         let mut windows = gui.windows().into_iter();
         let Some(window) = windows.next() else {
-            return blocked_reports(
+            executed_reports = Some(blocked_reports(
                 &run_id,
                 env,
                 plugin_evidence.as_ref(),
                 "real-window session reported no mounted window",
                 format,
-            );
+            ));
+            return;
         };
         let window_b = windows.next();
         let window_c = windows.next();
@@ -759,12 +763,34 @@ pub fn run_selected_with_format(
             pixel_artifacts,
             format,
         };
-        run_entries(&selected, &run_id, &mut ctx)
+        executed_reports = Some(run_entries(&selected, &run_id, &mut ctx));
     });
 
-    match outcome {
-        Ok(reports) => reports,
-        Err(error) => blocked_reports(
+    match (outcome, executed_reports) {
+        (Ok(()), reports) => reports.expect("live session must produce reports"),
+        (Err(error), Some(mut reports)) => {
+            // A started session's lost response or shutdown is a runtime
+            // failure, not EnvironmentBlocked. Preserve preceding observations;
+            // attach the session failure to the first failed case (or the
+            // last case if teardown alone failed).
+            let index = reports
+                .iter()
+                .position(|r| r.verdict == ScenarioVerdict::Fail)
+                .or_else(|| reports.len().checked_sub(1));
+            if let Some(index) = index {
+                let report = &mut reports[index];
+                report.verdict = ScenarioVerdict::Fail;
+                let previous = report.detail.take().unwrap_or_default();
+                report.detail = Some(format!("{previous}; real-window runtime failure: {error}"));
+                if let Some(Value::Object(observed)) = report.observed.as_mut() {
+                    observed.insert("runtime_failure".into(), json!(error.to_string()));
+                } else {
+                    report.observed = Some(json!({ "runtime_failure": error.to_string() }));
+                }
+            }
+            reports
+        }
+        (Err(error), None) => blocked_reports(
             &run_id,
             env,
             plugin_evidence.as_ref(),
@@ -3841,6 +3867,31 @@ fn verify_host_popup_round(
         "key_release": if close_with_escape { "down/up both posted" } else { "not-applicable" },
     }));
 
+    // A Closed lifecycle event alone is not evidence that the old popup's
+    // HWND is gone or that the GPUI app thread responds to the next round.
+    // Keep the OS disappearance and driver ledger oracles independent.
+    if !wait_real_condition(|| !oschild::is_alive(raw), Duration::from_millis(2000)) {
+        fail!(format!("closed host popup hwnd {raw} is still alive"));
+    }
+    match gui.host_popup_raw_handle(popup) {
+        Ok(None) => {}
+        Ok(Some(handle)) => fail!(format!("closed popup remains registered: {handle}")),
+        Err(error) => fail!(format!("post-close driver query failed: {error}")),
+    }
+    let after_close_painted = match gui.painted_component(target, &key) {
+        Ok(painted) => painted,
+        Err(error) => fail!(format!("owner paint query after popup close: {error}")),
+    };
+    if !after_close_painted.visible || after_close_painted.bounds.is_none() {
+        fail!("owner native slot did not remain painted after popup close".to_string());
+    }
+    steps.push(json!({
+        "step": "host_popup_retired_owner_responsive",
+        "verdict": "pass",
+        "closed_hwnd": raw,
+        "owner_paint_observed": true,
+    }));
+
     let focus_restored = wait_real_condition(
         || {
             let state = osoccl::gui_thread_input_state(owner_hwnd);
@@ -3850,17 +3901,16 @@ fn verify_host_popup_round(
     );
     let owner_input_state = osoccl::gui_thread_input_state(owner_hwnd);
     let owner_global_foreground = osoccl::foreground_window();
-    let harness_raw_windows: Vec<u64> = gui
-        .windows()
-        .into_iter()
-        .filter_map(|window| {
-            gui.os_foreground_state(window)
-                .ok()
-                .and_then(|state| state.target_os_handle)
-        })
-        .collect();
-    let foreground_in_harness = owner_global_foreground
-        .is_some_and(|foreground| foreground == raw || harness_raw_windows.contains(&foreground));
+    // Do not turn a timed-out GPUI query into an empty window set via
+    // windows()/filter_map(... .ok()). A lost response must fail this
+    // round, rather than masquerading as a focus-not-run observation.
+    let post_close_foreground = match gui.os_foreground_state(owner) {
+        Ok(state) => state,
+        Err(error) => fail!(format!("post-close foreground query failed: {error}")),
+    };
+    let foreground_in_harness = post_close_foreground.foreground_process_id
+        == Some(std::process::id())
+        || owner_global_foreground == Some(raw);
     if !focus_restored && foreground_in_harness {
         cleanup_fail!(
             popup,
@@ -16164,6 +16214,171 @@ fn fixture_child_matches(
 }
 
 #[cfg(windows)]
+#[cfg(test)]
+#[expect(unsafe_code)]
+fn spawn_fixture_owner() -> (u64, mpsc::Sender<()>, std::thread::JoinHandle<bool>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        TranslateMessage, WS_POPUP,
+    };
+
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    let (retire_tx, retire_rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
+        // SAFETY: local class name; this thread owns and destroys the
+        // independent hidden WS_POPUP. No interactive display required.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                320,
+                240,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if ready_tx.send(hwnd as usize as u64).is_err() || hwnd.is_null() {
+            if !hwnd.is_null() {
+                unsafe { DestroyWindow(hwnd) };
+            }
+            return false;
+        }
+        // Cross-process parent/child messages must have a live owning
+        // message pump while the test thread waits on the L1 wire.
+        // Receiver disconnection also destroys the owner on test panic.
+        loop {
+            let mut msg = MSG::default();
+            // SAFETY: MSG is writable; this thread dispatches its own
+            // messages only, never messages from another queue.
+            unsafe {
+                while PeekMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&raw const msg);
+                    DispatchMessageW(&raw const msg);
+                }
+            }
+            if !matches!(retire_rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                // SAFETY: the window still belongs to this owner thread.
+                return unsafe { DestroyWindow(hwnd) } != 0;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let owner = ready_rx
+        .recv_timeout(OOS_NOTIFY_TIMEOUT)
+        .expect("independent native owner ready");
+    assert_ne!(owner, 0);
+    (owner, retire_tx, thread)
+}
+
+#[cfg(windows)]
+#[cfg(test)]
+fn verify_real_fixture_owner_death(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    pid: u32,
+    editor_class: &str,
+) {
+    let (owner, retire, thread) = spawn_fixture_owner();
+    let mut sessions = PluginEditorSessions::new();
+    let id = sessions.begin_session(handle).unwrap();
+    let session = sessions.session_mut(id).unwrap();
+    let mut ops = L1EditorOps::with_redeemer(
+        host,
+        handle,
+        Box::new(move |_| Ok(ParentLease::new(1, owner))),
+    );
+    session
+        .open(
+            &mut ops,
+            &ParentSlotLease::new(0xFEED),
+            editor_size(),
+            AttachMode::Docked,
+        )
+        .unwrap();
+    session.set_size(&mut ops, editor_size()).unwrap();
+    let mut actual_child = None;
+    assert!(wait_real_condition(
+        || {
+            actual_child = oschild::observe(owner)
+                .children
+                .into_iter()
+                .find(|child| {
+                    if !child.attach.parent_matches || !child.attach.alive {
+                        return false;
+                    }
+                    let facts = oschild::inventory(child.hwnd);
+                    facts.process_id == Some(pid)
+                        && facts
+                            .class_name
+                            .as_ref()
+                            .is_ok_and(|n| n.as_str() == editor_class)
+                })
+                .map(|child| child.hwnd);
+            actual_child.is_some()
+        },
+        OOS_NOTIFY_TIMEOUT,
+    ));
+    let child = actual_child.unwrap();
+    retire.send(()).unwrap();
+    assert!(wait_real_condition(
+        || thread.is_finished(),
+        OOS_NOTIFY_TIMEOUT
+    ));
+    assert!(thread.join().unwrap());
+    assert!(wait_real_condition(
+        || !oschild::is_alive(owner) && !oschild::is_alive(child),
+        OOS_NOTIFY_TIMEOUT,
+    ));
+    assert_eq!(
+        session.set_size(&mut ops, editor_size()),
+        Err(EditorSessionError::Ops(EditorOpError::WindowLost))
+    );
+    assert_eq!(session.state(), EditorSessionState::Closed);
+    assert!(session.concluded());
+    assert_eq!(
+        session.drain_events(),
+        vec![
+            EditorSessionEvent::Attached {
+                mode: AttachMode::Docked
+            },
+            EditorSessionEvent::Terminated {
+                cause: SessionFailCause::WindowLost
+            },
+        ]
+    );
+    drop(ops);
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Processing)
+    );
+    assert!(host.try_recv_notification().is_none());
+    sessions.end_session(id).unwrap();
+    let next = sessions.begin_session(handle).unwrap();
+    let session = sessions.session_mut(next).unwrap();
+    session
+        .open(
+            &mut L1EditorOps::new(host, handle),
+            &ParentSlotLease::new(0),
+            editor_size(),
+            AttachMode::Floating,
+        )
+        .unwrap();
+    oos_observe_floating_window(pid, editor_class).unwrap();
+    session.close(&mut L1EditorOps::new(host, handle)).unwrap();
+    assert!(oos_wait_floating_gone(pid));
+    eprintln!(
+        "real ABI {editor_class}: native owner {owner} and editor {child} destroyed; WindowLost exactly once, same instance reopened"
+    );
+}
+
+#[cfg(windows)]
 #[test]
 #[ignore = "requires built real VST3/CLAP fixture and L1 runner artifacts"]
 fn native_l1_floating_window_roundtrip_real_abi() {
@@ -16241,6 +16456,8 @@ fn native_l1_floating_window_roundtrip_real_abi() {
             .close(&mut L1EditorOps::new(&mut host, handle))
             .unwrap();
         assert!(oos_wait_floating_gone(pid));
+        sessions.end_session(id).unwrap();
+        verify_real_fixture_owner_death(&mut host, handle, pid, editor_class);
         host.execute(HostCommand::StopProcessing { handle })
             .unwrap();
         host.execute(HostCommand::Deactivate { handle }).unwrap();

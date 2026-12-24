@@ -613,7 +613,7 @@ fn hang_converges_on_command_timeout() {
     // `Initialize` is never answered.
     assert_eq!(
         instance.execute(wire::Command::Initialize),
-        Err(HostError::Ipc)
+        Err(HostError::CommandTimeout)
     );
 
     wait_for_failed(&instance);
@@ -622,6 +622,43 @@ fn hang_converges_on_command_timeout() {
     // driver kills it.
     instance.destroy();
     assert_eq!(instance.lifecycle_state(), LifecycleState::Destroyed);
+}
+
+/// The same controlled, healthy restore can succeed with a sufficient
+/// existing route timeout or fail terminally with typed attribution.
+#[test]
+fn healthy_restore_respects_chosen_route_deadline() {
+    for (deadline, accepted) in [
+        (Duration::from_secs(3), true),
+        (Duration::from_millis(750), false),
+    ] {
+        let mut route = spec(&["--restore-delay-ms=1500"]);
+        route.command_timeout = deadline;
+        let mut instance = spawn_instance(&route);
+        instance.execute(wire::Command::Initialize).unwrap();
+        let bytes = vec![0xA4, 0x22];
+        let result = instance.execute(wire::Command::RestoreState {
+            bytes: bytes.clone(),
+        });
+        if accepted {
+            assert_eq!(result, Ok(wire::Reply::Ok));
+            assert_eq!(instance.lifecycle_state(), LifecycleState::Initialized);
+            assert_eq!(
+                instance.execute(wire::Command::SaveState),
+                Ok(wire::Reply::State { bytes })
+            );
+        } else {
+            assert_eq!(result, Err(HostError::CommandTimeout));
+            wait_for_failed(&instance);
+            let notice = wait_notification(&instance).unwrap();
+            assert_eq!(notice.cause, FailureCause::Timeout);
+            assert_eq!(
+                instance.execute(wire::Command::SaveState),
+                Err(HostError::Failed)
+            );
+        }
+        instance.destroy();
+    }
 }
 
 /// Descriptor mismatch at handshake: the child's `Scanned` does not
@@ -823,7 +860,7 @@ fn wedged_child_write_converges_and_teardown_is_bounded() {
             let mut instance = spawn_instance(&fast_timeout_spec(&["--stop-reading-after-msgs=3"]));
             match instance.execute(wire::Command::Initialize) {
                 Ok(_) => break 'retry instance,
-                reply @ Err(HostError::Ipc | HostError::Failed) => {
+                reply @ Err(HostError::Ipc | HostError::Failed | HostError::CommandTimeout) => {
                     let _ = writeln!(
                         std::io::stderr(),
                         "wedged pre-trigger trace: attempt={attempt} reply={reply:?}"
@@ -848,7 +885,7 @@ fn wedged_child_write_converges_and_teardown_is_bounded() {
     let big = vec![0xAB_u8; 256 * 1024];
     assert_eq!(
         instance.execute(wire::Command::RestoreState { bytes: big }),
-        Err(HostError::Ipc)
+        Err(HostError::CommandTimeout)
     );
 
     wait_for_failed(&instance);
@@ -1223,6 +1260,34 @@ fn drain_output_reports_chunks_over_wire_max_events() {
     // The remainder drained completely — the next pull is empty.
     assert_eq!(instance.drain_output_reports(&mut out), Ok(()));
     assert_eq!(out.len(), 1100);
+    instance.destroy();
+}
+
+/// A child consumes and sends 1024 of its 1100 reports before
+/// dying on the second pull. The received prefix survives Err(Ipc);
+/// the subsequent Failed result cannot duplicate or erase it.
+#[test]
+fn drain_output_reports_keeps_received_prefix_on_child_exit() {
+    let mut instance =
+        processing_instance(&["--reports-per-block=1100", "--crash-on-second-report-drain"]);
+    let input = [0.5_f32; 8];
+    let mut output = [0.0_f32; 8];
+    run_block(&mut instance, &input, &mut output).unwrap();
+    pipeline_barrier(&mut instance);
+
+    let mut out = worker_reports(1, 10_001);
+    let mut expected = out.clone();
+    let all = worker_reports(1100, 0);
+    expected.extend_from_slice(&all[..wire::WIRE_MAX_EVENTS as usize]);
+    assert_eq!(instance.drain_output_reports(&mut out), Err(HostError::Ipc));
+    assert_eq!(out.len(), 1025);
+    assert_eq!(out, expected);
+    wait_for_failed(&instance);
+    assert_eq!(
+        instance.drain_output_reports(&mut out),
+        Err(HostError::Failed)
+    );
+    assert_eq!(out, expected);
     instance.destroy();
 }
 
@@ -4686,7 +4751,7 @@ mod composite_e2e {
                     });
                 match pre_trigger {
                     Ok(_) => break 'retry l1,
-                    reply @ Err(HostError::Ipc | HostError::Failed) => {
+                    reply @ Err(HostError::Ipc | HostError::Failed | HostError::CommandTimeout) => {
                         let _ = writeln!(
                             std::io::stderr(),
                             "command_timeout pre-trigger trace: attempt={attempt} \
@@ -4710,7 +4775,7 @@ mod composite_e2e {
         let start = Instant::now();
         assert_eq!(
             host.execute(HostCommand::StartProcessing { handle: l1 }),
-            Err(HostError::Ipc)
+            Err(HostError::CommandTimeout)
         );
         assert!(
             start.elapsed() < Duration::from_secs(8),

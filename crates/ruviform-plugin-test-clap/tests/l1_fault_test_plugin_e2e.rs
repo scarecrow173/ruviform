@@ -863,7 +863,7 @@ fn real_test_fault_l1_hang_converges_on_timeout() {
     // (500 ms) bounds the wait into `Err(Ipc)` and `Failed`.
     assert_eq!(
         host.execute(HostCommand::SaveState { handle }),
-        Err(HostError::Ipc)
+        Err(HostError::CommandTimeout)
     );
     wait_host_failed(&host, handle);
     let (notified, _exit, cause) = wait_host_notification(&mut host);

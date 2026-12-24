@@ -153,6 +153,16 @@ pub enum OutOfProcessIsolation {
     /// deadline-sensitive processing that must be independent of
     /// other instances' bulk state work; do not assume larger
     /// lookahead or a particular size guarantees isolation.
+    /// On the Windows L1 editor path, co-resident editor verbs also
+    /// share one UI owner thread and execute serially. Even a slow but
+    /// healthy hook (for example, resize or a modal editor callback)
+    /// delays queued sibling editor verbs until that hook returns.
+    /// A successful reply does not guarantee timely editor response.
+    /// The asynchronous marshal leaves the command serve loop free to
+    /// process audio doorbells, not the shared UI owner queue.
+    /// Choose [`Dedicated`](OutOfProcessIsolation::Dedicated) when an editor must not
+    /// wait behind co-resident editor hooks; neither mode guarantees
+    /// an absolute response time.
     /// Isolation is state/attribution-granular, not address-space:
     /// a corrupting plugin could rewrite a co-resident instance's
     /// shm slots — the host's fail-closed out-slot checks confine
@@ -237,9 +247,16 @@ pub struct OutOfProcessSpec {
     /// shortens the environment-dependent spawn deadline.
     pub spawn_timeout: Duration,
     /// Defined timeout for every post-mint `Reply` wait (default
-    /// **10 s**); a timed-out command converges the instance to
-    /// `Failed`. The pre-mint handshake waits use `spawn_timeout`,
-    /// not this value.
+    /// **10 s**); the initiating post-mint command returns
+    /// [`HostError::CommandTimeout`] and converges the child to
+    /// `Failed`. This deadline cannot distinguish a slow healthy
+    /// hook from a wedge. State restore and editor open can require
+    /// a longer bound; choose this route's timeout accordingly
+    /// before registration. After a timeout, recreate the instance
+    /// and restore a known-good state; the old hook may have been
+    /// interrupted, and its completion is not confirmed.
+    /// With Bundled isolation a deadline kills co-resident instances
+    /// too. The pre-mint handshake waits use `spawn_timeout`.
     pub command_timeout: Duration,
     /// Child-process isolation for this route (default
     /// [`OutOfProcessIsolation::Bundled`]) — see the enum for the
@@ -1075,6 +1092,23 @@ impl PluginHost {
         }
     }
 
+    /// Internal editor observation seam: generation-checked, non-consuming
+    /// view of the L1 audio instance's published lifecycle. The reader
+    /// carries only this mint's mirror, never a child/process owner.
+    pub(crate) fn editor_session_lifecycle_reader(
+        &self,
+        handle: PluginHandle,
+    ) -> Option<Box<dyn Fn() -> LifecycleState>> {
+        let index = handle.slot() as usize;
+        if self.generations.get(index).copied() != Some(handle.generation()) {
+            return None;
+        }
+        match self.instances.get(index)?.as_ref()? {
+            Slot::OutOfProcess(instance) => Some(instance.editor_session_lifecycle_reader()),
+            Slot::InProcess(_) | Slot::OutOfProcessVideo(_) => None,
+        }
+    }
+
     /// The instance's negotiated capability mask — the `Hello`
     /// advertisement its L1 child carried (wire v6; `0` when the
     /// child advertised nothing). The GUI verb family gates per
@@ -1261,8 +1295,21 @@ impl PluginHost {
     /// exactly like every other `Shared` verb. L1 audio slots run
     /// the wire-v4 `DrainOutputReports` verb — the child chunks its
     /// backlog at `WIRE_MAX_EVENTS` per reply and the instance loops
-    /// until a short reply, so one call still retrieves everything
-    /// pending, oldest-first. L1 video slots keep answering
+    /// until a short reply. Each received, decoded chunk is appended
+    /// oldest-first as soon as it arrives; the L1 drain is not atomic.
+    ///
+    /// Record `out.len()` before calling. On an L1 error the newly
+    /// appended suffix is the received prefix of this drain, already
+    /// consumed by the child. The caller's previous entries are not
+    /// removed and the prefix is not rolled back. Treat that suffix
+    /// as incomplete on `Err`, not as a complete report batch; the
+    /// missing tail's count and contents are unknown and a retry is
+    /// not guaranteed to recover it. `Ok(Drained)` means the short
+    /// terminal reply was observed, not that the producer never
+    /// dropped reports. [`Self::event_loss_stats`] measures supported
+    /// producer/adapter losses separately, not this transport tail.
+    ///
+    /// L1 video slots keep answering
     /// [`ReportDrain::Unavailable`]: the video protocol has no
     /// report verb, and callers must not infer report silence from
     /// that answer.
@@ -1277,7 +1324,11 @@ impl PluginHost {
     ///
     /// [`HostError::InvalidHandle`] for a stale/unknown handle and
     /// [`HostError::Failed`] when an L0 `Shared` instance or an L1
-    /// audio instance has already converged.
+    /// audio instance has already converged; [`HostError::Ipc`] on an
+    /// L1 transport or reply-protocol failure, or
+    /// [`HostError::CommandTimeout`] when an initiating wire request
+    /// exceeds its deadline. In either case a prefix may already have
+    /// been appended as described above.
     pub fn drain_output_reports(
         &mut self,
         handle: PluginHandle,
@@ -4881,6 +4932,46 @@ mod tests {
         host.execute(HostCommand::Destroy { handle: h2 }).unwrap();
         assert!(route_pool(&host).is_empty());
         assert!(child.is_terminal());
+    }
+
+    /// Failed mirror publication precedes the terminal notification when
+    /// the driver has not yet supplied an exit status. A session observing
+    /// the exact mint does not need to race that status-dependent queue.
+    #[test]
+    fn editor_lifecycle_readers_observe_pending_child_exit_without_consuming() {
+        let child = L1Child::test_fixture(0);
+        let (mut host, first, second) = pooled_host(&child);
+        let first_reader = host.editor_session_lifecycle_reader(first).unwrap();
+        let second_reader = host.editor_session_lifecycle_reader(second).unwrap();
+        assert_eq!(first_reader(), LifecycleState::Created);
+        assert_eq!(second_reader(), LifecycleState::Created);
+
+        child.test_converge_without_exit();
+        assert_eq!(first_reader(), LifecycleState::Failed);
+        assert_eq!(second_reader(), LifecycleState::Failed);
+        assert!(host.try_recv_notification().is_none());
+
+        // The driver's later observed exit is still available to the
+        // original notification owner for both generations/handles.
+        child.test_converge();
+        let mut handles = Vec::new();
+        while let Some(HostNotification::InstanceFailed { handle, exit, .. }) =
+            host.try_recv_notification()
+        {
+            assert_eq!(exit.code, Some(1));
+            handles.push(handle);
+        }
+        assert_eq!(handles.len(), 2);
+        assert!(handles.contains(&first) && handles.contains(&second));
+        assert_eq!(first_reader(), LifecycleState::Failed);
+        assert_eq!(second_reader(), LifecycleState::Failed);
+
+        host.execute(HostCommand::Destroy { handle: first })
+            .unwrap();
+        host.execute(HostCommand::Destroy { handle: second })
+            .unwrap();
+        assert_eq!(first_reader(), LifecycleState::Destroyed);
+        assert_eq!(second_reader(), LifecycleState::Destroyed);
     }
 
     /// `Dedicated` is the capacity-1 route: the facade is the
