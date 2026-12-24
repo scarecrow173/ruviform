@@ -22,7 +22,7 @@ jobs:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       BASE_SHA: fce85c750903b2a14ae80e87d354e2cf3c8ede90
-      PRODUCT_SHA: 8c7001a6662c0ba99341ce6b35129f9b88bf7e51
+      PRODUCT_SHA: 1eb3d86a25cc295acf995a05ef73335ba80d396f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: runner.os == 'Windows'
@@ -79,7 +79,7 @@ jobs:
       - name: Feature Clippy and IME algorithm regressions
         shell: bash
         run: |
-          cargo clippy --locked --profile ci -p ruviform-ui-gpui --features real-scenario --lib --test real_window -- -D warnings
+          cargo clippy --locked --profile ci -p ruviform-ui-gpui --features real-scenario --all-targets -- -D warnings
           set -o pipefail
           cargo test --locked --profile ci -p ruviform-ui-gpui --features real-scenario --lib os_ime::tests -- --nocapture |& tee "$RUNNER_TEMP/rf1994-unit.log"
           grep -F 'japanese_romaji_preflight_requires_requested_native_profile_only ... ok' "$RUNNER_TEMP/rf1994-unit.log"
