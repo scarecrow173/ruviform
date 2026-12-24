@@ -1,0 +1,65 @@
+name: dot-qa-rf2020-ntfs-file-sync
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  file-sync:
+    if: github.event.pull_request.head.ref == 'dot-qa/rf2020-ntfs-file-sync'
+    name: held-file-sync (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Check out immutable product SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 5cd0b2f219fef0c2b1eb570eb435b50795e90cd8
+          persist-credentials: false
+      - name: Confirm exact product SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 5cd0b2f219fef0c2b1eb570eb435b50795e90cd8
+      - name: Set up locked Rust toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - name: Start read-only compiler cache
+        uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Strict selected crate lint
+        shell: bash
+        run: cargo clippy --locked --profile ci -p ruviform-io-file --all-targets -- -D warnings
+      - name: Native crate regression (including existing OS backend)
+        shell: bash
+        run: cargo test --locked --profile ci -p ruviform-io-file
+      - name: Windows actual NTFS held-source publication
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--locked --profile ci -p ruviform-io-file --test os_publish file_sync_parent::)
+          tests=$(cargo test "${args[@]}" -- --ignored --list)
+          printf '%s\n' "$tests"
+          [[ $(grep -c '^file_sync_parent::[^:]*: test$' <<< "$tests" || true) == 6 ]]
+          cargo test "${args[@]}" -- --ignored --test-threads=1 --nocapture
+      - name: Existing Linux strict owner regression (7 cases)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--locked --profile ci -p ruviform-io-file --test os_publish held_parent::)
+          tests=$(cargo test "${args[@]}" -- --ignored --list)
+          printf '%s\n' "$tests"
+          [[ $(grep -c '^held_parent::[^:]*: test$' <<< "$tests" || true) == 7 ]]
+          cargo test "${args[@]}" -- --ignored --test-threads=1 --nocapture
