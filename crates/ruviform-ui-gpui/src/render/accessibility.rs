@@ -62,7 +62,7 @@ pub(super) fn slider(
         Orientation::Vertical => gpui::Orientation::Vertical,
         _ => gpui::Orientation::Horizontal,
     };
-    let element = component(div(), key, &spec.a11y, gpui::Role::Slider, None)
+    let element = component(div(), key, &spec.a11y, Role::Slider, None)
         .aria_min_numeric_value(min)
         .aria_max_numeric_value(max)
         .aria_orientation(orientation_a11y);
@@ -130,7 +130,7 @@ pub(super) fn switch(
     on: bool,
     cx: &mut Context<RvfView>,
 ) -> Stateful<Div> {
-    let element = component(div(), key, &spec.a11y, gpui::Role::Switch, None).aria_toggled(if on {
+    let element = component(div(), key, &spec.a11y, Role::Switch, None).aria_toggled(if on {
         gpui::Toggled::True
     } else {
         gpui::Toggled::False
@@ -166,9 +166,9 @@ pub(super) fn input(
     cx: &mut Context<RvfView>,
 ) -> Stateful<Div> {
     let role = if matches!(&spec.value, ruviform_ui::view::InputValueSpec::Text) {
-        gpui::Role::TextInput
+        Role::TextInput
     } else {
-        gpui::Role::SpinButton
+        Role::SpinButton
     };
     let field =
         component(div(), key, &spec.a11y, role, Some(&spec.label)).aria_value(text.to_owned());

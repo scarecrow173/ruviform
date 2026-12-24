@@ -502,6 +502,23 @@ impl RvfView {
         area.visible = true;
         Some(area.focus.clone())
     }
+
+    fn accessible_area(&self, spec: &TextAreaSpec) -> gpui::Stateful<gpui::Div> {
+        let input = super::accessibility::component(
+            div(),
+            &spec.key,
+            &spec.a11y,
+            gpui::Role::TextInput,
+            Some(&spec.label),
+        );
+        if let Some(presentation) = self.presentation(&spec.key) {
+            use gpui::StatefulInteractiveElement as _;
+            input.aria_value(presentation.text.into_owned())
+        } else {
+            input
+        }
+    }
+
     pub(super) fn area_element(
         &mut self,
         spec: &TextAreaSpec,
@@ -551,20 +568,7 @@ impl RvfView {
         let up = key.clone();
         let wheel = key.clone();
         let accent = self.palette.accent;
-        let input = super::accessibility::component(
-            div(),
-            &key,
-            &spec.a11y,
-            gpui::Role::TextInput,
-            Some(&spec.label),
-        );
-        let input = if let Some(presentation) = self.presentation(&key) {
-            use gpui::StatefulInteractiveElement as _;
-            input.aria_value(presentation.text.into_owned())
-        } else {
-            input
-        };
-        let input = input
+        let input = self.accessible_area(spec)
             .w_full()
             .h(px(112.))
             .overflow_hidden()

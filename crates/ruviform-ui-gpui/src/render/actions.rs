@@ -9,6 +9,41 @@ use gpui::{AccessibleAction, Role, StatefulInteractiveElement};
 
 use super::accessibility;
 
+fn table_row(
+    palette: &super::ViewPalette,
+    index: usize,
+    cells: Vec<Option<String>>,
+    color: Hsla,
+    header: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(("row", index))
+        .role(Role::Row)
+        .aria_row_index(index)
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .border_b_1()
+        .border_color(palette.border)
+        .children(cells.into_iter().enumerate().map(|(column, cell)| {
+            let mut child = div()
+                .id(("cell", column))
+                .role(if header {
+                    Role::ColumnHeader
+                } else {
+                    Role::Cell
+                })
+                .aria_column_index(column)
+                .flex_grow(1.0)
+                .px(px(palette.space_sm))
+                .text_color(color);
+            if let Some(cell) = cell {
+                child = child.aria_value(cell.clone()).child(cell);
+            }
+            child
+        }))
+}
+
 pub(super) struct ActionFocus {
     pub(super) focus: FocusHandle,
     pub(super) cursor: Option<usize>,
@@ -121,40 +156,13 @@ impl RvfView {
         let focus = (spec.selection.is_some() && count > 0)
             .then(|| self.action_handle(&spec.key, window, cx));
         let columns = spec.columns.len();
-        let row = move |index: usize, cells: Vec<Option<String>>, color: Hsla, header: bool| {
-            div()
-                .id(("row", index))
-                .role(Role::Row)
-                .aria_row_index(index)
-                .flex()
-                .flex_row()
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(palette.border)
-                .children(cells.into_iter().enumerate().map(|(column, cell)| {
-                    let mut child = div()
-                        .id(("cell", column))
-                        .role(if header {
-                            Role::ColumnHeader
-                        } else {
-                            Role::Cell
-                        })
-                        .aria_column_index(column)
-                        .flex_grow(1.0)
-                        .px(px(palette.space_sm))
-                        .text_color(color);
-                    if let Some(cell) = cell {
-                        child = child.aria_value(cell.clone()).child(cell);
-                    }
-                    child
-                }))
-        };
         let mut body = accessibility::component(div(), &spec.key, &spec.a11y, Role::Table, None)
             .aria_row_count(count + 1)
             .aria_column_count(columns)
             .flex()
             .flex_col()
-            .child(row(
+            .child(table_row(
+                &palette,
                 0,
                 plan.header.into_iter().map(Some).collect(),
                 self.palette.text_dim,
@@ -178,7 +186,7 @@ impl RvfView {
                 }));
         }
         for (index, cells) in plan.rows.into_iter().enumerate() {
-            let mut line = row(index + 1, cells, self.palette.text_primary, false);
+            let mut line = table_row(&palette, index + 1, cells, self.palette.text_primary, false);
             if let Some(handle) = &focus {
                 let key = spec.key.clone();
                 let handle = handle.clone();
