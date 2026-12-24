@@ -30,14 +30,14 @@ jobs:
       - name: Check out exact product candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 2813edc2bcf75733188f7166f7733c86e4f90ca2
+          ref: f8f67eb4a0d4e9dcbd54eb8ec7ac161234b750c4
           fetch-depth: 1
           lfs: false
           persist-credentials: false
       - name: Verify exact source
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = '2813edc2bcf75733188f7166f7733c86e4f90ca2'
+          test "$(git rev-parse HEAD)" = 'f8f67eb4a0d4e9dcbd54eb8ec7ac161234b750c4'
           git status --short
           git show -s --format='%H %T'
       - name: Set up locked Rust
