@@ -28,6 +28,7 @@ use super::compile::{
 };
 use super::continuity::{
     ContinuityCompiledPlan, ContinuityProvenance, DelayContinuityError, DelayContinuityIntent,
+    DelayPlacement,
 };
 use super::feedback::{FeedbackContract, FeedbackPlan};
 use super::geometry::ProcessorIoGeometry;
@@ -177,6 +178,28 @@ pub enum RuntimeCommand {
         /// Verified same arena index on both plans.
         line: usize,
     },
+    /// Compiler-verified old-to-new history relocation.
+    RelocateDelay {
+        /// Target generation.
+        generation: u64,
+        /// Required prior active generation.
+        previous_generation: u64,
+        /// Old ring index.
+        source: usize,
+        /// New ring index.
+        destination: usize,
+    },
+    /// One precomputed swap in the admitted relocation permutation.
+    SwapDelay {
+        /// Target generation.
+        generation: u64,
+        /// Required prior active generation.
+        previous_generation: u64,
+        /// First arena index.
+        a: usize,
+        /// Second arena index.
+        b: usize,
+    },
 }
 
 /// Control event routed to a node's processor — only delivered when
@@ -209,7 +232,7 @@ pub enum RuntimeFault {
     /// (leak-on-full, observed via `writer.retire_overflows()`).
     PlanRetireOverflow = 1 << 4,
     /// The RT predecessor or geometry disagreed with an admitted
-    /// continuation. The implicated line was reset, never mis-retained.
+    /// continuation. All candidate histories were reset, never mis-retained.
     DelayContinuityLost = 1 << 5,
 }
 
@@ -416,6 +439,117 @@ impl core::fmt::Display for ProcessError {
 
 impl core::error::Error for ProcessError {}
 
+/// RT scratch for an entire generation's delay placement. Validate
+/// every source and simulate the permutation before touching storage.
+/// Only preallocated metadata is changed while consuming commands.
+struct DelayActivation {
+    active_len: usize,
+    from: Vec<Option<usize>>,
+    order: Vec<usize>,
+    swaps: Vec<(usize, usize)>,
+    invalid: bool,
+}
+
+impl DelayActivation {
+    fn new(capacity: usize) -> Self {
+        Self {
+            active_len: 0,
+            from: vec![None; capacity],
+            order: (0..capacity).collect(),
+            swaps: Vec::with_capacity(capacity.saturating_sub(1)),
+            invalid: false,
+        }
+    }
+
+    fn begin(&mut self) {
+        self.from.fill(None);
+        for (i, entry) in self.order.iter_mut().enumerate() {
+            *entry = i;
+        }
+        self.swaps.clear();
+        self.invalid = false;
+    }
+
+    fn retain(
+        &mut self,
+        predecessor_matches: bool,
+        source: usize,
+        destination: usize,
+        next_len: usize,
+    ) {
+        if predecessor_matches
+            && source < self.active_len
+            && destination < next_len
+            && let Some(entry) = self.from.get_mut(destination)
+            && entry.is_none()
+        {
+            *entry = Some(source);
+        } else {
+            self.invalid = true;
+        }
+    }
+
+    fn swap(&mut self, predecessor_matches: bool, a: usize, b: usize) {
+        if predecessor_matches
+            && a != b
+            && a < self.order.len()
+            && b < self.order.len()
+            && self.swaps.len() < self.order.len().saturating_sub(1)
+        {
+            self.order.swap(a, b);
+            self.swaps.push((a, b));
+        } else {
+            self.invalid = true;
+        }
+    }
+
+    fn finish(
+        &mut self,
+        plan: &PreparedPlan,
+        delays: &[RefCell<DelayLine>],
+        status: &SharedStatus,
+    ) {
+        // The simulated permutation is bijective. Matching each retained
+        // destination's origin also rules out duplicate retained sources.
+        let valid = !self.invalid
+            && self.from.iter().enumerate().all(|(destination, source)| {
+                source.is_none_or(|source| {
+                    self.order[destination] == source
+                        && delays
+                            .get(source)
+                            .zip(plan.delays.get(destination))
+                            .is_some_and(|(cell, spec)| {
+                                cell.borrow().matches_shape(
+                                    spec.channels,
+                                    usize::try_from(spec.delay).unwrap_or(usize::MAX),
+                                )
+                            })
+                })
+            });
+        if valid {
+            for &(a, b) in &self.swaps {
+                // Whole ring ownership (including sample allocation and
+                // per-channel cursor) moves; no sample copy or destructor.
+                delays[a].swap(&delays[b]);
+            }
+        } else {
+            status.flag(RuntimeFault::DelayContinuityLost);
+            self.from.fill(None);
+        }
+        for (i, spec) in plan.delays.iter().enumerate() {
+            if self.from[i].is_none()
+                && let Some(cell) = delays.get(i)
+            {
+                cell.borrow_mut().configure(
+                    spec.channels,
+                    usize::try_from(spec.delay).unwrap_or(usize::MAX),
+                );
+            }
+        }
+        self.active_len = plan.delays.len();
+    }
+}
+
 /// Interior mutable runtime state — `RefCell`-wrapped so the
 /// [`SnapshotGuard`]'s borrow of `reader` stays disjoint from
 /// everything the callback mutates. Single-threaded by construction
@@ -431,8 +565,8 @@ struct RtState {
     procs_retirer: Retirer<Box<dyn GraphProcessor>>,
     /// Generation currently reflected by `processors`.
     active_generation: u64,
-    /// Preallocated retention mask cleared for every activation.
-    retain_delays: Vec<bool>,
+    /// Preallocated scratch and predecessor ring count for relocation.
+    delay_activation: DelayActivation,
     /// Callback counter — the slot write-stamp clock.
     seq: u64,
     /// Absolute frame position of the *next* block's first frame —
@@ -462,12 +596,14 @@ impl RtState {
         status: &SharedStatus,
         ctx: &RtContext,
     ) {
-        self.retain_delays.fill(false);
+        self.delay_activation.begin();
         while let Ok(cmd) = self.commands.try_pop() {
             let applies = match &cmd {
                 RuntimeCommand::Install { generation, .. }
                 | RuntimeCommand::Remove { generation, .. }
-                | RuntimeCommand::RetainDelay { generation, .. } => *generation == plan.generation,
+                | RuntimeCommand::RetainDelay { generation, .. }
+                | RuntimeCommand::RelocateDelay { generation, .. }
+                | RuntimeCommand::SwapDelay { generation, .. } => *generation == plan.generation,
             };
             if !applies {
                 status.record_stale_commands();
@@ -504,14 +640,34 @@ impl RtState {
                     line,
                     ..
                 } => {
-                    if previous_generation == self.active_generation
-                        && line < plan.delays.len()
-                        && let Some(keep) = self.retain_delays.get_mut(line)
-                    {
-                        *keep = true;
-                    } else {
-                        status.flag(RuntimeFault::DelayContinuityLost);
-                    }
+                    self.delay_activation.retain(
+                        previous_generation == self.active_generation,
+                        line,
+                        line,
+                        plan.delays.len(),
+                    );
+                }
+                RuntimeCommand::RelocateDelay {
+                    previous_generation,
+                    source,
+                    destination,
+                    ..
+                } => {
+                    self.delay_activation.retain(
+                        previous_generation == self.active_generation,
+                        source,
+                        destination,
+                        plan.delays.len(),
+                    );
+                }
+                RuntimeCommand::SwapDelay {
+                    previous_generation,
+                    a,
+                    b,
+                    ..
+                } => {
+                    self.delay_activation
+                        .swap(previous_generation == self.active_generation, a, b);
                 }
             }
         }
@@ -520,19 +676,7 @@ impl RtState {
                 cell.borrow_mut().configure(spec.channels);
             }
         }
-        for (i, spec) in plan.delays.iter().enumerate() {
-            if let Some(cell) = delays.get(i) {
-                let mut line = cell.borrow_mut();
-                let delay = usize::try_from(spec.delay).unwrap_or(usize::MAX);
-                if self.retain_delays[i] {
-                    if line.matches_shape(spec.channels, delay) {
-                        continue;
-                    }
-                    status.flag(RuntimeFault::DelayContinuityLost);
-                }
-                line.configure(spec.channels, delay);
-            }
-        }
+        self.delay_activation.finish(plan, delays, status);
         self.active_generation = plan.generation;
         status
             .active_generation
@@ -693,7 +837,7 @@ impl GraphRuntime {
                     processors: (0..config.max_processors).map(|_| None).collect(),
                     procs_retirer: retirer,
                     active_generation: 0,
-                    retain_delays: vec![false; config.max_delay_lines],
+                    delay_activation: DelayActivation::new(config.max_delay_lines),
                     seq: 0,
                     frame_cursor: 0,
                 }),
@@ -878,7 +1022,7 @@ impl GraphRuntime {
     ) -> Result<(), PrecommitPublishError<E>> {
         self.begin_transaction(compiled.plan.generation)
             .map_err(PrecommitPublishError::Activation)?;
-        self.commit_transaction(compiled, None, Vec::new(), precommit)
+        self.commit_transaction(compiled, None, DelayPlacement::default(), precommit)
     }
 
     /// Compiles an opaque candidate with caller-owned semantic identity.
@@ -923,8 +1067,9 @@ impl GraphRuntime {
     ///
     /// The current runtime and actual active predecessor must match
     /// the opaque compile pin. Every requested ring must have the
-    /// exact same signal identity, geometry, slot and upstream proof,
+    /// exact same signal identity, geometry and upstream proof,
     /// with retained processors and complete upstream delay dependencies.
+    /// A verified move changes only arena ownership, using precomputed swaps.
     /// A request that cannot be proved is rejected before calling
     /// `precommit`, not rounded down into a successful continuation.
     /// All unnamed rings clear. A real clock discontinuity still
@@ -990,7 +1135,7 @@ impl GraphRuntime {
         &mut self,
         compiled: CompiledPlan,
         provenance: Option<ContinuityProvenance>,
-        retained: Vec<usize>,
+        retained: DelayPlacement,
         precommit: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), PrecommitPublishError<E>> {
         let generation = compiled.plan.generation;
@@ -1000,7 +1145,9 @@ impl GraphRuntime {
             removes,
             alloc_after,
         } = compiled;
-        let mut commands = Vec::with_capacity(installs.len() + removes.len() + retained.len());
+        let mut commands = Vec::with_capacity(
+            installs.len() + removes.len() + retained.moves.len() + retained.swaps.len(),
+        );
         let mut registry = self.registry.clone();
         let mut contracts = self.contracts.clone();
         // Match legacy mirror ordering (removes before inserts), while the
@@ -1038,11 +1185,28 @@ impl GraphRuntime {
                 slot: pslot,
             });
         }
-        for line in retained {
-            commands.push(RuntimeCommand::RetainDelay {
+        for (source, destination) in retained.moves {
+            commands.push(if source == destination {
+                RuntimeCommand::RetainDelay {
+                    generation,
+                    previous_generation: self.generation,
+                    line: source,
+                }
+            } else {
+                RuntimeCommand::RelocateDelay {
+                    generation,
+                    previous_generation: self.generation,
+                    source,
+                    destination,
+                }
+            });
+        }
+        for (a, b) in retained.swaps {
+            commands.push(RuntimeCommand::SwapDelay {
                 generation,
                 previous_generation: self.generation,
-                line,
+                a,
+                b,
             });
         }
         let plan = Arc::new(plan);
@@ -1518,4 +1682,129 @@ fn stale_install_saturation_never_destroys_on_rt() {
         counters.each_ref().map(|n| n.load(Ordering::Relaxed)),
         [1, 1, 1, 1, 0, 0]
     );
+}
+
+#[cfg(test)]
+mod delay_activation_tests {
+    use super::super::compile::DelaySpec;
+    use super::*;
+
+    fn plan(generation: u64, n: usize) -> PreparedPlan {
+        PreparedPlan {
+            generation,
+            max_frames: 8,
+            slots: Vec::new(),
+            delays: (0..n)
+                .map(|_| DelaySpec {
+                    channels: 2,
+                    delay: 3,
+                })
+                .collect(),
+            schedule: Vec::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            total_latency: 0,
+            feedback: FeedbackPlan::default(),
+        }
+    }
+
+    fn ring_history(delays: &[RefCell<DelayLine>], n: usize) {
+        for (i, cell) in delays[..n].iter().enumerate() {
+            let mut ring = cell.borrow_mut();
+            // Distinct ring and channel values, different cursor phase
+            // and multiple wraps before generation activation.
+            for ch in 0..2 {
+                let count = 17 + i;
+                let source: [f32; 32] = std::array::from_fn(|frame| history_sample(i, ch, frame));
+                let mut dst = [0.0; 32];
+                ring.process_add(ch, &source, &mut dst, count);
+            }
+        }
+    }
+
+    fn history_sample(i: usize, ch: usize, frame: usize) -> f32 {
+        f32::from(u16::try_from(100 * (i + 1) + 32 * ch + frame).unwrap())
+    }
+
+    fn check_histories(delays: &[RefCell<DelayLine>], expected: &[Option<usize>]) {
+        for (cell, origin) in delays.iter().zip(expected) {
+            let mut ring = cell.borrow_mut();
+            for ch in 0..2 {
+                let mut dst = [0.0; 4];
+                ring.process_add(ch, &[0.0; 4], &mut dst, 4);
+                let want = origin.map_or([0.0; 4], |i| {
+                    let end = 17 + i;
+                    [
+                        history_sample(i, ch, end - 3),
+                        history_sample(i, ch, end - 2),
+                        history_sample(i, ch, end - 1),
+                        0.0,
+                    ]
+                });
+                assert_eq!(dst.map(f32::to_bits), want.map(f32::to_bits));
+            }
+        }
+    }
+
+    #[test]
+    fn delay_activation_two_cycles_and_reused_storage_preserve_distinct_pcm() {
+        let delays: Vec<_> = (0..7)
+            .map(|_| RefCell::new(DelayLine::new(2, 11, 64)))
+            .collect();
+        let status = SharedStatus::default();
+        let mut activation = DelayActivation::new(delays.len());
+        activation.begin();
+        activation.finish(&plan(1, 6), &delays, &status);
+        ring_history(&delays, 6);
+
+        let next = plan(2, 7);
+        assert_no_alloc::assert_no_alloc(|| {
+            activation.begin();
+            for (source, destination) in [(0, 1), (1, 2), (2, 0), (3, 4), (4, 3), (5, 6)] {
+                activation.retain(true, source, destination, 7);
+            }
+            for (a, b) in [(2, 0), (2, 1), (4, 3), (5, 6)] {
+                activation.swap(true, a, b);
+            }
+            activation.finish(&next, &delays, &status);
+        });
+        check_histories(
+            &delays,
+            &[Some(2), Some(0), Some(1), Some(4), Some(3), None, Some(5)],
+        );
+        assert_eq!(status.snapshot().fault_flags, 0);
+    }
+
+    #[test]
+    fn delay_activation_malformed_or_inconsistent_mapping_clears_every_candidate_ring() {
+        for case in 0..7 {
+            let delays: Vec<_> = (0..3)
+                .map(|_| RefCell::new(DelayLine::new(2, 11, 64)))
+                .collect();
+            let status = SharedStatus::default();
+            let mut activation = DelayActivation::new(delays.len());
+            activation.begin();
+            activation.finish(&plan(1, 2), &delays, &status);
+            ring_history(&delays, 2);
+            activation.begin();
+            activation.retain(true, 0, 0, 3);
+            match case {
+                0 => activation.retain(true, 1, 0, 3), // duplicate destination
+                1 => activation.retain(true, 0, 1, 3), // duplicate source
+                2 => activation.retain(true, 2, 2, 3), // inactive old source
+                3 => activation.swap(true, 0, 3),      // invalid index
+                4 => activation.swap(true, 0, 1),      // wrong permutation
+                5 => activation.retain(false, 1, 1, 3), // wrong predecessor
+                6 => delays[0].borrow_mut().configure(2, 4), // wrong old geometry
+                _ => unreachable!(),
+            }
+            activation.finish(&plan(2, 3), &delays, &status);
+            check_histories(&delays, &[None, None, None]);
+            assert_ne!(
+                status.snapshot().fault_flags & RuntimeFault::DelayContinuityLost as u64,
+                0,
+                "case {case}"
+            );
+        }
+    }
 }
