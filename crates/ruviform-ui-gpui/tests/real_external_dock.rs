@@ -285,7 +285,7 @@ fn read_pixels(conn: &RustConnection, screen: usize, xid: u32) -> Frame {
         .unwrap();
     let layout = PixelLayout::from_visual_type(*visual).unwrap();
     let pixels = (0..image.height())
-        .flat_map(|y| (0..image.width()).map(|x| (x, y)))
+        .flat_map(|y| (0..image.width()).map(move |x| (x, y)))
         .map(|(x, y)| {
             let (r, g, b) = layout.decode(image.get_pixel(x, y));
             [r, g, b].map(|channel| u8::try_from(channel >> 8).unwrap())
@@ -362,10 +362,11 @@ fn external_authority_real_x11_two_windows_commit_then_paint() {
             // Demand genuinely different initial payload pixels, then verify
             // both actual windows change after semantic authority commit.
             assert!(changed(&before[0], &before[1]) > 64);
-            *send.lock().unwrap() = Some([
+            let endpoints = [
                 Some(stamp(gui, *source, 101)),
                 Some(stamp(gui, *target, 102)),
-            ]);
+            ];
+            *send.lock().unwrap() = Some(endpoints);
             assert!(settle_until(gui, |_| receive.lock().unwrap().is_some(), 60).unwrap());
             let (report, attempts) = receive.lock().unwrap().take().unwrap();
             assert_eq!(
