@@ -890,3 +890,70 @@ mod held_parent {
         assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
     }
 }
+
+#[test]
+fn staged_publish_supports_full_length_destination_components() {
+    let dir = workdir("component-length");
+    let _g = DirGuard::new(dir.clone());
+    // On Windows canonicalize supplies verbatim spelling, isolating
+    // component length from the legacy full-path (MAX_PATH) limit.
+    let dir = fs::canonicalize(dir).unwrap();
+    let names = [230, 231, 240, 255].map(|length| "x".repeat(length));
+    for name in names {
+        verify_long_destination(&dir, &name);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn staged_publish_measures_utf16_units_not_unicode_scalars() {
+    let dir = workdir("component-utf16");
+    let _g = DirGuard::new(dir.clone());
+    let dir = fs::canonicalize(dir).unwrap();
+    let name = format!("{}x", "\u{1f600}".repeat(127));
+    assert_eq!(name.encode_utf16().count(), 255);
+    verify_long_destination(&dir, &name);
+}
+
+fn verify_long_destination(dir: &Path, name: &str) {
+    let dest = dir.join(name);
+    // Independent raw filesystem oracle: the actual destination is
+    // valid before exercising the staged-file implementation.
+    fs::write(&dest, b"raw").expect("valid destination name");
+    assert_eq!(fs::read(&dest).unwrap(), b"raw");
+    fs::remove_file(&dest).unwrap();
+
+    let first = staged_at(&dest, b"new");
+    let second = staged_at(&dest, b"replacement");
+    let first_temp = first.temp_path().unwrap().to_path_buf();
+    let second_temp = second.temp_path().unwrap().to_path_buf();
+    assert_ne!(first_temp, second_temp);
+    assert_eq!(first_temp.parent().unwrap(), dir);
+    assert_eq!(second_temp.parent().unwrap(), dir);
+    assert!(!dest.exists(), "staging must not create the destination");
+    let receipt = first
+        .seal()
+        .publish(opts(PublishMode::CreateNew, Durability::FileSync))
+        .expect("long-name create-new publish");
+    assert_eq!(receipt.temp_state(), TempState::Absent);
+    assert_eq!(fs::read(&dest).unwrap(), b"new");
+    let mut failure = second
+        .seal()
+        .publish(opts(PublishMode::CreateNew, Durability::FileSync))
+        .expect_err("create-new must refuse the existing destination");
+    assert_eq!(failure.kind(), PublishFailureKind::DestinationExists);
+    assert_eq!(failure.effect(), PublishEffect::NotPublished);
+    assert_eq!(fs::read(&dest).unwrap(), b"new");
+    failure.take_recovery_handle().unwrap().cleanup().unwrap();
+    assert!(!first_temp.exists());
+    assert!(!second_temp.exists());
+
+    let receipt = staged_at(&dest, b"replacement")
+        .seal()
+        .publish(opts(PublishMode::Replace, Durability::FileSync))
+        .expect("long-name replacement");
+    assert_eq!(receipt.temp_state(), TempState::Absent);
+    assert_eq!(fs::read(&dest).unwrap(), b"replacement");
+    fs::remove_file(&dest).unwrap();
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0, "no staging residue");
+}
