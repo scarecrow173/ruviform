@@ -561,7 +561,7 @@ pub(crate) struct AudioCounters {
     /// `complete_doorbell` before the completion payload is classified.
     pub(crate) completed_blocks: Counter,
     /// Child-originated flagged replies, at the same demux boundary
-    /// as completed_blocks (independent of result-channel drain).
+    /// as `completed_blocks` (independent of result-channel drain).
     pub(crate) child_rejected_completions: Counter,
     /// Positive retirement of a registered in-flight sequence with
     /// no correlated child reply; never a synthetic completed block.
@@ -651,10 +651,10 @@ enum InstKind {
         /// table only as a bounded host-internal retrieval path and no
         /// wire/shm payload is derived from it.
         frame_metadata: Option<Arc<data::FrameMetadataTable>>,
-        /// The six observability counter pairs — leg writers feed
-        /// `RtLeg` via [`data::RtLegCounters`] clones, `results_dropped`
-        /// feeds `push_result`, readers feed the query surface.
-        counters: AudioCounters,
+        /// Audio-only counter cells. Box the non-RT mint allocation
+        /// so a video entry does not carry the audio variant's size.
+        /// The RT leg receives the same counter writers by clone.
+        counters: Box<AudioCounters>,
     },
     /// A video (`CreateVideoInstance`) entry — no audio data plane:
     /// no submit/result channels, no staging ring, no slot-ring
@@ -2714,7 +2714,7 @@ impl L1Child {
                         },
                         result_tx: Mutex::new(result_tx),
                         frame_metadata: None,
-                        counters: AudioCounters::new(),
+                        counters: Box::new(AudioCounters::new()),
                     },
                     phase: InstPhase::Creating,
                     cause: None,
@@ -4584,7 +4584,7 @@ impl L1Child {
                         },
                         result_tx: Mutex::new(result_tx),
                         frame_metadata: None,
-                        counters: AudioCounters::new(),
+                        counters: Box::new(AudioCounters::new()),
                     },
                     phase: InstPhase::Live,
                     cause: None,
@@ -4760,7 +4760,7 @@ impl L1Instance {
                     },
                     result_tx: Mutex::new(result_tx),
                     frame_metadata: Some(leg.frame_metadata_table()),
-                    counters: AudioCounters::new(),
+                    counters: Box::new(AudioCounters::new()),
                 },
                 phase: if mirror.is_failed() || mirror.is_destroyed() {
                     InstPhase::Failed
@@ -5390,7 +5390,7 @@ mod tests {
                     },
                     result_tx: Mutex::new(result_tx),
                     frame_metadata: None,
-                    counters: AudioCounters::new(),
+                    counters: Box::new(AudioCounters::new()),
                 },
                 phase: InstPhase::Live,
                 cause: None,

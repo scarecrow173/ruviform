@@ -4351,6 +4351,17 @@ mod composite_e2e {
         let active = collector.poll(Instant::now()).unwrap();
         let pending = observed_counter(&active, "l1.terminal_inflight_abandoned");
         assert_counter_raw(pending, 0);
+        // This worker answers control commands even while blocks
+        // never complete. Retire the legal lifecycle first.
+        host.execute(HostCommand::StopProcessing { handle })
+            .unwrap();
+        host.execute(HostCommand::Deactivate { handle }).unwrap();
+        assert_eq!(
+            host.audio_counters(handle)
+                .unwrap()
+                .terminal_inflight_abandoned,
+            0
+        );
         host.execute(HostCommand::Destroy { handle }).unwrap();
         assert_eq!(host.audio_counters(handle), None);
         let terminal = collector.poll(Instant::now()).unwrap();
