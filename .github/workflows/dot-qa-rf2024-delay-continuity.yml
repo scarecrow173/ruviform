@@ -20,7 +20,7 @@ jobs:
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
-      PRODUCT_SHA: 6a7705093e875ddc80aa51f8f18049f5dbd2db8c
+      PRODUCT_SHA: 5ef88dad061afe7013e0487aeea0cb9a0892d59d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -49,9 +49,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
           listed="$(cargo test --locked --profile ci -p ruviform-audio --test typed_delay_continuity -- --list)"
           printf '%s\n' "$listed"
-          test "$(grep -c '^delay_continuity_.*: test$' <<< "$listed")" = 5
+          test "$(grep -c '^delay_continuity_.*: test$' <<< "$listed")" = 6
           cargo test --locked --profile ci -p ruviform-audio --test typed_delay_continuity -- --nocapture |& tee "$RUNNER_TEMP/rf2024-continuity.log"
-          for name in delay_continuity_non_target_pcm_is_bit_exact_and_replaced_target_clears delay_continuity_scope_identity_processor_and_callback_rejections_preserve_old_ring delay_continuity_legacy_and_clock_discontinuity_clear_and_foreign_candidate_refuses delay_continuity_full_batch_queue_refusal_and_fresh_retry delay_continuity_moved_ring_and_removed_history_are_never_misretained; do
+          for name in delay_continuity_non_target_pcm_is_bit_exact_and_replaced_target_clears delay_continuity_scope_identity_processor_and_callback_rejections_preserve_old_ring delay_continuity_legacy_and_clock_discontinuity_clear_and_foreign_candidate_refuses delay_continuity_full_batch_queue_refusal_and_fresh_retry delay_continuity_moved_ring_and_removed_history_are_never_misretained delay_continuity_pending_and_superseded_retention_cannot_authorize_later_plan; do
             grep -F "$name ... ok" "$RUNNER_TEMP/rf2024-continuity.log"
           done
           cargo test --locked --profile ci -p ruviform-audio --test typed_feedback_plan -- --nocapture |& tee "$RUNNER_TEMP/rf2024-feedback.log"

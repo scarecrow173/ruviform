@@ -448,7 +448,6 @@ pub fn feed(rt: &mut ruviform_audio::typed::RtRuntime, port: PortId, data: &[&[f
     }
 }
 
-
 /// Fixed-fixture semantic identities. IDs are stable in these test builders;
 /// production callers provide their own persistent logical identity table.
 pub fn continuity_intent(
@@ -460,9 +459,21 @@ pub fn continuity_intent(
     ruviform_audio::typed::DelayContinuityIntent {
         owner,
         clock_epoch,
-        nodes: spec.nodes().iter().map(|n| (n.id(), n.id().get() + 1000)).collect(),
-        ports: spec.nodes().iter().flat_map(|n| n.ports().iter().map(|p| (p.id(), p.id().get() + 2000))).collect(),
-        connections: spec.connections().iter().map(|e| (e.id(), e.id().get() + 3000)).collect(),
+        nodes: spec
+            .nodes()
+            .iter()
+            .map(|n| (n.id(), n.id().get() + 1000))
+            .collect(),
+        ports: spec
+            .nodes()
+            .iter()
+            .flat_map(|n| n.ports().iter().map(|p| (p.id(), p.id().get() + 2000)))
+            .collect(),
+        connections: spec
+            .connections()
+            .iter()
+            .map(|e| (e.id(), e.id().get() + 3000))
+            .collect(),
         retain: retain.into_iter().collect(),
     }
 }

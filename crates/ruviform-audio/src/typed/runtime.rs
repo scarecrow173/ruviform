@@ -905,13 +905,13 @@ impl GraphRuntime {
                 reason: "delay continuity compiler/runtime capacity or generation mismatch",
             });
         }
-        let compiled = match feedback {
+        let candidate = match feedback {
             Some(options) => compiler.compile_feedback(graph, factory, self, options)?,
             None => compiler.compile(graph, factory, &self.registry, &self.alloc, generation)?,
         };
-        let provenance = ContinuityProvenance::new(graph.spec(), &compiled.plan, intent, feedback)?;
+        let provenance = ContinuityProvenance::new(graph.spec(), &candidate.plan, intent, feedback)?;
         Ok(ContinuityCompiledPlan {
-            compiled,
+            compiled: candidate,
             provenance,
             runtime: Arc::downgrade(&self.status),
             previous_generation: self.generation,
@@ -943,7 +943,8 @@ impl GraphRuntime {
         candidate: ContinuityCompiledPlan,
         precommit: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), PrecommitPublishError<E>> {
-        let reject = |error| PrecommitPublishError::Activation(ActivationError::DelayContinuity(error));
+        let reject =
+            |error| PrecommitPublishError::Activation(ActivationError::DelayContinuity(error));
         if !candidate.runtime.ptr_eq(&Arc::downgrade(&self.status)) {
             return Err(reject(DelayContinuityError::ForeignRuntime));
         }
@@ -955,13 +956,21 @@ impl GraphRuntime {
                 actual: self.generation,
             }));
         }
-        let retained = candidate.provenance.retained_lines(
-            self.continuity.as_ref(),
-            &self.last_plan,
-            &candidate.compiled,
-            &self.registry,
-        ).map_err(reject)?;
-        self.commit_transaction(candidate.compiled, Some(candidate.provenance), retained, precommit)
+        let retained = candidate
+            .provenance
+            .retained_lines(
+                self.continuity.as_ref(),
+                &self.last_plan,
+                &candidate.compiled,
+                &self.registry,
+            )
+            .map_err(reject)?;
+        self.commit_transaction(
+            candidate.compiled,
+            Some(candidate.provenance),
+            retained,
+            precommit,
+        )
     }
 
     fn begin_transaction(&mut self, generation: u64) -> Result<(), ActivationError> {

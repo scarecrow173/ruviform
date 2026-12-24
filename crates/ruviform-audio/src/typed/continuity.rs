@@ -4,10 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Weak;
 
-use ruviform_graph::{Connection, ConnectionId, GraphSpec, NodeId, PortId, PortSpec};
+use ruviform_graph::{Connection, ConnectionId, GraphSpec, NodeId, NodeSpec, PortId, PortSpec};
 use ruviform_media_core::{ClockDomainId, ClockEpochId};
 
-use super::compile::{AudioFeedbackOptions, CompileError, CompiledPlan, InstalledInfo, PreparedPlan};
+use super::compile::{
+    AudioFeedbackOptions, CompileError, CompiledPlan, InstalledInfo, PreparedPlan,
+};
 use super::runtime::SharedStatus;
 
 /// Caller-owned semantic identities for a graph publication. Keys must be
@@ -126,15 +128,24 @@ impl core::fmt::Display for DelayContinuityError {
             Self::NoPreviousProof => f.write_str("previous delay continuity proof is absent"),
             Self::ScopeChanged => f.write_str("delay continuity owner or clock epoch changed"),
             Self::NoDelay { connection } => {
-                write!(f, "connection {connection} has no positive delay on both plans")
+                write!(
+                    f,
+                    "connection {connection} has no positive delay on both plans"
+                )
             }
             Self::RingMoved { connection } => {
                 write!(f, "connection {connection} changed delay arena slot")
             }
             Self::SignalChanged { connection } => {
-                write!(f, "connection {connection} no longer has identical signal lineage")
+                write!(
+                    f,
+                    "connection {connection} no longer has identical signal lineage"
+                )
             }
-            Self::UpstreamNotRetained { connection, upstream } => write!(
+            Self::UpstreamNotRetained {
+                connection,
+                upstream,
+            } => write!(
                 f,
                 "connection {connection} requires upstream delay {upstream} to continue"
             ),
@@ -181,18 +192,26 @@ impl ContinuityProvenance {
         feedback: Option<&AudioFeedbackOptions>,
     ) -> Result<Self, CompileError> {
         if intent.owner == 0
-            || !complete_unique_keys(&intent.nodes, graph.nodes().iter().map(|n| n.id()))
+            || !complete_unique_keys(&intent.nodes, graph.nodes().iter().map(NodeSpec::id))
             || !complete_unique_keys(
                 &intent.ports,
-                graph.nodes().iter().flat_map(|n| n.ports().iter().map(|p| p.id())),
+                graph
+                    .nodes()
+                    .iter()
+                    .flat_map(|n| n.ports().iter().map(PortSpec::id)),
             )
             || !complete_unique_keys(
                 &intent.connections,
-                graph.connections().iter().map(|e| e.id()),
+                graph.connections().iter().map(Connection::id),
             )
-            || !intent.retain.iter().all(|id| intent.connections.contains_key(id))
+            || !intent
+                .retain
+                .iter()
+                .all(|id| intent.connections.contains_key(id))
         {
-            return Err(invalid("incomplete, duplicate or invalid delay continuity identities"));
+            return Err(invalid(
+                "incomplete, duplicate or invalid delay continuity identities",
+            ));
         }
         // The compiler constructs each input binding in connection
         // declaration order. Resolve the connection here, not by a caller's
@@ -290,7 +309,8 @@ impl ContinuityComparison<'_> {
         if old_spec.channels != new_spec.channels
             || old_spec.delay == 0
             || old_spec.delay != new_spec.delay
-            || self.old_plan.feedback.rings.get(line) != self.candidate.plan.feedback.rings.get(line)
+            || self.old_plan.feedback.rings.get(line)
+                != self.candidate.plan.feedback.rings.get(line)
             || !self.same_connection(old, new)
             || !self.same_node(new.to().node)
         {
@@ -302,7 +322,8 @@ impl ContinuityComparison<'_> {
 
     fn same_connection(&self, old: &Connection, new: &Connection) -> bool {
         old.id() == new.id()
-            && self.old.intent.connections.get(&old.id()) == self.new.intent.connections.get(&new.id())
+            && self.old.intent.connections.get(&old.id())
+                == self.new.intent.connections.get(&new.id())
             && old.from() == new.from()
             && old.to() == new.to()
             && old.delay() == new.delay()
@@ -325,25 +346,53 @@ impl ContinuityComparison<'_> {
             return false;
         }
         let (Some(a), Some(b)) = (
-            self.old_plan.schedule.iter().find(|entry| entry.node == node),
-            self.candidate.plan.schedule.iter().find(|entry| entry.node == node),
+            self.old_plan
+                .schedule
+                .iter()
+                .find(|entry| entry.node == node),
+            self.candidate
+                .plan
+                .schedule
+                .iter()
+                .find(|entry| entry.node == node),
         ) else {
             return false;
         };
         if a.pslot != b.pslot || a.own_latency != b.own_latency {
             return false;
         }
-        if self.old_plan.feedback.reports.iter().find(|r| r.members.contains(&node))
-            != self.candidate.plan.feedback.reports.iter().find(|r| r.members.contains(&node))
+        if self
+            .old_plan
+            .feedback
+            .reports
+            .iter()
+            .find(|r| r.members.contains(&node))
+            != self
+                .candidate
+                .plan
+                .feedback
+                .reports
+                .iter()
+                .find(|r| r.members.contains(&node))
         {
             return false;
         }
         let Some(slot) = a.pslot else {
             return !self.registry.contains_key(&node);
         };
-        self.registry.get(&node).is_some_and(|info| info.pslot == slot && info.latency == a.own_latency)
-            && !self.candidate.installs.iter().any(|entry| entry.node == node || entry.pslot == slot)
-            && !self.candidate.removes.iter().any(|&(removed, pslot)| removed == node || pslot == slot)
+        self.registry
+            .get(&node)
+            .is_some_and(|info| info.pslot == slot && info.latency == a.own_latency)
+            && !self
+                .candidate
+                .installs
+                .iter()
+                .any(|entry| entry.node == node || entry.pslot == slot)
+            && !self
+                .candidate
+                .removes
+                .iter()
+                .any(|&(removed, pslot)| removed == node || pslot == slot)
     }
 
     // Walk all incoming connections, including non-audio dependencies.
@@ -360,8 +409,20 @@ impl ContinuityComparison<'_> {
             if !self.same_node(node) {
                 return Err(changed());
             }
-            let old: Vec<_> = self.old.graph.connections().iter().filter(|e| e.to().node == node).collect();
-            let new: Vec<_> = self.new.graph.connections().iter().filter(|e| e.to().node == node).collect();
+            let old: Vec<_> = self
+                .old
+                .graph
+                .connections()
+                .iter()
+                .filter(|e| e.to().node == node)
+                .collect();
+            let new: Vec<_> = self
+                .new
+                .graph
+                .connections()
+                .iter()
+                .filter(|e| e.to().node == node)
+                .collect();
             if old.len() != new.len() {
                 return Err(changed());
             }
@@ -370,7 +431,11 @@ impl ContinuityComparison<'_> {
                     return Err(changed());
                 }
                 let upstream = b.id();
-                if self.new.audio_bindings.get(&upstream).is_some_and(|binding| binding.line.is_some())
+                if self
+                    .new
+                    .audio_bindings
+                    .get(&upstream)
+                    .is_some_and(|binding| binding.line.is_some())
                     && !self.new.intent.retain.contains(&upstream)
                 {
                     return Err(DelayContinuityError::UpstreamNotRetained {

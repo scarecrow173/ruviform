@@ -504,7 +504,9 @@ mod execution {
         let (mut oracle_owner, mut oracle) = GraphRuntime::new(&config(BLOCK), 8, 8);
         for owner in [&mut owner, &mut oracle_owner] {
             let seed = compile_continuity(&fixture, owner, [], false);
-            owner.publish_with_precommit_retaining_delays(seed, || Ok::<_, ()>(())).unwrap();
+            owner
+                .publish_with_precommit_retaining_delays(seed, || Ok::<_, ()>(()))
+                .unwrap();
         }
         let start = |frame| EngineFrame::new(ClockEpochId::new(2), frame);
         let first = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -516,7 +518,9 @@ mod execution {
         }
         let edge = owner.published_plan().feedback.rings[0].connection;
         let candidate = compile_continuity(&fixture, &owner, [edge], true);
-        owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
+        owner
+            .publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(()))
+            .unwrap();
         // The first echo crosses the exact publication boundary.
         let zero = [0.0; 17];
         let block = fixture.drive(&mut owner, &mut rt, start(64), &zero);
@@ -545,8 +549,12 @@ mod execution {
         }
         let candidate = compile_continuity(&changed_epoch, &owner, [edge], true);
         assert!(matches!(
-            owner.publish_with_precommit_retaining_delays(candidate, || -> Result<(), ()> { panic!("changed feedback epoch must refuse") }),
-            Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::ScopeChanged)))
+            owner.publish_with_precommit_retaining_delays(candidate, || -> Result<(), ()> {
+                panic!("changed feedback epoch must refuse")
+            }),
+            Err(PrecommitPublishError::Activation(
+                ActivationError::DelayContinuity(DelayContinuityError::ScopeChanged)
+            ))
         ));
     }
 
@@ -556,18 +564,38 @@ mod execution {
         let fixture = fixture(64, Some(explicit(1)), false);
         let (mut owner, mut rt) = GraphRuntime::new(&config(BLOCK), 8, 8);
         let seed = compile_continuity(&fixture, &owner, [], false);
-        owner.publish_with_precommit_retaining_delays(seed, || Ok::<_, ()>(())).unwrap();
-        let _ = fixture.drive(&mut owner, &mut rt, EngineFrame::new(ClockEpochId::new(2), 0), &[1.0; 64]);
+        owner
+            .publish_with_precommit_retaining_delays(seed, || Ok::<_, ()>(()))
+            .unwrap();
+        let _ = fixture.drive(
+            &mut owner,
+            &mut rt,
+            EngineFrame::new(ClockEpochId::new(2), 0),
+            &[1.0; 64],
+        );
         let closing = owner.published_plan().feedback.rings[0].connection;
         let candidate = compile_continuity(&fixture, &owner, [closing], true);
         assert!(matches!(
             owner.publish_with_precommit_retaining_delays(candidate, || -> Result<(), ()> { panic!("partial upstream retention must refuse") }),
             Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::UpstreamNotRetained { connection, upstream }))) if connection == closing && upstream != closing
         ));
-        let all = fixture.graph.spec().connections().iter().filter(|e| e.delay() != EdgeDelay::Zero).map(|e| e.id());
+        let all = fixture
+            .graph
+            .spec()
+            .connections()
+            .iter()
+            .filter(|e| e.delay() != EdgeDelay::Zero)
+            .map(|e| e.id());
         let candidate = compile_continuity(&fixture, &owner, all, true);
-        owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
-        let _ = fixture.drive(&mut owner, &mut rt, EngineFrame::new(ClockEpochId::new(2), 64), &[0.0; 64]);
+        owner
+            .publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(()))
+            .unwrap();
+        let _ = fixture.drive(
+            &mut owner,
+            &mut rt,
+            EngineFrame::new(ClockEpochId::new(2), 64),
+            &[0.0; 64],
+        );
     }
 
     #[test]
