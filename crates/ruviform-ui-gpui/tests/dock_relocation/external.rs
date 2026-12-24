@@ -498,7 +498,7 @@ fn actual_closing_or_destroyed_target_keeps_source_and_never_calls_commit() {
         let target = app.destination;
         if defer {
             app.observer.driver_mut().request_close(target);
-            app.observer.settle(|event, driver| {
+            app.observer.settle(move |event, driver| {
                 if matches!(event, DriverEvent::Windowed { window, event: WindowLifecycle::CloseRequested } if window == target) {
                     driver.respond_close(target, CloseDecision::Defer).unwrap();
                 }
