@@ -578,6 +578,7 @@ fn mixed_sync_roundtrip() {
     drop(input);
     drop(port);
     verify_legacy_sync_filter(&name);
+    eprintln!("verdict: Pass — mixed sync round-trip and legacy filter verified");
 }
 
 // Re-enumerate the *same explicitly selected isolated pair*. Fresh input must

@@ -126,6 +126,7 @@ fn probe_open_gui(
 struct Flags {
     /// Die upon receiving message N (before dispatch).
     crash_after_msgs: Option<u64>,
+    state_size: Option<usize>,
     /// Exit code used with `crash_after_msgs` (default 3).
     crash_exit_code: i32,
     /// Stop answering commands after message N.
@@ -219,6 +220,7 @@ fn emit_stderr(mut n: u64) {
 fn parse_flags() -> Flags {
     let mut flags = Flags {
         crash_after_msgs: None,
+        state_size: None,
         crash_exit_code: 3,
         hang_after_msgs: None,
         gui_capable: false,
@@ -281,6 +283,8 @@ fn parse_flags() -> Flags {
             flags.fail_stop_processing = true;
         } else if arg == "--fail-restore" {
             flags.fail_restore = true;
+        } else if let Some(value) = arg.strip_prefix("--state-size=") {
+            flags.state_size = value.parse().ok();
         } else if arg == "--state-unsupported" {
             flags.state_unsupported = true;
         } else if arg == "--fail-initialize" {
@@ -500,6 +504,7 @@ impl WorkerEntry {
             wire::Command::QueryProvenance => Ok(wire::Reply::Provenance {
                 provenance: Box::new(PluginProvenance::unsupported()),
             }),
+            wire::Command::QueryEventLoss => Ok(wire::Reply::EventLoss(None)),
             wire::Command::DrainOutputReports => {
                 // Wire v4: answer at most `WIRE_MAX_EVENTS` oldest-
                 // first — the remainder stays queued for the next
@@ -630,7 +635,9 @@ fn dispatch(
                 instance,
                 WorkerEntry {
                     lifecycle: Lifecycle::new(),
-                    state: vec![0x11, 0x22, 0x33, 0x44],
+                    state: flags
+                        .state_size
+                        .map_or_else(|| vec![0x11, 0x22, 0x33, 0x44], |size| vec![0xAC; size]),
                     segment,
                     activated_max_frames: None,
                     pending_reports: Vec::new(),

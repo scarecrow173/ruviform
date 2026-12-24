@@ -54,7 +54,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -828,6 +828,10 @@ struct LifecycleProbe {
     /// collects it: still `entry_active` with the cell empty is the
     /// leak signature (rf#1316 round 4).
     processor_returned: AtomicBool,
+    /// Optional adversarial state fixture: independent cells let a
+    /// process hook midway through save/restore produce a torn state
+    /// without introducing an unsafe Rust shared-memory race.
+    race_cells: Option<[AtomicU64; 8]>,
 }
 
 impl LifecycleProbe {
@@ -840,6 +844,9 @@ impl LifecycleProbe {
             #[cfg(windows)]
             ui_quit: std::env::var_os(LIFECYCLE_UI_QUIT_ENV).is_some(),
             processor_returned: AtomicBool::new(false),
+            race_cells: std::env::var_os("RUVIFORM_LIFECYCLE_STATE_RACE")
+                .is_some()
+                .then(|| std::array::from_fn(|_| AtomicU64::new(0))),
         }
     }
 
@@ -970,10 +977,32 @@ impl ErasedControlPlugin for LifecycleControl {
     }
 
     fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
-        Ok(Vec::new())
+        let Some(cells) = &self.probe.race_cells else {
+            return Ok(Vec::new());
+        };
+        let mut bytes = Vec::with_capacity(64);
+        for (i, cell) in cells.iter().enumerate() {
+            if i == 4 {
+                self.probe.pause("c.save_state.midpoint");
+            }
+            bytes.extend_from_slice(&cell.load(Ordering::SeqCst).to_le_bytes());
+        }
+        Ok(bytes)
     }
 
-    fn restore_state(&mut self, _state: &[u8]) -> Result<(), HostError> {
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), HostError> {
+        if let Some(cells) = &self.probe.race_cells {
+            if state.len() != 64 {
+                return Err(HostError::PluginFailed);
+            }
+            for (i, (cell, bytes)) in cells.iter().zip(state.as_chunks::<8>().0).enumerate() {
+                if i == 4 {
+                    self.probe.pause("c.restore_state.midpoint");
+                }
+                cell.store(u64::from_le_bytes(*bytes), Ordering::SeqCst);
+            }
+            return Ok(());
+        }
         // A non-lifecycle control op the E2E pipelines ahead of
         // `Activate`: it marshals like any other verb but commits no
         // lifecycle transition, so its `ControlReply` is exactly the
@@ -1114,6 +1143,11 @@ impl ErasedAudioPlugin for LifecycleAudio {
         _transport: Option<TransportInfo>,
         _context: &mut ProcessContext,
     ) -> ProcessResult {
+        if let Some(cells) = &self.probe.race_cells {
+            for cell in cells {
+                cell.fetch_add(1, Ordering::SeqCst);
+            }
+        }
         ProcessResult::CONTINUE
     }
 

@@ -210,7 +210,7 @@
 // file, the same resolution as `factory.rs`/`component.rs`.
 #![allow(clippy::unnecessary_cast)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::fmt;
@@ -1321,6 +1321,7 @@ struct BridgeParamQueue {
     id: u32,
     writable: bool,
     points: RefCell<Vec<(i32, f64)>>,
+    refused: Cell<u64>,
 }
 
 impl Class for BridgeParamQueue {
@@ -1367,13 +1368,19 @@ impl IParamValueQueueTrait for BridgeParamQueue {
     /// appended position.
     #[expect(unsafe_code)]
     unsafe fn addPoint(&self, sample_offset: i32, value: f64, index: *mut i32) -> tresult {
-        if !self.writable || index.is_null() {
+        if !self.writable {
+            return kResultFalse;
+        }
+        if index.is_null() {
+            self.refused.set(self.refused.get().saturating_add(1));
             return kResultFalse;
         }
         let Ok(mut points) = self.points.try_borrow_mut() else {
+            self.refused.set(self.refused.get().saturating_add(1));
             return kResultFalse;
         };
         if points.len() >= MAX_EVENTS_PER_BLOCK {
+            self.refused.set(self.refused.get().saturating_add(1));
             return kResultFalse;
         }
         points.push((sample_offset, value));
@@ -2540,6 +2547,7 @@ fn dormant_faces(
         report_event_scratch: Vec::new(),
         report_order_scratch: Vec::new(),
         report_stats: MidiBridgeStats::new(),
+        output_refused: 0,
         midi_stats: MidiBridgeStats::new(),
     };
     (control, audio)
@@ -2677,6 +2685,7 @@ struct Vst3AudioPlugin {
     /// direction — null channels, out-of-block offsets, unwritable
     /// queues and untranslatable events.
     report_stats: MidiBridgeStats,
+    output_refused: u64,
     /// Cumulative MIDI translation counters — the observable side of
     /// the defined-skip policy (`crate::midi` module docs).
     midi_stats: MidiBridgeStats,
@@ -2853,6 +2862,7 @@ impl Vst3AudioPlugin {
                     id: id.0,
                     writable: false,
                     points: RefCell::new(Vec::with_capacity(MAX_EVENTS_PER_BLOCK)),
+                    refused: Cell::new(0),
                 })
             })
             .collect();
@@ -2880,6 +2890,7 @@ impl Vst3AudioPlugin {
                     id: id.0,
                     writable: true,
                     points: RefCell::new(Vec::with_capacity(MAX_EVENTS_PER_BLOCK)),
+                    refused: Cell::new(0),
                 })
             })
             .collect();
@@ -2913,6 +2924,10 @@ impl Vst3AudioPlugin {
         self.midi_map = midi_map;
         // Report collection buffers — reserved once; `process` pushes
         // inside capacity (defined drop past it).
+        self.report_stats.skipped = self
+            .report_stats
+            .skipped
+            .saturating_add(u64::try_from(self.pending_reports.len()).unwrap_or(u64::MAX));
         self.pending_reports.clear();
         self.pending_reports.reserve(MAX_EVENTS_PER_BLOCK);
         self.report_event_scratch.clear();
@@ -2966,6 +2981,15 @@ impl Vst3AudioPlugin {
         }
     }
 
+    fn collect_output_refusals(&mut self) {
+        for queue in &self.output_queues {
+            self.output_refused = self.output_refused.saturating_add(queue.refused.replace(0));
+        }
+        if let Some(list) = &self.output_event_list {
+            self.output_refused = self.output_refused.saturating_add(list.take_refused());
+        }
+    }
+
     /// Collects the plugin→host reports the just-finished `process`
     /// wrote into `outputParameterChanges`/`outputEvents` into
     /// `pending_reports` — param-queue points become
@@ -2979,6 +3003,7 @@ impl Vst3AudioPlugin {
     /// the bounded `pending_reports` capacity is the back-pressure
     /// bound the neutral contract declares.
     fn collect_output_reports(&mut self, frames: usize) {
+        self.collect_output_refusals();
         let block_start = self.pending_reports.len();
         self.report_event_scratch.clear();
         let frame_bound = u32::try_from(frames).unwrap_or(u32::MAX);
@@ -2986,7 +3011,7 @@ impl Vst3AudioPlugin {
         // `ParamValue` events at their sample offsets.
         for queue in &self.output_queues {
             let Ok(points) = queue.points.try_borrow() else {
-                self.report_stats.skipped += 1;
+                self.report_stats.skipped = self.report_stats.skipped.saturating_add(1);
                 continue;
             };
             for &(offset, value) in points.iter() {
@@ -2997,11 +3022,11 @@ impl Vst3AudioPlugin {
                 // reporting NaN/inf or an out-of-block offset is a
                 // defined skip, not a fabricated value.
                 let Some(value) = ruviform_plugin_core::ParamValue::new(value).ok() else {
-                    self.report_stats.skipped += 1;
+                    self.report_stats.skipped = self.report_stats.skipped.saturating_add(1);
                     continue;
                 };
                 if frame >= frame_bound {
-                    self.report_stats.skipped += 1;
+                    self.report_stats.skipped = self.report_stats.skipped.saturating_add(1);
                     continue;
                 }
                 push_report(
@@ -3023,14 +3048,14 @@ impl Vst3AudioPlugin {
         if let Some(list) = self.output_event_list.as_ref()
             && !list.copy_events_into(&mut self.report_event_scratch)
         {
-            self.report_stats.skipped += 1;
+            self.report_stats.skipped = self.report_stats.skipped.saturating_add(1);
         }
         for raw in self.report_event_scratch.iter().take(MAX_EVENTS_PER_BLOCK) {
             match midi::incoming_event(raw, frames) {
                 Some(event) => {
                     push_report(&mut self.pending_reports, &mut self.report_stats, event);
                 }
-                None => self.report_stats.skipped += 1,
+                None => self.report_stats.skipped = self.report_stats.skipped.saturating_add(1),
             }
         }
         // Offsets are block-relative. Never move an earlier block
@@ -3212,7 +3237,7 @@ fn fill_param_queues(
             EventKind::ParamValue(param) => (param.param_id.0, param.value.get()),
             EventKind::Midi(midi_event) => match midi::routed_assignment(&midi_event, midi_map) {
                 Some((id, value)) => {
-                    stats.param_routed += 1;
+                    stats.param_routed = stats.param_routed.saturating_add(1);
                     (id, value)
                 }
                 None => continue,
@@ -3220,23 +3245,23 @@ fn fill_param_queues(
             _ => continue,
         };
         if event.frame_offset() >= frame_bound {
-            stats.skipped += 1;
+            stats.skipped = stats.skipped.saturating_add(1);
             continue;
         }
         let offset = i32::try_from(event.frame_offset()).unwrap_or(i32::MAX);
         let Some(queue) = queues.iter().find(|queue| queue.id == param_id) else {
-            stats.skipped += 1;
+            stats.skipped = stats.skipped.saturating_add(1);
             continue;
         };
         let Ok(mut points) = queue.points.try_borrow_mut() else {
-            stats.skipped += 1;
+            stats.skipped = stats.skipped.saturating_add(1);
             continue;
         };
         if points.len() < MAX_EVENTS_PER_BLOCK {
             points.push((offset, value));
-            stats.translated += 1;
+            stats.translated = stats.translated.saturating_add(1);
         } else {
-            stats.skipped += 1;
+            stats.skipped = stats.skipped.saturating_add(1);
         }
     }
     stats
@@ -3319,6 +3344,15 @@ fn map_process_context(
 }
 
 impl Vst3AudioPlugin {
+    fn accumulate_input_stats(&mut self, stats: MidiBridgeStats) {
+        self.midi_stats.translated = self.midi_stats.translated.saturating_add(stats.translated);
+        self.midi_stats.skipped = self.midi_stats.skipped.saturating_add(stats.skipped);
+        self.midi_stats.param_routed = self
+            .midi_stats
+            .param_routed
+            .saturating_add(stats.param_routed);
+    }
+
     /// `process` → `IAudioProcessor::process(ProcessData)` — see the
     /// module docs for the input bounce, direct output wiring, event
     /// queues and `processContext` mapping. Exactly one input bus and
@@ -3369,9 +3403,7 @@ impl Vst3AudioPlugin {
         // `IMidiMapping` snapshot routes to parameters.
         let param_stats =
             fill_param_queues(&self.event_queues, events, frames, self.midi_map.as_ref());
-        self.midi_stats.translated += param_stats.translated;
-        self.midi_stats.skipped += param_stats.skipped;
-        self.midi_stats.param_routed += param_stats.param_routed;
+        self.accumulate_input_stats(param_stats);
         // Translate canonical MIDI events into the preallocated
         // `IEventList` — `ParamValue`/unknown kinds are not MIDI and
         // are not counted; mapping-routed events are suppressed here
@@ -3385,8 +3417,7 @@ impl Vst3AudioPlugin {
                 self.sample_rate,
                 self.midi_map.as_ref(),
             );
-            self.midi_stats.translated += stats.translated;
-            self.midi_stats.skipped += stats.skipped;
+            self.accumulate_input_stats(stats);
         }
 
         let mut process_context = map_process_context(transport, self.sample_rate);
@@ -3629,6 +3660,7 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
         self.event_queues = Vec::new();
         self.input_events = None;
         self.event_list = None;
+        self.collect_output_refusals();
         self.output_param_changes = None;
         self.output_queues = Vec::new();
         self.output_events = None;
@@ -3647,6 +3679,15 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
     /// **RT contract:** non-RT only — the `out` append may allocate.
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         out.append(&mut self.pending_reports);
+    }
+
+    fn event_loss_stats(&mut self) -> Option<ruviform_plugin_core::EventLossStats> {
+        self.collect_output_refusals();
+        Some(ruviform_plugin_core::EventLossStats {
+            input_skipped: self.midi_stats.skipped,
+            output_skipped: self.report_stats.skipped,
+            output_refused: self.output_refused,
+        })
     }
 }
 
@@ -3669,9 +3710,9 @@ fn order_report_block(events: &mut [Event], scratch: &mut Vec<(usize, Event)>) {
 fn push_report(reports: &mut Vec<Event>, stats: &mut MidiBridgeStats, event: Event) {
     if reports.len() < MAX_EVENTS_PER_BLOCK {
         reports.push(event);
-        stats.translated += 1;
+        stats.translated = stats.translated.saturating_add(1);
     } else {
-        stats.skipped += 1;
+        stats.skipped = stats.skipped.saturating_add(1);
     }
 }
 
@@ -5260,6 +5301,10 @@ impl PluginProcessor for Vst3Plugin {
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         self.audio.drain_output_reports(out);
     }
+
+    fn event_loss_stats(&mut self) -> Option<ruviform_plugin_core::EventLossStats> {
+        self.audio.event_loss_stats()
+    }
 }
 
 impl Plugin for Vst3Plugin {
@@ -6412,6 +6457,43 @@ mod tests {
         reports.clear();
         plugin.drain_output_reports(&mut reports);
         assert_eq!(reports, Vec::<Event>::new());
+    }
+
+    #[test]
+    fn adapter_reports_loss_even_when_process_succeeds() {
+        let mut plugin = prepared_plugin();
+        let note = Event::new(
+            0,
+            EventKind::Midi(MidiEvent {
+                group: MidiGroup::ZERO,
+                channel: MidiChannel::new(0).unwrap(),
+                kind: MidiKind::NoteOn {
+                    key: NoteKey::new(60).unwrap(),
+                    velocity: MidiValue::from_u7(127),
+                },
+            }),
+        );
+        let foreign = Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(999),
+                value: ParamValue::new(0.5).unwrap(),
+            }),
+        );
+        let events = [note, foreign];
+        let list = EventList::new(&events, FRAMES_U32).unwrap();
+        assert_eq!(plugin.event_loss_stats().unwrap().input_skipped, 0);
+        for _ in 0..=MAX_EVENTS_PER_BLOCK {
+            let (result, _) = drive_block(&mut *plugin, list, None);
+            assert_eq!(result.status, ProcessStatus::Continue);
+        }
+        let stats = plugin.event_loss_stats().unwrap();
+        assert_eq!(stats.input_skipped, 1025);
+        assert_eq!(stats.output_skipped, 1);
+        let mut reports = Vec::new();
+        plugin.drain_output_reports(&mut reports);
+        assert_eq!(reports.len(), MAX_EVENTS_PER_BLOCK);
+        assert_eq!(plugin.event_loss_stats(), Some(stats));
     }
 
     #[test]
