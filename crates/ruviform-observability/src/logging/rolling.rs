@@ -206,10 +206,9 @@ fn named_generation(
     };
     let mut fields = name.split('-');
     if fields.clone().count() != widths.len()
-        || !fields
-            .clone()
-            .zip(widths)
-            .all(|(field, &width)| field.len() == width && field.bytes().all(|b| b.is_ascii_digit()))
+        || !fields.clone().zip(widths).all(|(field, &width)| {
+            field.len() == width && field.bytes().all(|b| b.is_ascii_digit())
+        })
     {
         return None;
     }
