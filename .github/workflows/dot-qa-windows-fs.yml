@@ -20,7 +20,7 @@ jobs:
           - issue: 1929
             sha: 2b50043fd7cbfc847c92bf610f047f407675a7dd
           - issue: 1928
-            sha: e68bdb97614d623ab86688e95c85f0abf869e9c3
+            sha: 42956bb02ebfe4472ff5d2741f45b34ed5649121
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
