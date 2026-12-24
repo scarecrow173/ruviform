@@ -1,0 +1,66 @@
+name: dot-qa-rf2010-quiesced-capture
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-rf2010-quiesced-capture.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf2010-quiesced-capture'
+    runs-on: ${{ matrix.os }}
+    name: qualify (${{ matrix.os }})
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      PRODUCT_SHA: e6c60a63bb88ae7199878b6c4330ff97a0c3a1b6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Strict host and ABI targets on exact product
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          cargo clippy --locked --profile ci -p ruviform-plugin-host --all-targets -- -D warnings
+          cargo clippy --locked --profile ci -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner --all-targets -- -D warnings
+      - name: Exact host admission and real ABI oracle
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-host --lib -- --nocapture |& tee "$RUNNER_TEMP/rf2010-host-tests.log"
+          for name in capture_admission_linearizes_active_and_denied_calls capture_lease_drop_reopens_on_cancellation rt_quiesced_capture_refusal_is_explicit_and_allocation_free state_operation_exclusion_is_explicit_in_both_data_modes demux_state_operation_rejection_preserves_non_delivery_reason; do
+            grep -F "$name ... ok" "$RUNNER_TEMP/rf2010-host-tests.log"
+          done
+          cargo build --locked --profile ci -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            dir="$(cd -- "${CARGO_TARGET_DIR:-target}/ci" && pwd -W)"
+            suffix=".exe"
+          else
+            dir="$(cd -- "${CARGO_TARGET_DIR:-target}/ci" && pwd -P)"
+            suffix=""
+          fi
+          export RUVIFORM_RF1730_VST3_L1_RUNNER="$dir/ruviform-plugin-test-vst3-l1-runner$suffix"
+          export RUVIFORM_RF1730_CLAP_L1_RUNNER="$dir/ruviform-plugin-test-clap-l1-runner$suffix"
+          for name in quiesced_capture::real_abi_quiesced_capture_vst3 quiesced_capture::real_abi_quiesced_capture_clap; do
+            listed="$(cargo test --locked --profile ci -p ruviform-plugin-host --test l1_supervisor_real_abi_e2e "$name" -- --ignored --exact --list)"
+            printf '%s\n' "$listed"
+            test "$(grep -c ': test$' <<<"$listed")" = 1
+            cargo test --locked --profile ci -p ruviform-plugin-host --test l1_supervisor_real_abi_e2e "$name" -- --ignored --exact --nocapture --test-threads=1
+          done
