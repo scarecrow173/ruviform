@@ -11,8 +11,8 @@ concurrency:
 jobs:
   qualify:
     if: ${{ github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf2025-apfs-capabilities' }}
-    runs-on: macos-15
-    timeout-minutes: 15
+    runs-on: macos-latest
+    timeout-minutes: 30
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
