@@ -1,0 +1,66 @@
+name: dot-qa-rf2001-dedicated-candidate
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  worker-and-real-abi:
+    if: github.event.pull_request.head.ref == 'dot-qa/rf2001-dedicated-candidate'
+    name: worker-and-real-abi (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Check out immutable product SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 271239562e40e6c1b498c591245b4dd1c2abcd87
+          persist-credentials: false
+      - name: Confirm exact product SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 271239562e40e6c1b498c591245b4dd1c2abcd87
+      - name: Set up locked Rust toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - name: Start read-only compiler cache
+        uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Non-L1 rejection and real worker timeout
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-host --lib composite::tests::dedicated_instantiation_rejects_non_audio_l1_routes_before_mint -- --exact --nocapture | tee "$RUNNER_TEMP/reject.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/reject.log"
+          cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e composite_e2e::dedicated_candidate_restore_timeout_keeps_bundled_pool_live -- --exact --nocapture | tee "$RUNNER_TEMP/worker.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/worker.log"
+      - name: Build actual stateful VST3 and CLAP fixtures and runners
+        shell: bash
+        run: cargo build --locked --profile ci -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
+      - name: Real VST3 and CLAP dedicated candidates: PID, state, PCM and termination
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$(cargo metadata --locked --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).target_directory')"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            dir="$(cd "$target/ci" && pwd -W)"
+            exe=.exe
+          else
+            dir="$(cd "$target/ci" && pwd -P)"
+            exe=
+          fi
+          export RUVIFORM_RF1730_VST3_L1_RUNNER="$dir/ruviform-plugin-test-vst3-l1-runner$exe"
+          export RUVIFORM_RF1730_CLAP_L1_RUNNER="$dir/ruviform-plugin-test-clap-l1-runner$exe"
+          cargo test --locked --profile ci -p ruviform-plugin-host --lib composite::dedicated_candidate_tests::dedicated_candidate_real_ -- --ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/abi.log"
+          grep -F '2 passed; 0 failed' "$RUNNER_TEMP/abi.log"
