@@ -243,9 +243,16 @@ pub struct OutOfProcessSpec {
     /// shortens the environment-dependent spawn deadline.
     pub spawn_timeout: Duration,
     /// Defined timeout for every post-mint `Reply` wait (default
-    /// **10 s**); a timed-out command converges the instance to
-    /// `Failed`. The pre-mint handshake waits use `spawn_timeout`,
-    /// not this value.
+    /// **10 s**); the initiating post-mint command returns
+    /// [`HostError::CommandTimeout`] and converges the child to
+    /// `Failed`. This deadline cannot distinguish a slow healthy
+    /// hook from a wedge. State restore and editor open can require
+    /// a longer bound; choose this route's timeout accordingly
+    /// before registration. After a timeout, recreate the instance
+    /// and restore a known-good state; the old hook may have been
+    /// interrupted, and its completion is not confirmed.
+    /// With Bundled isolation a deadline kills co-resident instances
+    /// too. The pre-mint handshake waits use `spawn_timeout`.
     pub command_timeout: Duration,
     /// Child-process isolation for this route (default
     /// [`OutOfProcessIsolation::Bundled`]) — see the enum for the
