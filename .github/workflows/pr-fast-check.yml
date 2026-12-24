@@ -118,11 +118,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 64d5d5d76cd4caf8605be7b028ad33e4d0fd60cc
+          ref: 49bf085f9e08457c25425ad215a12cfb40a8705a
           persist-credentials: false
       - name: Verify exact product SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = 64d5d5d76cd4caf8605be7b028ad33e4d0fd60cc
+        run: test "$(git rev-parse HEAD)" = 49bf085f9e08457c25425ad215a12cfb40a8705a
       - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust sccache
@@ -140,6 +140,10 @@ jobs:
           cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib hidden_native_window_exists -- --nocapture
           cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib runner_window_attribution -- --nocapture
           cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib short_rt_pump_window -- --nocapture
+      - name: Build both real ABI test plugins and dedicated runners
+        run: cargo build --locked -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
+      - name: Verify real ABI floating HWND lifecycle and explicit visibility without physical-screen input
+        run: cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib native_l1_floating_window_roundtrip_real_abi -- --ignored --nocapture --test-threads=1
       - name: Verify real scenario timeout/cancellation boundary without an interactive desktop
         shell: bash
         run: |

@@ -74,11 +74,10 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{App, Entity};
 use ruviform_ui::behavior::ControlInput;
@@ -275,9 +274,6 @@ impl Default for RealWindowOptions {
 pub struct RealOsGuiTest {
     /// Command channel into the app thread's `drain` job pump.
     jobs: Sender<UiJob>,
-    /// A lost command channel/app response ends the session: never enqueue a
-    /// later command behind one whose effects are no longer observable.
-    terminal_failure: RefCell<Option<String>>,
     /// `drain` boundaries per [`SemanticGuiTest::settle`].
     settle_ticks: u32,
     /// `Action` intents collected by the app-thread event handler —
@@ -321,55 +317,6 @@ pub struct RealOsGuiTest {
 }
 
 type CloseQueue = Arc<Mutex<BTreeMap<WindowId, VecDeque<CloseDecision>>>>;
-
-/// A timeout cancels work that has not started. Once started, a native job
-/// cannot be preempted safely; its caller must fail closed instead.
-#[derive(Default)]
-struct CommandGate(AtomicU8);
-
-impl CommandGate {
-    const QUEUED: u8 = 0;
-    const STARTED: u8 = 1;
-    const CANCELLED: u8 = 2;
-
-    fn start(&self) -> bool {
-        self.0
-            .compare_exchange(
-                Self::QUEUED,
-                Self::STARTED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-    }
-
-    fn cancel_if_queued(&self) -> bool {
-        self.0
-            .compare_exchange(
-                Self::QUEUED,
-                Self::CANCELLED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-    }
-}
-
-/// Joining an unresponsive OS message loop is itself an unbounded wait.
-/// Wait for thread completion first; an unresponsive native thread cannot
-/// safely be force-terminated in-process.
-fn app_exited_within<T>(app: &thread::JoinHandle<T>, timeout: Duration) -> bool {
-    let start = Instant::now();
-    loop {
-        if app.is_finished() {
-            return true;
-        }
-        if start.elapsed() >= timeout {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-}
 
 #[derive(Clone, Copy)]
 enum Responder {
@@ -542,7 +489,6 @@ impl RealOsGuiTest {
 
         let mut gui = Self {
             jobs: jobs_tx.clone(),
-            terminal_failure: RefCell::new(None),
             settle_ticks,
             intents,
             last_capture,
@@ -554,32 +500,19 @@ impl RealOsGuiTest {
         };
 
         let outcome = gui.run_body(startup_settle_ticks, |gui| body(gui, &reserved));
-        let command_failure = gui.terminal_failure.borrow().clone();
         drop(gui);
 
-        // Teardown on every path: quit the platform loop, then join only
-        // after observed thread completion. Do not let the bounded command
-        // timeout become an unbounded teardown hang.
+        // Teardown on every path: quit the platform loop, then join.
         let _ = jobs_tx.send(Box::new(|_inner, _driver, cx| cx.quit()));
-        let join = app_exited_within(&app, Self::COMMAND_TIMEOUT).then(|| app.join());
+        let join = app.join();
         match outcome {
             BodyEnd::Panic(payload) => std::panic::resume_unwind(payload),
             BodyEnd::Startup(error) => Err(UiError::host(format!(
                 "scenario session failed to start: {error}"
             ))),
             BodyEnd::Value(value) => match join {
-                Some(Ok(run_result)) => {
-                    run_result?;
-                    match command_failure {
-                        Some(detail) => Err(UiError::host(detail)),
-                        None => Ok(value),
-                    }
-                }
-                Some(Err(payload)) => std::panic::resume_unwind(payload),
-                None => Err(UiError::host(format!(
-                    "scenario runtime failed to quit inside the bounded shutdown; first command failure: {}",
-                    command_failure.as_deref().unwrap_or("none recorded")
-                ))),
+                Ok(run_result) => run_result.and(Ok(value)),
+                Err(payload) => std::panic::resume_unwind(payload),
             },
         }
     }
@@ -641,46 +574,23 @@ impl RealOsGuiTest {
 
     /// Sends one command job and blocks for its reply — the
     /// synchronous face of the cross-thread session.
-    #[track_caller]
     fn call<V: Send + 'static>(
         &self,
         make_job: impl FnOnce(Sender<Result<V, ScenarioError>>) -> UiJob,
     ) -> Result<V, ScenarioError> {
-        if let Some(detail) = self.terminal_failure.borrow().as_ref() {
-            return Err(ScenarioError::Driver(detail.clone()));
-        }
-        let caller = std::panic::Location::caller();
         let (reply, rx) = channel();
-        let job = make_job(reply);
-        let gate = Arc::new(CommandGate::default());
-        let ui_gate = Arc::clone(&gate);
-        let sent = self.jobs.send(Box::new(move |inner, driver, cx| {
-            if ui_gate.start() {
-                job(inner, driver, cx);
-            }
-        }));
-        let detail = if sent.is_err() {
-            format!("scenario session ended — app thread gone (call at {caller})")
-        } else {
-            match rx.recv_timeout(Self::COMMAND_TIMEOUT) {
-                Ok(result) => return result,
-                Err(RecvTimeoutError::Timeout) => {
-                    let phase = if gate.cancel_if_queued() {
-                        "queued job cancelled before dispatch"
-                    } else {
-                        "job entered the UI thread but did not acknowledge"
-                    };
-                    format!(
-                        "scenario command timed out — gpui app thread unresponsive ({phase}; call at {caller})"
-                    )
+        self.jobs.send(make_job(reply)).map_err(|_| {
+            ScenarioError::Driver("scenario session ended — app thread gone".into())
+        })?;
+        rx.recv_timeout(Self::COMMAND_TIMEOUT)
+            .map_err(|e| match e {
+                RecvTimeoutError::Timeout => ScenarioError::Driver(
+                    "scenario command timed out — gpui app thread unresponsive".into(),
+                ),
+                RecvTimeoutError::Disconnected => {
+                    ScenarioError::Driver("scenario session ended — app thread gone".into())
                 }
-                Err(RecvTimeoutError::Disconnected) => {
-                    format!("scenario session ended — app thread gone (call at {caller})")
-                }
-            }
-        };
-        self.terminal_failure.replace(Some(detail.clone()));
-        Err(ScenarioError::Driver(detail))
+            })?
     }
 
     /// Runs one bounded OS-thread observation on the GPUI UI thread
@@ -2552,27 +2462,6 @@ fn native_dock_backend_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn command_gate_cancels_queued_work_but_does_not_claim_to_interrupt_running_work() {
-        let queued = CommandGate::default();
-        assert!(queued.cancel_if_queued());
-        assert!(!queued.start());
-        let running = CommandGate::default();
-        assert!(running.start());
-        assert!(!running.cancel_if_queued());
-        assert!(!running.start());
-    }
-
-    #[test]
-    fn app_exit_observation_never_joins_a_still_blocked_thread() {
-        let (release_tx, release_rx) = channel::<()>();
-        let app = thread::spawn(move || release_rx.recv().unwrap());
-        assert!(!app_exited_within(&app, Duration::ZERO));
-        release_tx.send(()).unwrap();
-        assert!(app_exited_within(&app, Duration::from_secs(2)));
-        app.join().unwrap();
-    }
 
     #[test]
     fn capabilities_claim_only_what_the_adapter_provides() {

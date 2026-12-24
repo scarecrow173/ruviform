@@ -35,6 +35,7 @@
 
 use crate::error::UiError;
 use crate::ipc::{Event, Intent};
+use crate::view::{ViewHost, ViewSpec};
 use crate::window::{CloseDecision, MonitorInfo, WindowId};
 
 /// Logical size in logical pixels (unscaled, before the window's
@@ -289,6 +290,43 @@ pub trait WindowDriver {
     /// requested. A failed create leaves no observable window
     /// behind.
     fn create_window(&mut self, spec: &WindowSpec) -> Result<WindowId, UiError>;
+
+    /// Reserves a content-bearing window with an already mounted view
+    /// host, using the backend's default appearance. The host's attach
+    /// epoch must come from the consumer's session allocator. The same
+    /// lifecycle and failure contract as `create_window` applies; no
+    /// fixture/placeholder window is substituted.
+    ///
+    /// # Errors
+    /// `Unsupported` if the driver cannot mount consumer views; `Host`
+    /// if the supplied host has no mounted spec. Other errors follow
+    /// `create_window`.
+    fn create_mounted_window(
+        &mut self,
+        _spec: &WindowSpec,
+        _host: ViewHost,
+    ) -> Result<WindowId, UiError> {
+        Err(UiError::unsupported(
+            "create_mounted_window",
+            "driver does not mount consumer views",
+        ))
+    }
+
+    /// Queues a replacement spec for a content-bearing window, including
+    /// one reserved but not yet ready. Acceptance does not acknowledge a
+    /// later asynchronous application; a rejected spec must leave the
+    /// previous tree in place.
+    ///
+    /// # Errors
+    /// `Unsupported` if the driver lacks this operation or the
+    /// window has no mounted view; `Host` if the window is unknown.
+    /// The call must never report success for an absent mount.
+    fn update_mounted_window(&mut self, _window: WindowId, _spec: ViewSpec) -> Result<(), UiError> {
+        Err(UiError::unsupported(
+            "update_mounted_window",
+            "driver does not mount consumer views",
+        ))
+    }
 
     /// Requests a new logical size for `window`.
     ///

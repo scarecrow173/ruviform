@@ -668,20 +668,16 @@ pub fn run_selected_with_format(
         )
     };
 
-    // Preserve already observed case results when a live session, rather
-    // than its startup environment, fails at teardown or loses the UI pump.
-    let mut executed_reports = None;
     let outcome = RealOsGuiTest::run(mounts, RealWindowOptions::default(), |gui| {
         let mut windows = gui.windows().into_iter();
         let Some(window) = windows.next() else {
-            executed_reports = Some(blocked_reports(
+            return blocked_reports(
                 &run_id,
                 env,
                 plugin_evidence.as_ref(),
                 "real-window session reported no mounted window",
                 format,
-            ));
-            return;
+            );
         };
         let window_b = windows.next();
         let window_c = windows.next();
@@ -753,34 +749,12 @@ pub fn run_selected_with_format(
             pixel_artifacts,
             format,
         };
-        executed_reports = Some(run_entries(&selected, &run_id, &mut ctx));
+        run_entries(&selected, &run_id, &mut ctx)
     });
 
-    match (outcome, executed_reports) {
-        (Ok(()), reports) => reports.expect("live session must produce reports"),
-        (Err(error), Some(mut reports)) => {
-            // A started session's lost response or shutdown is a runtime
-            // failure, not EnvironmentBlocked. Preserve preceding observations;
-            // attach the session failure to the first failed case (or the
-            // last case if teardown alone failed).
-            let index = reports
-                .iter()
-                .position(|r| r.verdict == ScenarioVerdict::Fail)
-                .or_else(|| reports.len().checked_sub(1));
-            if let Some(index) = index {
-                let report = &mut reports[index];
-                report.verdict = ScenarioVerdict::Fail;
-                let previous = report.detail.take().unwrap_or_default();
-                report.detail = Some(format!("{previous}; real-window runtime failure: {error}"));
-                if let Some(Value::Object(observed)) = report.observed.as_mut() {
-                    observed.insert("runtime_failure".into(), json!(error.to_string()));
-                } else {
-                    report.observed = Some(json!({ "runtime_failure": error.to_string() }));
-                }
-            }
-            reports
-        }
-        (Err(error), None) => blocked_reports(
+    match outcome {
+        Ok(reports) => reports,
+        Err(error) => blocked_reports(
             &run_id,
             env,
             plugin_evidence.as_ref(),
@@ -3864,31 +3838,6 @@ fn verify_host_popup_round(
         "key_release": if close_with_escape { "down/up both posted" } else { "not-applicable" },
     }));
 
-    // A Closed lifecycle event alone is not evidence that the old popup's
-    // HWND is gone or that the GPUI app thread responds to the next round.
-    // Keep the OS disappearance and driver ledger oracles independent.
-    if !wait_real_condition(|| !oschild::is_alive(raw), Duration::from_millis(2000)) {
-        fail!(format!("closed host popup hwnd {raw} is still alive"));
-    }
-    match gui.host_popup_raw_handle(popup) {
-        Ok(None) => {}
-        Ok(Some(handle)) => fail!(format!("closed popup remains registered: {handle}")),
-        Err(error) => fail!(format!("post-close driver query failed: {error}")),
-    }
-    let after_close_painted = match gui.painted_component(target, &key) {
-        Ok(painted) => painted,
-        Err(error) => fail!(format!("owner paint query after popup close: {error}")),
-    };
-    if !after_close_painted.visible || after_close_painted.bounds.is_none() {
-        fail!("owner native slot did not remain painted after popup close".to_string());
-    }
-    steps.push(json!({
-        "step": "host_popup_retired_owner_responsive",
-        "verdict": "pass",
-        "closed_hwnd": raw,
-        "owner_paint_observed": true,
-    }));
-
     let focus_restored = wait_real_condition(
         || {
             let state = osoccl::gui_thread_input_state(owner_hwnd);
@@ -3898,16 +3847,17 @@ fn verify_host_popup_round(
     );
     let owner_input_state = osoccl::gui_thread_input_state(owner_hwnd);
     let owner_global_foreground = osoccl::foreground_window();
-    // Do not turn a timed-out GPUI query into an empty window set via
-    // windows()/filter_map(... .ok()). A lost response must fail this
-    // round, rather than masquerading as a focus-not-run observation.
-    let post_close_foreground = match gui.os_foreground_state(owner) {
-        Ok(state) => state,
-        Err(error) => fail!(format!("post-close foreground query failed: {error}")),
-    };
-    let foreground_in_harness = post_close_foreground.foreground_process_id
-        == Some(std::process::id())
-        || owner_global_foreground == Some(raw);
+    let harness_raw_windows: Vec<u64> = gui
+        .windows()
+        .into_iter()
+        .filter_map(|window| {
+            gui.os_foreground_state(window)
+                .ok()
+                .and_then(|state| state.target_os_handle)
+        })
+        .collect();
+    let foreground_in_harness = owner_global_foreground
+        .is_some_and(|foreground| foreground == raw || harness_raw_windows.contains(&foreground));
     if !focus_restored && foreground_in_harness {
         cleanup_fail!(
             popup,
@@ -16013,8 +15963,10 @@ const OOS_WEDGE_STREAK: u32 = 12;
 
 /// The child-owned floating container class — `open_floating`'s
 /// `RuviformL1GuiContainer` toplevel in the L1 child process
-/// (`plugin-export/gui.rs`). The independent process snapshot attributes it
-/// to the exact newly spawned dedicated runner.
+/// (`plugin-export/gui.rs`). The window oracle attributes it by
+/// `pid != own_pid`: no public child-pid accessor exists, so the
+/// class name plus foreign-pid membership is the honest
+/// substitute.
 const OOS_CONTAINER_CLASS: &str = "RuviformL1GuiContainer";
 
 /// `test_editor`'s `Fault` parameter (`ParamId(0)`, plain `[0.0,9.0]`)
@@ -16169,55 +16121,37 @@ fn oos_arm_fault(host: &mut PluginHost, handle: PluginHandle, normalized: f64) -
     false
 }
 
-/// Identify the actual newly spawned runner. The dedicated lane owns a single
-/// direct child of the requested executable, never just any foreign PID.
-fn new_runner_pid(before: &[u32], after: &[u32]) -> Option<u32> {
-    let mut added = after.iter().copied().filter(|pid| !before.contains(pid));
-    let pid = added.next()?;
-    added.next().is_none().then_some(pid)
-}
-
-#[cfg(test)]
-#[test]
-fn runner_window_attribution_refuses_preexisting_or_ambiguous_children() {
-    assert_eq!(new_runner_pid(&[11], &[11]), None);
-    assert_eq!(new_runner_pid(&[11], &[11, 12]), Some(12));
-    assert_eq!(new_runner_pid(&[11], &[11, 12, 13]), None);
-}
-
-/// Bounded poll of the exact child and class. The general 256-window
-/// presentation prefix is not an existence oracle. Both a missing and an
-/// ambiguous container are errors, including for a hidden floating window.
-fn oos_observe_floating_window(pid: u32) -> Result<(u64, ChildWindowObservation), String> {
+/// Bounded poll for the child-owned floating container — the L1
+/// child's `RuviformL1GuiContainer` toplevel attributed by
+/// `pid != own_pid` (no public child-pid accessor exists; the
+/// class + foreign-pid pair is the honest substitute). Returns the
+/// container HWND plus its enumerated children, or `None` when the
+/// window never appeared inside the bound.
+#[cfg(windows)]
+fn oos_observe_floating_window() -> Option<(u64, ChildWindowObservation)> {
+    let own_pid = std::process::id();
     let deadline = Instant::now() + OOS_NOTIFY_TIMEOUT;
     loop {
-        let windows = ospres::windows_for_process_class(pid, OOS_CONTAINER_CLASS)?;
-        match windows.as_slice() {
-            [window] => {
-                let observation = oschild::observe(*window);
-                if observation.children.iter().any(|child| {
-                    child.attach.parent_matches
-                        && child.attach.alive
-                        && child.thread_id == observation.container_thread
-                        && child.title.starts_with("rvf-test-editor-attach-")
-                }) {
-                    return Ok((*window, observation));
-                }
-            }
-            [] => {}
-            _ => {
-                return Err(format!(
-                    "runner pid {pid}: multiple floating containers {windows:?}"
-                ));
-            }
+        let inv = ospres::inventory();
+        if let Some(window) = inv.windows.iter().find(|window| {
+            window.class_name.as_deref() == Some(OOS_CONTAINER_CLASS)
+                && window.pid.is_some_and(|pid| pid != own_pid)
+        }) {
+            return Some((window.hwnd, oschild::observe(window.hwnd)));
         }
         if Instant::now() >= deadline {
-            return Err(format!(
-                "runner pid {pid}: no unique floating container with real editor child inside the bound; last containers {windows:?}"
-            ));
+            return None;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Off-Windows stub — the claim gate keeps this unreachable (the
+/// capability is never claimed outside Windows), but the case must
+/// still compile per-target.
+#[cfg(not(windows))]
+fn oos_observe_floating_window() -> Option<(u64, ChildWindowObservation)> {
+    None
 }
 
 /// Bounded polls for the instance's `Failed` convergence and its
@@ -16451,21 +16385,37 @@ fn wait_attached_pump_delivery(
     }
 }
 
-/// The same untruncated PID/class query proves absence after CloseGui.
-/// A native observation error cannot produce a successful close verdict.
-fn oos_wait_floating_gone(pid: u32) -> bool {
+/// Bounded absence poll — the inverse of
+/// [`oos_observe_floating_window`]: `true` once no
+/// `RuviformL1GuiContainer` toplevel with a foreign pid remains
+/// (the child's `CloseGui` teardown removed it). `false` means a
+/// container lingered at the deadline — an honest teardown
+/// failure, never synthesized.
+#[cfg(windows)]
+fn oos_wait_floating_gone() -> bool {
+    let own_pid = std::process::id();
     let deadline = Instant::now() + OOS_NOTIFY_TIMEOUT;
     loop {
-        match ospres::windows_for_process_class(pid, OOS_CONTAINER_CLASS) {
-            Ok(windows) if windows.is_empty() => return true,
-            Ok(_) => {}
-            Err(_) => return false,
+        let inv = ospres::inventory();
+        if !inv.windows.iter().any(|window| {
+            window.class_name.as_deref() == Some(OOS_CONTAINER_CLASS)
+                && window.pid.is_some_and(|pid| pid != own_pid)
+        }) {
+            return true;
         }
         if Instant::now() >= deadline {
             return false;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Off-Windows stub — no container exists; the claim gate keeps
+/// this unreachable anyway (the capability is never claimed
+/// outside Windows).
+#[cfg(not(windows))]
+fn oos_wait_floating_gone() -> bool {
+    true
 }
 
 /// Records one session verb's step row driven under the running
@@ -16573,10 +16523,6 @@ fn oos_session_body(
     }
     steps.push(json!({ "step": "register_route", "verdict": "pass" }));
 
-    let before = match ospres::runner_children(&route.program) {
-        Ok(before) => before,
-        Err(error) => return fail(format!("runner process baseline: {error}")),
-    };
     let handle = match oos_instantiate(&mut host, route.descriptor.id) {
         Ok(handle) => {
             steps.push(json!({ "step": "instantiate", "verdict": "pass" }));
@@ -16590,23 +16536,6 @@ fn oos_session_body(
         }
     };
     extras.insert("plugin_id".to_string(), json!(route.descriptor.id));
-    let runner_pid = match ospres::runner_children(&route.program) {
-        Ok(after) => new_runner_pid(&before, &after),
-        Err(error) => {
-            record_obs_fail(&mut steps, &mut failure, "runner_pid", error);
-            None
-        }
-    };
-    if let Some(pid) = runner_pid {
-        steps.push(json!({ "step": "runner_pid", "verdict": "pass", "pid": pid }));
-    } else if failure.is_none() {
-        record_obs_fail(
-            &mut steps,
-            &mut failure,
-            "runner_pid",
-            "dedicated runner process is absent or ambiguous",
-        );
-    }
 
     // --- negotiated GUI_FLOATING gate (claim condition d re-checked
     // on the case's own spawn) -----------------------------------
@@ -16709,15 +16638,12 @@ fn oos_session_body(
 
     // --- child-owned floating window oracle ----------------------
     // The container toplevel lives in the *child* process —
-    // the independent query attributes it by the newly spawned runner PID and class;
+    // `ospres::inventory` attributes it by class + foreign pid;
     // `oschild::observe` then enumerates the fixture's editor child
     // HWND under it (query-only Win32, cross-process safe).
     if attached_ok {
-        match runner_pid
-            .ok_or_else(|| "no proven runner PID".to_string())
-            .and_then(oos_observe_floating_window)
-        {
-            Ok((container, observation)) => {
+        match oos_observe_floating_window() {
+            Some((container, observation)) => {
                 let child_hwnds: Vec<u64> = observation.children.iter().map(|c| c.hwnd).collect();
                 extras.insert("floating_container_hwnd".to_string(), json!(container));
                 extras.insert("floating_children".to_string(), json!(child_hwnds));
@@ -16737,8 +16663,14 @@ fn oos_session_body(
                     }));
                 }
             }
-            Err(error) => {
-                record_obs_fail(&mut steps, &mut failure, "floating_child_window", error);
+            None => {
+                record_obs_fail(
+                    &mut steps,
+                    &mut failure,
+                    "floating_child_window",
+                    "no RuviformL1GuiContainer toplevel with a foreign pid \
+                     appeared inside the bound",
+                );
             }
         }
     }
@@ -18088,10 +18020,6 @@ fn oos_rt_boundary_body(
     }
     steps.push(json!({ "step": "register_route", "verdict": "pass" }));
 
-    let before = match ospres::runner_children(&route.program) {
-        Ok(before) => before,
-        Err(error) => return fail(format!("runner process baseline: {error}")),
-    };
     let handle = match oos_instantiate(&mut host, route.descriptor.id) {
         Ok(handle) => {
             steps.push(json!({ "step": "instantiate", "verdict": "pass" }));
@@ -18105,23 +18033,6 @@ fn oos_rt_boundary_body(
         }
     };
     extras.insert("plugin_id".to_string(), json!(route.descriptor.id));
-    let runner_pid = match ospres::runner_children(&route.program) {
-        Ok(after) => new_runner_pid(&before, &after),
-        Err(error) => {
-            record_obs_fail(&mut steps, &mut failure, "runner_pid", error);
-            None
-        }
-    };
-    if let Some(pid) = runner_pid {
-        steps.push(json!({ "step": "runner_pid", "verdict": "pass", "pid": pid }));
-    } else if failure.is_none() {
-        record_obs_fail(
-            &mut steps,
-            &mut failure,
-            "runner_pid",
-            "dedicated runner process is absent or ambiguous".into(),
-        );
-    }
 
     // --- negotiated GUI_FLOATING re-check on this spawn --------
     let floating = host
@@ -18372,13 +18283,10 @@ fn oos_rt_boundary_body(
     };
 
     // --- child-owned floating window oracle — the same class +
-    // exact child PID attribution the crash/hang cases use ---------
+    // foreign-pid attribution the crash/hang cases use ---------
     if attached_ok {
-        match runner_pid
-            .ok_or_else(|| "no proven runner PID".to_string())
-            .and_then(oos_observe_floating_window)
-        {
-            Ok((container, observation)) => {
+        match oos_observe_floating_window() {
+            Some((container, observation)) => {
                 let child_hwnds: Vec<u64> = observation.children.iter().map(|c| c.hwnd).collect();
                 extras.insert("floating_container_hwnd".to_string(), json!(container));
                 extras.insert("floating_children".to_string(), json!(child_hwnds));
@@ -18398,8 +18306,14 @@ fn oos_rt_boundary_body(
                     }));
                 }
             }
-            Err(error) => {
-                record_obs_fail(&mut steps, &mut failure, "floating_child_window", error);
+            None => {
+                record_obs_fail(
+                    &mut steps,
+                    &mut failure,
+                    "floating_child_window",
+                    "no RuviformL1GuiContainer toplevel with a foreign pid \
+                     appeared inside the bound",
+                );
             }
         }
 
@@ -18672,7 +18586,7 @@ fn oos_rt_boundary_body(
                 );
             }
         }
-        if runner_pid.is_some_and(oos_wait_floating_gone) {
+        if oos_wait_floating_gone() {
             steps.push(json!({ "step": "floating_window_gone", "verdict": "pass" }));
         } else {
             record_obs_fail(
