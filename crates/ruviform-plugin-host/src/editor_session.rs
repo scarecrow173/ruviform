@@ -1406,7 +1406,7 @@ impl PluginEditorSession {
     }
 
     /// Ordinary hook refusals leave the editor live. Positive evidence that
-    /// its HWND/slot has been lost is different: converge exactly once to a
+    /// its native owner/slot has been lost is different: converge once to a
     /// terminal session without publishing a synthetic Hidden/Closed event.
     fn observe_live_window_result(
         &mut self,

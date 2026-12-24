@@ -453,6 +453,7 @@ mod host_lifecycle {
         session
             .recover(&mut ops, &lease(), SIZE, AttachMode::Floating)
             .unwrap();
+        drop(ops);
         assert_eq!(
             session.drain_events(),
             vec![
