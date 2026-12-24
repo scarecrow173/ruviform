@@ -883,8 +883,8 @@ mod imp {
 
     use super::{
         GCS_COMPSTR_BIT, ImeDeliveredMessage, ImeDelivery, ImeProbe, InputLocale, OsImeOutcome,
-        WM_CHAR_ID, WM_IME_CHAR_ID, WM_IME_COMPOSITION_ID, WM_IME_ENDCOMPOSITION_ID, WM_IME_KEYUP_ID,
-        WM_IME_SETCONTEXT_ID, WM_IME_STARTCOMPOSITION_ID, analyze,
+        WM_CHAR_ID, WM_IME_CHAR_ID, WM_IME_COMPOSITION_ID, WM_IME_ENDCOMPOSITION_ID,
+        WM_IME_KEYUP_ID, WM_IME_SETCONTEXT_ID, WM_IME_STARTCOMPOSITION_ID, analyze,
     };
 
     /// The real IMM32/Win32 probe.
