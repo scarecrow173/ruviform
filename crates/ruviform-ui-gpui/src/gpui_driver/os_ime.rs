@@ -266,6 +266,27 @@ pub fn message_name(message: u32) -> &'static str {
     }
 }
 
+/// Active input locale observed from one native layout query. The
+/// low word is the language identifier; the remaining bits identify
+/// the layout. An IME association alone does not establish a language.
+#[derive(Clone, Copy)]
+struct InputLocale {
+    hkl: usize,
+    is_ime: bool,
+}
+
+impl InputLocale {
+    fn language_id(self) -> u16 {
+        u16::try_from(self.hkl & usize::from(u16::MAX)).expect("masked LANGID")
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ProfileRequirement {
+    AnyIme,
+    JapaneseRomaji,
+}
+
 /// The OS seam the drive + preflight algorithms run against — the
 /// IMM32 calls plus the thread/focus queries they depend on. The
 /// Windows backend implements it with Win32; unit tests substitute a
@@ -311,11 +332,11 @@ trait ImeProbe {
     /// `ImmNotifyIME(ctx, NI_COMPOSITIONSTR, op)` — accepted or
     /// refused. `op` is `CPS_COMPLETE_OP`/`CPS_CANCEL_OP`.
     fn notify(&self, ctx: u64, op: u32) -> bool;
-    /// `ImmIsIME(GetKeyboardLayout(tid))` — the caller thread's active
-    /// layout is an IME (a non-IME layout still hands out input
-    /// contexts, so this check is what separates real IME presence
-    /// from a silent no-op composition).
-    fn layout_is_ime(&self) -> bool;
+    /// `GetKeyboardLayout(tid)` and `ImmIsIME(hkl)` for that exact
+    /// layout on the caller's thread. Keep both the input language and
+    /// IME association; neither an input context nor an IME association
+    /// establishes a particular language profile.
+    fn input_locale(&self) -> Option<InputLocale>;
     /// `ImmGetDefaultIMEWnd(hwnd) != 0` — an IME UI window exists for
     /// the target's thread.
     fn default_ime_window(&self, hwnd: u64) -> bool;
@@ -349,7 +370,7 @@ fn drive_inner(probe: &dyn ImeProbe, hwnd: u64, text: &str) -> OsImeOutcome {
             reason: "empty composition text — nothing to drive".to_string(),
         };
     }
-    let prepared = match prepare_context(probe, hwnd) {
+    let prepared = match prepare_context(probe, hwnd, ProfileRequirement::AnyIme) {
         Ok(prepared) => prepared,
         Err(outcome) => return outcome,
     };
@@ -395,7 +416,11 @@ struct PreparedContext {
 /// The shared preconditions of every IME drive: live caller-owned
 /// `hwnd` → focus → input context → open conversion window (opened
 /// here when closed, restored by [`release_prepared`]).
-fn prepare_context(probe: &dyn ImeProbe, hwnd: u64) -> Result<PreparedContext, OsImeOutcome> {
+fn prepare_context(
+    probe: &dyn ImeProbe,
+    hwnd: u64,
+    requirement: ProfileRequirement,
+) -> Result<PreparedContext, OsImeOutcome> {
     let owner = probe.owner_thread(hwnd);
     let caller = probe.current_thread();
     if owner == 0 {
@@ -412,6 +437,10 @@ fn prepare_context(probe: &dyn ImeProbe, hwnd: u64) -> Result<PreparedContext, O
             ),
         });
     }
+    // Reject a mismatched typed-input profile before changing focus,
+    // opening a context or injecting keys. Check again after focus:
+    // Windows can change the active input profile on a focus change.
+    require_typed_profile(probe, requirement)?;
     if !probe.focused(hwnd) {
         return Err(OsImeOutcome::EnvironmentBlocked {
             detail: "SetFocus did not leave the target focused — WM_IME_* \
@@ -419,6 +448,7 @@ fn prepare_context(probe: &dyn ImeProbe, hwnd: u64) -> Result<PreparedContext, O
                 .to_string(),
         });
     }
+    require_typed_profile(probe, requirement)?;
     let Some(ctx) = probe.context(hwnd) else {
         return Err(OsImeOutcome::EnvironmentBlocked {
             detail: "ImmGetContext returned no input context — the thread \
@@ -438,6 +468,21 @@ fn prepare_context(probe: &dyn ImeProbe, hwnd: u64) -> Result<PreparedContext, O
         ctx,
         was_open,
     })
+}
+
+fn require_typed_profile(
+    probe: &dyn ImeProbe,
+    requirement: ProfileRequirement,
+) -> Result<(), OsImeOutcome> {
+    if let ProfileRequirement::JapaneseRomaji = requirement {
+        let check = japanese_romaji_profile(probe.input_locale());
+        if !check.effective {
+            return Err(OsImeOutcome::EnvironmentBlocked {
+                detail: check.detail,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Restores the open status [`prepare_context`] saved and releases
@@ -484,8 +529,10 @@ enum TypedPumpPoint {
 /// observable through real key input.
 ///
 /// `romaji` must be lowercase ASCII letters (`"ka"` → composition
-/// `か`); the committed text is whatever the IME produces for the
-/// unconverted composition. `pump` runs after the romaji keys and
+/// `か`). This drive specifically requires the active Japanese IME
+/// profile; an IME associated with a different language is not a
+/// valid prerequisite. The committed text is whatever the IME
+/// produces for the unconverted composition. `pump` runs after the romaji keys and
 /// again after Enter — keystroke input is queued, and the drive
 /// typically executes on the target's own UI thread, so the thread
 /// must pump for the input to be processed at all.
@@ -504,7 +551,7 @@ fn typed_drive_inner(
             ),
         };
     }
-    let prepared = match prepare_context(probe, hwnd) {
+    let prepared = match prepare_context(probe, hwnd, ProfileRequirement::JapaneseRomaji) {
         Ok(prepared) => prepared,
         Err(outcome) => return outcome,
     };
@@ -615,15 +662,70 @@ pub fn preflight(hwnd: u64) -> PreflightReport {
             }],
         };
     }
-    preflight_inner(&imp::OsIme, hwnd)
+    preflight_inner(&imp::OsIme, hwnd, ProfileRequirement::AnyIme)
 }
 
-fn preflight_inner(probe: &dyn ImeProbe, hwnd: u64) -> PreflightReport {
+/// Preflight for the Japanese hiragana/romaji keystroke drive only.
+/// The active native input locale must explicitly identify Japanese
+/// (`LANGID` 0x0411) and have an IME association in addition to the
+/// general context/UI checks. A transient or unknown `LANGID` cannot
+/// establish the requested profile. No layout is installed or selected
+/// by this check. This is a prerequisite, not evidence of composition.
+///
+/// **RT contract:** non-RT only — test/verification path.
+#[must_use]
+pub fn preflight_typed_romaji(hwnd: u64) -> PreflightReport {
+    if !supported() {
+        return preflight(hwnd);
+    }
+    preflight_inner(&imp::OsIme, hwnd, ProfileRequirement::JapaneseRomaji)
+}
+
+fn japanese_romaji_profile(locale: Option<InputLocale>) -> PreflightCheck {
+    let (effective, detail) = match locale {
+        Some(locale) => {
+            let language = locale.language_id();
+            let effective = language == 0x0411 && locale.is_ime;
+            let qualifier = if matches!(language, 0x2000 | 0x2400 | 0) {
+                " (unknown/transient input language)"
+            } else {
+                ""
+            };
+            (
+                effective,
+                format!(
+                    "Japanese romaji requires active LANGID 0x0411 (ja-JP) with an IME; \
+                     observed HKL {:#x}, LANGID {language:#06x}, ImmIsIME={}{}",
+                    locale.hkl, locale.is_ime, qualifier
+                ),
+            )
+        }
+        None => (
+            false,
+            "Japanese romaji requires active LANGID 0x0411 (ja-JP) with an IME; \
+             no active input locale could be observed"
+                .to_string(),
+        ),
+    };
+    PreflightCheck {
+        family: "ime_japanese_romaji",
+        effective,
+        detail,
+    }
+}
+
+fn preflight_inner(
+    probe: &dyn ImeProbe,
+    hwnd: u64,
+    requirement: ProfileRequirement,
+) -> PreflightReport {
     let mut checks = Vec::new();
+    let locale = probe.input_locale();
+    let is_ime = locale.is_some_and(|locale| locale.is_ime);
     checks.push(PreflightCheck {
         family: "ime_layout",
-        effective: probe.layout_is_ime(),
-        detail: if probe.layout_is_ime() {
+        effective: is_ime,
+        detail: if is_ime {
             "caller thread's keyboard layout is an IME (ImmIsIME)".to_string()
         } else {
             "caller thread's keyboard layout is not an IME — a composition \
@@ -631,6 +733,9 @@ fn preflight_inner(probe: &dyn ImeProbe, hwnd: u64) -> PreflightReport {
                 .to_string()
         },
     });
+    if let ProfileRequirement::JapaneseRomaji = requirement {
+        checks.push(japanese_romaji_profile(locale));
+    }
     let (has_ctx, ctx_detail) = match probe.context(hwnd) {
         Some(ctx) => {
             probe.release_context(hwnd, ctx);
@@ -899,11 +1004,19 @@ mod imp {
             unsafe { ImmNotifyIME(ctx as _, NI_COMPOSITIONSTR, op, 0) != 0 }
         }
 
-        fn layout_is_ime(&self) -> bool {
-            // SAFETY: query-only layout/IME check.
+        fn input_locale(&self) -> Option<InputLocale> {
+            // SAFETY: query-only layout/IME check on the calling thread,
+            // using the same native handle for language and association.
             unsafe {
                 let hkl = GetKeyboardLayout(0);
-                !hkl.is_null() && ImmIsIME(hkl) != 0
+                if hkl.is_null() {
+                    None
+                } else {
+                    Some(InputLocale {
+                        hkl: hkl as usize,
+                        is_ime: ImmIsIME(hkl) != 0,
+                    })
+                }
             }
         }
 
@@ -1279,8 +1392,8 @@ mod imp {
         fn notify(&self, _ctx: u64, _op: u32) -> bool {
             false
         }
-        fn layout_is_ime(&self) -> bool {
-            false
+        fn input_locale(&self) -> Option<InputLocale> {
+            None
         }
         fn default_ime_window(&self, _hwnd: u64) -> bool {
             false
@@ -1349,6 +1462,8 @@ mod tests {
         open: Cell<bool>,
         set_ok: Cell<bool>,
         notify_ok: Cell<bool>,
+        layout_hkl: Cell<Option<usize>>,
+        layout_after_focus: Cell<Option<usize>>,
         layout_ime: Cell<bool>,
         ime_wnd: Cell<bool>,
         conv: Cell<(u32, u32)>,
@@ -1367,6 +1482,8 @@ mod tests {
                 open: Cell::new(true),
                 set_ok: Cell::new(true),
                 notify_ok: Cell::new(true),
+                layout_hkl: Cell::new(Some(0xe001_0411)),
+                layout_after_focus: Cell::new(None),
                 layout_ime: Cell::new(true),
                 ime_wnd: Cell::new(true),
                 conv: Cell::new((0x19, 0)),
@@ -1386,6 +1503,9 @@ mod tests {
         }
         fn focused(&self, _hwnd: u64) -> bool {
             self.calls.borrow_mut().push("focus");
+            if let Some(hkl) = self.layout_after_focus.get() {
+                self.layout_hkl.set(Some(hkl));
+            }
             self.focus_ok.get()
         }
         fn context(&self, _hwnd: u64) -> Option<u64> {
@@ -1426,8 +1546,11 @@ mod tests {
             let _ = op;
             self.notify_ok.get()
         }
-        fn layout_is_ime(&self) -> bool {
-            self.layout_ime.get()
+        fn input_locale(&self) -> Option<InputLocale> {
+            self.layout_hkl.get().map(|hkl| InputLocale {
+                hkl,
+                is_ime: self.layout_ime.get(),
+            })
         }
         fn default_ime_window(&self, _hwnd: u64) -> bool {
             self.ime_wnd.get()
@@ -1644,12 +1767,12 @@ mod tests {
     #[test]
     fn preflight_effective_only_when_all_present() {
         let probe = MockIme::live();
-        assert!(preflight_inner(&probe, 0xBEEF).effective);
+        assert!(preflight_inner(&probe, 0xBEEF, ProfileRequirement::AnyIme).effective);
         probe.layout_ime.set(false);
-        assert!(!preflight_inner(&probe, 0xBEEF).effective);
+        assert!(!preflight_inner(&probe, 0xBEEF, ProfileRequirement::AnyIme).effective);
         probe.layout_ime.set(true);
         probe.ctx.set(None);
-        let report = preflight_inner(&probe, 0xBEEF);
+        let report = preflight_inner(&probe, 0xBEEF, ProfileRequirement::AnyIme);
         assert!(!report.effective);
         assert!(
             report
@@ -1659,7 +1782,66 @@ mod tests {
         );
         probe.ctx.set(Some(1));
         probe.ime_wnd.set(false);
-        assert!(!preflight_inner(&probe, 0xBEEF).effective);
+        assert!(!preflight_inner(&probe, 0xBEEF, ProfileRequirement::AnyIme).effective);
+    }
+
+    #[test]
+    fn japanese_romaji_preflight_requires_requested_native_profile_only() {
+        let probe = MockIme::live();
+        // Even an IME-associated US layout (observed on Hosted Windows)
+        // cannot satisfy the Japanese keystroke composition contract.
+        for hkl in [0x0409_0409, 0xe001_0804, 0x2000, 0x2400] {
+            probe.layout_hkl.set(Some(hkl));
+            assert!(preflight_inner(&probe, 0xBEEF, ProfileRequirement::AnyIme).effective);
+            let typed = preflight_inner(&probe, 0xBEEF, ProfileRequirement::JapaneseRomaji);
+            assert!(!typed.effective);
+            let check = typed
+                .checks
+                .iter()
+                .find(|check| check.family == "ime_japanese_romaji")
+                .expect("typed profile observation");
+            assert!(!check.effective);
+            assert!(check.detail.contains(&format!("HKL {hkl:#x}")));
+        }
+        probe.layout_hkl.set(None);
+        assert!(!preflight_inner(&probe, 0xBEEF, ProfileRequirement::JapaneseRomaji).effective);
+        probe.layout_hkl.set(Some(0xe001_0411));
+        probe.layout_ime.set(false);
+        assert!(!preflight_inner(&probe, 0xBEEF, ProfileRequirement::JapaneseRomaji).effective);
+        probe.layout_ime.set(true);
+        assert!(preflight_inner(&probe, 0xBEEF, ProfileRequirement::JapaneseRomaji).effective);
+    }
+
+    #[test]
+    fn japanese_romaji_drive_rejects_incompatible_profile_before_any_side_effect() {
+        let probe = MockIme::live();
+        for hkl in [Some(0x0409_0409), Some(0xe001_0804), Some(0x2000), None] {
+            probe.layout_hkl.set(hkl);
+            let outcome = typed_drive_inner(&probe, 0xBEEF, "ka", &mut |_| panic!("must not pump"));
+            assert!(matches!(outcome, OsImeOutcome::EnvironmentBlocked { .. }));
+            assert!(probe.calls.borrow().is_empty(), "wrong profile touched focus/context");
+        }
+        probe.layout_hkl.set(Some(0xe001_0411));
+        probe.layout_ime.set(false);
+        let outcome = typed_drive_inner(&probe, 0xBEEF, "ka", &mut |_| panic!("must not pump"));
+        assert!(matches!(outcome, OsImeOutcome::EnvironmentBlocked { .. }));
+        assert!(probe.calls.borrow().is_empty());
+        // The generic composition drive is not restricted to Japanese.
+        probe.layout_hkl.set(Some(0xe001_0804));
+        probe.layout_ime.set(true);
+        assert!(matches!(
+            drive_inner(&probe, 0xBEEF, "text"),
+            OsImeOutcome::Injected { .. }
+        ));
+    }
+
+    #[test]
+    fn japanese_romaji_drive_rechecks_profile_after_focus() {
+        let probe = MockIme::live();
+        probe.layout_after_focus.set(Some(0x0409_0409));
+        let outcome = typed_drive_inner(&probe, 0xBEEF, "ka", &mut |_| panic!("must not pump"));
+        assert!(matches!(outcome, OsImeOutcome::EnvironmentBlocked { .. }));
+        assert_eq!(*probe.calls.borrow(), vec!["focus"]);
     }
 
     #[test]
