@@ -1,0 +1,194 @@
+name: dot-qa-rf2021-v21-capability
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  wire-v21:
+    if: github.event.pull_request.head.ref == 'dot-qa/rf2021-v21-capability'
+    name: wire-v21 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Check out immutable v21 product SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6bb2dc1b372f818352e4c79db87e56d59b627c65
+          persist-credentials: false
+      - name: Confirm exact product and version
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 6bb2dc1b372f818352e4c79db87e56d59b627c65
+          grep -Fx 'pub const WIRE_VERSION: u16 = 21;' crates/ruviform-plugin-core/src/wire.rs
+      - name: Set up locked Rust toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - name: Start read-only compiler cache
+        uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Strict lint selected core runner and host
+        shell: bash
+        run: cargo clippy --locked --profile ci -p ruviform-plugin-core -p ruviform-plugin-export -p ruviform-plugin-host --all-targets -- -D warnings
+      - name: Build exact native real ABI and host test runners
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile ci -p ruviform-plugin-export --bin ruviform-plugin-l1-runner
+          cargo build --locked --profile ci -p ruviform-plugin-host --bin l1-test-worker
+          cargo build --locked --profile ci -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
+          target="$(cargo metadata --locked --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).target_directory')"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            dir="$(cd "$target/ci" && pwd -W)"
+            exe=.exe
+          else
+            dir="$(cd "$target/ci" && pwd -P)"
+            exe=
+          fi
+          printf 'RUVIFORM_RF1730_VST3_L1_RUNNER=%s\n' "$dir/ruviform-plugin-test-vst3-l1-runner$exe" >> "$GITHUB_ENV"
+          printf 'RUVIFORM_RF1730_CLAP_L1_RUNNER=%s\n' "$dir/ruviform-plugin-test-clap-l1-runner$exe" >> "$GITHUB_ENV"
+          printf 'V21_WORKER=%s\n' "$dir/l1-test-worker$exe" >> "$GITHUB_ENV"
+      - name: Core codec SHM and host RT regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-core
+          cargo test --locked --profile ci -p ruviform-plugin-host --lib
+          cargo test --locked --profile ci -p ruviform-plugin-export --lib
+          cargo test --locked --profile ci -p ruviform-plugin-export --test l1_video_runner_e2e
+          cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e -- --test-threads=2 | tee "$RUNNER_TEMP/proxy.log"
+          grep -F 'test handshake_version_mismatch ... ok' "$RUNNER_TEMP/proxy.log"
+          grep -F 'test composite_e2e::bundled_quiesced_capture_refuses_unadvertised_worker_before_read ... ok' "$RUNNER_TEMP/proxy.log"
+      - name: Linux native runner regression
+        if: runner.os == 'Linux'
+        shell: bash
+        run: cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e -- --test-threads=1
+      - name: Windows deferred state and retire regression
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for case in e2e_state_exchange_excludes_only_its_own_process_blocks e2e_destroy_reply_waits_for_ui_retire_ack remint_only_after_ack_initializes_a_fresh_instance e2e_shutdown_flushes_replies_before_ui_join e2e_ui_thread_panic_death_fails_closed e2e_wedged_retire_shutdown_never_answers_ok e2e_wedged_retire_eof_never_answers_ok; do
+            cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e "$case" -- --exact --nocapture | tee "$RUNNER_TEMP/runner.log"
+            grep -F '1 passed; 0 failed' "$RUNNER_TEMP/runner.log"
+          done
+      - name: Real stock worker state exclusion and Bundled capture proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          for case in e2e_vst3_state_exchange_excludes_own_audio_real_abi e2e_clap_state_exchange_excludes_own_audio_real_abi; do
+            cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e "$case" -- --ignored --exact --nocapture | tee "$RUNNER_TEMP/abi.log"
+            grep -F '1 passed; 0 failed' "$RUNNER_TEMP/abi.log"
+          done
+          for case in quiesced_capture::real_abi_quiesced_capture_vst3 quiesced_capture::real_abi_quiesced_capture_clap; do
+            listed="$(cargo test --locked --profile ci -p ruviform-plugin-host --test l1_supervisor_real_abi_e2e "$case" -- --ignored --exact --list)"
+            test "$(printf '%s\n' "$listed" | tr -d '\r' | grep -c ': test$')" = 1
+            cargo test --locked --profile ci -p ruviform-plugin-host --test l1_supervisor_real_abi_e2e "$case" -- --ignored --exact --nocapture --test-threads=1 | tee "$RUNNER_TEMP/quiesced.log"
+            grep -F '1 passed; 0 failed' "$RUNNER_TEMP/quiesced.log"
+            ! grep -Fiq env-blocked "$RUNNER_TEMP/quiesced.log"
+          done
+      - name: Explicit legacy Agreed and tail ABI regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/rf2021-tail-target"
+          cargo build --locked --profile ci -p ruviform-plugin-clap --features host --bin ruviform-plugin-clap-artifact-runner
+          cargo build --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner,stateful-tail-fixture
+          cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner,stateful-tail-fixture --test l1_stateful_test_plugin_e2e stateful_tail::negotiated_state_and_zero_tail_on_one_clap_instance -- --exact --ignored --test-threads=1 | tee "$RUNNER_TEMP/tail.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/tail.log"
+          ! grep -Fiq env-blocked "$RUNNER_TEMP/tail.log"
+      - name: Current generation and historical explicit replay
+        if: runner.os == 'Linux'
+        shell: bash
+        run: node --test tools/dock/audit-c3.test.mjs tools/dock/audit-native.test.mjs
+      - name: Check out the immutable actual v20 peer source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 17a3970663e0da2aee67bdd4eaa58f41029840f6
+          path: v20-peer
+          persist-credentials: false
+          lfs: false
+      - name: Actual mixed-version peers reject and reap before mint
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C v20-peer rev-parse HEAD)" = 17a3970663e0da2aee67bdd4eaa58f41029840f6
+          grep -Fx 'pub const WIRE_VERSION: u16 = 20;' v20-peer/crates/ruviform-plugin-core/src/wire.rs
+          harness=crates/ruviform-plugin-host/tests/dot_wire_revision_qa.rs
+          cat > "$harness" <<'RUST'
+          use ruviform_plugin_core::{wire, FailureCause, HostError, PluginDescriptor};
+          use ruviform_plugin_host::{DiagnosticQuery, HostCommand, OutOfProcessSpec, PluginHost, SpawnPhase};
+          const DESCRIPTOR: PluginDescriptor = PluginDescriptor {
+              id: "org.ruviform.test.l1-test-worker",
+              name: "L1 Test Worker",
+              vendor: "Ruviform",
+              version: "0.1.0",
+              features: &[],
+          };
+          #[test]
+          fn rejects_actual_other_revision() {
+              let expected: u16 = std::env::var("RUVIFORM_EXPECTED_HOST_WIRE").unwrap().parse().unwrap();
+              assert_eq!(wire::WIRE_VERSION, expected);
+              let program = std::env::var_os("RUVIFORM_OTHER_REVISION_RUNNER").unwrap();
+              let mut host = PluginHost::new();
+              host.register_out_of_process(OutOfProcessSpec::new(DESCRIPTOR, program)).unwrap();
+              let error = host.execute(HostCommand::Instantiate {
+                  plugin_id: DESCRIPTOR.id.to_owned(),
+              }).unwrap_err();
+              let HostError::SpawnFailed { cause, diagnostics_id } = error else {
+                  panic!("wrong rejection: {error:?}");
+              };
+              assert_eq!(cause, FailureCause::Handshake);
+              let DiagnosticQuery::Found(record) = host.diagnostics_query(diagnostics_id) else {
+                  panic!("missing pre-mint diagnostic");
+              };
+              assert_eq!(record.phase, SpawnPhase::Handshake);
+              assert!(record.handle.is_none());
+              assert!(record.cleanup_error.is_none(), "{record:?}");
+          }
+          #[test]
+          fn old_codec_rejects_actual_v21_stock_hello() {
+              assert_eq!(wire::WIRE_VERSION, 20);
+              let stock = std::env::var_os("RUVIFORM_V21_STOCK").unwrap();
+              let mut child = std::process::Command::new(stock)
+                  .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
+                  .spawn().unwrap();
+              // Actual stock v21 frame carries 0x40 which the v20 codec
+              // must reject as an unknown assigned bit, independent of
+              // the version mismatch checked by the actual host above.
+              let result = wire::read_message(child.stdout.as_mut().unwrap(), &mut Vec::new());
+              child.kill().unwrap();
+              assert!(!child.wait().unwrap().success());
+              assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+          }
+          RUST
+          cp "$harness" "v20-peer/$harness"
+          old_target="$GITHUB_WORKSPACE/v20-peer/target"
+          (
+            cd v20-peer
+            export CARGO_TARGET_DIR="$old_target"
+            cargo build --locked --profile ci -p ruviform-plugin-host --bin l1-test-worker
+            RUVIFORM_EXPECTED_HOST_WIRE=20 RUVIFORM_OTHER_REVISION_RUNNER="$V21_WORKER" cargo test --locked --profile ci -p ruviform-plugin-host --test dot_wire_revision_qa rejects_actual_other_revision -- --exact --nocapture | tee "$RUNNER_TEMP/old-host.log"
+            grep -F '1 passed; 0 failed' "$RUNNER_TEMP/old-host.log"
+            RUVIFORM_V21_STOCK="$RUVIFORM_RF1730_VST3_L1_RUNNER" cargo test --locked --profile ci -p ruviform-plugin-host --test dot_wire_revision_qa old_codec_rejects_actual_v21_stock_hello -- --exact --nocapture | tee "$RUNNER_TEMP/old-codec.log"
+            grep -F '1 passed; 0 failed' "$RUNNER_TEMP/old-codec.log"
+          )
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            old_worker="$(cd "$old_target/ci" && pwd -W)/l1-test-worker.exe"
+          else
+            old_worker="$(cd "$old_target/ci" && pwd -P)/l1-test-worker"
+          fi
+          RUVIFORM_EXPECTED_HOST_WIRE=21 RUVIFORM_OTHER_REVISION_RUNNER="$old_worker" cargo test --locked --profile ci -p ruviform-plugin-host --test dot_wire_revision_qa rejects_actual_other_revision -- --exact --nocapture | tee "$RUNNER_TEMP/new-host.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/new-host.log"
