@@ -1,0 +1,70 @@
+name: RF-2049 exact VST3 pre-start metadata qualification
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+permissions:
+  contents: read
+concurrency:
+  group: rf2049-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  qualify:
+    if: ${{ github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf2049-real-vst3-params' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      PRODUCT_SHA: 9506b387eb8162179479af95620ece26a301e190
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
+      - shell: bash
+        run: test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends binutils lld libasound2-dev libudev-dev
+      - name: Strict touched fixture lint
+        id: lint
+        continue-on-error: true
+        run: cargo clippy --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --lib --test l1_dynamic_params_e2e -- -D warnings
+      - name: Build exact same-lock ABI library and runner
+        run: cargo build --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner
+      - name: Fixture unit controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --lib -- --nocapture |& tee "$RUNNER_TEMP/rf2049-lib.log"
+          grep -F 'dynamic::tests::all_versioned_state_blobs_round_trip_and_respect_pre_start_scope ... ok' "$RUNNER_TEMP/rf2049-lib.log"
+          grep -F 'dynamic::tests::state_blob_rejects_malformed_and_failure_mode ... ok' "$RUNNER_TEMP/rf2049-lib.log"
+      - name: Real L1 fixture regression and activated v2 test
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          listed="$(cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test l1_dynamic_params_e2e -- --ignored --list)"
+          printf '%s\n' "$listed"
+          test "$(grep -c ': test$' <<< "$listed")" = 3
+          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test l1_dynamic_params_e2e -- --ignored --nocapture --test-threads=1 |& tee "$RUNNER_TEMP/rf2049-e2e.log"
+          for name in initialized_fault_injection_restore_publishes_removal_and_readd post_attach_fault_injection_stale_writes_do_not_change_pcm activated_v2_restore_distinguishes_available_changed_and_unavailable_parameters; do
+            grep -F "$name ... ok" "$RUNNER_TEMP/rf2049-e2e.log"
+          done
+      - name: Require strict lint
+        if: ${{ always() }}
+        shell: bash
+        run: test "${{ steps.lint.outcome }}" = success
