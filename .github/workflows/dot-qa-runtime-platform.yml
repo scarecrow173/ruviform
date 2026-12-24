@@ -19,16 +19,16 @@ jobs:
         include:
           - issue: 1935
             os: ubuntu-latest
-            sha: 2f58509e1515fa261928baad038b8ff9eb1d3ffe
+            sha: d9de9913c4e0d2f224f456606ab6deb88e611b0e
           - issue: 1935
             os: windows-latest
-            sha: 2f58509e1515fa261928baad038b8ff9eb1d3ffe
+            sha: d9de9913c4e0d2f224f456606ab6deb88e611b0e
           - issue: 1908
             os: windows-latest
-            sha: 6c0357c5419b524d58471138683c8c06509f2193
+            sha: 80c57da44fc938131e8d990b22076bcba4fab121
           - issue: 1913
             os: windows-latest
-            sha: 7e574ea5029598ebd06cde3f56b3bf8041e28f98
+            sha: a255b04075da2d82c4fd1b9b04a7fd759ef640d8
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
@@ -51,15 +51,12 @@ jobs:
         uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           mode: read-only
-      - name: Probe lockfile delta for dependency migration (not qualification)
+      - name: Check exact locked dependency resolution
         if: matrix.issue == 1935 && matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
-          set +e
-          cargo metadata --format-version 1 --filter-platform x86_64-unknown-linux-gnu > /dev/null
-          status=$?
-          git diff -- Cargo.lock
-          test "$status" -eq 0 && git diff --exit-code -- Cargo.lock
+          cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu > /dev/null
+          git diff --exit-code -- Cargo.lock
       - name: Logging feature contract and physical-file oracle
         if: matrix.issue == 1935
         shell: bash
@@ -78,14 +75,25 @@ jobs:
           set -o pipefail
           node --test ci/summary/tests/manual-lane-verdict.test.mjs
           unset RVF_MIDI_SYNC_LOOPBACK RVF_WMS_DIAGNOSTICS RUVIFORM_REAL_INPUT_UNPLUG_WINDOW_SECS
+          set +e
           mise run test-midi-real-device 2>&1 | tee "$RUNNER_TEMP/midi.log"
+          midi_status=$?
+          mise run test-midi-virtual-endpoint 2>&1 | tee "$RUNNER_TEMP/loopback.log"
+          loop_status=$?
+          mise run test-audio-real-input 2>&1 | tee "$RUNNER_TEMP/audio.log"
+          audio_status=$?
+          mise run test-audio-virtual-endpoint 2>&1 | tee "$RUNNER_TEMP/virtual.log"
+          virtual_status=$?
+          set -e
+          echo "Manual lane exit codes: MIDI=$midi_status loopback=$loop_status audio=$audio_status virtual=$virtual_status"
           grep -F 'Manual hardware lane: libtest ok means harness returned' "$RUNNER_TEMP/midi.log"
           grep -F 'verdict: NotRun' "$RUNNER_TEMP/midi.log"
-          mise run test-audio-real-input 2>&1 | tee "$RUNNER_TEMP/audio.log"
+          grep -F 'verdict: NotRun' "$RUNNER_TEMP/loopback.log"
           grep -F 'verdict: NotRun — real_input_e2e device-removal check not armed' "$RUNNER_TEMP/audio.log"
-          mise run test-audio-virtual-endpoint 2>&1 | tee "$RUNNER_TEMP/virtual.log"
           grep -F 'Manual hardware lane: libtest ok means harness returned' "$RUNNER_TEMP/virtual.log"
           grep -F 'controller-not-armed' "$RUNNER_TEMP/virtual.log"
+          # Preserve true hardware failures while allowing each lane to report.
+          test "$midi_status$loop_status$audio_status$virtual_status" = 0000
       - name: Pro Audio native Windows API comparison
         if: matrix.issue == 1913
         shell: bash
