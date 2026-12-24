@@ -3582,7 +3582,7 @@ mod rf1727_owner_probe {
         }
         // The positive hook marker establishes the interleaving: no
         // arbitrary sleep is used to assume close has started.
-        assert!(!expect_scanned(fixture.host.0.scan()).is_empty());
+        assert_eq!(expect_scanned(fixture.host.0.scan()).len(), 5);
         assert!(window_facts(fixture.container).alive);
         fixture.host.0.send_command(
             0,
