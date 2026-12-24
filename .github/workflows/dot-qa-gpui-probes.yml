@@ -10,7 +10,7 @@ permissions:
 jobs:
   gpui-probes:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1933-1931-gpui-probes'
-    name: gpui-probe (1936, ${{ matrix.os }})
+    name: gpui-probe (1971, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -21,8 +21,8 @@ jobs:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       GIT_TERMINAL_PROMPT: "0"
-      EXACT_SHA: "c78d4c98b84df6e03c54d679153299da725e3e18"
-      TEST_NAME: "gpui_driver::surface::tests::native_sibling_z_values_not_assignment_order_and_release_reacquire"
+      EXACT_SHA: "58048286ee5d371133c4824018222a9d30a221af"
+      TEST_NAME: "e2e_gui_healthy_occupied_hook_serializes_sibling_editor_verbs"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -41,17 +41,10 @@ jobs:
         if: vars.CI_SCCACHE_DISABLE != '1'
         with:
           mode: read-only
-      - uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
-        if: runner.os == 'Linux'
-        with:
-          profile: headless
-      - name: Install audio and linker dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends binutils lld libasound2-dev libudev-dev
-      - name: Run all GPUI lib tests through the simulated backend
+      - name: Run healthy occupied L1 editor hook wire regression
         shell: bash
         run: |
           set -o pipefail
-          cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --lib -- --nocapture | tee "$RUNNER_TEMP/result.log"
-          grep -F "test $TEST_NAME ... ok" "$RUNNER_TEMP/result.log"
-          grep -E "test result: ok\. [1-9][0-9]* passed; 0 failed" "$RUNNER_TEMP/result.log"
+          cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e "$TEST_NAME" -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/result.log"
+          grep -F "rf#1971: occupied hook, queued sibling, independent child, healthy recovery observed" "$RUNNER_TEMP/result.log"
+          grep -E "test result: ok\. 1 passed; 0 failed" "$RUNNER_TEMP/result.log"
