@@ -36,12 +36,8 @@ impl RollingFile {
     ) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
         let now = clock();
-        let active_path = directory.join(generation_name(
-            &prefix,
-            suffix.as_deref(),
-            rotation,
-            now,
-        ));
+        let active_path =
+            directory.join(generation_name(&prefix, suffix.as_deref(), rotation, now));
         let file = open_generation(&active_path)?;
         let sink = Self {
             directory,
@@ -163,7 +159,8 @@ fn generation_name(
     if !prefix.is_empty() {
         parts.push(prefix.to_owned());
     }
-    if rotation != RotationPeriod::Never || (prefix.is_empty() && suffix.is_none_or(str::is_empty)) {
+    if rotation != RotationPeriod::Never || (prefix.is_empty() && suffix.is_none_or(str::is_empty))
+    {
         let date = format!(
             "{:04}-{:02}-{:02}",
             now.year(),
