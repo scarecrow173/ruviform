@@ -1263,6 +1263,34 @@ fn drain_output_reports_chunks_over_wire_max_events() {
     instance.destroy();
 }
 
+/// A child consumes and sends 1024 of its 1100 reports before
+/// dying on the second pull. The received prefix survives Err(Ipc);
+/// the subsequent Failed result cannot duplicate or erase it.
+#[test]
+fn drain_output_reports_keeps_received_prefix_on_child_exit() {
+    let mut instance =
+        processing_instance(&["--reports-per-block=1100", "--crash-on-second-report-drain"]);
+    let input = [0.5_f32; 8];
+    let mut output = [0.0_f32; 8];
+    run_block(&mut instance, &input, &mut output).unwrap();
+    pipeline_barrier(&mut instance);
+
+    let mut out = worker_reports(1, 10_001);
+    let mut expected = out.clone();
+    let all = worker_reports(1100, 0);
+    expected.extend_from_slice(&all[..wire::WIRE_MAX_EVENTS as usize]);
+    assert_eq!(instance.drain_output_reports(&mut out), Err(HostError::Ipc));
+    assert_eq!(out.len(), 1025);
+    assert_eq!(out, expected);
+    wait_for_failed(&instance);
+    assert_eq!(
+        instance.drain_output_reports(&mut out),
+        Err(HostError::Failed)
+    );
+    assert_eq!(out, expected);
+    instance.destroy();
+}
+
 /// Wire v4 failure surface: a converged `Failed` instance answers
 /// `Err(Failed)` — the same classification every other verb gets.
 #[test]
@@ -4155,7 +4183,8 @@ mod composite_e2e {
         assert_eq!(counters.results_dropped, 0);
 
         // The pair survives convergence — a `Failed` entry is still
-        // registered (the counters freeze, not disappear).
+        // registered. Terminal retirement adds only proven in-flight
+        // abandonments, not speculative RT observations.
         host.kill_child(l1).unwrap();
         wait_host_failed(&host, l1);
         let (notified, _exit, cause) = wait_host_notification(&mut host);
@@ -4164,7 +4193,11 @@ mod composite_e2e {
             cause,
             FailureCause::ExitObserved | FailureCause::Transport
         ));
-        assert_eq!(host.audio_counters(l1), Some(counters));
+        let after = host.audio_counters(l1).unwrap();
+        assert!(after.terminal_inflight_abandoned <= 3);
+        let mut expected = counters;
+        expected.terminal_inflight_abandoned = after.terminal_inflight_abandoned;
+        assert_eq!(after, expected);
 
         // `Destroy` frees the pair; the stale generation never
         // resolves again and a re-mint on the slot reads fresh
@@ -4269,6 +4302,159 @@ mod composite_e2e {
             .unwrap();
         host.execute(HostCommand::Destroy { handle: l1 }).unwrap();
         assert!(host.try_recv_notification().is_none());
+    }
+
+    fn observed_counter<'a>(
+        batch: &'a ruviform_observability::collector::ObservationBatch,
+        key: &str,
+    ) -> &'a ruviform_observability::metrics::Measurement {
+        batch
+            .measurements()
+            .iter()
+            .find(|measurement| measurement.descriptor.key == key)
+            .expect("registered attribution metric")
+    }
+
+    fn assert_counter_raw(metric: &ruviform_observability::metrics::Measurement, expected: u64) {
+        use ruviform_observability::metrics::MetricValue;
+        assert!(
+            matches!(
+                metric.value.as_ref(),
+                Some(MetricValue::Counter { raw, .. }) if *raw == expected
+            ),
+            "{metric:?}"
+        );
+    }
+
+    /// Two valid blocks followed by eight child rejections. No dummy
+    /// process calls resolve the trailing lookahead cohort: the reader
+    /// must expose all eight child-originated facts while the RT drain
+    /// truthfully reports only six.
+    #[test]
+    fn audio_attribution_reports_trailing_rejections_without_more_process_calls() {
+        use ruviform_observability::collector::{Collector, CollectorConfig};
+        use ruviform_observability::source::SourceLifecycle;
+
+        let mut collector = Collector::new(CollectorConfig::default()).unwrap();
+        let mut host = mixed_host(&["--reject-blocks-after-msgs=2"]);
+        host.set_observation_registrar(Some(Arc::new(collector.registration_port())));
+        let handle = instantiate(&mut host, WORKER_DESCRIPTOR.id);
+        drive_to_processing(&mut host, handle);
+        let input = [1.0_f32; 512];
+        let mut output = [0.0_f32; 512];
+        for _ in 0..10 {
+            pipeline_barrier(&mut host, handle);
+            assert_eq!(
+                host_block(&mut host, handle, &input, &mut output),
+                Ok(ProcessResult::CONTINUE)
+            );
+        }
+        pipeline_barrier(&mut host, handle);
+        let snapshot = host.audio_counters(handle).unwrap();
+        assert_eq!(snapshot.submitted_blocks, 10);
+        assert_eq!(snapshot.completed_blocks, 10);
+        assert_eq!(snapshot.child_rejected_completions, 8);
+        assert_eq!(snapshot.results_failed_observed, 6);
+        assert_eq!(snapshot.dropped_submits, 0);
+        assert_eq!(snapshot.results_dropped, 0);
+        assert_eq!(snapshot.terminal_inflight_abandoned, 0);
+
+        host.execute(HostCommand::StopProcessing { handle })
+            .unwrap();
+        host.execute(HostCommand::Deactivate { handle }).unwrap();
+        let active = collector.poll(Instant::now()).unwrap();
+        let before = observed_counter(&active, "l1.child_rejected_completions");
+        assert_counter_raw(before, 8);
+        host.execute(HostCommand::Destroy { handle }).unwrap();
+        assert_eq!(host.audio_counters(handle), None);
+        let terminal = collector.poll(Instant::now()).unwrap();
+        let after = observed_counter(&terminal, "l1.child_rejected_completions");
+        assert_eq!(after.identity, before.identity);
+        assert_eq!(after.lifecycle, SourceLifecycle::Removed);
+        assert_counter_raw(after, 8);
+        assert_counter_raw(observed_counter(&terminal, "l1.results_failed_observed"), 6);
+        assert_counter_raw(
+            observed_counter(&terminal, "l1.terminal_inflight_abandoned"),
+            0,
+        );
+    }
+
+    /// Four answered blocks, then exactly three left permanently
+    /// unanswered by the real worker while control commands remain
+    /// responsive. The control barrier establishes all three in-flight
+    /// records before explicit destroy. No new RT call or arithmetic
+    /// inference is involved in the final drain.
+    #[test]
+    fn audio_attribution_retires_exact_hung_blocks_and_keeps_mint_identity() {
+        use ruviform_observability::collector::{Collector, CollectorConfig};
+        use ruviform_observability::metrics::{MeasurementIssue, MeasurementValidity};
+        use ruviform_observability::source::SourceLifecycle;
+
+        let mut collector = Collector::new(CollectorConfig::default()).unwrap();
+        let mut host = mixed_host(&["--hang-blocks-after=4"]);
+        host.set_observation_registrar(Some(Arc::new(collector.registration_port())));
+        let handle = instantiate(&mut host, WORKER_DESCRIPTOR.id);
+        drive_to_processing(&mut host, handle);
+        let input = [1.0_f32; 512];
+        let mut output = [0.0_f32; 512];
+        for _ in 0..7 {
+            pipeline_barrier(&mut host, handle);
+            assert_eq!(
+                host_block(&mut host, handle, &input, &mut output),
+                Ok(ProcessResult::CONTINUE)
+            );
+        }
+        pipeline_barrier(&mut host, handle);
+        let snapshot = host.audio_counters(handle).unwrap();
+        assert_eq!(snapshot.submitted_blocks, 7);
+        assert_eq!(snapshot.completed_blocks, 4);
+        assert_eq!(snapshot.child_rejected_completions, 0);
+        assert_eq!(snapshot.dropped_submits, 0);
+        assert_eq!(snapshot.results_failed_observed, 0);
+        assert_eq!(snapshot.terminal_inflight_abandoned, 0);
+
+        let active = collector.poll(Instant::now()).unwrap();
+        let pending = observed_counter(&active, "l1.terminal_inflight_abandoned");
+        assert_counter_raw(pending, 0);
+        // This worker answers control commands even while blocks
+        // never complete. Retire the legal lifecycle first.
+        host.execute(HostCommand::StopProcessing { handle })
+            .unwrap();
+        host.execute(HostCommand::Deactivate { handle }).unwrap();
+        assert_eq!(
+            host.audio_counters(handle)
+                .unwrap()
+                .terminal_inflight_abandoned,
+            0
+        );
+        host.execute(HostCommand::Destroy { handle }).unwrap();
+        assert_eq!(host.audio_counters(handle), None);
+        let terminal = collector.poll(Instant::now()).unwrap();
+        let final_loss = observed_counter(&terminal, "l1.terminal_inflight_abandoned");
+        assert_eq!(final_loss.identity, pending.identity);
+        assert_eq!(final_loss.lifecycle, SourceLifecycle::Removed);
+        assert_ne!(final_loss.validity, MeasurementValidity::Partial);
+        assert_ne!(final_loss.issue, Some(MeasurementIssue::WriterNotQuiesced));
+        assert_counter_raw(final_loss, 3);
+        assert_counter_raw(observed_counter(&terminal, "l1.results_failed_observed"), 0);
+        assert_counter_raw(
+            observed_counter(&terminal, "l1.child_rejected_completions"),
+            0,
+        );
+
+        let next = instantiate(&mut host, WORKER_DESCRIPTOR.id);
+        assert_eq!(next.slot(), handle.slot());
+        assert_ne!(next, handle);
+        assert_eq!(
+            host.audio_counters(next),
+            Some(AudioCounterSnapshot::default())
+        );
+        let remint = collector.poll(Instant::now()).unwrap();
+        let next_loss = observed_counter(&remint, "l1.terminal_inflight_abandoned");
+        assert_ne!(next_loss.identity, final_loss.identity);
+        assert_eq!(next_loss.lifecycle, SourceLifecycle::Active);
+        assert_counter_raw(next_loss, 0);
+        host.execute(HostCommand::Destroy { handle: next }).unwrap();
     }
 
     /// The same counter cells behind a detached endpoint:

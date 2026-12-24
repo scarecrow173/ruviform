@@ -76,9 +76,10 @@
 //!   through [`decode_clap_midi`] into a bounded batch collected by
 //!   [`collect_midi_reports`] — one input event can yield several
 //!   canonical events, a shape the single-`Event` translator cannot
-//!   carry (Issue #317). Reports are stable-sorted by frame offset
-//!   ([`sort_events_by_frame_offset`]) so the decoder's
-//!   attribute→note causal order at equal stamps survives.
+//!   carry (Issue #317). Each block's newly appended reports are
+//!   stable-sorted by its relative frame offset
+//!   ([`sort_events_by_frame_offset`]), preserving earlier blocks'
+//!   backlog order and decoder attribute→note causal order at ties.
 //!   Untranslatable payloads (non-finite value, unknown param,
 //!   unsupported kind/space) and buffer
 //!   overflows are defined skips counted in `report_stats`; frame
@@ -2076,7 +2077,7 @@ struct ClapAudioPlugin {
     output_events: BoundedOutputBuffer,
     /// Canonical output reports collected after each `process`.
     pending_reports: Vec<Event>,
-    /// Merge-sort scratch for `pending_reports`.
+    /// Merge-sort scratch for the newest block's report suffix.
     report_sort_scratch: Vec<Event>,
     /// Report-path skip/refusal counters.
     report_stats: ReportStats,
@@ -2977,6 +2978,7 @@ impl ClapAudioPlugin {
     /// `gesture_notices`, taken solely when a gesture notice is
     /// produced (rare) and never contended (single producer).
     fn collect_output_reports(&mut self) {
+        let block_start = self.pending_reports.len();
         let params = self.routing_params.as_deref().unwrap_or(self.shared.params);
         self.report_stats.refused = self
             .report_stats
@@ -3012,10 +3014,10 @@ impl ClapAudioPlugin {
                 }
             }
         }
+        let block_reports = &mut self.pending_reports[block_start..];
         self.report_sort_scratch.clear();
-        self.report_sort_scratch
-            .extend_from_slice(&self.pending_reports);
-        sort_events_by_frame_offset(&mut self.pending_reports, &mut self.report_sort_scratch);
+        self.report_sort_scratch.extend_from_slice(block_reports);
+        sort_events_by_frame_offset(block_reports, &mut self.report_sort_scratch);
     }
 }
 
@@ -4929,24 +4931,9 @@ mod tests {
         assert_eq!(stats.skipped, 1, "decode-level skip is counted");
     }
 
-    /// End-to-end through `collect_output_reports`: report ordering is
-    /// the *stable* merge sort, so the `NoteAttribute`→note causal
-    /// pair the `UmpDecoder` emits at one frame stamp survives into
-    /// `pending_reports` — the canonical contract requires the
-    /// attribute immediately before its note (media-core `midi.rs`).
-    /// Forty same-stamp attribute+note packets (80 reports at one
-    /// offset — well past any small-sort threshold) interleaved with
-    /// out-of-order stamps prove decode order is preserved, not just
-    /// frame order (Issue #317).
-    #[test]
-    #[expect(clippy::too_many_lines)]
-    fn collect_output_reports_preserves_attribute_note_causal_order() {
-        use clack_common::events::Event as _;
-        use clack_common::events::event_types::Midi2Event;
-        use clack_plugin::entry::SinglePluginEntry;
-        use ruviform_media_core::NoteKey;
-
+    fn report_order_fixture() -> ClapAudioPlugin {
         use crate::GainClapPlugin;
+        use clack_plugin::entry::SinglePluginEntry;
 
         // `collect_output_reports` touches only the event buffers and
         // counters — a dormant instance (no CLAP instance) suffices;
@@ -4970,6 +4957,102 @@ mod tests {
         plugin.output_events = BoundedOutputBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
         plugin.pending_reports.reserve(MAX_EVENTS_PER_BLOCK);
         plugin.report_sort_scratch.reserve(MAX_EVENTS_PER_BLOCK);
+
+        plugin
+    }
+
+    #[test]
+    fn collect_output_reports_preserves_block_order_and_bounded_prefix() {
+        use clack_common::events::Event as _;
+        use ruviform_media_core::{MidiChannel, NoteKey};
+
+        let mut plugin = report_order_fixture();
+        let event = |offset, key| {
+            Event::new(
+                offset,
+                EventKind::Midi(MidiEvent {
+                    group: MidiGroup::ZERO,
+                    channel: MidiChannel::new(0).unwrap(),
+                    kind: MidiKind::NoteOn {
+                        key: NoteKey::new(key).unwrap(),
+                        velocity: MidiValue::from_u7(127),
+                    },
+                }),
+            )
+        };
+        // Intentionally adversarial within-block order. Equal offsets
+        // distinguish source order from an unstable sort.
+        for block in [[(18, 60), (10, 61), (10, 62)], [(2, 63), (0, 64), (0, 65)]] {
+            plugin.output_events.clear();
+            for (offset, key) in block {
+                assert!(
+                    plugin
+                        .output_events
+                        .try_push(ClapMidiEvent::new(offset, 0, [0x90, key, 127]).as_unknown())
+                        .is_ok()
+                );
+            }
+            plugin.collect_output_reports();
+        }
+        let expected = [
+            event(10, 61),
+            event(10, 62),
+            event(18, 60),
+            event(0, 64),
+            event(0, 65),
+            event(2, 63),
+        ];
+        assert_eq!(plugin.pending_reports, expected);
+        assert_eq!(plugin.event_loss_stats().unwrap().output_skipped, 0);
+
+        // Fill the remaining bounded backlog, then overflow it. Every
+        // newer report has a lower relative offset than the old prefix.
+        assert_eq!(plugin.pending_reports.capacity(), MAX_EVENTS_PER_BLOCK);
+        let remaining = MAX_EVENTS_PER_BLOCK - expected.len();
+        plugin.output_events.clear();
+        for _ in 0..remaining + 2 {
+            assert!(
+                plugin
+                    .output_events
+                    .try_push(ClapMidiEvent::new(0, 0, [0x90, 66, 127]).as_unknown())
+                    .is_ok()
+            );
+        }
+        plugin.collect_output_reports();
+        assert_eq!(plugin.pending_reports.len(), MAX_EVENTS_PER_BLOCK);
+        assert_eq!(&plugin.pending_reports[..expected.len()], &expected);
+        assert!(
+            plugin.pending_reports[expected.len()..]
+                .iter()
+                .all(|report| *report == event(0, 66))
+        );
+        let stats = plugin.event_loss_stats().unwrap();
+        assert_eq!(stats.output_skipped, 2);
+        assert_eq!(stats.output_refused, 0);
+
+        let mut drained = Vec::new();
+        plugin.drain_output_reports(&mut drained);
+        assert_eq!(drained.len(), MAX_EVENTS_PER_BLOCK);
+        assert_eq!(&drained[..expected.len()], &expected);
+        assert_eq!(plugin.pending_reports, [] as [Event; 0]);
+        assert_eq!(plugin.event_loss_stats(), Some(stats));
+    }
+
+    /// End-to-end through `collect_output_reports`: report ordering is
+    /// the *stable* merge sort, so the `NoteAttribute`→note causal
+    /// pair the `UmpDecoder` emits at one frame stamp survives into
+    /// `pending_reports` — the canonical contract requires the
+    /// attribute immediately before its note (media-core `midi.rs`).
+    /// Forty same-stamp attribute+note packets (80 reports at one
+    /// offset — well past any small-sort threshold) interleaved with
+    /// out-of-order stamps prove decode order is preserved, not just
+    /// frame order (Issue #317).
+    #[test]
+    fn collect_output_reports_preserves_attribute_note_causal_order() {
+        use clack_common::events::Event as _;
+        use clack_common::events::event_types::Midi2Event;
+        use ruviform_media_core::NoteKey;
+        let mut plugin = report_order_fixture();
 
         // MT 0x4 Note On ch 1, attribute type 0x02 — decodes to
         // attribute + note at the event's stamp, in that order.

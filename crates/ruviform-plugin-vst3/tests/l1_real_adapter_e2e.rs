@@ -392,26 +392,21 @@ fn assert_gui_refusals(host: &mut PluginHost, handle: PluginHandle) {
     );
 }
 
-/// Real VST3 fixture through the L1 pipe with deliberately descending
-/// block-relative offsets. The producer fills exactly 1024 reports,
-/// then generates one additional 128-report block before draining.
-#[test]
-#[ignore = "requires the real adapter cdylib and L1 runner"]
-fn real_adapter_l1_report_order_and_overflow() {
+/// Queue real ABI reports and prove each block actually completed, not
+/// merely that the host submitted a doorbell.
+fn queue_real_adapter_reports(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    blocks: u32,
+) -> Vec<Event> {
     use ruviform_media_core::{MidiChannel, MidiEvent, MidiGroup, MidiKind, MidiValue, NoteKey};
 
-    assert_fixture_present();
-    let expected = expected_descriptor();
-    let mut host = PluginHost::new();
-    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
-        .unwrap();
-    let handle = instantiate(&mut host, expected.id);
-    drive_to_processing(&mut host, handle);
+    assert!(blocks <= 9);
     let input = [0.5_f32; FRAMES];
     let mut left = [0.0; FRAMES];
     let mut right = [0.0; FRAMES];
     let mut expected_reports = Vec::new();
-    for block in 0..9 {
+    for block in 0..blocks {
         let events: Vec<_> = (0..128)
             .map(|key| {
                 Event::new(
@@ -427,12 +422,10 @@ fn real_adapter_l1_report_order_and_overflow() {
                 )
             })
             .collect();
-        if block < 8 {
-            expected_reports.extend_from_slice(&events);
-        }
+        expected_reports.extend_from_slice(&events);
         let before = host.audio_counters(handle).unwrap();
         let (result, deltas) = host_block(
-            &mut host,
+            host,
             handle,
             &[&input, &input],
             &mut left,
@@ -462,6 +455,24 @@ fn real_adapter_l1_report_order_and_overflow() {
             thread::sleep(Duration::from_millis(1));
         }
     }
+    expected_reports
+}
+
+/// Real VST3 fixture through the L1 pipe with deliberately descending
+/// block-relative offsets. The producer fills exactly 1024 reports,
+/// then generates one additional 128-report block before draining.
+#[test]
+#[ignore = "requires the real adapter cdylib and L1 runner"]
+fn real_adapter_l1_report_order_and_overflow() {
+    assert_fixture_present();
+    let expected = expected_descriptor();
+    let mut host = PluginHost::new();
+    host.register_out_of_process(OutOfProcessSpec::new(expected, runner_program()))
+        .unwrap();
+    let handle = instantiate(&mut host, expected.id);
+    drive_to_processing(&mut host, handle);
+    let mut expected_reports = queue_real_adapter_reports(&mut host, handle, 9);
+    expected_reports.truncate(1024);
     let stats = host.event_loss_stats(handle).unwrap().unwrap();
     assert_eq!(stats.input_skipped, 0);
     assert_eq!(stats.output_skipped, 128);
@@ -476,6 +487,71 @@ fn real_adapter_l1_report_order_and_overflow() {
         .unwrap();
     host.execute(HostCommand::Deactivate { handle }).unwrap();
     host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
+/// Real VST3 ABI → actual L1 child → wire → public `PluginHost`:
+/// a full 1024-event reply requires a follow-up pull even if the
+/// adapter's current bounded buffer is exhausted. Kill the real
+/// child on that request; the valid prefix survives but the result
+/// must not certify complete delivery.
+#[test]
+#[ignore = "requires the real adapter cdylib and L1 runner"]
+fn real_adapter_l1_report_prefix_survives_second_drain_child_exit() {
+    assert_fixture_present();
+    let marker = std::env::temp_dir().join(format!(
+        "ruviform-report-drain-crash-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&marker);
+    assert!(!marker.exists());
+    let descriptor = expected_descriptor();
+    let mut spec = OutOfProcessSpec::new(descriptor, runner_program());
+    spec.args = vec![
+        OsString::from("--ruviform-test-crash-on-second-report-drain"),
+        marker.as_os_str().to_owned(),
+    ];
+    let mut host = PluginHost::new();
+    host.register_out_of_process(spec).unwrap();
+    let handle = instantiate(&mut host, descriptor.id);
+    drive_to_processing(&mut host, handle);
+    let expected_reports = queue_real_adapter_reports(&mut host, handle, 8);
+    assert_eq!(expected_reports.len(), 1024);
+    let stats = host.event_loss_stats(handle).unwrap().unwrap();
+    assert_eq!(stats.input_skipped, 0);
+    assert_eq!(stats.output_skipped, 0);
+    assert_eq!(stats.output_refused, 0);
+
+    let sentinel = Event::new(
+        0,
+        EventKind::ParamValue(ParamEvent {
+            param_id: ParamId(999),
+            value: ParamValue::new(0.125).unwrap(),
+        }),
+    );
+    let mut reports = vec![sentinel];
+    let mut expected = reports.clone();
+    expected.extend_from_slice(&expected_reports);
+    assert_eq!(
+        host.drain_output_reports(handle, &mut reports),
+        Err(HostError::Ipc)
+    );
+    assert_eq!(reports.len(), 1025);
+    assert_eq!(reports, expected);
+    wait_host_failed(&host, handle);
+    assert_eq!(
+        std::fs::read(&marker).unwrap(),
+        b"second-drain-intercepted-real-child-reaped"
+    );
+    std::fs::remove_file(&marker).unwrap();
+    let (notified, _) = wait_host_notification(&mut host);
+    assert_eq!(notified, handle);
+    assert_eq!(
+        host.drain_output_reports(handle, &mut reports),
+        Err(HostError::Failed)
+    );
+    assert_eq!(reports, expected);
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+    assert!(host.try_recv_notification().is_none());
 }
 
 /// The full L1 series over a real `.vst3` binary:
