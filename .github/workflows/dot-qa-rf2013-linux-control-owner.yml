@@ -1,0 +1,74 @@
+name: dot-qa-rf2013-linux-control-owner
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  control-owner:
+    if: github.event.pull_request.head.ref == 'dot-qa/rf2013-linux-control-owner'
+    name: control-owner (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Check out immutable product SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2593a951a505e0b6fcb5f3dbbeeace1219836fc9
+          persist-credentials: false
+      - name: Confirm exact product SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 2593a951a505e0b6fcb5f3dbbeeace1219836fc9
+      - name: Set up locked Rust toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - name: Start read-only compiler cache
+        uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Linux native runner protocol and lifecycle regressions
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e -- --test-threads=1 | tee "$RUNNER_TEMP/runner.log"
+          for case in e2e_state_exchange_excludes_only_its_own_process_blocks e2e_destroy_reply_waits_for_ui_retire_ack remint_only_after_ack_initializes_a_fresh_instance e2e_shutdown_flushes_replies_before_ui_join e2e_ui_thread_panic_death_fails_closed e2e_wedged_retire_shutdown_never_answers_ok e2e_wedged_retire_eof_never_answers_ok linux_shutdown_does_not_overlap_audio_teardown_with_state_hook linux_hung_state_owner_keeps_child_responsive_until_parent_kill linux_control_drop_panic_during_shutdown_is_fatal; do
+            grep -F "test $case ... ok" "$RUNNER_TEMP/runner.log"
+          done
+      - name: Windows preserved deferred-state and retire protocol
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for case in e2e_state_exchange_excludes_only_its_own_process_blocks e2e_destroy_reply_waits_for_ui_retire_ack remint_only_after_ack_initializes_a_fresh_instance e2e_shutdown_flushes_replies_before_ui_join e2e_ui_thread_panic_death_fails_closed e2e_wedged_retire_shutdown_never_answers_ok e2e_wedged_retire_eof_never_answers_ok; do
+            cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e "$case" -- --exact --nocapture | tee "$RUNNER_TEMP/runner.log"
+            grep -F '1 passed; 0 failed' "$RUNNER_TEMP/runner.log"
+          done
+      - name: Build actual VST3 and CLAP fixture runners and shared libraries
+        shell: bash
+        run: cargo build --locked --profile ci -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
+      - name: Actual VST3 and CLAP state barriers and independent sibling PCM
+        shell: bash
+        run: |
+          set -euo pipefail
+          for case in e2e_vst3_state_exchange_excludes_own_audio_real_abi e2e_clap_state_exchange_excludes_own_audio_real_abi; do
+            cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e "$case" -- --ignored --exact --nocapture | tee "$RUNNER_TEMP/abi.log"
+            grep -F '1 passed; 0 failed' "$RUNNER_TEMP/abi.log"
+          done
+      - name: Real CLAP owner callback before during and after processing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e owner_callback_runs_while_idle_processing_and_stopped -- --ignored --exact --nocapture | tee "$RUNNER_TEMP/callback.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/callback.log"
