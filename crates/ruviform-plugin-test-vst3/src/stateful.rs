@@ -1306,9 +1306,7 @@ impl IAudioProcessorTrait for TestStatefulCaptureComponent {
     #[expect(unsafe_code)]
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         if let Some(dir) = &self.quiesced_process_gate
-            && !self
-                .quiesced_process_gate_seen
-                .swap(true, std::sync::atomic::Ordering::Relaxed)
+            && !self.quiesced_process_gate_seen.swap(true, Ordering::Relaxed)
         {
             quiesced_capture_process_gate(dir);
         }

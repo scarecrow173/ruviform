@@ -212,7 +212,13 @@ fn positive_inflight_capture(
     assert_eq!(watermark.capture_denials, 0);
     assert_eq!(watermark.lost_results, 0);
     assert_eq!(watermark.last_submitted, watermark.last_child_completed);
-    assert!(!capture.parameters().params().is_empty());
+    assert!(
+        capture
+            .parameters()
+            .params()
+            .iter()
+            .any(|param| param.id == ParamId(0))
+    );
     assert!(!returned_target.quiesced_capture_admission_closed());
     assert!(
         host.revalidate_quiesced_capture(handle, capture.proof())
@@ -226,6 +232,61 @@ fn positive_inflight_capture(
             .unwrap()
     );
     (returned_target, returned_sibling, capture.into_bytes())
+}
+
+#[cfg(windows)]
+fn cancelled_abi_read(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    target: &PluginEndpoint,
+    sibling: &mut PluginEndpoint,
+    dir: &Path,
+    initial: &[u8],
+) {
+    remove(dir, "armed");
+    remove(dir, "go");
+    let token = target.detach_token().unwrap();
+    let ticket = host.prepare_quiesced_state_capture(handle, token).unwrap();
+    let cancel = AtomicBool::new(false);
+    let outcome = thread::scope(|scope| {
+        let signal = scope.spawn(|| {
+            wait_for(|| dir.join("armed").exists(), "cancelled save did not arm");
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        });
+        let outcome = host.capture_quiesced_state(handle, ticket, NOTIFY_TIMEOUT, &cancel);
+        signal.join().unwrap();
+        outcome
+    });
+    assert!(matches!(
+        outcome,
+        Err(QuiescedCaptureError::ReadPending {
+            cause: QuiescedReadAbort::Cancelled
+        })
+    ));
+    assert!(!target.quiesced_capture_admission_closed());
+    assert!(matches!(
+        host.prepare_quiesced_state_capture(handle, token),
+        Err(QuiescedCaptureError::PreviousReadPending)
+    ));
+    assert_new_pcm(sibling, 0.125, -0.25, 1.0);
+    mark(dir, "go");
+    wait_for(
+        || match host.prepare_quiesced_state_capture(handle, token) {
+            Ok(_) => true,
+            Err(QuiescedCaptureError::PreviousReadPending) => false,
+            other => panic!("unexpected recovery: {other:?}"),
+        },
+        "cancelled read did not settle its original correlation",
+    );
+    let ticket = host.prepare_quiesced_state_capture(handle, token).unwrap();
+    let fresh = host
+        .capture_quiesced_state(handle, ticket, NOTIFY_TIMEOUT, &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(fresh.bytes(), initial);
+    let watermark = fresh.proof().watermark();
+    assert_eq!(watermark.capture_denials, 1);
+    assert_eq!(watermark.submitted, watermark.settled);
+    assert!(host.revalidate_quiesced_capture(handle, fresh.proof()).unwrap());
 }
 
 #[cfg(windows)]
@@ -330,7 +391,83 @@ fn pending_read_refusals(
     }
     assert!(seen_exclusion);
     assert_eq!(save(host, handle), initial);
+    cancelled_abi_read(host, handle, &target, &mut sibling, dir, initial);
     (target, sibling)
+}
+
+fn failed_read_and_child_death(descriptor: PluginDescriptor, runner: OsString) {
+    // Fault fixtures use a separate dedicated child for each instance, so
+    // deliberate process exit in the target cannot legitimately affect the
+    // live sibling's independent PCM.
+    let mut host = register(descriptor, runner, OutOfProcessIsolation::Dedicated);
+    let handle = instantiate(&mut host, descriptor);
+    let sibling_handle = instantiate(&mut host, descriptor);
+    drive_to_processing(&mut host, handle);
+    drive_to_processing(&mut host, sibling_handle);
+    let mut target = host.prepare_endpoint(handle, bounds()).unwrap();
+    let mut sibling = host.prepare_endpoint(sibling_handle, bounds()).unwrap();
+    let token = target.detach_token().unwrap();
+
+    let ticket = host.prepare_quiesced_state_capture(handle, token).unwrap();
+    let denied = [fault_event(8.5 / 9.0)];
+    let _ = endpoint_block(
+        &mut target,
+        0.5,
+        -0.25,
+        EventList::new(&denied, 8).unwrap(),
+    );
+    assert!(matches!(
+        host.capture_quiesced_state(handle, ticket, NOTIFY_TIMEOUT, &AtomicBool::new(false)),
+        Err(QuiescedCaptureError::Host(
+            ruviform_plugin_core::HostError::PermissionDenied
+                | ruviform_plugin_core::HostError::PluginFailed
+        ))
+    ));
+    assert!(!target.quiesced_capture_admission_closed());
+    assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Processing));
+    assert_new_pcm(&mut sibling, 0.125, -0.25, 1.0);
+
+    // Clear the fault via the real data plane and capture again. A failed
+    // read never granted a proof, but did not abandon the live owner.
+    let ticket = host.prepare_quiesced_state_capture(handle, token).unwrap();
+    let clear = [fault_event(0.0)];
+    let _ = endpoint_block(
+        &mut target,
+        0.5,
+        -0.25,
+        EventList::new(&clear, 8).unwrap(),
+    );
+    let recovered = host
+        .capture_quiesced_state(handle, ticket, NOTIFY_TIMEOUT, &AtomicBool::new(false))
+        .unwrap();
+    assert!(host.revalidate_quiesced_capture(handle, recovered.proof()).unwrap());
+
+    // A child-originated exit while the accepted block is unresolved must
+    // not be mistaken for a settled successful receipt or state capture.
+    let ticket = host.prepare_quiesced_state_capture(handle, token).unwrap();
+    let exit = [fault_event(2.42 / 9.0)];
+    let _ = endpoint_block(
+        &mut target,
+        0.5,
+        -0.25,
+        EventList::new(&exit, 8).unwrap(),
+    );
+    assert!(matches!(
+        host.capture_quiesced_state(handle, ticket, NOTIFY_TIMEOUT, &AtomicBool::new(false)),
+        Err(QuiescedCaptureError::Host(
+            ruviform_plugin_core::HostError::Failed | ruviform_plugin_core::HostError::Ipc
+        ))
+    ));
+    wait_for(
+        || host.lifecycle_state(handle) == Some(LifecycleState::Failed),
+        "actual target child did not converge",
+    );
+    assert!(!target.quiesced_capture_admission_closed());
+    assert_new_pcm(&mut sibling, 0.25, -0.125, 1.0);
+    drop(target);
+    drop(sibling);
+    destroy(&mut host, handle);
+    destroy(&mut host, sibling_handle);
 }
 
 fn capture_lane(descriptor: PluginDescriptor, runner: OsString, vst3: bool, dir: &Path) {
@@ -418,8 +555,9 @@ fn capture_lane(descriptor: PluginDescriptor, runner: OsString, vst3: bool, dir:
     destroy(&mut host, handle);
     destroy(&mut host, sibling_handle);
     if !cfg!(windows) {
-        assert_bundled_unsupported(descriptor, runner);
+        assert_bundled_unsupported(descriptor, runner.clone());
     }
+    failed_read_and_child_death(if vst3 { VST3_FAULT } else { CLAP_FAULT }, runner);
 }
 
 fn isolated_lane(name: &str, descriptor: PluginDescriptor, runner: OsString, vst3: bool) {

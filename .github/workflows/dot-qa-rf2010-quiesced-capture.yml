@@ -20,7 +20,7 @@ jobs:
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
-      PRODUCT_SHA: 866073e1a857e687c4019e73becd1959005b2145
+      PRODUCT_SHA: d1cb53fb5942355efed38fb3a34683d60bdd2bd9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --profile ci -p ruviform-plugin-host --lib -- --nocapture |& tee "$RUNNER_TEMP/rf2010-host-tests.log"
-          for name in capture_admission_linearizes_active_and_denied_calls capture_lease_drop_reopens_on_cancellation rt_quiesced_capture_refusal_is_explicit_and_allocation_free state_operation_exclusion_is_explicit_in_both_data_modes demux_state_operation_rejection_preserves_non_delivery_reason; do
+          for name in capture_admission_linearizes_active_and_denied_calls capture_lease_drop_reopens_on_cancellation rt_quiesced_capture_refusal_is_explicit_and_allocation_free state_operation_exclusion_is_explicit_in_both_data_modes demux_state_operation_rejection_preserves_non_delivery_reason terminal_attribution_counts_removed_doorbells_once_without_child_completions drain_submits_rings_doorbells_and_gates_dead chan_full_drops_count_their_own_counter; do
             grep -F "$name ... ok" "$RUNNER_TEMP/rf2010-host-tests.log"
           done
           cargo build --locked --profile ci -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features ruviform-plugin-test-vst3/l1-runner,ruviform-plugin-test-clap/l1-runner
