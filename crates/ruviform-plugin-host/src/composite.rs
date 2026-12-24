@@ -5101,8 +5101,8 @@ mod tests {
             Err(HostError::UnknownPluginId)
         ));
         assert!(host.instances.is_empty());
-        assert!(host.generations.is_empty());
-        assert!(host.free_slots.is_empty());
+        assert_eq!(host.generations, [] as [u16; 0]);
+        assert_eq!(host.free_slots, [] as [u32; 0]);
     }
 
     /// Mints a video slot on a fixture instance — the unified
