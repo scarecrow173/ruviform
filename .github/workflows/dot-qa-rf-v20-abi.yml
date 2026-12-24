@@ -1,0 +1,53 @@
+name: dot-qa-rf-v20-abi
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  paired-abi:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Checkout immutable product SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b15e62793fbfc48ae910c61291de18b6c881dfd1
+          persist-credentials: false
+      - name: Verify SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = b15e62793fbfc48ae910c61291de18b6c881dfd1
+      - name: Setup locked toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - name: Use read-only cache
+        uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Build real ABI adapters and runners
+        shell: bash
+        run: |
+          cargo build --locked --profile ci -p ruviform-plugin-vst3 --features host
+          cargo build --locked --profile ci -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
+      - name: State IPC boundary
+        shell: bash
+        run: cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e l1_state_budget_rejection_keeps_instance_live -- --exact --nocapture
+      - name: VST3 real L1 ordered backlog and loss
+        shell: bash
+        run: cargo test --locked --profile ci -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e real_adapter_l1_report_order_and_overflow -- --exact --ignored --nocapture
+      - name: Both real L1 input loss receipts
+        shell: bash
+        run: |
+          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test l1_real_test_plugin_e2e real_test_plugin_l1_event_loss_snapshot -- --exact --ignored --nocapture
+          cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e real_test_plugin_l1_event_loss_snapshot -- --exact --ignored --nocapture
