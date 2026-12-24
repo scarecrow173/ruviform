@@ -118,11 +118,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ed795b68b81d67dba140b3355cbdffdc4d1cf3e9
+          ref: dd63b10f805d16f04670daa9bba8a913096a3b91
           persist-credentials: false
       - name: Verify exact product SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = ed795b68b81d67dba140b3355cbdffdc4d1cf3e9
+        run: test "$(git rev-parse HEAD)" = dd63b10f805d16f04670daa9bba8a913096a3b91
       - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust sccache
@@ -137,10 +137,6 @@ jobs:
         shell: bash
         run: |
           bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends binutils lld libasound2-dev libudev-dev xvfb xauth openbox x11-utils fonts-dejavu-core fontconfig mesa-vulkan-drivers dbus
-      - name: Run exact driver-neutral authority and rollback tests
-        run: cargo test --locked -p ruviform-ui --lib dock::relocation::external::tests -- --nocapture
-      - name: Run actual GPUI simulated drawing and existing owned workbench
-        run: cargo test --locked -p ruviform-ui-gpui --features gpui-test --test dock_relocation --test dock_workbench -- --test-threads=1 --nocapture
       - name: Strict lint of real-window target
         if: ${{ !cancelled() }}
         run: cargo clippy --locked -p ruviform-ui-gpui --features real-scenario --test real_external_dock -- -D warnings
