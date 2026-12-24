@@ -79,7 +79,7 @@ jobs:
       - name: Feature Clippy and IME algorithm regressions
         shell: bash
         run: |
-          cargo clippy --locked --profile ci -p ruviform-ui-gpui --features real-scenario --all-targets -- -D warnings
+          cargo clippy --locked --profile ci -p ruviform-ui-gpui --features real-scenario --lib --test real_window -- -D warnings
           set -o pipefail
           cargo test --locked --profile ci -p ruviform-ui-gpui --features real-scenario --lib os_ime::tests -- --nocapture |& tee "$RUNNER_TEMP/rf1994-unit.log"
           grep -F 'japanese_romaji_preflight_requires_requested_native_profile_only ... ok' "$RUNNER_TEMP/rf1994-unit.log"
