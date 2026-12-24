@@ -709,7 +709,9 @@ fn delay_continuity_moved_ring_and_removed_history_are_never_misretained() {
         for (i, value) in plane.iter().enumerate() {
             let want = i
                 .checked_sub(usize::try_from(b.delay).unwrap())
-                .map_or(0.0, |index| sample(1, ch, cursor + u64::try_from(index).unwrap()));
+                .map_or(0.0, |index| {
+                    sample(1, ch, cursor + u64::try_from(index).unwrap())
+                });
             assert_eq!(value.to_bits(), want.to_bits());
         }
     }
