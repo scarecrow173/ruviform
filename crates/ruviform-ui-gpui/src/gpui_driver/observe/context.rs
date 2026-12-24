@@ -17,6 +17,13 @@ pub(super) enum ObserverContext {
 }
 
 impl ObserverContext {
+    #[cfg_attr(
+        not(feature = "gpui-offscreen-test"),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "the framebuffer variant's typed refusal exists only with gpui-offscreen-test"
+        )
+    )]
     fn simulated_dialog_context(&self) -> Result<&TestAppContext, LocalDialogError> {
         match self {
             Self::Simulated(cx) => Ok(cx),

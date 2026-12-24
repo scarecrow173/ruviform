@@ -1159,8 +1159,8 @@ mod gpui_driver {
                     event: Box::new(event.clone()),
                 });
             } else {
-                // Not-ready delivery: buffer into the window inbox —
-                // the same channel `Op::PostEvent` uses once live.
+                // Not-ready delivery: keep the bounded backlog until
+                // the mounted view can consume it.
                 let mut inbox = inbox.borrow_mut();
                 if inbox.len() >= MAX_INBOX {
                     inbox.remove(0);
@@ -1956,6 +1956,41 @@ mod gpui_driver {
         }
     }
 
+    /// Delivers a queued event in the same App turn as its operation.
+    /// Only pre-Ready windows and unmounted fixture roots need an inbox.
+    fn apply_post_event(inner: &RefCell<Inner>, id: WindowId, event: Event, cx: &mut App) {
+        let (view, root, inbox) = {
+            let guard = inner.borrow();
+            let Some(slot) = guard.windows.get(&id) else {
+                return; // retired by sweep_destroyed or an earlier op
+            };
+            (
+                slot.view.as_ref().filter(|_| slot.ready).cloned(),
+                slot.root.clone(),
+                slot.inbox.clone(),
+            )
+        };
+        // No Inner borrow survives the entity update. The live host
+        // consumes each event in op order; paint must not be the consumer
+        // of a lossy queue for command receipts and projections.
+        if let Some(view) = view {
+            view.update(cx, |view, cx| view.deliver_posted_event(&event, cx));
+            return;
+        }
+        // A bare fixture has no ViewHost; retain the same bounded
+        // drop-oldest history as a not-yet-Ready mount.
+        {
+            let mut inbox = inbox.borrow_mut();
+            if inbox.len() >= MAX_INBOX {
+                inbox.remove(0);
+            }
+            inbox.push(event);
+        }
+        if let Some(root) = root {
+            root.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     /// Applies queued [`Op`]s inside `App` context — window ops
     /// cannot run without `cx`, so `WindowDriver` calls defer here.
     ///
@@ -2018,27 +2053,7 @@ mod gpui_driver {
                 Op::RequestClose { id } => apply_request_close(inner, driver, id, cx),
                 Op::Destroy { id } => apply_destroy(inner, id, cx),
                 Op::PostEvent { id, event } => {
-                    let (root, inbox) = {
-                        let guard = inner.borrow();
-                        match guard.windows.get(&id) {
-                            Some(s) => (s.root.clone(), s.inbox.clone()),
-                            None => continue,
-                        }
-                    };
-                    // Same bounded drop-oldest bound as the pre-`Ready`
-                    // backlog — the fixture inbox must not grow forever.
-                    {
-                        let mut inbox = inbox.borrow_mut();
-                        if inbox.len() >= MAX_INBOX {
-                            inbox.remove(0);
-                        }
-                        inbox.push(*event);
-                    }
-                    // Safe while `drain` runs `sweep_destroyed` first —
-                    // a dead window's slot/root are retired before ops.
-                    if let Some(root) = root {
-                        root.update(cx, |_, cx| cx.notify());
-                    }
+                    apply_post_event(inner, id, *event, cx);
                 }
                 Op::Exit => cx.quit(),
             }
@@ -2577,6 +2592,54 @@ mod gpui_driver {
             assert_eq!(cx.read(|app| app.windows().len()), 1);
             assert_eq!(driver.windows(), [live]);
             assert_eq!(driver.inner.borrow().windows[&live].pending_focus, None);
+        }
+
+        fn post_fixture_events(driver: &mut GpuiDriver, id: WindowId, seqs: std::ops::Range<u64>) {
+            for seq in seqs {
+                driver.post_event(
+                    id,
+                    &Event::Notify {
+                        seq,
+                        data: serde_json::Value::Null,
+                    },
+                );
+            }
+        }
+
+        fn assert_fixture_inbox(driver: &GpuiDriver, id: WindowId, wanted: std::ops::Range<u64>) {
+            let inner = driver.inner.borrow();
+            let inbox = inner.windows[&id].inbox.borrow();
+            assert_eq!(inbox.len(), MAX_INBOX);
+            let sequences = inbox
+                .iter()
+                .map(|event| match event {
+                    Event::Notify { seq, .. } => *seq,
+                    _ => panic!("unexpected fixture event"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(sequences, wanted.collect::<Vec<_>>());
+        }
+
+        #[test]
+        fn pre_ready_and_plain_fixture_backlogs_stay_bounded() {
+            let mut cx = TestAppContext::single();
+            let mut driver = GpuiDriver::new();
+            let id = driver.create_window(&WindowSpec::default()).unwrap();
+            assert!(!driver.inner.borrow().windows[&id].ready);
+            post_fixture_events(&mut driver, id, 0..40);
+            assert_fixture_inbox(&driver, id, 24..40);
+
+            driver.settle_turn(&mut cx, |_, _| {});
+            assert!(driver.inner.borrow().windows[&id].ready);
+            post_fixture_events(&mut driver, id, 40..80);
+            driver.settle_turn(&mut cx, |_, _| {});
+            assert_fixture_inbox(&driver, id, 64..80);
+
+            driver.destroy_window(id).unwrap();
+            post_fixture_events(&mut driver, id, 80..120);
+            driver.settle_turn(&mut cx, |_, _| {});
+            assert!(!driver.inner.borrow().windows.contains_key(&id));
+            assert!(driver.windows().is_empty());
         }
 
         #[test]
