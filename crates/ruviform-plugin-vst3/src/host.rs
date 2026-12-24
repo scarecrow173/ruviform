@@ -2538,6 +2538,7 @@ fn dormant_faces(
         midi_map: None,
         pending_reports: Vec::new(),
         report_event_scratch: Vec::new(),
+        report_order_scratch: Vec::new(),
         report_stats: MidiBridgeStats::new(),
         midi_stats: MidiBridgeStats::new(),
     };
@@ -2670,6 +2671,8 @@ struct Vst3AudioPlugin {
     /// translation — ends the `BridgeEventList` borrow before
     /// `pending_reports` is pushed into. Reserved at `prepare`.
     report_event_scratch: Vec<VstEvent>,
+    // Preallocated stable ordering scratch for the newly appended block only.
+    report_order_scratch: Vec<(usize, Event)>,
     /// Collection-side defined-skip counters for the plugin→host
     /// direction — null channels, out-of-block offsets, unwritable
     /// queues and untranslatable events.
@@ -2914,6 +2917,8 @@ impl Vst3AudioPlugin {
         self.pending_reports.reserve(MAX_EVENTS_PER_BLOCK);
         self.report_event_scratch.clear();
         self.report_event_scratch.reserve(block::MAX_BLOCK_EVENTS);
+        self.report_order_scratch.clear();
+        self.report_order_scratch.reserve(MAX_EVENTS_PER_BLOCK);
     }
 
     /// Copies `frames` from every wired host input channel into
@@ -2974,6 +2979,7 @@ impl Vst3AudioPlugin {
     /// the bounded `pending_reports` capacity is the back-pressure
     /// bound the neutral contract declares.
     fn collect_output_reports(&mut self, frames: usize) {
+        let block_start = self.pending_reports.len();
         self.report_event_scratch.clear();
         let frame_bound = u32::try_from(frames).unwrap_or(u32::MAX);
         // Parameter reports — every writable queue's points become
@@ -3027,10 +3033,13 @@ impl Vst3AudioPlugin {
                 None => self.report_stats.skipped += 1,
             }
         }
-        // Canonical consumers expect frame-ordered reports; the sort
-        // is unstable (no allocation) over the reserved buffer.
-        self.pending_reports
-            .sort_unstable_by_key(|event| event.frame_offset());
+        // Offsets are block-relative. Never move an earlier block
+        // across this block, and retain the adapter's traversal order
+        // for tied offsets (VST3's ABI splits the two event channels).
+        order_report_block(
+            &mut self.pending_reports[block_start..],
+            &mut self.report_order_scratch,
+        );
         // Next block starts clean — the output channels are per-call
         // objects; clearing here keeps a plugin that forgets to is
         // still correct.
@@ -3626,6 +3635,7 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
         self.output_event_list = None;
         self.midi_map = None;
         self.report_event_scratch = Vec::new();
+        self.report_order_scratch = Vec::new();
         self.processor = None;
         Ok(())
     }
@@ -3640,12 +3650,24 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
     }
 }
 
+/// Stable frame order using preallocated scratch and a total key.
+/// The explicit ordinal avoids allocations by a stable sort in the
+/// audio callback. The caller reserves the declared report bound.
+fn order_report_block(events: &mut [Event], scratch: &mut Vec<(usize, Event)>) {
+    scratch.clear();
+    scratch.extend(events.iter().copied().enumerate());
+    scratch.sort_unstable_by_key(|(index, event)| (event.frame_offset(), *index));
+    for (event, (_, ordered)) in events.iter_mut().zip(scratch.iter()) {
+        *event = *ordered;
+    }
+}
+
 /// Appends one collected report inside reserved capacity — a full
 /// buffer is the defined drop counted in `stats.skipped`.
 ///
 /// **RT contract:** RT-suitable — bounded push, no allocation.
 fn push_report(reports: &mut Vec<Event>, stats: &mut MidiBridgeStats, event: Event) {
-    if reports.len() < reports.capacity() {
+    if reports.len() < MAX_EVENTS_PER_BLOCK {
         reports.push(event);
         stats.translated += 1;
     } else {
@@ -6357,6 +6379,60 @@ mod tests {
         let mut reports = Vec::new();
         plugin.drain_output_reports(&mut reports);
         assert_eq!(reports, Vec::<Event>::new());
+    }
+
+    #[test]
+    fn reports_preserve_block_and_same_offset_order_across_drain() {
+        let mut plugin = prepared_plugin();
+        let make = |offset, key| {
+            Event::new(
+                offset,
+                EventKind::Midi(MidiEvent {
+                    group: MidiGroup::ZERO,
+                    channel: MidiChannel::new(0).unwrap(),
+                    kind: MidiKind::NoteOn {
+                        key: NoteKey::new(key).unwrap(),
+                        velocity: MidiValue::from_u7(127),
+                    },
+                }),
+            )
+        };
+        // The fixture echoes NoteOn; unrelated keys expose ordering
+        // independently of the plugin's voice handling.
+        let first = [make(3, 60), make(3, 61)];
+        let second = [make(0, 60), make(0, 62)];
+        for block in [&first[..], &second[..]] {
+            let events = EventList::new(block, FRAMES_U32).unwrap();
+            let (result, _) = drive_block(&mut *plugin, events, None);
+            assert_eq!(result.status, ProcessStatus::Continue);
+        }
+        let mut reports = Vec::new();
+        plugin.drain_output_reports(&mut reports);
+        assert_eq!(reports, [first, second].concat());
+        reports.clear();
+        plugin.drain_output_reports(&mut reports);
+        assert!(reports.is_empty());
+    }
+
+    #[test]
+    fn bounded_sort_retains_every_equal_offset_ordinal() {
+        let mut scratch = Vec::with_capacity(MAX_EVENTS_PER_BLOCK);
+        let mut events: Vec<_> = (0..MAX_EVENTS_PER_BLOCK)
+            .map(|index| {
+                Event::new(
+                    u32::try_from(index % 3).unwrap(),
+                    EventKind::ParamValue(ParamEvent {
+                        param_id: ParamId(u32::try_from(index).unwrap()),
+                        value: ParamValue::new(0.5).unwrap(),
+                    }),
+                )
+            })
+            .collect();
+        let mut expected = events.clone();
+        expected.sort_by_key(|event| event.frame_offset());
+        order_report_block(&mut events, &mut scratch);
+        assert_eq!(events, expected);
+        assert_eq!(scratch.capacity(), MAX_EVENTS_PER_BLOCK);
     }
 
     /// Issue #253 (c): the fixture's plugin→host reports round-trip —
