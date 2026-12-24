@@ -1,4 +1,4 @@
-name: pr-fast-check
+name: rf2052-qa-unmergeable
 
 on:
   pull_request:
@@ -9,101 +9,67 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-fast-check-${{ github.event.pull_request.number }}
+  group: rf2052-qa-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  pr-fast-check:
-    name: pr-fast-check
-    if: >-
-      vars.PR_FAST_CHECK_DISABLED != '1' &&
-      !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+  real-clap:
+    name: rf2052-real-abi (${{ matrix.os }})
+    if: github.head_ref == 'dot-qa/rf2052-clap-v21-real-abi' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       GIT_TERMINAL_PROMPT: "0"
     steps:
-      - name: Check out target commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out exact product candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
+          ref: 2813edc2bcf75733188f7166f7733c86e4f90ca2
+          fetch-depth: 1
           lfs: false
           persist-credentials: false
-
-      - name: Verify actual checkout SHA
-        uses: scarecrow173/actions/actions/verify-checkout@d6d1f54d19dac43678409b2626738dc922953ee1
-        with:
-          event-sha: ${{ github.sha }}
-
-      - name: Precheck verified PR diff and test size
-        id: precheck
-        uses: scarecrow173/actions/actions/pr-precheck@d6d1f54d19dac43678409b2626738dc922953ee1
-
-      - name: Check docs-only structure without a Rust toolchain
-        if: steps.precheck.outputs.skip == 'true'
-        run: node --test ci/summary/tests/instruction-routes.test.mjs ci/summary/tests/doc-paths.test.mjs
-
-      - name: Set up locked Rust and GNU Nextest
-        if: steps.precheck.outputs.skip != 'true'
+      - name: Verify exact source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = '2813edc2bcf75733188f7166f7733c86e4f90ca2'
+          git status --short
+          git show -s --format='%H %T'
+      - name: Set up locked Rust
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust node sccache cargo-nextest' || 'rust node cargo-nextest' }}
           cache_save: "false"
-
-      - name: Check locked GNU cargo-nextest
-        if: steps.precheck.outputs.skip != 'true'
-        shell: bash
-        run: |
-          cargo nextest --version | grep -Fx 'host: x86_64-unknown-linux-gnu'
-
       - name: Start read-only compiler cache
-        if: steps.precheck.outputs.skip != 'true' && vars.CI_SCCACHE_DISABLE != '1'
+        if: vars.CI_SCCACHE_DISABLE != '1'
         uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           mode: read-only
-
-      - name: Resolve impacted Ruviform crates
-        if: steps.precheck.outputs.skip != 'true'
-        id: scope
-        env:
-          PRECHECK_MODE: ${{ steps.precheck.outputs.mode }}
-          CHANGED_FILES: ${{ steps.precheck.outputs.changed_files }}
-        run: node ci/pr/resolve-scope.mjs
-
-      - name: Check structural contracts on full scope
-        if: steps.precheck.outputs.skip != 'true' && steps.scope.outputs.mode != 'adaptive'
-        run: mise run test-ci-static
-
-      - name: Install GPUI Ubuntu dependencies when needed
-        if: steps.precheck.outputs.skip != 'true' && steps.scope.outputs.need_gpui == 'true'
-        uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
-        with:
-          profile: build
-
-      - name: Install SDK audio and linker dependencies
-        if: steps.precheck.outputs.skip != 'true'
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
         shell: bash
-        env:
-          NEED_AUDIO: ${{ steps.scope.outputs.need_linux_audio }}
-          NEED_GPUI: ${{ steps.scope.outputs.need_gpui }}
+        run: bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends libasound2-dev libudev-dev binutils lld
+      - name: Strict target Clippy including runner
+        shell: bash
+        run: cargo clippy --locked --profile ci -p ruviform-plugin-clap -p ruviform-plugin-test-clap --features ruviform-plugin-clap/host,ruviform-plugin-test-clap/l1-runner --all-targets -- -D warnings
+      - name: Build real CLAP fixture and runner
+        shell: bash
         run: |
-          packages=(binutils lld)
-          if [[ $NEED_AUDIO == true || $NEED_GPUI == true ]]; then
-            packages+=(libasound2-dev libudev-dev)
-          fi
-          bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends "${packages[@]}"
-          cc -fuse-ld=lld -Wl,--version | grep -F 'LLD'
-          printf 'fn main() {}\n' | rustc - -o "$RUNNER_TEMP/rf-link-probe"
-          readelf --string-dump=.comment "$RUNNER_TEMP/rf-link-probe" | grep -F 'Linker: LLD'
-
-      - name: Verify selected Ruviform SDK targets
-        if: steps.precheck.outputs.skip != 'true'
-        env:
-          VERIFY_MODE: ${{ steps.scope.outputs.mode }}
-          PACKAGE_ARGS: ${{ steps.scope.outputs.package_args }}
-          NEED_PLUGIN_ABI: ${{ steps.scope.outputs.need_plugin_abi }}
-        run: mise run verify-pr-fast
+          cargo build --locked --profile ci -p ruviform-plugin-clap --features host
+          cargo build --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner
+      - name: Actual in-process CLAP ABI note-dialect matrix
+        shell: bash
+        run: cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner --test host_path real_clap_note_dialect_v21_l0 -- --exact --nocapture
+      - name: Actual v21 L1 CLAP ABI note-dialect matrix
+        shell: bash
+        run: cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e real_clap_note_dialect_v21_l1 -- --ignored --exact --nocapture --test-threads=1
+      - name: Existing real MT4 and ordered report regression
+        shell: bash
+        run: |
+          cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e real_midi2_raw_delivery_and_reverse_note_attribute -- --ignored --exact --nocapture --test-threads=1
+          cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e real_clap_l1_reports_preserve_backlog_block_order -- --ignored --exact --nocapture --test-threads=1
