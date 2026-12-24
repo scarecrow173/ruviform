@@ -3777,16 +3777,6 @@ impl VideoRunner {
         if self.instances.len() >= usize::try_from(wire::WIRE_MAX_INSTANCES).unwrap_or(usize::MAX) {
             return Err(HostError::InstanceLimit);
         }
-        #[cfg(target_os = "linux")]
-        if self
-            .pending_retires
-            .values()
-            .any(|(retired, _)| *retired == instance)
-        {
-            // The former owner seat has not acknowledged retirement.
-            // A remint before the matching reply is not a fresh handle.
-            return Err(HostError::Ipc);
-        }
         if self.instances.contains_key(&instance) {
             // Minting a live handle twice is a host-side contract
             // violation — defined `Err(Ipc)`, not a crash.
