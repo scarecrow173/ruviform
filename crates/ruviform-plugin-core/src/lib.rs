@@ -184,8 +184,8 @@ pub use plugin::{
     PluginInstanceFaces, erase, erase_faces, erase_sendable,
 };
 pub use processor::{
-    BufferView, BufferViewMut, PluginProcessor, PrepareError, ProcessConfig, ProcessContext,
-    ProcessResult, ProcessStatus,
+    BufferView, BufferViewMut, EventLossStats, PluginProcessor, PrepareError, ProcessConfig,
+    ProcessContext, ProcessResult, ProcessStatus,
 };
 pub use transport::TransportInfo;
 pub use transport_bridge::{

@@ -1925,10 +1925,8 @@ cargo test -p ruviform-audio-test --test os_endpoint -- --ignored --test-threads
 # (fail-closed, never a Pass — the name match is a loopback
 # candidate, not a `virtual-os-endpoint` claim). Provisioning-
 # dependent manual lane: never in CI; run records live under
-# `evidence/rf253/`. The canonical `run` carries no `--nocapture`
-# — verdict lines sit inside libtest capture, so verdict harvest
-# uses the auxiliary direct cargo invocation recorded in the
-# evidence. `--test-threads=1` serializes real port opens like the
+# `evidence/rf253/`. The canonical `run` uses `--nocapture`
+# so a harness `ok` never hides its Pass / NotRun verdict. `--test-threads=1` serializes real port opens like the
 # other virtual-endpoint lanes. Lint coverage needs no dedicated
 # lane: `lint-l1-real-plugin` (`cargo clippy --all-targets
 # --features …/l1-runner`) already lints this test target.

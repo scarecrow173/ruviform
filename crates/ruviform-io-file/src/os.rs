@@ -130,10 +130,15 @@ fn closed_error() -> io::Error {
     io::Error::other("ruviform-io-file: staged temp handle is closed")
 }
 
-/// Builds `<name>.rvf-tmp-<token>` — a diagnostic, collision-resistant
-/// sibling name. The token is not cryptographic; it mixes time, pid
-/// and a process counter, and `create_new` retries cover collisions.
+/// Builds a collision-resistant temp sibling. Retain the diagnostic
+/// destination prefix only when it leaves room for the suffix within
+/// a 255-unit component (UTF-16 units on Windows, bytes on Unix).
+/// Otherwise use the suffix alone: a valid long destination must not
+/// become unpublishable solely because its staging name is longer.
+/// The token is not cryptographic; exclusive creation covers collisions.
 fn temp_name(name: &std::ffi::OsStr) -> std::ffi::OsString {
+    const MAX_COMPONENT: usize = 255;
+    const SUFFIX_LEN: usize = ".rvf-tmp-0000000000000000".len();
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -145,7 +150,18 @@ fn temp_name(name: &std::ffi::OsStr) -> std::ffi::OsString {
     x ^= x >> 33;
     x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
     x ^= x >> 33;
-    let mut out = std::ffi::OsString::from(name);
+    #[cfg(windows)]
+    let units = {
+        use std::os::windows::ffi::OsStrExt;
+        name.encode_wide().count()
+    };
+    #[cfg(not(windows))]
+    let units = name.len();
+    let mut out = if units <= MAX_COMPONENT - SUFFIX_LEN {
+        std::ffi::OsString::from(name)
+    } else {
+        std::ffi::OsString::new()
+    };
     out.push(format!(".rvf-tmp-{x:016x}"));
     out
 }
