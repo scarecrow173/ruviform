@@ -43,13 +43,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::view::{
     A11ySpec, AttachEpochAllocator, ComponentKey, ComponentSpec, ComponentVisualState, PanelSpec,
     ViewHost, ViewSpec,
 };
-use ruviform_ui::{CloseDecision, LogicalPosition, UiError, WindowId, WindowSpec};
+use ruviform_ui::{
+    CloseDecision, DriverEvent, LogicalPosition, UiError, WindowId, WindowLifecycle, WindowSpec,
+};
 use ruviform_ui_gpui::{
     OsWindowGeometry, RealOsGuiTest, RealWindowMount, RealWindowOptions, ViewMount,
     WindowLifecycleEvent,
@@ -294,7 +297,7 @@ fn close_observed_json(obs: &CloseObservation) -> Value {
             "defer: arm_close_response(Defer) -> request_close -> CloseRequested observed, window stays open close-pending",
             "deferred-approve: respond_close(Approve) -> Destroyed, id retired terminally",
             "default-approve: unanswered request_close on sibling -> CloseRequested -> Destroyed",
-            "sentinel: window C stays open — the GPUI loop exits when its last window closes, so a live sentinel keeps the UiJob pump answering through every observation",
+            "sentinel: window C stays open to verify sibling isolation during close and retirement",
         ],
     })
 }
@@ -519,10 +522,8 @@ fn real_window_close_lifecycle() {
     let view_c = ViewInstanceId::new(6313).expect("nonzero");
     let mut epochs = AttachEpochAllocator::new();
     // Three windows: A/B exercise every close decision, C is the
-    // sentinel — the GPUI platform loop exits when its last window
-    // closes, which would kill the UiJob pump before a post-destroy
-    // observation could be answered. C stays open until session
-    // teardown so every `settle`/`call` keeps a live pump.
+    // sentinel — sibling isolation is also exercised while C stays open.
+    // Last-window exit policy is tested separately.
     let mounts = vec![
         mount(
             view_a,
@@ -705,10 +706,7 @@ fn real_window_dpi_geometry_observation() {
     let view = ViewInstanceId::new(6321).expect("nonzero");
     let view_sentinel = ViewInstanceId::new(6322).expect("nonzero");
     let mut epochs = AttachEpochAllocator::new();
-    // The observed window plus a sentinel: the GPUI platform loop
-    // exits when its last window closes, so destroying the observed
-    // window while the sentinel stays open keeps the UiJob pump
-    // answering the post-destroy `window_geometry` probe.
+    // The observed window plus a sentinel to exercise sibling isolation.
     let mounts = vec![
         mount(
             view,
@@ -761,4 +759,88 @@ fn real_window_dpi_geometry_observation() {
         }
         Err(error) => session_failure("window-dpi-geometry", &run_id, &error),
     }
+}
+
+// Regression for #1925: a *plain* window takes the production OS close
+// path. The application, not the harness, answers CloseRequested and
+// waits without any windows; only then may it reserve another window.
+#[test]
+fn real_last_window_close_keeps_loop_alive_until_consumer_exit() {
+    let outcome = RealOsGuiTest::run_with_app(
+        session_options(),
+        |driver| {
+            use ruviform_ui::WindowDriver as _;
+
+            let original = driver.create_window(&WindowSpec::default())?;
+            let mut destroyed_at: Option<Instant> = None;
+            let mut reopened = false;
+            Ok(move |event, driver: &mut dyn ruviform_ui::WindowDriver| {
+                match event {
+                    DriverEvent::Windowed {
+                        window,
+                        event: WindowLifecycle::CloseRequested,
+                    } if window == original => {
+                        driver.respond_close(window, CloseDecision::Approve).unwrap();
+                    }
+                    DriverEvent::Windowed {
+                        window,
+                        event: WindowLifecycle::Destroyed,
+                    } if window == original => {
+                        assert!(driver.windows().is_empty());
+                        destroyed_at = Some(Instant::now());
+                    }
+                    DriverEvent::Tick
+                        if !reopened
+                            && destroyed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(2)) =>
+                    {
+                        assert!(driver.windows().is_empty());
+                        let replacement = driver.create_window(&WindowSpec::default()).unwrap();
+                        assert_ne!(replacement, original);
+                        reopened = true;
+                    }
+                    _ => {}
+                }
+            })
+        },
+        |gui, reserved| -> Result<(), ScenarioError> {
+            let original = reserved[0];
+            assert!(
+                gui.window_events(original)
+                    .contains(&WindowLifecycleEvent::Ready)
+            );
+            gui.request_close(original)?;
+            assert!(settle_until(
+                gui,
+                |g| {
+                    g.window_events(original)
+                        .contains(&WindowLifecycleEvent::Destroyed)
+                },
+                40,
+            )?);
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                // A dead pump must fail instead of appearing as an empty
+                // window set. Reopening proves continued event delivery.
+                gui.settle()?;
+                if let [replacement] = gui.windows()[..] {
+                    assert_ne!(replacement, original);
+                    if gui
+                        .window_events(replacement)
+                        .contains(&WindowLifecycleEvent::Ready)
+                    {
+                        break;
+                    }
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "consumer could not reopen after last close"
+                );
+            }
+            gui.settle()?;
+            Ok(())
+        },
+    );
+    outcome
+        .expect("real OS session")
+        .expect("event loop remains usable");
 }
