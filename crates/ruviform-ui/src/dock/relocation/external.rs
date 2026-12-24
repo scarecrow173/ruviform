@@ -9,7 +9,7 @@ use super::{
 };
 use crate::behavior::CommandIntent;
 use crate::dock::relocation_interaction::DockChange;
-use crate::view::{AttachEpoch, ViewHost};
+use crate::view::{AttachEpoch, ViewHost, ViewSpec};
 use crate::{UiError, WindowId};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -46,6 +46,7 @@ struct Stamp {
     view: ViewInstanceId,
     target: DockTarget,
     before: [Option<DockTree>; 2],
+    published: [Option<ViewSpec>; 2],
     deadline: Duration,
     provisional: bool,
     endpoints: [Option<DockHostStamp>; 2],
@@ -355,7 +356,8 @@ impl DockExternalRelocator {
 
     /// Prepare fresh private hosts from an existing model token. Callers
     /// already own the destination lifecycle, including registering any
-    /// provisional window. On accepted preparation failure the exact
+    /// provisional window. Each populated endpoint must already have a
+    /// published controller projection. On accepted preparation failure the exact
     /// token is aborted before returning, with an empty-window cleanup hint.
     ///
     /// # Errors
@@ -403,6 +405,7 @@ impl DockExternalRelocator {
             view,
             target,
             before: before.clone(),
+            published: [source, destination].map(|w| self.projection(w).map(|p| p.spec().clone())),
             deadline: request.deadline,
             provisional: request.provisional,
             endpoints: request.endpoints,
@@ -444,6 +447,8 @@ impl DockExternalRelocator {
             return Err(Error::WindowLost(op.target));
         }
         if stamp.endpoints[0].is_none()
+            || stamp.published[0].is_none()
+            || (before[1].is_some() && stamp.published[1].is_none())
             || (before[1].is_some() && stamp.endpoints[1].is_none())
             || (stamp.provisional && (before[1].is_some() || stamp.endpoints[1].is_some()))
         {
@@ -603,6 +608,14 @@ impl DockExternalMount {
     #[must_use]
     pub fn endpoints(&self) -> [Option<DockHostStamp>; 2] {
         self.stamp.endpoints
+    }
+
+    /// The exact previously published model projections. A normal host
+    /// update deliberately keeps attach epoch and generation, so adapters
+    /// must also recheck these current specs, when present, around staging.
+    #[must_use]
+    pub fn published_specs(&self) -> [Option<&ViewSpec>; 2] {
+        self.stamp.published.each_ref().map(Option::as_ref)
     }
 
     /// Stage both private hosts first. Only then mint commit permission;

@@ -271,7 +271,7 @@ fn external_authority_rejection_keeps_exact_old_roots_and_stamps() {
 }
 
 #[test]
-fn native_target_stage_rejection_and_stale_generation_do_not_commit() {
+fn native_target_stage_rejection_and_stale_spec_do_not_commit() {
     let mut app = External::new(true, false);
     let mount = app.prepare(false);
     let (result, attempts) = app.publish(mount, Duration::ZERO, false);
@@ -295,6 +295,7 @@ fn native_target_stage_rejection_and_stale_generation_do_not_commit() {
 
     let mut app = External::new(false, false);
     let mount = app.prepare(false);
+    let before = app.stamp(app.destination);
     let mut new = definition(id(3)).body;
     let ComponentSpec::Label(label) = &mut new else {
         unreachable!()
@@ -306,6 +307,10 @@ fn native_target_stage_rejection_and_stale_generation_do_not_commit() {
         .unwrap();
     app.observer.settle(|_, _| {});
     let stamp = app.stamp(app.destination);
+    assert_eq!(
+        stamp, before,
+        "normal update retains epoch/generation; spec must be checked too"
+    );
     let (result, attempts) = app.publish(mount, Duration::ZERO, false);
     assert_eq!(attempts, 0);
     assert!(matches!(
@@ -462,4 +467,24 @@ fn captured_release_uses_external_model_and_exact_target_once() {
     assert_eq!(result.unwrap().to, destination);
     app.check(source, 1);
     app.check(destination, 2);
+}
+
+#[test]
+fn retired_endpoint_generation_cannot_commit() {
+    let mut app = External::new(false, false);
+    let mount = app.prepare(false);
+    let before = app.stamp(app.destination);
+    app.observer
+        .detach_view(app.destination, "retire old endpoint")
+        .unwrap();
+    app.observer.settle(|_, _| {});
+    assert_ne!(app.stamp(app.destination), before);
+    let (result, attempts) = app.publish(mount, Duration::ZERO, false);
+    assert_eq!(attempts, 0);
+    assert!(matches!(
+        result.unwrap_err().rollback,
+        DockExternalRollback::Aborted { cleanup: None }
+    ));
+    app.check(app.source, 2);
+    assert!(!app.authority.borrow().workspace.is_transferring(id(2)));
 }

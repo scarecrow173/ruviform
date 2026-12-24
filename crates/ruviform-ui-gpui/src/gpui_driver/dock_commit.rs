@@ -5,7 +5,7 @@ use super::{AppRoot, GpuiDriver, Op, ViewContent, ViewMount, cancelled, mount_vi
 use crate::painted::ComponentBounds;
 use crate::render::RvfView;
 use gpui::{App, Entity};
-use ruviform_ui::view::ViewHost;
+use ruviform_ui::view::{ViewHost, ViewSpec};
 use ruviform_ui::{
     DockExternalAuthority, DockExternalDecision, DockExternalFailure, DockExternalMount,
     DockHostStamp, DockMountReceipt, DockOperation, DockRelocationError, DockRelocator, MoveReport,
@@ -72,12 +72,13 @@ impl GpuiDriver {
         let commit: super::ViewCommit = Box::new(move |driver, cx| {
             let op = mount.receipt().operation();
             let endpoints = mount.endpoints();
+            let published = mount.published_specs().map(|spec| spec.cloned());
             let result = mount.finish(
                 now,
                 |hosts| {
-                    validate_endpoints(driver, cx, op, endpoints)?;
+                    validate_endpoints(driver, cx, op, endpoints, &published)?;
                     let pair = stage_pair(driver, cx, op, hosts)?;
-                    validate_endpoints(driver, cx, op, endpoints)?;
+                    validate_endpoints(driver, cx, op, endpoints, &published)?;
                     Ok(pair)
                 },
                 authority,
@@ -107,9 +108,14 @@ fn validate_endpoints(
     cx: &App,
     op: DockOperation,
     expected: [Option<DockHostStamp>; 2],
+    published: &[Option<ViewSpec>; 2],
 ) -> Result<(), UiError> {
     let inner = driver.inner.borrow();
-    for (id, expected) in [op.source(), op.target()].into_iter().zip(expected) {
+    for ((id, expected), spec) in [op.source(), op.target()]
+        .into_iter()
+        .zip(expected)
+        .zip(published)
+    {
         let unavailable = || UiError::host(format!("dock endpoint {id} unavailable"));
         let slot = inner.windows.get(&id).ok_or_else(unavailable)?;
         if !slot.ready
@@ -130,7 +136,14 @@ fn validate_endpoints(
                 generation: host.generation(),
             }
         });
-        if observed != expected {
+        if observed != expected
+            || spec.as_ref().is_some_and(|expected| {
+                slot.view
+                    .as_ref()
+                    .and_then(|view| view.read(cx).host().spec())
+                    != Some(expected)
+            })
+        {
             return Err(UiError::host(format!("dock endpoint {id} mount changed")));
         }
     }
