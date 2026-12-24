@@ -1147,7 +1147,11 @@ impl RealOsGuiTest {
                 cx.foreground_executor()
                     .spawn(async move {
                         let hwnd = hwnd as u64;
-                        let preflight = os_ime::preflight(hwnd);
+                        let preflight = if typed {
+                            os_ime::preflight_typed_romaji(hwnd)
+                        } else {
+                            os_ime::preflight(hwnd)
+                        };
                         if !preflight.effective {
                             let _ =
                                 reply.send(no_delivery(os_ime::OsImeOutcome::EnvironmentBlocked {

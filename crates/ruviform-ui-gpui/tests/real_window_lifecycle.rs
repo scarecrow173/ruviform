@@ -788,7 +788,7 @@ fn real_last_window_close_keeps_loop_alive_until_consumer_exit() {
                         window,
                         event: WindowLifecycle::Destroyed,
                     } if window == original => {
-                        assert!(driver.windows().is_empty());
+                        assert_eq!(driver.windows(), [] as [WindowId; 0]);
                         destroyed_at = Some(Instant::now());
                     }
                     DriverEvent::Tick
@@ -796,7 +796,7 @@ fn real_last_window_close_keeps_loop_alive_until_consumer_exit() {
                             && destroyed_at
                                 .is_some_and(|at| at.elapsed() >= Duration::from_secs(2)) =>
                     {
-                        assert!(driver.windows().is_empty());
+                        assert_eq!(driver.windows(), [] as [WindowId; 0]);
                         let replacement = driver.create_window(&WindowSpec::default()).unwrap();
                         assert_ne!(replacement, original);
                         reopened = true;
