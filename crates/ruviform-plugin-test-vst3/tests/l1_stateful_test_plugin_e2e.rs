@@ -684,12 +684,24 @@ fn real_stateful_test_plugin_l1_late_restore_failure_is_not_atomic() {
     let mut corrupt = initial.clone();
     corrupt[4..24].copy_from_slice(&rfst_v2_payload(1.75));
     corrupt[47] ^= 1;
+    let before_restore = begin_capture(&mut host, handle).token();
     assert_eq!(
         host.execute(HostCommand::RestoreState {
             handle,
             bytes: corrupt,
         }),
         Err(HostError::PluginFailed)
+    );
+    // A failed restore can still change state. The agreement issued for
+    // the earlier state must not be reused to certify the partial state.
+    assert_eq!(
+        host.execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::Agreed {
+                token: before_restore,
+            },
+        }),
+        Err(HostError::InvalidValue)
     );
     let partial = save_state(&mut host, handle);
     assert_eq!(component_gain(&partial), 1.75);
@@ -699,6 +711,26 @@ fn real_stateful_test_plugin_l1_late_restore_failure_is_not_atomic() {
     // adapter COM-double test.
     assert_eq!(&partial[28..48], &rfst_v2_payload(0.875));
     assert_ne!(partial, initial);
+
+    // Reconciliation, not rollback: a new agreement at this stable live
+    // boundary captures the actual bytes, not the prior checkpoint or
+    // the rejected request. The provenance attests the capture boundary.
+    let token = begin_capture(&mut host, handle).token();
+    let reconciled = match host.execute(HostCommand::CaptureState {
+        handle,
+        mode: StateCaptureMode::Agreed { token },
+    }) {
+        Ok(HostReply::CapturedState { outcome }) => outcome,
+        other => panic!("unexpected reconciliation reply: {other:?}"),
+    };
+    assert!(matches!(
+        reconciled.provenance,
+        StateCaptureProvenance::VerifiedAgreement {
+            token: echoed,
+            lifecycle: LifecycleState::Activated,
+        } if echoed == token
+    ));
+    assert_eq!(reconciled.bytes, partial);
     host.execute(HostCommand::StartProcessing { handle })
         .unwrap();
     assert!(wait_for_gain_output(&mut host, handle, 0.875, -0.4375));

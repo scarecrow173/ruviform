@@ -6640,10 +6640,14 @@ mod tests {
     /// Test-only stateful `IComponent` — `setState` drains the stream
     /// into `stored`, `getState` writes `stored` back, the way a real
     /// plugin's state verbs behave. `state_result` overrides both
-    /// verbs' return for the decline/failure arms.
+    /// verbs' return before touching the stream. The two additional
+    /// overrides distinguish readback failure and a mutating set hook
+    /// that nevertheless returns an error.
     struct TestStatefulComponent {
         stored: RefCell<Vec<u8>>,
         state_result: Cell<tresult>,
+        read_state_result: Cell<tresult>,
+        after_set_state_result: Cell<tresult>,
         log: CallLog,
     }
 
@@ -6652,6 +6656,8 @@ mod tests {
             Self {
                 stored: RefCell::new(Vec::new()),
                 state_result: Cell::new(kResultOk),
+                read_state_result: Cell::new(kResultOk),
+                after_set_state_result: Cell::new(kResultOk),
                 log,
             }
         }
@@ -6734,7 +6740,7 @@ mod tests {
             match unsafe { stream_read_all(state) } {
                 Ok(bytes) => {
                     *self.stored.borrow_mut() = bytes;
-                    kResultOk
+                    self.after_set_state_result.get()
                 }
                 Err(result) => result,
             }
@@ -6745,6 +6751,10 @@ mod tests {
             let override_result = self.state_result.get();
             if override_result != kResultOk {
                 return override_result;
+            }
+            let read_result = self.read_state_result.get();
+            if read_result != kResultOk {
+                return read_result;
             }
             unsafe { stream_write_all(state, &self.stored.borrow()) }
         }
@@ -7179,42 +7189,71 @@ mod tests {
 
     #[test]
     fn state_restore_late_controller_failure_keeps_earlier_application() {
-        let (comp_wrapper, comp, ctrl_wrapper, ctrl, log) = stateful_pair();
-        *comp_wrapper.stored.borrow_mut() = b"old-component".to_vec();
-        *ctrl_wrapper.component_state.borrow_mut() = b"old-mirror".to_vec();
-        *ctrl_wrapper.controller_state.borrow_mut() = b"old-private".to_vec();
-        ctrl_wrapper.private_set_state_result.set(kResultFalse);
+        #[derive(Clone, Copy, Debug)]
+        enum FailurePoint {
+            ComponentBeforeWrite,
+            ComponentAfterWrite,
+            ComponentReadback,
+            ControllerFold,
+            ControllerPrivate,
+        }
 
-        let blob = frame_state(b"new-component", b"rejected-private");
-        assert_eq!(
-            restore_component_state(&comp, Some(&ctrl), false, &blob),
-            Err(HostError::PluginFailed)
-        );
-        assert_eq!(*comp_wrapper.stored.borrow(), b"new-component");
-        assert_eq!(*ctrl_wrapper.component_state.borrow(), b"new-component");
-        assert_eq!(*ctrl_wrapper.controller_state.borrow(), b"old-private");
-        assert_eq!(
-            *log.borrow(),
-            [
-                "component.setState",
-                "component.getState",
-                "controller.setComponentState",
-                "controller.setState",
-            ]
-        );
+        // The exact prefix of the ABI sequence is observed, rather than
+        // inferring a failed or rolled-back state from the neutral error.
+        let calls = [
+            "component.setState",
+            "component.getState",
+            "controller.setComponentState",
+            "controller.setState",
+        ];
+        for (point, call_count, component_changed, mirror_changed) in [
+            (FailurePoint::ComponentBeforeWrite, 1, false, false),
+            (FailurePoint::ComponentAfterWrite, 1, true, false),
+            (FailurePoint::ComponentReadback, 2, true, false),
+            (FailurePoint::ControllerFold, 3, true, false),
+            (FailurePoint::ControllerPrivate, 4, true, true),
+        ] {
+            let (comp_wrapper, comp, ctrl_wrapper, ctrl, log) = stateful_pair();
+            *comp_wrapper.stored.borrow_mut() = b"old-component".to_vec();
+            *ctrl_wrapper.component_state.borrow_mut() = b"old-mirror".to_vec();
+            *ctrl_wrapper.controller_state.borrow_mut() = b"old-private".to_vec();
+            match point {
+                FailurePoint::ComponentBeforeWrite => comp_wrapper.state_result.set(kResultFalse),
+                FailurePoint::ComponentAfterWrite => {
+                    comp_wrapper.after_set_state_result.set(kResultFalse);
+                }
+                FailurePoint::ComponentReadback => comp_wrapper.read_state_result.set(kResultFalse),
+                FailurePoint::ControllerFold => ctrl_wrapper.state_result.set(kResultFalse),
+                FailurePoint::ControllerPrivate => {
+                    ctrl_wrapper.private_set_state_result.set(kResultFalse);
+                }
+            }
 
-        // A failure at the first hook is a different boundary.
-        log.borrow_mut().clear();
-        comp_wrapper.state_result.set(kResultFalse);
-        let blob = frame_state(b"not-applied", b"not-applied");
-        assert_eq!(
-            restore_component_state(&comp, Some(&ctrl), false, &blob),
-            Err(HostError::PluginFailed)
-        );
-        assert_eq!(*comp_wrapper.stored.borrow(), b"new-component");
-        assert_eq!(*ctrl_wrapper.component_state.borrow(), b"new-component");
-        assert_eq!(*ctrl_wrapper.controller_state.borrow(), b"old-private");
-        assert_eq!(*log.borrow(), ["component.setState"]);
+            let blob = frame_state(b"new-component", b"rejected-private");
+            assert_eq!(
+                restore_component_state(&comp, Some(&ctrl), false, &blob),
+                Err(HostError::PluginFailed),
+                "{point:?}"
+            );
+            let component: &[u8] = if component_changed {
+                b"new-component"
+            } else {
+                b"old-component"
+            };
+            let mirror: &[u8] = if mirror_changed {
+                b"new-component"
+            } else {
+                b"old-mirror"
+            };
+            assert_eq!(comp_wrapper.stored.borrow().as_slice(), component, "{point:?}");
+            assert_eq!(
+                ctrl_wrapper.component_state.borrow().as_slice(),
+                mirror,
+                "{point:?}"
+            );
+            assert_eq!(*ctrl_wrapper.controller_state.borrow(), b"old-private", "{point:?}");
+            assert_eq!(log.borrow().as_slice(), &calls[..call_count], "{point:?}");
+        }
     }
 
     #[test]
