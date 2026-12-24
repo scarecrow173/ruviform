@@ -537,7 +537,7 @@ pub trait PluginProcessor {
 
 /// Cumulative adapter-side event-loss counters for one live instance.
 /// These are loss observations, not proof of plugin-internal application.
-/// Counters saturate at u64::MAX; they are not drained on reads.
+/// Counters saturate at `u64::MAX`; they are not drained on reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EventLossStats {
     /// Canonical input events skipped by the ABI adapter.

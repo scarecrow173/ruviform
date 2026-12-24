@@ -3661,9 +3661,9 @@ impl ErasedAudioPlugin for Vst3AudioPlugin {
         self.event_queues = Vec::new();
         self.input_events = None;
         self.event_list = None;
+        self.collect_output_refusals();
         self.output_param_changes = None;
         self.output_queues = Vec::new();
-        self.collect_output_refusals();
         self.output_events = None;
         self.output_event_list = None;
         self.midi_map = None;

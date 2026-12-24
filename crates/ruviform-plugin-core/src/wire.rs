@@ -537,9 +537,9 @@ pub const WIRE_MAX_ELEMENTS: u32 = 1_024;
 /// (`SaveState`/`RestoreState` replies and commands).
 pub const WIRE_MAX_STATE_BYTES: u32 = 16 * 1_024 * 1_024;
 
-/// Maximum state blob that fits both a RestoreState command and a
-/// SaveState reply, including the larger (18-byte) reply overhead.
-/// CapturedState's provenance has its own additional envelope cost.
+/// Maximum state blob that fits both a `RestoreState` command and a
+/// `SaveState` reply, including the larger (18-byte) reply overhead.
+/// `CapturedState`'s provenance has its own additional envelope cost.
 pub const WIRE_MAX_STATE_ROUND_TRIP_BYTES: u32 = WIRE_MAX_PAYLOAD - 18;
 
 /// Maximum frame width/height dimension on the wire (pixels) — the
