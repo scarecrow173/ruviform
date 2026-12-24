@@ -1,5 +1,6 @@
 #![cfg(target_os = "macos")]
-use ruviform_io_file::{FileErrorKind, FileSyncPublishParent, PublishParent, RelativePath, RootedDir};
+use ruviform_io_file::{FileErrorKind, FileSyncPublishParent, PublishParent};
+use ruviform_io_file::rooted::{RelativePath, RootedDir};
 use std::{fs, path::PathBuf};
 
 #[test]
