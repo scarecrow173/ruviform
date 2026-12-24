@@ -937,3 +937,51 @@ fn read_dir_each_repeated_panics_do_not_leak() {
     .unwrap();
     assert_eq!(seen, 1);
 }
+
+#[cfg(windows)]
+#[test]
+fn root_open_preserves_unpaired_surrogates_without_aliasing() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    for (tag, surrogate) in [("high", 0xd800), ("low", 0xdc00)] {
+        let dir = TestDir::new(tag);
+        let spelling = [0x0072, surrogate, 0x0074];
+        let real_path = dir.path().join(OsString::from_wide(&spelling));
+        let confusable = dir
+            .path()
+            .join(OsString::from_wide(&[0x0072, 0xfffd, 0x0074]));
+        std::fs::create_dir(&real_path).expect("raw directory oracle");
+        write_file(&real_path.join("marker"), b"real");
+        assert_eq!(std::fs::read(real_path.join("marker")).unwrap(), b"real");
+        let assert_real = || {
+            let root = RootedDir::open(&real_path).expect("open exact raw directory");
+            let actual: Vec<u16> = root
+                .canonical_root()
+                .file_name()
+                .unwrap()
+                .encode_wide()
+                .collect();
+            assert_eq!(actual, spelling);
+            let mut file = root
+                .open_regular(&rel("marker"), FollowMode::NoFollow)
+                .unwrap();
+            assert_eq!(read_all(&mut file), "real");
+            root.dir_identity().unwrap()
+        };
+        let initial = assert_real();
+        std::fs::create_dir(&confusable).unwrap();
+        write_file(&confusable.join("marker"), b"other");
+        assert_eq!(std::fs::read(confusable.join("marker")).unwrap(), b"other");
+        assert_eq!(assert_real(), initial);
+        let sibling = RootedDir::open(&confusable).unwrap();
+        assert_ne!(sibling.dir_identity().unwrap(), initial);
+        std::fs::remove_dir_all(&real_path).unwrap();
+        assert_eq!(
+            RootedDir::open(&real_path).unwrap_err().kind(),
+            FileErrorKind::NotFound,
+            "a confusable sibling must not substitute for a missing exact name"
+        );
+        assert_eq!(std::fs::read(confusable.join("marker")).unwrap(), b"other");
+    }
+}
