@@ -1,0 +1,56 @@
+name: dot-qa-rf1997-mounted-forwarding
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-rf1997-mounted-forwarding.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1997-mounted-forwarding'
+    runs-on: ${{ matrix.os }}
+    name: qualify (${{ matrix.os }})
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      PRODUCT_SHA: 25143867d6ebc86d127dcfad1e049ca5589b8786
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
+        if: runner.os == 'Linux'
+        with:
+          profile: headless
+      - name: Exact product, strict feature check and driver forwarding oracle
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          git rev-parse HEAD
+          cargo fmt --all -- --check
+          cargo clippy --locked --profile ci -p ruviform-ui-gpui --features uitest --all-targets -- -D warnings
+          set -o pipefail
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features uitest --lib gpui_driver::windowed_io::tests::windowed_delivery_forwards_mounted_create_update_and_errors -- --exact --nocapture |& tee "$RUNNER_TEMP/rf1997-forwarding.log"
+          grep -F 'windowed_delivery_forwards_mounted_create_update_and_errors ... ok' "$RUNNER_TEMP/rf1997-forwarding.log"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/rf1997-forwarding.log"
+      - name: Ordinary docking rejection and rollback regressions
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --profile ci -p ruviform-ui-test --test dock_relocation -- --nocapture |& tee "$RUNNER_TEMP/rf1997-dock.log"
+          grep -F 'rejected_cleanup_retains_the_exact_window_until_a_successful_retry ... ok' "$RUNNER_TEMP/rf1997-dock.log"
