@@ -5034,7 +5034,7 @@ mod tests {
         plugin.drain_output_reports(&mut drained);
         assert_eq!(drained.len(), MAX_EVENTS_PER_BLOCK);
         assert_eq!(&drained[..expected.len()], &expected);
-        assert!(plugin.pending_reports.is_empty());
+        assert_eq!(plugin.pending_reports, [] as [Event; 0]);
         assert_eq!(plugin.event_loss_stats(), Some(stats));
     }
 
@@ -5048,7 +5048,6 @@ mod tests {
     /// out-of-order stamps prove decode order is preserved, not just
     /// frame order (Issue #317).
     #[test]
-    #[expect(clippy::too_many_lines)]
     fn collect_output_reports_preserves_attribute_note_causal_order() {
         use clack_common::events::Event as _;
         use clack_common::events::event_types::Midi2Event;
