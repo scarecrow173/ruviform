@@ -643,12 +643,14 @@ mod windows {
             assert_eq!(pump_notifications(&mut host, &mut sessions), 0);
             sessions.end_session(id).unwrap();
             let next = sessions.begin_session(instance).unwrap();
-            let session = sessions.session_mut(next).unwrap();
-            let mut ops = L1EditorOps::new(&mut host, instance);
-            session
-                .open(&mut ops, &lease(), SIZE, AttachMode::Floating)
-                .unwrap();
-            session.close(&mut ops).unwrap();
+            {
+                let session = sessions.session_mut(next).unwrap();
+                let mut ops = L1EditorOps::new(&mut host, instance);
+                session
+                    .open(&mut ops, &lease(), SIZE, AttachMode::Floating)
+                    .unwrap();
+                session.close(&mut ops).unwrap();
+            }
             host.execute(HostCommand::Destroy { handle: instance })
                 .unwrap();
         }
