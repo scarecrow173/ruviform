@@ -1347,7 +1347,7 @@ fn gui_size_component(value: f64) -> u32 {
 
 /// The PCKN targeting for a legacy channel-voice note: the bridge's
 /// single note stream uses port 0. CLAP requires concrete port,
-/// channel and key for NoteOn; only the unavailable note id remains
+/// channel and key for `NoteOn`; only the unavailable note id remains
 /// wild. No supplier identity is fabricated.
 fn note_pckn(channel: u8, key: u8) -> Pckn {
     Pckn::new(
