@@ -353,10 +353,9 @@ impl SemanticGuiTest for GpuiGuiTest {
 
     fn post_event(&mut self, target: &ScenarioTarget, event: &Event) -> Result<(), ScenarioError> {
         self.check_target(target)?;
-        // The driver's `post_event` queues `Op::PostEvent`; `settle`
-        // (or the next render) delivers it into the window inbox where
-        // `drain_inbox` runs `ViewHost::deliver_event` — the same
-        // decode the fake adapter applies synchronously.
+        // Ready events queue a driver op; the next App turn delivers
+        // directly through ViewHost::deliver_event, the same decode
+        // the fake adapter applies synchronously.
         WindowDriver::post_event(self.observer.driver_mut(), target.window, event);
         Ok(())
     }
