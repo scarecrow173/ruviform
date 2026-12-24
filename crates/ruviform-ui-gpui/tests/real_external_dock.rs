@@ -535,7 +535,8 @@ fn assert_exact_window(
         (u32::from(independent.width), u32::from(independent.height))
     );
     let (rgba, remainder) = pixels.pixels().as_chunks::<4>();
-    assert_eq!(remainder, []);
+    let empty: &[u8] = &[];
+    assert_eq!(remainder, empty);
     assert_eq!(rgba.len(), independent.pixels.len());
     assert!(
         rgba.iter()

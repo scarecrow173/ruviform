@@ -13,13 +13,14 @@
 //! path supports one scale-1 monitor with a zero desktop viewport.
 //! Arrange windows fully visible and
 //! non-overlapping; this fixture cannot infer other apps covering them.
-//! Wait for "Measured all exposed clients" in the terminal,
+//! Wait for the exposed-client measurement message in the terminal,
 //! then drag a tab to the other window. Secondary close returns all
 //! remaining views to the main window. The last main view cannot leave.
 //! Outside all clients, a release can float onto a uniquely measured work area.
 //! If the display, DPI, work area or actual position changed, the provisional
-//! window is discarded without moving the original tab. Top/left work-area
-//! insets and fractional GPUI logical origins are not enabled for desktop drops.
+//! window is discarded without moving the original tab. On Windows only,
+//! top/left work-area insets and fractional GPUI logical origins are not
+//! enabled for desktop drops. X11 uses the measured EWMH work area.
 //!
 //! ## Windows placement check (#1683)
 //!
