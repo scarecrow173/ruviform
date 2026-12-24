@@ -1,6 +1,6 @@
 //! L1 audio counter source registration — Issue #279 (OBS-04).
 //!
-//! The six diagnostic counters [`super::AudioCounters`] already owns
+//! The eight diagnostic counters [`super::AudioCounters`] already owns
 //! for an `InstKind::Audio` registry entry become Observation Sources
 //! through the OBS-02 (`Issue #277`)
 //! [`ObservationRegistrar`]/[`RegistrationLease`] contract: the domain
@@ -41,19 +41,19 @@ use super::AudioCounterReaders;
 /// statically bounded (the collector's runtime limits stay its own).
 const ORIGIN: &str = "ruviform-plugin-host::l1";
 
-/// Domain-declared reporting hint for the five fault counters —
-/// `dropped_submits`, `dropped_submits_slot_busy`,
-/// `dropped_submits_chan_full`, `results_failed_observed` and
-/// `results_dropped` are zero in correct operation, so an increase
-/// is the report-worthy event. `min_interval` is a declared hint,
-/// never a scheduling guarantee.
+/// Domain-declared reporting hint for the existing five fault counters
+/// (dropped submits/causes, failed observations and result enqueue loss).
+/// The reader rejection and retirement counters below are snapshot-only:
+/// an intentional state-operation refusal or a caller-directed terminal
+/// retirement can be expected, so do not invent a new alert or verdict.
+/// `min_interval` is a declared hint, never a scheduling guarantee.
 const FAULT_REPORTING: ReportingHint = ReportingHint::OnIncrease {
     min_delta: 1,
     min_interval: Duration::from_secs(1),
     impact: ReportingImpact::High,
 };
 
-/// The six domain-declared descriptors, in
+/// The eight domain-declared descriptors, in
 /// [`AudioCounterReaders`] field order. Each carries the Issue #121
 /// meaning table verbatim so a consumer never has to guess it.
 ///
@@ -62,7 +62,7 @@ const FAULT_REPORTING: ReportingHint = ReportingHint::OnIncrease {
 /// unconditional increase report would fault a correct warmup. The
 /// post-warmup abnormal case is covered by the fault counters'
 /// `OnIncrease` declarations (Issue #279's "別条件で判定").
-fn descriptors() -> [MetricDescriptor; 6] {
+fn descriptors() -> [MetricDescriptor; 8] {
     [
         counter_descriptor(
             "l1.dropped_submits",
@@ -101,10 +101,22 @@ fn descriptors() -> [MetricDescriptor; 6] {
             FAULT_REPORTING,
             "reader-side result enqueue failures — not every form of result loss",
         ),
+        counter_descriptor(
+            "l1.child_rejected_completions",
+            ReportingHint::SnapshotOnly,
+            "correlated child-originated flagged error replies, including state-operation refusal; \
+             counted before result consumption, never synthesized releases",
+        ),
+        counter_descriptor(
+            "l1.terminal_inflight_abandoned",
+            ReportingHint::SnapshotOnly,
+            "exact driver-registered in-flight submissions retired without a correlated child reply; \
+             not proof of child processing or rendered PCM and not pre-doorbell queue loss",
+        ),
     ]
 }
 
-/// One audio-counter descriptor — the six entries share kind,
+/// One audio-counter descriptor — the eight entries share kind,
 /// unit, aggregation and the warm/internal semantics shell; only
 /// key, reporting hint and meaning differ.
 fn counter_descriptor(
@@ -128,7 +140,7 @@ fn counter_descriptor(
 }
 
 /// One counter's registration outcome — the per-source view of a
-/// six-source mint. `pub(crate)` crate-internal enum: outside the
+/// eight-source mint. `pub(crate)` crate-internal enum: outside the
 /// `#[non_exhaustive]` ADR scope.
 pub(crate) enum AudioSourceSlot {
     /// The registrar accepted the source — the lease is the
@@ -162,7 +174,7 @@ impl fmt::Debug for AudioSourceSlot {
     }
 }
 
-/// The six source registrations one mint produced plus the
+/// The eight source registrations one mint produced plus the
 /// [`RetiredSource`] tickets its `retire` returned — the facade's
 /// `source_leases` field. Kept on `L1Instance` (not `InstShared`):
 /// the leases are the domain's lifecycle handles and live exactly as
@@ -173,7 +185,7 @@ impl fmt::Debug for AudioSourceSlot {
 #[derive(Debug)]
 pub(crate) struct AudioSourceLeases {
     /// Per-counter outcomes, in [`AudioCounterReaders`] field order.
-    slots: [AudioSourceSlot; 6],
+    slots: [AudioSourceSlot; 8],
     /// The tickets `retire` collected — kept so `FinalDrain →
     /// Removed` progress stays observable (tests; Issue #293's
     /// integration surface later).
@@ -182,7 +194,7 @@ pub(crate) struct AudioSourceLeases {
 
 impl AudioSourceLeases {
     /// The mint-boundary constructor: `Some` registrar registers
-    /// the six `readers` ([`Self::register`]); `None` leaves every
+    /// the eight `readers` ([`Self::register`]); `None` leaves every
     /// slot [`AudioSourceSlot::Unattached`] ([`Self::unattached`]).
     pub(crate) fn mint(
         registrar: Option<&dyn ObservationRegistrar>,
@@ -191,7 +203,7 @@ impl AudioSourceLeases {
         registrar.map_or_else(Self::unattached, |r| Self::register(readers, r))
     }
 
-    /// Registers all six counters with `registrar` — one
+    /// Registers all eight counters with `registrar` — one
     /// `register` call per counter so a per-source typed refusal
     /// degrades only that slot and never rolls back its siblings
     /// (per-source degradation, Issue #279). **Non-RT only.**
@@ -206,6 +218,8 @@ impl AudioSourceLeases {
             passthrough,
             failed_observed,
             results_dropped,
+            child_rejected,
+            terminal_abandoned,
         ] = descriptors();
         let pairs = [
             (dropped, readers.dropped_submits),
@@ -214,6 +228,8 @@ impl AudioSourceLeases {
             (passthrough, readers.passthrough_submits),
             (failed_observed, readers.results_failed_observed),
             (results_dropped, readers.results_dropped),
+            (child_rejected, readers.child_rejected_completions),
+            (terminal_abandoned, readers.terminal_inflight_abandoned),
         ];
         let slots = pairs.map(|(descriptor, reader)| {
             let source = MetricSource::new(
@@ -238,7 +254,7 @@ impl AudioSourceLeases {
     /// `retire` is a no-op.
     pub(crate) fn unattached() -> Self {
         Self {
-            slots: [const { AudioSourceSlot::Unattached }; 6],
+            slots: [const { AudioSourceSlot::Unattached }; 8],
             retired: Vec::new(),
         }
     }
@@ -274,7 +290,7 @@ impl AudioSourceLeases {
 
     /// The slot states, in counter order — test observation only.
     #[cfg(test)]
-    pub(crate) fn slots(&self) -> &[AudioSourceSlot; 6] {
+    pub(crate) fn slots(&self) -> &[AudioSourceSlot; 8] {
         &self.slots
     }
 
@@ -467,10 +483,10 @@ mod tests {
     use super::test_support::RecordingRegistrar;
     use super::{AudioSourceLeases, AudioSourceSlot};
 
-    /// Six fresh counter readers — the same shape `create_instance`
+    /// Eight fresh counter readers — the same shape `create_instance`
     /// clones out of `InstShared::audio_counter_readers`, one writer
     /// kept per cell so a test can push observable increments.
-    fn fresh_readers() -> (AudioCounterReaders, [ruviform_observability::Counter; 6]) {
+    fn fresh_readers() -> (AudioCounterReaders, [ruviform_observability::Counter; 8]) {
         let (_submitted_w, submitted_r) = counter();
         let (_completed_w, completed_r) = counter();
         let (dropped_w, dropped_r) = counter();
@@ -479,6 +495,8 @@ mod tests {
         let (passthrough_w, passthrough_r) = counter();
         let (failed_w, failed_r) = counter();
         let (results_dropped_w, results_dropped_r) = counter();
+        let (child_rejected_w, child_rejected_r) = counter();
+        let (terminal_abandoned_w, terminal_abandoned_r) = counter();
         (
             AudioCounterReaders {
                 submitted_blocks: submitted_r,
@@ -489,6 +507,8 @@ mod tests {
                 passthrough_submits: passthrough_r,
                 results_failed_observed: failed_r,
                 results_dropped: results_dropped_r,
+                child_rejected_completions: child_rejected_r,
+                terminal_inflight_abandoned: terminal_abandoned_r,
             },
             [
                 dropped_w,
@@ -497,17 +517,19 @@ mod tests {
                 passthrough_w,
                 failed_w,
                 results_dropped_w,
+                child_rejected_w,
+                terminal_abandoned_w,
             ],
         )
     }
 
     #[test]
-    fn register_accepts_six_counter_sources_with_instance_scope() {
+    fn register_accepts_eight_counter_sources_with_instance_scope() {
         let registrar = RecordingRegistrar::accepting(12);
         let (readers, _writers) = fresh_readers();
         let leases = AudioSourceLeases::register(readers, &registrar);
-        assert_eq!(registrar.accepted(), 6);
-        assert_eq!(leases.registered_identities().len(), 6);
+        assert_eq!(registrar.accepted(), 8);
+        assert_eq!(leases.registered_identities().len(), 8);
         // Keys, kinds, units and aggregation pin the Issue #121 /
         // OBS-04 domain declaration; identity minting stays the
         // registrar's.
@@ -522,6 +544,8 @@ mod tests {
                 "l1.passthrough_submits",
                 "l1.results_failed_observed",
                 "l1.results_dropped",
+                "l1.child_rejected_completions",
+                "l1.terminal_inflight_abandoned",
             ]
         );
         for descriptor in &descriptors {
@@ -531,6 +555,14 @@ mod tests {
         }
         assert!(matches!(
             descriptors[3].reporting,
+            ReportingHint::SnapshotOnly
+        ));
+        assert!(matches!(
+            descriptors[6].reporting,
+            ReportingHint::SnapshotOnly
+        ));
+        assert!(matches!(
+            descriptors[7].reporting,
             ReportingHint::SnapshotOnly
         ));
         for scope in registrar.scopes() {
@@ -545,7 +577,9 @@ mod tests {
         writers[1].increment();
         writers[5].increment();
         writers[5].increment();
-        assert_eq!(registrar.counter_values(), [1, 1, 0, 0, 0, 2]);
+        writers[6].increment();
+        writers[7].increment();
+        assert_eq!(registrar.counter_values(), [1, 1, 0, 0, 0, 2, 1, 1]);
     }
 
     #[test]
@@ -581,10 +615,12 @@ mod tests {
         assert!(matches!(slots[3], AudioSourceSlot::Registered(_)));
         assert!(matches!(slots[4], AudioSourceSlot::Registered(_)));
         assert!(matches!(slots[5], AudioSourceSlot::Registered(_)));
-        // Two refused, four registered — only the registered slots
+        assert!(matches!(slots[6], AudioSourceSlot::Registered(_)));
+        assert!(matches!(slots[7], AudioSourceSlot::Registered(_)));
+        // Two refused, six registered — only the registered slots
         // retire; refused slots carry no lease to retire.
         leases.retire();
-        assert_eq!(leases.retired_lifecycles(), [SourceLifecycle::Retiring; 4]);
+        assert_eq!(leases.retired_lifecycles(), [SourceLifecycle::Retiring; 6]);
     }
 
     #[test]
@@ -592,12 +628,12 @@ mod tests {
         let registrar = RecordingRegistrar::accepting(8);
         let (readers, _writers) = fresh_readers();
         let mut leases = AudioSourceLeases::register(readers, &registrar);
-        assert_eq!(leases.registered_identities().len(), 6);
+        assert_eq!(leases.registered_identities().len(), 8);
         leases.retire();
-        assert_eq!(leases.retired_lifecycles(), [SourceLifecycle::Retiring; 6]);
+        assert_eq!(leases.retired_lifecycles(), [SourceLifecycle::Retiring; 8]);
         // Retire is idempotent on already-Retired slots.
         leases.retire();
-        assert_eq!(leases.retired_lifecycles().len(), 6);
+        assert_eq!(leases.retired_lifecycles().len(), 8);
         // The collector drives FinalDrain → Removed on its own
         // state clones — observable through the parked tickets.
         for state in registrar.states() {
@@ -605,28 +641,28 @@ mod tests {
         }
         assert_eq!(
             leases.retired_lifecycles(),
-            [SourceLifecycle::FinalDrain; 6]
+            [SourceLifecycle::FinalDrain; 8]
         );
         for state in registrar.states() {
             state.mark_removed().unwrap();
         }
-        assert_eq!(leases.retired_lifecycles(), [SourceLifecycle::Removed; 6]);
+        assert_eq!(leases.retired_lifecycles(), [SourceLifecycle::Removed; 8]);
     }
 
     #[test]
     fn source_identities_distinguish_same_key_across_mints() {
-        // Three mints of the same six keys on one registrar — the
+        // Three mints of the same eight keys on one registrar — the
         // Issue #279 "同名 key・異 Instance" case: series are told
         // apart by `SourceId`, never merged by key.
-        let registrar = RecordingRegistrar::accepting(18);
+        let registrar = RecordingRegistrar::accepting(24);
         let (readers_a, _wa) = fresh_readers();
         let (readers_b, _wb) = fresh_readers();
         let leases_a = AudioSourceLeases::register(readers_a, &registrar);
         let leases_b = AudioSourceLeases::register(readers_b, &registrar);
         let ids_a = leases_a.registered_identities();
         let ids_b = leases_b.registered_identities();
-        assert_eq!(ids_a.len(), 6);
-        assert_eq!(ids_b.len(), 6);
+        assert_eq!(ids_a.len(), 8);
+        assert_eq!(ids_b.len(), 8);
         for (a, b) in ids_a.iter().zip(ids_b.iter()) {
             assert_ne!(a.id(), b.id());
         }
@@ -636,7 +672,7 @@ mod tests {
         let (readers_c, _wc) = fresh_readers();
         let leases_c = AudioSourceLeases::register(readers_c, &registrar);
         let ids_c = leases_c.registered_identities();
-        assert_eq!(ids_c.len(), 6);
+        assert_eq!(ids_c.len(), 8);
         for c in ids_c {
             assert_eq!(c.generation().get(), 7);
         }
@@ -649,7 +685,7 @@ mod tests {
         let registrar = RecordingRegistrar::accepting(8);
         let (readers, _writers) = fresh_readers();
         let leases = AudioSourceLeases::register(readers, &registrar);
-        assert_eq!(leases.registered_identities().len(), 6);
+        assert_eq!(leases.registered_identities().len(), 8);
         drop(leases);
         for state in registrar.states() {
             assert!(state.is_abandoned());
@@ -670,6 +706,6 @@ mod tests {
             .filter(|slot| matches!(slot, AudioSourceSlot::Refused(_)))
             .count();
         assert_eq!(registrar.accepted(), 2);
-        assert_eq!(refused, 4);
+        assert_eq!(refused, 6);
     }
 }

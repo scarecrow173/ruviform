@@ -223,6 +223,10 @@ pub struct OutOfProcessSpec {
     /// rejected the same way — `lookahead_blocks + 1` is the shm
     /// slot depth `CreateInstance` declares on the wire, and the
     /// codec caps that depth at `WIRE_MAX_ELEMENTS`.
+    /// This is also the RT output-provenance resolution horizon:
+    /// stopping calls leaves trailing results unconsumed. Reader
+    /// rejection and terminal retirement counters are independent
+    /// of that horizon.
     pub lookahead_blocks: u32,
     /// Defined timeout for the pre-mint spawn/handshake waits —
     /// the child spawn hand-off, the `Hello` version gate, and the
@@ -331,7 +335,7 @@ pub enum HostNotification {
 /// A point-in-time read of an L1 audio instance's observability
 /// counters (Issue #121) — the `PluginHost::audio_counters` result.
 ///
-/// **The six fields are independent `Relaxed` reads — they do not
+/// **The ten fields are independent `Relaxed` reads — they do not
 /// form an atomic multi-counter snapshot** (each counter is
 /// individually monotone non-decreasing).
 ///
@@ -352,8 +356,23 @@ pub enum HostNotification {
 ///   means the capacity/slot invariant broke.
 /// - `passthrough_submits`: blocks that produced substituted
 ///   output — warmup included.
-/// - `results_failed_observed`: `RESULT_FAILED` elements observed
-///   on the result channel.
+/// - `results_failed_observed`: `RESULT_FAILED` elements first
+///   popped by the RT result drain, including host-synthesized
+///   releases; trailing lookahead completions may remain unobserved
+///   until another process call advances the resolution window.
+/// - `child_rejected_completions`: correlated child-originated
+///   flagged error replies (including state-operation refusals).
+///   Counted when the reader receives them, independently of RT
+///   consumption. Along with `completed_blocks`, this distinguishes
+///   actual replies from never-answered work.
+/// - `terminal_inflight_abandoned`: driver-registered in-flight
+///   submissions retired at instance removal or convergence before
+///   a correlated child reply. This does not certify whether the
+///   child ever processed that block or whether PCM was delivered;
+///   an accepted submit not yet registered by the driver is outside
+///   this count. Neither a counter difference nor a fallback
+///   output is proof of terminal loss.
+///
 /// - `results_dropped`: reader-side result `try_push` failures
 ///   only — **it is invalid to infer total result loss as
 ///   `results_dropped - results_failed_observed`** (enqueue
@@ -384,6 +403,13 @@ pub struct AudioCounterSnapshot {
     pub results_failed_observed: u64,
     /// Reader-side result enqueue failures.
     pub results_dropped: u64,
+    /// Correlated child-originated flagged error replies; independent
+    /// of the RT result-consumption horizon.
+    pub child_rejected_completions: u64,
+    /// Driver-registered in-flight submissions retired without a
+    /// correlated child response at a terminal boundary. Synthetic
+    /// releases never increase `completed_blocks`.
+    pub terminal_inflight_abandoned: u64,
 }
 
 impl From<AudioCounterReaders> for AudioCounterSnapshot {
@@ -397,6 +423,8 @@ impl From<AudioCounterReaders> for AudioCounterSnapshot {
             passthrough_submits: readers.passthrough_submits.read(),
             results_failed_observed: readers.results_failed_observed.read(),
             results_dropped: readers.results_dropped.read(),
+            child_rejected_completions: readers.child_rejected_completions.read(),
+            terminal_inflight_abandoned: readers.terminal_inflight_abandoned.read(),
         }
     }
 }
@@ -1118,7 +1146,10 @@ impl PluginHost {
     /// instance (which carries no counters by construction). The
     /// values survive leg swaps, endpoint checkout and `arm`; a
     /// destroyed handle is `None`, a re-minted one reads fresh
-    /// pairs starting at zero.
+    /// pairs starting at zero. Register an observation consumer
+    /// before mint via `set_observation_registrar` to retain each
+    /// mint's final child-rejection and terminal-abandonment values
+    /// in its collector's final-drain batch after destruction.
     ///
     /// **RT contract:** non-RT only — takes the instance's shared
     /// control mutex, exactly like [`PluginHost::lifecycle_state`].
@@ -1137,7 +1168,7 @@ impl PluginHost {
     }
 
     /// Attaches (or clears, `None`) the [`ObservationRegistrar`]
-    /// every subsequent L1 audio `Instantiate` registers its six
+    /// every subsequent L1 audio `Instantiate` registers its eight
     /// diagnostic counter sources against — Issue #279's OBS-04
     /// wiring to the OBS-02 source contract (the Issue #289
     /// collector plugs in here once it lands). `None` is the

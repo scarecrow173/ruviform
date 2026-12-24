@@ -535,12 +535,18 @@ pub(crate) struct AudioCounterReaders {
     pub(crate) results_failed_observed: CounterReader,
     /// Reader-side `push_result` `try_push` failures.
     pub(crate) results_dropped: CounterReader,
+    /// Correlated flagged child replies, counted at demux even if
+    /// no later RT call consumes their completion element.
+    pub(crate) child_rejected_completions: CounterReader,
+    /// Registered in-flight submits retired at a terminal boundary
+    /// without a correlated child completion.
+    pub(crate) terminal_inflight_abandoned: CounterReader,
 }
 
-/// The eight observability counter pairs an `InstKind::Audio` entry
+/// The ten observability counter pairs an `InstKind::Audio` entry
 /// owns (Issue #121 — the `ruviform-observability` crate's first
-/// real consumer; Issue #895 added the two submit-drop cause
-/// counters). The field lives inside the `Audio` arm so a
+/// real consumer; Issue #895 added submit-drop causes and #1978
+/// added reader rejection and terminal abandonment). The field lives inside the `Audio` arm so a
 /// video entry can never carry audio counters (type-level parity
 /// pin, spec R-B6). Writer halves clone into `RtLeg`
 /// ([`data::RtLegCounters`]) and are read by `push_result`; reader
@@ -554,6 +560,12 @@ pub(crate) struct AudioCounters {
     /// Reader-side block-completion observations — written in
     /// `complete_doorbell` before the completion payload is classified.
     pub(crate) completed_blocks: Counter,
+    /// Child-originated flagged replies, at the same demux boundary
+    /// as completed_blocks (independent of result-channel drain).
+    pub(crate) child_rejected_completions: Counter,
+    /// Positive retirement of a registered in-flight sequence with
+    /// no correlated child reply; never a synthetic completed block.
+    pub(crate) terminal_inflight_abandoned: Counter,
     /// Reader-side `push_result` `try_push` failures — written from
     /// [`InstShared::push_result`] under the `inner` lock.
     pub(crate) results_dropped: Counter,
@@ -572,6 +584,8 @@ impl AudioCounters {
         let (passthrough_submits, passthrough_r) = ruviform_observability::counter();
         let (results_failed_observed, failed_r) = ruviform_observability::counter();
         let (results_dropped, dropped_results_r) = ruviform_observability::counter();
+        let (child_rejected_completions, child_rejected_r) = ruviform_observability::counter();
+        let (terminal_inflight_abandoned, terminal_abandoned_r) = ruviform_observability::counter();
         Self {
             leg: data::RtLegCounters {
                 submitted_blocks,
@@ -583,6 +597,8 @@ impl AudioCounters {
             },
             completed_blocks,
             results_dropped,
+            child_rejected_completions,
+            terminal_inflight_abandoned,
             readers: AudioCounterReaders {
                 submitted_blocks: submitted_r,
                 completed_blocks: completed_r,
@@ -592,6 +608,8 @@ impl AudioCounters {
                 passthrough_submits: passthrough_r,
                 results_failed_observed: failed_r,
                 results_dropped: dropped_results_r,
+                child_rejected_completions: child_rejected_r,
+                terminal_inflight_abandoned: terminal_abandoned_r,
             },
         }
     }
@@ -736,6 +754,27 @@ impl InstShared {
             // is not a meaningful loss figure).
             counters.results_dropped.increment();
         }
+    }
+
+    /// Record a correlated real child completion before releasing the
+    /// demux lock. A rejection is child liveness, not proof of output.
+    fn note_child_completion(&self, rejected: bool) {
+        if let InstKind::Audio { counters, .. } = &self.kind {
+            counters.completed_blocks.increment();
+            if rejected {
+                counters.child_rejected_completions.increment();
+            }
+        }
+    }
+
+    /// Called only for an exact in-flight set entry just removed at
+    /// a terminal boundary. This positive loss fact is independent of
+    /// whether the synthetic completion can be enqueued or observed.
+    fn abandon_inflight(&self, seq: u64) {
+        if let InstKind::Audio { counters, .. } = &self.kind {
+            counters.terminal_inflight_abandoned.increment();
+        }
+        self.push_result(data::mark_failed(seq));
     }
 
     /// The armed staging ring clone — `None` for a video entry
@@ -890,6 +929,7 @@ impl Shared {
     /// in-protocol; a `Full` is tolerated like the reader's own
     /// pushes, and a missing entry means the leg died with its
     /// `Destroy` (the seq it owed is moot).
+    #[cfg(test)]
     fn push_result(&self, instance: u32, el: u64) {
         let inner = self.lock();
         if let Some(inst) = inner.instances.get(&instance) {
@@ -897,16 +937,15 @@ impl Shared {
         }
     }
 
-    /// Counts one child-originated block completion for the audio
-    /// liveness oracle. The increment is independent of whether the
-    /// completion later transposes successfully: even a rejection
-    /// proves the child answered that doorbell.
-    fn note_block_completion(&self, instance: u32) {
+    /// The reader may finish after the numeric wire ID has been
+    /// recycled; only the mint that owned the correlated doorbell
+    /// may receive its result element.
+    fn push_result_for_mint(&self, instance: u32, mint: &Arc<AtomicU8>, el: u64) {
         let inner = self.lock();
         if let Some(inst) = inner.instances.get(&instance)
-            && let InstKind::Audio { counters, .. } = &inst.kind
+            && Arc::ptr_eq(&inst.rt_state, mint)
         {
-            counters.completed_blocks.increment();
+            inst.push_result(el);
         }
     }
 }
@@ -1030,7 +1069,7 @@ fn remove_instance(inner: &mut Inner, instance: u32) {
     for seq in residuals {
         inner.block_in_flight.remove(&(instance, seq));
         if let Some(inst) = inner.instances.get(&instance) {
-            inst.push_result(data::mark_failed(seq));
+            inst.abandon_inflight(seq);
         }
     }
     if let Some(inst) = inner.instances.get_mut(&instance)
@@ -1167,7 +1206,7 @@ fn converge_child(shared: &Shared, exit: Option<ChildExit>, cause: FailureCause)
         // gates — one seq, exactly one completion.
         for (instance, seq) in std::mem::take(&mut inner.block_in_flight) {
             if let Some(inst) = inner.instances.get(&instance) {
-                inst.push_result(data::mark_failed(seq));
+                inst.abandon_inflight(seq);
             }
         }
         failed
@@ -1237,7 +1276,7 @@ fn converge_instance(shared: &Shared, instance: u32, cause: FailureCause) {
     for seq in seqs {
         inner.block_in_flight.remove(&(instance, seq));
         if let Some(inst) = inner.instances.get(&instance) {
-            inst.push_result(data::mark_failed(seq));
+            inst.abandon_inflight(seq);
         }
     }
 }
@@ -1260,6 +1299,7 @@ enum Demux {
     /// separate from other errors, whose process delivery is unknown.
     Complete {
         instance: u32,
+        mint: Arc<AtomicU8>,
         seq: u64,
         result: Option<ProcessResult>,
         state_operation: bool,
@@ -1379,9 +1419,16 @@ fn demux_block(
     }
     if inner.block_in_flight.remove(&(instance, seq)) {
         // A real doorbell completing — normally even while the
-        // instance is `Destroying` (the doorbell window).
+        // instance is `Destroying` (the doorbell window). Count it
+        // under this same lock, before removal/remint can retire the
+        // old source or give the numeric wire ID to a new entry.
+        let Some(inst) = inner.instances.get(&instance) else {
+            return Demux::Inert;
+        };
+        inst.note_child_completion(result.is_none());
         return Demux::Complete {
             instance,
+            mint: Arc::clone(&inst.rt_state),
             seq,
             result,
             state_operation,
@@ -1462,11 +1509,11 @@ fn complete_doorbell(
     shared: &Shared,
     views: &mut HashMap<u32, ReaderView>,
     instance: u32,
+    mint: &Arc<AtomicU8>,
     seq: u64,
     result: Option<ProcessResult>,
     state_operation: bool,
 ) -> Verdict {
-    shared.note_block_completion(instance);
     let Some(result) = result else {
         // Flagged-`Reply` rejection — `mark_failed`, no shm work.
         let el = if state_operation {
@@ -1474,7 +1521,7 @@ fn complete_doorbell(
         } else {
             data::mark_failed(seq)
         };
-        shared.push_result(instance, el);
+        shared.push_result_for_mint(instance, mint, el);
         return Verdict::Completed;
     };
     // One `inner` acquisition serves both lookups — the entry's
@@ -1492,9 +1539,13 @@ fn complete_doorbell(
     // segment-identity mismatch pays it.
     let (attach, staging, frame_metadata) = {
         let inner = shared.lock();
-        let Some(inst) = inner.instances.get(&instance) else {
-            // The entry raced removal — its `result_tx` died with
-            // it; nothing left to complete.
+        let Some(inst) = inner
+            .instances
+            .get(&instance)
+            .filter(|inst| Arc::ptr_eq(&inst.rt_state, mint))
+        else {
+            // The entry raced removal or remint — nothing is owed
+            // to the new owner of this reusable wire ID.
             return Verdict::Completed;
         };
         let Some(shm) = inst.audio_shm() else {
@@ -1580,7 +1631,7 @@ fn complete_doorbell(
         // — the data is withheld and the RT leg's tag check fails
         // closed; the done still completes the alternation either way.
     }
-    shared.push_result(instance, seq);
+    shared.push_result_for_mint(instance, mint, seq);
     Verdict::Completed
 }
 
@@ -1613,10 +1664,11 @@ fn demux_execute(
         }
         Demux::Complete {
             instance,
+            mint,
             seq,
             result,
             state_operation,
-        } => complete_doorbell(shared, views, instance, seq, result, state_operation),
+        } => complete_doorbell(shared, views, instance, &mint, seq, result, state_operation),
         Demux::Inert => Verdict::Inert,
         Demux::NonEvent => Verdict::NonEvent,
         Demux::Instance(instance) => {
@@ -2692,7 +2744,7 @@ impl L1Child {
         if let Ok(wire::Reply::Ok) = create {
             let (went_live, leg_counters, source_readers) = self.flip_live(instance);
             if went_live {
-                // OBS-04: the mint went live, so its six counters
+                // OBS-04: the mint went live, so its eight counters
                 // become observation sources — outside the `inner`
                 // lock (a collector may hold its own locks). A
                 // per-source typed refusal degrades only that slot;
@@ -5391,6 +5443,107 @@ mod tests {
         }
     }
 
+    #[test]
+    fn result_attribution_stays_with_the_exact_mint_after_demux() {
+        let fixture = DemuxFixture::live(1, LifecycleState::Processing);
+        let seq = data::BLOCK_SEQ_FLAG | 7;
+        let (readers, action) = {
+            let mut inner = fixture.shared.lock();
+            let readers = inner.instances[&0].audio_counter_readers().unwrap();
+            inner.block_in_flight.insert((0, seq));
+            let action = demux(
+                &mut inner,
+                &wire::Message::Reply {
+                    seq,
+                    instance: 0,
+                    result: Err(HostError::PluginFailed),
+                },
+            );
+            (readers, action)
+        };
+        let Demux::Complete {
+            instance,
+            mint,
+            seq,
+            result,
+            state_operation,
+        } = action
+        else {
+            panic!("correlated rejection must complete");
+        };
+        assert_eq!(readers.completed_blocks.read(), 1);
+        assert_eq!(readers.child_rejected_completions.read(), 1);
+        assert_eq!(readers.results_failed_observed.read(), 0);
+
+        // The same wire number now names a new mint, before the old
+        // reader action's side effects. Neither result nor count may
+        // leak into the re-minted registration.
+        let (new, _notify, mut new_results) = inst_shared(LifecycleState::Processing);
+        let next_readers = new.audio_counter_readers().unwrap();
+        {
+            let mut inner = fixture.shared.lock();
+            remove_instance(&mut inner, instance);
+            inner.instances.insert(instance, new);
+        }
+        assert_eq!(
+            complete_doorbell(
+                &fixture.shared,
+                &mut HashMap::new(),
+                instance,
+                &mint,
+                seq,
+                result,
+                state_operation,
+            ),
+            Verdict::Completed
+        );
+        assert!(new_results.try_pop().is_err());
+        assert_eq!(readers.terminal_inflight_abandoned.read(), 0);
+        assert_eq!(next_readers.completed_blocks.read(), 0);
+        assert_eq!(next_readers.child_rejected_completions.read(), 0);
+        assert_eq!(next_readers.terminal_inflight_abandoned.read(), 0);
+    }
+
+    #[test]
+    fn terminal_attribution_counts_removed_doorbells_once_without_child_completions() {
+        let fixture = DemuxFixture::live(3, LifecycleState::Processing);
+        let readers = {
+            let mut inner = fixture.shared.lock();
+            let readers: Vec<_> = (0..3)
+                .map(|i| inner.instances[&i].audio_counter_readers().unwrap())
+                .collect();
+            for i in 0..3 {
+                inner
+                    .block_in_flight
+                    .insert((i, data::BLOCK_SEQ_FLAG | u64::from(i)));
+            }
+            readers
+        };
+        converge_instance(&fixture.shared, 0, FailureCause::Protocol);
+        converge_instance(&fixture.shared, 0, FailureCause::Protocol);
+        assert_eq!(readers[0].terminal_inflight_abandoned.read(), 1);
+        assert_eq!(readers[1].terminal_inflight_abandoned.read(), 0);
+        assert_eq!(readers[2].terminal_inflight_abandoned.read(), 0);
+
+        {
+            let mut inner = fixture.shared.lock();
+            remove_instance(&mut inner, 1);
+            remove_instance(&mut inner, 1);
+        }
+        assert_eq!(readers[1].terminal_inflight_abandoned.read(), 1);
+        assert_eq!(readers[2].terminal_inflight_abandoned.read(), 0);
+
+        converge_child(&fixture.shared, None, FailureCause::Transport);
+        converge_child(&fixture.shared, None, FailureCause::Transport);
+        for reader in readers {
+            assert_eq!(reader.terminal_inflight_abandoned.read(), 1);
+            assert_eq!(reader.completed_blocks.read(), 0);
+            assert_eq!(reader.child_rejected_completions.read(), 0);
+            assert_eq!(reader.results_failed_observed.read(), 0);
+        }
+        assert!(fixture.shared.lock().block_in_flight.is_empty());
+    }
+
     /// Waiter-correlated `Reply` — delivered to its channel and
     /// attributed by the `instance` echo.
     #[test]
@@ -5649,6 +5802,7 @@ mod tests {
                 seq: s,
                 result: Some(ProcessResult::CONTINUE),
                 state_operation: false,
+                ..
             } if s == seq
         ));
         // Same frame for a `Failed` entry with no in-flight
@@ -5683,6 +5837,7 @@ mod tests {
                 seq: s,
                 result: None,
                 state_operation: false,
+                ..
             } if s == rejected
         ));
     }
@@ -6854,7 +7009,7 @@ mod tests {
     }
 
     /// OBS-04 (Issue #279): a `CreateInstance` that lands `Ok` and
-    /// clears the mid-mint gate registers the mint's six counter
+    /// clears the mid-mint gate registers the mint's eight counter
     /// readers with the attached registrar — after the Live flip,
     /// outside the `inner` lock — and hands their leases to the
     /// minted facade. Every accepted source is `Instance`-scoped
@@ -6864,18 +7019,18 @@ mod tests {
     fn create_instance_registers_counter_sources_after_live_flip() {
         let (child, driver_rx) = create_harness();
         let diag = diag::DiagRegistry::new();
-        let registrar = sources::test_support::RecordingRegistrar::accepting(6);
+        let registrar = sources::test_support::RecordingRegistrar::accepting(8);
         let pump = reply_pump(&child, driver_rx, 1);
         let parts = child
             .create_instance(&create_spec(), 3, &diag, Some(&registrar))
             .expect("the live flip minted parts");
         pump.join().expect("reply pump joined");
-        assert_eq!(registrar.accepted(), 6);
-        assert_eq!(parts.source_leases.registered_count(), 6);
-        // Six distinct identities — same keys, separate sources;
+        assert_eq!(registrar.accepted(), 8);
+        assert_eq!(parts.source_leases.registered_count(), 8);
+        // Eight distinct identities — same keys, separate sources;
         // the registrar, not the domain, names each series.
         let identities = parts.source_leases.registered_identities();
-        assert_eq!(identities.len(), 6);
+        assert_eq!(identities.len(), 8);
         for window in identities.windows(2) {
             assert_ne!(window[0], window[1]);
         }
@@ -6921,7 +7076,7 @@ mod tests {
     fn create_instance_registration_refusal_degrades_only_its_slot() {
         let (child, driver_rx) = create_harness();
         let diag = diag::DiagRegistry::new();
-        let registrar = sources::test_support::RecordingRegistrar::accepting(6);
+        let registrar = sources::test_support::RecordingRegistrar::accepting(8);
         registrar.fail_next(
             ruviform_observability::source::RegistrationError::CapacityExceeded { limit: 6 },
         );
@@ -6930,8 +7085,8 @@ mod tests {
             .create_instance(&create_spec(), 3, &diag, Some(&registrar))
             .expect("a refused source must not fail the mint");
         pump.join().expect("reply pump joined");
-        assert_eq!(registrar.accepted(), 5);
-        assert_eq!(parts.source_leases.registered_count(), 5);
+        assert_eq!(registrar.accepted(), 7);
+        assert_eq!(parts.source_leases.registered_count(), 7);
         assert!(matches!(
             parts.source_leases.slots()[0],
             sources::AudioSourceSlot::Refused(
@@ -6950,7 +7105,7 @@ mod tests {
     fn create_instance_failure_registers_nothing() {
         let (child, driver_rx) = create_harness();
         let diag = Arc::new(diag::DiagRegistry::new());
-        let registrar = Arc::new(sources::test_support::RecordingRegistrar::accepting(6));
+        let registrar = Arc::new(sources::test_support::RecordingRegistrar::accepting(8));
         let (seq, join) = spawn_create(&child, &driver_rx, &diag, Some(registrar.clone()));
         let waiter = child
             .shared
@@ -6974,7 +7129,7 @@ mod tests {
     fn destroy_retires_source_leases_after_removal() {
         let (child, driver_rx) = create_harness();
         let diag = diag::DiagRegistry::new();
-        let registrar = sources::test_support::RecordingRegistrar::accepting(12);
+        let registrar = sources::test_support::RecordingRegistrar::accepting(16);
         // One reply each for `CreateInstance` and `DestroyInstance`.
         let pump = reply_pump(&child, driver_rx, 2);
         let parts = child
@@ -7008,7 +7163,7 @@ mod tests {
             .create_instance(&create_spec(), 3, &diag, Some(&registrar))
             .expect("the re-mint landed");
         pump.join().expect("reply pump joined");
-        assert_eq!(registrar.accepted(), 12);
+        assert_eq!(registrar.accepted(), 16);
         for identity in parts.source_leases.registered_identities() {
             assert!(!first_identities.contains(&identity));
         }
@@ -7019,7 +7174,7 @@ mod tests {
         use ruviform_observability::source::SourceLifecycle;
         let (child, driver_rx) = create_harness();
         let diag = diag::DiagRegistry::new();
-        let registrar = sources::test_support::RecordingRegistrar::accepting(12);
+        let registrar = sources::test_support::RecordingRegistrar::accepting(16);
         let pump = thread::spawn({
             let child = Arc::clone(&child);
             move || {
@@ -7088,9 +7243,9 @@ mod tests {
         );
         let mut current = L1Instance::from_parts(Arc::clone(&child), next);
         assert_eq!(current.instance, old.instance);
-        assert_eq!(registrar.accepted(), 12);
+        assert_eq!(registrar.accepted(), 16);
         assert!(
-            registrar.states()[6..]
+            registrar.states()[8..]
                 .iter()
                 .all(|s| s.lifecycle() == SourceLifecycle::Active)
         );
