@@ -10,7 +10,7 @@ permissions:
 jobs:
   gpui-probes:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1933-1931-gpui-probes'
-    name: report-drain-probe (1979, ${{ matrix.os }})
+    name: gpui-probe (1933, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -20,10 +20,9 @@ jobs:
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
-      CARGO_BUILD_JOBS: "2"
       GIT_TERMINAL_PROMPT: "0"
-      EXACT_SHA: "236e81c57275be35ac40a69d5797c91589aade71"
-      TEST_NAME: "drain_output_reports_keeps_received_prefix_on_child_exit"
+      EXACT_SHA: "9c0ca8dafe503caf5ffc7d50c8a315e02a18c210"
+      TEST_NAME: "render::capture_loss::tests::capture_loss_without_focus_loss_cancels_only_old_drag"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -42,22 +41,18 @@ jobs:
         if: vars.CI_SCCACHE_DISABLE != '1'
         with:
           mode: read-only
-      - name: Deterministic child 1100 report prefix and complete-drain control
+      - uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
+        if: runner.os == 'Linux'
+        with:
+          profile: headless
+      - name: Install audio and linker dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends binutils lld libasound2-dev libudev-dev
+      - name: Run all GPUI lib tests through the simulated backend
         shell: bash
         run: |
           set -o pipefail
-          cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e drain_output_reports -- --nocapture 2>&1 | tee "$RUNNER_TEMP/worker.log"
-          grep -F "test drain_output_reports_keeps_received_prefix_on_child_exit ... ok" "$RUNNER_TEMP/worker.log"
-          grep -F "test drain_output_reports_chunks_over_wire_max_events ... ok" "$RUNNER_TEMP/worker.log"
-          grep -E "test result: ok\. [1-9][0-9]* passed; 0 failed" "$RUNNER_TEMP/worker.log"
-      - name: Build actual VST3 fixture cdylib and fixed runner
-        shell: bash
-        run: cargo build --locked --profile ci -p ruviform-plugin-vst3 --features host --lib --bin ruviform-plugin-vst3-l1-runner
-      - name: Actual VST3 ABI output prefix on child crash, and producer cap control
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo test --locked --profile ci -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e real_adapter_l1_report -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/abi.log"
-          grep -F "test real_adapter_l1_report_prefix_survives_second_drain_child_exit ... ok" "$RUNNER_TEMP/abi.log"
-          grep -F "test real_adapter_l1_report_order_and_overflow ... ok" "$RUNNER_TEMP/abi.log"
-          grep -E "test result: ok\. 2 passed; 0 failed" "$RUNNER_TEMP/abi.log"
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --lib -- --nocapture | tee "$RUNNER_TEMP/result.log"
+          grep -F "test $TEST_NAME ... ok" "$RUNNER_TEMP/result.log"
+          grep -F "test render::tests::ordinary_components_publish_platform_accessibility_nodes ... ok" "$RUNNER_TEMP/result.log"
+          grep -E "test result: ok\. [1-9][0-9]* passed; 0 failed" "$RUNNER_TEMP/result.log"
