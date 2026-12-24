@@ -100,7 +100,7 @@ use ruviform_plugin_core::{
     ErasedControlPlugin, GuiModifiers, GuiPointerButton, GuiPointerEvent, GuiPointerKind, GuiSize,
     HostError, ParentLease,
 };
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, POINT};
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -110,9 +110,10 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetClassInfoW, GetMessageW, IsChild, MSG, PM_NOREMOVE, PeekMessageW,
-    PostMessageW, PostThreadMessageW, RealChildWindowFromPoint, RegisterClassW, SW_HIDE, SW_SHOW,
-    SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_LBUTTONDBLCLK,
+    DispatchMessageW, GetClassInfoW, GetClientRect, GetMessageW, GetWindowRect,
+    GetWindowThreadProcessId, IsChild, IsWindow, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
+    PostThreadMessageW, RealChildWindowFromPoint, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOMOVE,
+    SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSW,
     WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
@@ -766,7 +767,14 @@ fn run_verb(
     // control face is dereferenced only on this UI thread, so the
     // `&mut` is exclusive for the call's duration and never stored.
     let plugin = unsafe { &mut *plugin.0 };
-    match command {
+    // HWNDs can disappear despite a live child process. Guard every
+    // verb (including direct wire calls) on the UI thread, before a
+    // plugin sees a known-dead parent. Check again after the hook to
+    // catch losses occurring during synchronous message dispatch.
+    if retire_lost_surface(surfaces, instance, plugin) {
+        return Err(HostError::WindowLost);
+    }
+    let result = (|| match command {
         WireCommand::OpenGui {
             mode: wire::OpenGuiMode::Floating,
             parent,
@@ -785,10 +793,13 @@ fn run_verb(
                 return Err(HostError::InvalidValue);
             }
             crate::guarded(plugin, ErasedControlPlugin::close_gui).and_then(|inner| inner)?;
-            if let Some(surface) = surfaces.remove(&instance)
-                && surface.owns_container
-            {
-                destroy_container(surface.hwnd);
+            if let Some(surface) = surfaces.remove(&instance) {
+                if !surface.is_live() {
+                    return Err(HostError::WindowLost);
+                }
+                if surface.owns_container {
+                    destroy_container(surface.hwnd);
+                }
             }
             Ok(WireReply::Ok)
         }
@@ -796,15 +807,26 @@ fn run_verb(
             if !surfaces.contains_key(&instance) {
                 return Err(HostError::InvalidValue);
             }
-            crate::guarded(plugin, |plugin| plugin.set_gui_size(size)).and_then(|inner| inner)?;
-            // A floating container follows the negotiated size. A docked
-            // parent belongs to the host dock layout; resizing that foreign
-            // window is the host surface's job, while the plugin's own hook
-            // above resizes its child HWND.
+            // A floating container follows the editor's CLIENT extent.
+            // Refuse impossible dimensions before calling the plugin.
+            // The host owns the docked parent: never resize it here.
             if let Some(surface) = surfaces.get(&instance)
                 && surface.owns_container
             {
-                resize_container(surface.hwnd, size);
+                let extent = client_dimensions(size)?;
+                let old_client = current_client_extent(surface.hwnd)?;
+                resize_container(surface.hwnd, extent)?;
+                if let Err(error) = crate::guarded(plugin, |plugin| plugin.set_gui_size(size))
+                    .and_then(|inner| inner)
+                {
+                    // Restore the parent extent after ordinary plugin resize refusal.
+                    // Failure to restore is an OS error, not a successful resize.
+                    resize_container(surface.hwnd, old_client)?;
+                    return Err(error);
+                }
+            } else {
+                crate::guarded(plugin, |plugin| plugin.set_gui_size(size))
+                    .and_then(|inner| inner)?;
             }
             Ok(WireReply::Ok)
         }
@@ -875,6 +897,11 @@ fn run_verb(
         // Unreachable — the command thread only marshals the GUI
         // family — kept so `run_verb` is total.
         _ => Err(HostError::Unsupported),
+    })();
+    if retire_lost_surface(surfaces, instance, plugin) {
+        Err(HostError::WindowLost)
+    } else {
+        result
     }
 }
 
@@ -901,6 +928,7 @@ fn open_docked(
     if parent.payload() == 0 {
         return Err(HostError::InvalidValue);
     }
+    let surface = GuiSurface::new(parent.payload() as HWND, false)?;
     if !ensure_input_owner(input_owner) {
         return Err(HostError::Ipc);
     }
@@ -908,14 +936,7 @@ fn open_docked(
     // decline, the same policy `open_floating` implements.
     let result = crate::guarded(plugin, |plugin| plugin.open_gui(parent)).and_then(|inner| inner);
     result.map(|gui| {
-        surfaces.insert(
-            instance,
-            GuiSurface {
-                hwnd: parent.payload() as HWND,
-                buttons_down: 0,
-                owns_container: false,
-            },
-        );
+        surfaces.insert(instance, surface);
         WireReply::Opened {
             gui,
             capabilities: OPENED_DOCKED_CAPABILITIES,
@@ -953,11 +974,22 @@ fn open_floating(
             capabilities: OPENED_FLOATING_CAPABILITIES,
         });
     }
+    let preferred = size.width == 0.0 && size.height == 0.0;
+    if !preferred {
+        client_dimensions(size)?;
+    }
     let Some(hwnd) = create_container(size) else {
         // Child-side OS resource failure — the `Ipc` vocabulary the
         // shm attach precedent established. The open fails defined
         // and the child/UI thread stay alive.
         return Err(HostError::Ipc);
+    };
+    let surface = match GuiSurface::new(hwnd, true) {
+        Ok(surface) => surface,
+        Err(error) => {
+            destroy_container(hwnd);
+            return Err(error);
+        }
     };
     match crate::guarded(plugin, |plugin| {
         plugin.open_gui(ParentLease::new(parent.generation(), hwnd as u64))
@@ -965,14 +997,29 @@ fn open_floating(
     .and_then(|inner| inner)
     {
         Ok(gui) => {
-            surfaces.insert(
-                instance,
-                GuiSurface {
-                    hwnd,
-                    buttons_down: 0,
-                    owns_container: true,
-                },
-            );
+            if !surface.is_live() {
+                surfaces.insert(instance, surface);
+                return Err(HostError::WindowLost);
+            }
+            // OpenGui's explicit size is an editor request as well as a
+            // container request. The plugin-preferred marker must not
+            // introduce a resize call on a fixed-size editor.
+            if !preferred
+                && let Err(error) = crate::guarded(plugin, |plugin| plugin.set_gui_size(size))
+                    .and_then(|inner| inner)
+            {
+                if !surface.is_live() {
+                    surfaces.insert(instance, surface);
+                    return Err(HostError::WindowLost);
+                }
+                let cleanup =
+                    crate::guarded(plugin, ErasedControlPlugin::close_gui).and_then(|inner| inner);
+                if surface.is_live() {
+                    destroy_container(hwnd);
+                }
+                return Err(cleanup.err().unwrap_or(error));
+            }
+            surfaces.insert(instance, surface);
             Ok(WireReply::Opened {
                 gui,
                 capabilities: OPENED_FLOATING_CAPABILITIES,
@@ -1010,6 +1057,7 @@ fn retire_control(
         let _ = crate::guarded(&mut *plugin, ErasedControlPlugin::close_gui);
         if let Some(surface) = surfaces.remove(&instance)
             && surface.owns_container
+            && surface.is_live()
         {
             destroy_container(surface.hwnd);
         }
@@ -1023,7 +1071,7 @@ fn retire_control(
 /// request that hand-carries the plugin pointer.
 fn destroy_all(surfaces: &mut HashMap<u32, GuiSurface>) {
     for (_instance, surface) in surfaces.drain() {
-        if surface.owns_container {
+        if surface.owns_container && surface.is_live() {
             destroy_container(surface.hwnd);
         }
     }
@@ -1053,12 +1101,70 @@ struct GuiSurface {
     /// surface borrows its parent from the host: the runner never destroys,
     /// resizes, or hides that foreign window.
     owns_container: bool,
+    /// Window thread/process identity observed when the lease was attached.
+    /// A recycled handle with a different owner is not the same surface.
+    owner: Option<(u32, u32)>,
     /// Held-button bitmask for `MK_*` wParam synthesis — bit `0x1`
     /// left, `0x2` right, `0x4` middle; set on `ButtonDown`/
     /// `DoubleClick`, cleared on `ButtonUp`. Scoped to this surface:
     /// the OS-global button state a physical stream implies,
     /// reproduced per surface because delivery is synthesized.
     buttons_down: u8,
+}
+
+impl GuiSurface {
+    fn new(hwnd: HWND, owns_container: bool) -> Result<Self, HostError> {
+        let owner = window_identity(hwnd).ok_or(HostError::WindowLost)?;
+        Ok(Self {
+            hwnd,
+            owns_container,
+            owner: Some(owner),
+            buttons_down: 0,
+        })
+    }
+
+    fn is_live(&self) -> bool {
+        self.owner.is_some() && window_identity(self.hwnd) == self.owner
+    }
+}
+
+fn window_identity(hwnd: HWND) -> Option<(u32, u32)> {
+    let mut pid = 0;
+    // SAFETY: Win32 validates the opaque handle and pid is an out slot.
+    // These observations are neither a cross-process lease lock nor a proof
+    // against arbitrary same-thread HWND recycling. The owner must still
+    // serialize lifetime via its issued parent lease; this rejects known
+    // loss at both ends of each verb without touching a foreign window.
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    (tid != 0 && pid != 0 && unsafe { IsWindow(hwnd) } != 0).then_some((tid, pid))
+}
+
+/// Retire a definitively lost surface on its control thread. The plugin's
+/// logical GUI object still needs teardown even when Win32 already destroyed
+/// its HWND. Never claim close succeeded; report WindowLost to the caller.
+/// If the hook refuses, leave a tombstone for instance retirement rather
+/// than allowing a second live view to be claimed.
+fn retire_lost_surface(
+    surfaces: &mut HashMap<u32, GuiSurface>,
+    instance: u32,
+    plugin: &mut (dyn ErasedControlPlugin + 'static),
+) -> bool {
+    let Some(surface) = surfaces.get_mut(&instance) else {
+        return false;
+    };
+    if surface.is_live() {
+        return false;
+    }
+    // Mark before attempting cleanup; no delayed or recycled HWND can make
+    // this surface live again.
+    surface.owner = None;
+    if crate::guarded(plugin, ErasedControlPlugin::close_gui)
+        .and_then(|inner| inner)
+        .is_ok()
+    {
+        surfaces.remove(&instance);
+    }
+    true
 }
 
 /// `buttons_down` bit for the primary (left) button.
@@ -1176,7 +1282,7 @@ fn mouse_lparam(x: i32, y: i32) -> isize {
 /// messages into the plugin GUI surface. `x`/`y` arrive in
 /// container-client logical units (the `GuiSize` convention — mapped
 /// 1:1 onto device pixels, but through [`gui_coord`], not the
-/// size-flooring [`gui_len`]: `0` and negatives stay meaningful
+/// size validation in [`client_dimensions`]: `0` and negatives stay meaningful
 /// coordinates); the hit-test finds the
 /// deepest visible descendant under the point. A capture owner inside
 /// this surface supersedes that hit-test answer for mouse delivery,
@@ -1463,7 +1569,7 @@ fn create_container(size: GuiSize) -> Option<HWND> {
         return None;
     }
     let name = class_name();
-    let (width, height) = container_dimensions(size);
+
     // SAFETY: the class is registered, `name` outlives the
     // synchronous call (the system does not retain the pointer), and
     // the returned HWND is owned by the caller until
@@ -1477,46 +1583,77 @@ fn create_container(size: GuiSize) -> Option<HWND> {
             WS_OVERLAPPED | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             0,
-            width,
-            height,
+            CW_USEDEFAULT,
+            0,
             ptr::null_mut(),
             ptr::null_mut(),
             module_instance(),
             ptr::null(),
         )
     };
-    if hwnd.is_null() { None } else { Some(hwnd) }
-}
-
-/// The window dimensions for `size` — `{0,0}` (the
-/// plugin-preferred-size marker) maps to `CW_USEDEFAULT`; a nonzero
-/// logical size maps 1:1 onto device pixels, the same unit≈pixel
-/// deviation the `GuiSize` → `ViewRect` mapping already documents.
-fn container_dimensions(size: GuiSize) -> (i32, i32) {
-    if size.width > 0.0 && size.height > 0.0 {
-        (gui_len(size.width), gui_len(size.height))
-    } else {
-        (CW_USEDEFAULT, 0)
+    if hwnd.is_null() {
+        return None;
     }
-}
-
-/// Logical-unit → device-pixel conversion with a sane floor — a
-/// non-finite or out-of-range size clamps rather than panics (the
-/// wire `GuiSize` carries `f64`s whose decode only bounds finiteness
-/// through the codec's own checks).
-fn gui_len(logical: f64) -> i32 {
-    #[expect(clippy::cast_possible_truncation)]
+    if (size.width != 0.0 || size.height != 0.0)
+        && client_dimensions(size)
+            .and_then(|extent| resize_container(hwnd, extent))
+            .is_err()
     {
-        if logical.is_finite() {
-            logical.round().clamp(1.0, f64::from(i32::MAX)) as i32
-        } else {
-            1
-        }
+        destroy_container(hwnd);
+        return None;
     }
+    Some(hwnd)
+}
+
+/// Map the existing GuiSize-to-pixel convention without saturating an
+/// unrepresentable extent into an apparently successful request.
+fn client_dimensions(size: GuiSize) -> Result<(i32, i32), HostError> {
+    fn component(value: f64) -> Result<i32, HostError> {
+        let rounded = value.round();
+        if !rounded.is_finite() || !(1.0..=f64::from(i32::MAX)).contains(&rounded) {
+            return Err(HostError::InvalidValue);
+        }
+        #[expect(clippy::cast_possible_truncation)]
+        Ok(rounded as i32)
+    }
+    Ok((component(size.width)?, component(size.height)?))
+}
+
+fn rect_extent(rect: RECT) -> Result<(i32, i32), HostError> {
+    let width = rect.right.checked_sub(rect.left).ok_or(HostError::Ipc)?;
+    let height = rect.bottom.checked_sub(rect.top).ok_or(HostError::Ipc)?;
+    Ok((width, height))
+}
+
+fn current_client_extent(hwnd: HWND) -> Result<(i32, i32), HostError> {
+    let mut rect = RECT::default();
+    // SAFETY: rect is a writable stack slot; failure is checked.
+    if unsafe { GetClientRect(hwnd, &raw mut rect) } == 0 {
+        return Err(HostError::Ipc);
+    }
+    rect_extent(rect)
+}
+
+fn outer_for_client(
+    current_outer: (i32, i32),
+    current_client: (i32, i32),
+    target_client: (i32, i32),
+) -> Result<(i32, i32), HostError> {
+    let adjust = |outer: i32, client: i32, target: i32| {
+        let border = outer
+            .checked_sub(client)
+            .filter(|n| *n >= 0)
+            .ok_or(HostError::Ipc)?;
+        target.checked_add(border).ok_or(HostError::InvalidValue)
+    };
+    Ok((
+        adjust(current_outer.0, current_client.0, target_client.0)?,
+        adjust(current_outer.1, current_client.1, target_client.1)?,
+    ))
 }
 
 /// Logical-unit → device-pixel conversion for pointer *positions* —
-/// deliberately NOT [`gui_len`]: a size floors at 1 device pixel, but
+/// unlike [`client_dimensions`],
 /// a position's `0` and negatives are meaningful client coordinates
 /// (the surface's own origin and its out-of-bounds drop region). Only
 /// non-finite or out-of-`i32` values have no representation and drop;
@@ -1544,22 +1681,36 @@ fn set_container_visible(hwnd: HWND, visible: bool) {
     }
 }
 
-/// `SetWindowPos` size-only — keeps position and Z-order.
-fn resize_container(hwnd: HWND, size: GuiSize) {
-    // SAFETY: `hwnd` is a live container this module created;
-    // `SetWindowPos` on an already-dead handle is a defined no-op
-    // error.
-    unsafe {
+/// Set the CLIENT extent, not the frame. Read the actual outer/client
+/// difference on the window's owner thread, in its current native coordinate
+/// context. Do not hard-code a Windows theme/chrome/DPI deduction. Check the
+/// result so OS constraints cannot be silently reported as success.
+fn resize_container(hwnd: HWND, extent: (i32, i32)) -> Result<(), HostError> {
+    let mut rect = RECT::default();
+    // SAFETY: rect is a writable stack slot; failure is checked.
+    if unsafe { GetWindowRect(hwnd, &raw mut rect) } == 0 {
+        return Err(HostError::Ipc);
+    }
+    let (width, height) =
+        outer_for_client(rect_extent(rect)?, current_client_extent(hwnd)?, extent)?;
+    // SAFETY: the caller owns this floating container on the current UI
+    // thread; width and height are checked native frame dimensions.
+    if unsafe {
         SetWindowPos(
             hwnd,
             ptr::null_mut(),
             0,
             0,
-            gui_len(size.width),
-            gui_len(size.height),
+            width,
+            height,
             SWP_NOMOVE | SWP_NOZORDER,
-        );
+        )
+    } == 0
+        || current_client_extent(hwnd)? != extent
+    {
+        return Err(HostError::Ipc);
     }
+    Ok(())
 }
 
 /// `DestroyWindow` — must run on the UI thread that owns the HWND
@@ -1629,6 +1780,73 @@ mod tests {
                 "a thread that never became ready must not report UiDied"
             );
         }
+    }
+
+    #[test]
+    fn floating_client_frame_math_includes_current_chrome_and_rejects_overflow() {
+        assert_eq!(
+            outer_for_client((320, 240), (304, 201), (500, 400)),
+            Ok((516, 439))
+        );
+        assert_eq!(
+            outer_for_client((100, 100), (100, 100), (213, 117)),
+            Ok((213, 117))
+        );
+        assert_eq!(
+            outer_for_client((100, 100), (90, 90), (i32::MAX, 1)),
+            Err(HostError::InvalidValue)
+        );
+        assert_eq!(
+            outer_for_client((90, 100), (100, 90), (100, 100)),
+            Err(HostError::Ipc)
+        );
+        for width in [f64::NAN, -1.0, 0.0, f64::from(i32::MAX) + 1.0] {
+            assert_eq!(
+                client_dimensions(GuiSize {
+                    width,
+                    height: 240.0
+                }),
+                Err(HostError::InvalidValue)
+            );
+        }
+    }
+
+    // This is hidden same-thread HWND geometry, not a screen/pointer or
+    // physical desktop claim. An OS runner can execute it without activation.
+    #[test]
+    fn hidden_floating_container_open_and_resize_preserve_exact_client_extent() {
+        let hwnd = create_container(GuiSize {
+            width: 320.0,
+            height: 240.0,
+        })
+        .expect("create exact hidden client extent");
+        let observed = (|| {
+            assert_eq!(current_client_extent(hwnd)?, (320, 240));
+            for extent in [(500, 400), (213, 117), (320, 240)] {
+                resize_container(hwnd, extent)?;
+                assert_eq!(current_client_extent(hwnd)?, extent);
+            }
+            Ok::<_, HostError>(())
+        })();
+        destroy_container(hwnd);
+        observed.unwrap();
+    }
+
+    #[test]
+    fn hidden_surface_identity_rejects_destroyed_native_owner() {
+        let hwnd = create_container(GuiSize {
+            width: 320.0,
+            height: 240.0,
+        })
+        .expect("create live HWND");
+        let surface = GuiSurface::new(hwnd, false).unwrap();
+        assert!(surface.is_live());
+        destroy_container(hwnd);
+        assert!(!surface.is_live());
+        assert!(matches!(
+            GuiSurface::new(hwnd, false),
+            Err(HostError::WindowLost)
+        ));
     }
 
     /// The input owner uses a separate discovery key from the floating
