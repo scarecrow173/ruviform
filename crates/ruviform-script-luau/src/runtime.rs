@@ -370,9 +370,7 @@ struct LuauSession {
     reason = "f as i64 is guarded by the fract/range check"
 )]
 fn number_value(f: f64) -> ScriptValue {
-    if f.fract() == 0.0
-        && (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&f)
-    {
+    if f.fract() == 0.0 && (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&f) {
         ScriptValue::Integer(f as i64)
     } else {
         ScriptValue::Number(f)

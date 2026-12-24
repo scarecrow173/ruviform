@@ -103,7 +103,9 @@ fn measured(cfg: SessionConfig) -> (Result<ScriptResult, ScriptError>, usize) {
 }
 
 fn dag(depth: u32) -> String {
-    format!("local t = {{value = 'leaf'}}; for _ = 1, {depth} do t = {{a = t, b = t}} end; return t")
+    format!(
+        "local t = {{value = 'leaf'}}; for _ = 1, {depth} do t = {{a = t, b = t}} end; return t"
+    )
 }
 
 #[test]

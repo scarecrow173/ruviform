@@ -145,9 +145,8 @@ impl Preflight<'_> {
             LuaValue::Number(f) => {
                 // Scalar numeric serialization is bounded in size and
                 // uses the authoritative canonical implementation.
-                let repr = canonical_value(&number_value(*f)).map_err(|e| {
-                    ScriptError::new(ScriptErrorKind::Internal, e.to_string())
-                })?;
+                let repr = canonical_value(&number_value(*f))
+                    .map_err(|e| ScriptError::new(ScriptErrorKind::Internal, e.to_string()))?;
                 self.charge_output(repr.len())
             }
             LuaValue::String(s) => {
