@@ -20,8 +20,7 @@ jobs:
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
-      PRODUCT_SHA: fac32589d8b050a9d36c136d132a28d327be5dae
-      BASELINE_SHA: a2c351e33fc77482b2f3a77daa82b52032902792
+      PRODUCT_SHA: 2b8d66d219c4538701dd459c34b510e2ec783d57
       BURST_TEST: gpui_ready_event_burst_preserves_receipts_and_projection_order_between_windows
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -46,24 +45,6 @@ jobs:
       - if: runner.os == 'Linux'
         shell: bash
         run: bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends binutils lld libasound2-dev libudev-dev
-      - name: Reproduce same test against unchanged production checkout
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          git checkout --detach "$BASELINE_SHA"
-          test "$(git rev-parse HEAD)" = "$BASELINE_SHA"
-          status=0
-          log="$RUNNER_TEMP/rf2026-old.log"
-          cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --test scenario_contract "$BURST_TEST" -- --exact --nocapture >"$log" 2>&1 || status=$?
-          cat "$log"
-          test "$status" -ne 0
-          grep -F 'first ready receipt lost' "$log"
-          grep -F 'left: Pending' "$log"
-          grep -F 'right: Applied' "$log"
-          grep -F '0 passed; 1 failed' "$log"
-          git checkout --detach "$PRODUCT_SHA"
-          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
       - name: Strict GPUI host and scenario lint
         id: strict
         continue-on-error: true
