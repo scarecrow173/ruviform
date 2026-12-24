@@ -107,3 +107,42 @@ jobs:
           PACKAGE_ARGS: ${{ steps.scope.outputs.package_args }}
           NEED_PLUGIN_ABI: ${{ steps.scope.outputs.need_plugin_abi }}
         run: mise run verify-pr-fast
+
+  native-qualification:
+    if: ${{ github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1910-1911-1912-native-probes' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9d48e4c584fc9893a85d30200507b5f8311a2fdb
+          persist-credentials: false
+      - name: Verify exact product SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 9d48e4c584fc9893a85d30200507b5f8311a2fdb
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: 'false'
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Type-check actual Windows real-dock and scenario features
+        run: cargo check --locked -p ruviform-plugin-dock-test --features real-dock --all-targets
+      - name: Execute native process and window identity probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib native_process_snapshot_attributes -- --nocapture
+          cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib hidden_native_window_exists -- --nocapture
+          cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib runner_window_attribution -- --nocapture
+          cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib short_rt_pump_window -- --nocapture
+      - name: Verify real scenario timeout/cancellation boundary without an interactive desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ruviform-ui-gpui --features real-scenario --lib command_gate_cancels -- --nocapture
+          cargo test --locked -p ruviform-ui-gpui --features real-scenario --lib app_exit_observation -- --nocapture
