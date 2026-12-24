@@ -23,11 +23,11 @@ jobs:
       - name: Check out immutable product SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 271239562e40e6c1b498c591245b4dd1c2abcd87
+          ref: d67a02feb70c645cdb1340ded7eccc95223554a5
           persist-credentials: false
       - name: Confirm exact product SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = 271239562e40e6c1b498c591245b4dd1c2abcd87
+        run: test "$(git rev-parse HEAD)" = d67a02feb70c645cdb1340ded7eccc95223554a5
       - name: Set up locked Rust toolchain
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:

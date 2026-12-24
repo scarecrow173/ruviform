@@ -119,7 +119,7 @@ fn provenance(host: &mut PluginHost, handle: PluginHandle) -> PluginProvenance {
     else {
         panic!("unexpected provenance reply");
     };
-    provenance
+    *provenance
 }
 
 /// Exercise the same real host data plane as the consumer, rejecting warmup,
