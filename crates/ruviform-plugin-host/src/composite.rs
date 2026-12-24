@@ -153,6 +153,16 @@ pub enum OutOfProcessIsolation {
     /// deadline-sensitive processing that must be independent of
     /// other instances' bulk state work; do not assume larger
     /// lookahead or a particular size guarantees isolation.
+    /// On the Windows L1 editor path, co-resident editor verbs also
+    /// share one UI owner thread and execute serially. Even a slow but
+    /// healthy hook (for example, resize or a modal editor callback)
+    /// delays queued sibling editor verbs until that hook returns.
+    /// A successful reply does not guarantee timely editor response.
+    /// The asynchronous marshal leaves the command serve loop free to
+    /// process audio doorbells, not the shared UI owner queue.
+    /// Choose [`Dedicated`](OutOfProcessIsolation::Dedicated) when an editor must not
+    /// wait behind co-resident editor hooks; neither mode guarantees
+    /// an absolute response time.
     /// Isolation is state/attribution-granular, not address-space:
     /// a corrupting plugin could rewrite a co-resident instance's
     /// shm slots — the host's fail-closed out-slot checks confine
@@ -233,9 +243,16 @@ pub struct OutOfProcessSpec {
     /// shortens the environment-dependent spawn deadline.
     pub spawn_timeout: Duration,
     /// Defined timeout for every post-mint `Reply` wait (default
-    /// **10 s**); a timed-out command converges the instance to
-    /// `Failed`. The pre-mint handshake waits use `spawn_timeout`,
-    /// not this value.
+    /// **10 s**); the initiating post-mint command returns
+    /// [`HostError::CommandTimeout`] and converges the child to
+    /// `Failed`. This deadline cannot distinguish a slow healthy
+    /// hook from a wedge. State restore and editor open can require
+    /// a longer bound; choose this route's timeout accordingly
+    /// before registration. After a timeout, recreate the instance
+    /// and restore a known-good state; the old hook may have been
+    /// interrupted, and its completion is not confirmed.
+    /// With Bundled isolation a deadline kills co-resident instances
+    /// too. The pre-mint handshake waits use `spawn_timeout`.
     pub command_timeout: Duration,
     /// Child-process isolation for this route (default
     /// [`OutOfProcessIsolation::Bundled`]) — see the enum for the

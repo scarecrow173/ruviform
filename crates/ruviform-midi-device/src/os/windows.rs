@@ -662,18 +662,20 @@ mod tests {
     }
 
     /// Manual real-device check: `cargo test -p ruviform-midi-device
-    /// -- --ignored`. Passes trivially with no devices; with devices it
+    /// -- --ignored --nocapture`. Reports NotRun with no devices; otherwise it
     /// opens the first port, drains, and closes.
     #[test]
     #[ignore = "requires a MIDI input device; manual opt-in check"]
     fn real_device_open_read_close_smoke() {
         let ports = enumerate_ports();
         let Some(port) = ports.into_iter().next() else {
+            eprintln!("verdict: NotRun — no WinMM input ports");
             return;
         };
         let mut input = port.open().unwrap();
         let mut out = Vec::new();
         let _stats = input.read(&mut out, 64).unwrap();
         input.close();
+        eprintln!("verdict: Pass — WinMM input open/read/close smoke (no traffic requirement)");
     }
 }

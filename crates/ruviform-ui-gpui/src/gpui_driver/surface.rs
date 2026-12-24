@@ -18,6 +18,7 @@
 //! **RT contract:** non-RT only — UI-thread only, same as the driver.
 
 use std::cell::{Ref, RefCell, RefMut};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -42,7 +43,7 @@ pub(super) const BACKEND_AVAILABLE: bool = cfg!(target_os = "windows");
 /// The capability set this backend truly implements — intersected
 /// with the consumer-declared `SlotSpec::capabilities` so a spec can
 /// never report support no code path provides (Windows: attach,
-/// hide/show, focus, clip, single-top z-order).
+/// hide/show, focus, clip, numeric sibling z-order).
 const BACKEND_CAPS: SlotCapabilities = SlotCapabilities {
     attach_parent: Support::Supported,
     reparent: Support::Unsupported,
@@ -316,6 +317,36 @@ impl GpuiSurfaceAdapter {
             retiring: BTreeMap::new(),
             retirement_timeout: DEFAULT_RETIREMENT_TIMEOUT,
         }
+    }
+
+    /// Applies a candidate z value to the live siblings of this owner only.
+    /// The caller publishes the candidate in the ledger only after the OS
+    /// accepts the order. A newly created container need not yet be bound.
+    fn order_siblings(
+        &self,
+        slot: SurfaceSlotId,
+        z: i32,
+        container: &backend::Container,
+    ) -> Result<(), SlotError> {
+        let owner = self
+            .bindings
+            .get(&slot.index())
+            .ok_or(SlotError::UnknownSlot)?
+            .window;
+        let mut siblings: Vec<_> = self
+            .bindings
+            .values()
+            .filter(|b| b.window == owner && b.id != slot)
+            .filter_map(|b| {
+                b.container
+                    .as_ref()
+                    .map(|c| (Reverse(b.z), b.id.index(), c))
+            })
+            .collect();
+        siblings.push((Reverse(z), slot.index(), container));
+        siblings.sort_unstable_by_key(|&(z, index, _)| (z, index));
+        let order: Vec<_> = siblings.into_iter().map(|(_, _, c)| c).collect();
+        backend::Container::order_siblings(&order)
     }
 
     // Only the caller at the platform boundary admits native slot support.
@@ -1051,7 +1082,7 @@ impl NativeSurfaceSlot for GpuiSurfaceAdapter {
 
     fn set_zorder(&mut self, slot: SurfaceSlotId, z: i32) -> Result<(), SlotError> {
         self.sweep_dead();
-        let binding = match self.bindings.get_mut(&slot.index()) {
+        let binding = match self.bindings.get(&slot.index()) {
             Some(binding) if binding.id == slot => binding,
             Some(_) => return Err(SlotError::StaleGeneration),
             None => return Err(self.dead_slot_error(slot)),
@@ -1064,11 +1095,12 @@ impl NativeSurfaceSlot for GpuiSurfaceAdapter {
             return Err(SlotError::Unsupported);
         }
         if let Some(container) = &binding.container {
-            // Single-top approximation: multi-slot ordered chains land
-            // with the real dock layout.
-            container.raise()?;
+            self.order_siblings(slot, z, container)?;
         }
-        binding.z = z;
+        self.bindings
+            .get_mut(&slot.index())
+            .ok_or(SlotError::UnknownSlot)?
+            .z = z;
         Ok(())
     }
 
@@ -1113,21 +1145,25 @@ impl NativeSurfaceSlot for GpuiSurfaceAdapter {
         let container = backend::Container::create(parent, rect).inspect_err(|_| {
             let _ = self.registry.release_lease(lease);
         })?;
-        let Some(binding) = self.bindings.get_mut(&slot.index()) else {
+        let Some(binding) = self.bindings.get(&slot.index()) else {
             // Unreachable — the id check above proves the binding —
             // but a minted lease must never escape without a binding
             // to hold it (the created container drops → DestroyWindow).
             let _ = self.registry.release_lease(lease);
             return Err(SlotError::UnknownSlot);
         };
-        // Re-apply the recorded slot state — clip and z-order set
-        // before the lease must land on the new container, and a
-        // `Hidden` spec must attach hidden (the OS default is
-        // visible).
-        if let Err(error) = apply_recorded_state(binding, &container, geometry, visibility) {
+        // Apply all recorded state, including the default z=0, before
+        // publishing the new lease. Attachment order cannot set layering.
+        let result = apply_recorded_state(binding, &container, geometry, visibility)
+            .and_then(|()| self.order_siblings(slot, binding.z, &container));
+        if let Err(error) = result {
             let _ = self.registry.release_lease(lease);
             return Err(error);
         }
+        let Some(binding) = self.bindings.get_mut(&slot.index()) else {
+            let _ = self.registry.release_lease(lease);
+            return Err(SlotError::UnknownSlot);
+        };
         binding.lease = Some(lease);
         binding.container = Some(container);
         Ok(lease)
@@ -1448,7 +1484,7 @@ impl NativeSurfaceSlot for SharedSurface {
     }
 }
 
-/// Re-applies a binding's recorded state (clip, z-order, visibility)
+/// Re-applies a binding's recorded clip and visibility
 /// onto a fresh container — `lease_parent` runs this after
 /// `Container::create` so state declared before the lease lands on
 /// the new OS surface.
@@ -1460,9 +1496,6 @@ fn apply_recorded_state(
 ) -> Result<(), SlotError> {
     if binding.clip.is_some() {
         container.set_clip(clip_local(binding.clip, geometry))?;
-    }
-    if binding.z != 0 {
-        container.raise()?;
     }
     container.set_visible(matches!(visibility, SlotVisibility::Visible));
     Ok(())
@@ -1487,9 +1520,10 @@ mod backend {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassInfoW, HWND_TOP, IsWindow,
-        MoveWindow, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-        ShowWindow, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
+        BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
+        EndDeferWindowPos, GetClassInfoW, HWND_TOP, IsWindow, MoveWindow, RegisterClassW, SW_HIDE,
+        SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, ShowWindow, WNDCLASSW, WS_CHILD,
+        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
     };
 
     use ruviform_ui::SlotError;
@@ -1732,18 +1766,43 @@ mod backend {
             Ok(())
         }
 
-        /// Raises the container to the top of the sibling z-order
-        /// (single-top approximation until multi-slot ordering lands).
+        /// Places managed siblings in top-to-bottom order without
+        /// changing position, size, visibility or activating a window.
         ///
         /// # Errors
-        /// [`SlotError::Backend`] when `SetWindowPos` fails.
-        pub(super) fn raise(&self) -> Result<(), SlotError> {
-            // SAFETY: `hwnd` is our live child HWND; SWP_NOMOVE|NOSIZE
-            // keep current geometry, HWND_TOP raises in z-order.
-            if unsafe { SetWindowPos(self.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) }
-                == 0
-            {
-                return Err(SlotError::Backend);
+        /// [`SlotError::Backend`] when the deferred OS operation fails.
+        pub(super) fn order_siblings(order: &[&Self]) -> Result<(), SlotError> {
+            if order.is_empty() {
+                return Ok(());
+            }
+            let count = i32::try_from(order.len()).map_err(|_| SlotError::Backend)?;
+            // SAFETY: all HWNDs are live containers of the same parent.
+            // Win32 consumes the HDWP on failure or EndDeferWindowPos.
+            unsafe {
+                let mut batch = BeginDeferWindowPos(count);
+                if batch.is_null() {
+                    return Err(SlotError::Backend);
+                }
+                let mut after = HWND_TOP;
+                for container in order {
+                    batch = DeferWindowPos(
+                        batch,
+                        container.hwnd,
+                        after,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                    if batch.is_null() {
+                        return Err(SlotError::Backend);
+                    }
+                    after = container.hwnd;
+                }
+                if EndDeferWindowPos(batch) == 0 {
+                    return Err(SlotError::Backend);
+                }
             }
             Ok(())
         }
@@ -1838,7 +1897,7 @@ mod backend {
         }
 
         /// Never reached — no backend, no container.
-        pub(super) fn raise(&self) -> Result<(), SlotError> {
+        pub(super) fn order_siblings(_order: &[&Self]) -> Result<(), SlotError> {
             Ok(())
         }
 
@@ -1859,8 +1918,8 @@ mod tests {
         BLACK_BRUSH, CreateRectRgn, DeleteObject, GetRgnBox, GetStockObject, GetWindowRgn,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GCL_HBRBACKGROUND, GCL_STYLE, GetClassLongPtrW,
-        GetClassNameW, WS_DISABLED, WS_POPUP,
+        CreateWindowExW, DestroyWindow, GCL_HBRBACKGROUND, GCL_STYLE, GW_CHILD, GW_HWNDNEXT,
+        GetClassLongPtrW, GetClassNameW, GetWindow, WS_DISABLED, WS_POPUP,
     };
 
     use std::time::Duration;
@@ -2558,6 +2617,97 @@ mod tests {
             surface.set_visibility(slot, SlotVisibility::Hidden),
             Err(SlotError::Released)
         );
+    }
+
+    /// Independently measure the actual OS child-HWND sibling order.
+    fn sibling_tokens(parent: &TestParent) -> Vec<u64> {
+        let mut result = Vec::new();
+        // SAFETY: the parent owns our live test HWNDs. GetWindow only
+        // queries the current child/sibling list; no handles are retained.
+        let mut child = unsafe { GetWindow(parent.0, GW_CHILD) };
+        while !child.is_null() {
+            result.push(child as usize as u64);
+            // SAFETY: the queried handle belongs to the live test parent.
+            child = unsafe { GetWindow(child, GW_HWNDNEXT) };
+        }
+        result
+    }
+
+    #[test]
+    fn native_sibling_z_values_not_assignment_order_and_release_reacquire() {
+        let parent = TestParent::new();
+        let other_parent = TestParent::new();
+        let (mut driver, window) = driver_window(&parent);
+        let other_window = driver.create_window(&WindowSpec::default()).unwrap();
+        driver
+            .inner
+            .borrow_mut()
+            .windows
+            .get_mut(&other_window)
+            .unwrap()
+            .raw_parent = Some(other_parent.raw());
+        let surface = driver.surface();
+        let other = surface
+            .declare_slot(spec(other_window, rect(0.0, 0.0, 64.0, 64.0)))
+            .unwrap();
+        surface.lease_parent(other).unwrap();
+        let token_other = surface.container_token(other).unwrap().unwrap();
+        let declare = || {
+            surface
+                .declare_slot(spec(window, rect(0.0, 0.0, 64.0, 64.0)))
+                .unwrap()
+        };
+        let a = declare();
+        let b = declare();
+        let c = declare();
+        // Default z=0 already orders by stable slot index, regardless
+        // of lease arrival order.
+        let lease_b = surface.lease_parent(b).unwrap();
+        let lease_c = surface.lease_parent(c).unwrap();
+        let lease_a = surface.lease_parent(a).unwrap();
+        let token_a = surface.container_token(a).unwrap().unwrap();
+        let token_b = surface.container_token(b).unwrap().unwrap();
+        let token_c = surface.container_token(c).unwrap().unwrap();
+        assert_eq!(sibling_tokens(&parent), [token_a, token_b, token_c]);
+        for lease in [lease_a, lease_b, lease_c] {
+            surface.release_lease(lease).unwrap();
+        }
+        assert!(sibling_tokens(&parent).is_empty());
+        // Record before attachment; create in a different order from z.
+        for (slot, z) in [(a, 10), (b, 20), (c, 15)] {
+            surface.set_zorder(slot, z).unwrap();
+        }
+        let lease_b = surface.lease_parent(b).unwrap();
+        surface.lease_parent(a).unwrap();
+        surface.lease_parent(c).unwrap();
+        let token_a = surface.container_token(a).unwrap().unwrap();
+        let token_b = surface.container_token(b).unwrap().unwrap();
+        let token_c = surface.container_token(c).unwrap().unwrap();
+        let expected = [token_b, token_c, token_a];
+        assert_eq!(sibling_tokens(&parent), expected);
+        for (slot, z) in [(c, 15), (b, 20), (a, 10)] {
+            surface.set_zorder(slot, z).unwrap();
+            assert_eq!(sibling_tokens(&parent), expected);
+        }
+        for (slot, z) in [(a, 20), (b, 10), (c, 15)] {
+            surface.set_zorder(slot, z).unwrap();
+        }
+        assert_eq!(sibling_tokens(&parent), [token_a, token_c, token_b]);
+        surface.set_zorder(b, 0).unwrap();
+        assert_eq!(sibling_tokens(&parent), [token_a, token_c, token_b]);
+        surface.set_zorder(c, -5).unwrap();
+        assert_eq!(sibling_tokens(&parent), [token_a, token_b, token_c]);
+        // Equal z values retain stable slot order regardless of call order.
+        for slot in [c, b, a] {
+            surface.set_zorder(slot, 0).unwrap();
+        }
+        assert_eq!(sibling_tokens(&parent), [token_a, token_b, token_c]);
+        surface.release_lease(lease_b).unwrap();
+        assert_eq!(sibling_tokens(&parent), [token_a, token_c]);
+        surface.lease_parent(b).unwrap();
+        let current_b = surface.container_token(b).unwrap().unwrap();
+        assert_eq!(sibling_tokens(&parent), [token_a, current_b, token_c]);
+        assert_eq!(sibling_tokens(&other_parent), [token_other]);
     }
 
     // Issue #1728 core negative control: after `begin_lease_retirement`
