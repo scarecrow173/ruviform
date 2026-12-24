@@ -53,7 +53,7 @@ pub struct QuiescedCaptureWatermark {
     pub child_completed: u64,
     /// Explicit child error replies (no successful process acknowledgement).
     pub child_rejected: u64,
-    /// Child returned an error ProcessResult; mutation may have occurred.
+    /// Child returned an error `ProcessResult`; mutation may have occurred.
     pub child_process_error: u64,
     /// Accepted submits known to have never rung a doorbell.
     pub never_rung: u64,
@@ -365,7 +365,6 @@ impl Drop for CaptureLease {
     }
 }
 
-
 const CAPTURE_TTL: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
 
@@ -395,7 +394,8 @@ impl L1Instance {
         activation: u64,
     ) -> Result<Arc<CaptureTracker>, QuiescedCaptureError> {
         self.drain_endpoint_channels();
-        self.validate_wire_target().map_err(QuiescedCaptureError::Host)?;
+        self.validate_wire_target()
+            .map_err(QuiescedCaptureError::Host)?;
         if self.lifecycle_state() != LifecycleState::Processing
             || self.rt.is_some()
             || self.active_detach_token != Some(endpoint)
@@ -410,7 +410,11 @@ impl L1Instance {
             return Err(QuiescedCaptureError::Unsupported);
         }
         let inner = self.shared.lock();
-        if inner.waiters.values().any(|waiter| waiter.instance == self.instance) {
+        if inner
+            .waiters
+            .values()
+            .any(|waiter| waiter.instance == self.instance)
+        {
             return Err(QuiescedCaptureError::PreviousReadPending);
         }
         let tracker = inner
@@ -464,9 +468,10 @@ impl L1Instance {
                     && Arc::ptr_eq(&entry.rt_state, &self.rt_state)
             })
             .ok_or(QuiescedCaptureError::Host(HostError::Failed))?;
-        if !entry.capture_tracker().is_some_and(|actual| {
-            std::ptr::eq(Arc::as_ptr(&actual), tracker)
-        }) {
+        if !entry
+            .capture_tracker()
+            .is_some_and(|actual| std::ptr::eq(Arc::as_ptr(&actual), tracker))
+        {
             return Err(QuiescedCaptureError::InvalidTicket);
         }
         let evidence = tracker.watermark();
@@ -525,16 +530,18 @@ impl L1Instance {
     ) -> Result<wire::Reply, QuiescedCaptureError> {
         check_deadline(deadline, cancel)?;
         lease.check_drained()?;
-        let pending = self.begin_wire_probe(cmd).map_err(QuiescedCaptureError::Host)?;
+        let pending = self
+            .begin_wire_probe(cmd)
+            .map_err(QuiescedCaptureError::Host)?;
         loop {
             if let Some(reply) = pending.try_recv_reply_once() {
                 check_deadline(deadline, cancel)?;
                 lease.check_drained()?;
                 return reply.map_err(QuiescedCaptureError::Host);
             }
-            let abort = match check_deadline(deadline, cancel).and_then(|()| {
-                lease.check_drained().map(|_| ())
-            }) {
+            let abort = match check_deadline(deadline, cancel)
+                .and_then(|()| lease.check_drained().map(|_| ()))
+            {
                 Ok(()) => None,
                 Err(QuiescedCaptureError::Cancelled) => Some(QuiescedReadAbort::Cancelled),
                 Err(QuiescedCaptureError::Timeout) => Some(QuiescedReadAbort::Timeout),
@@ -568,6 +575,10 @@ impl L1Instance {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Consume the uncloneable one-shot ticket at the transaction boundary."
+    )]
     pub(crate) fn capture_quiesced(
         &mut self,
         ticket: QuiescedCaptureTicket,
@@ -591,9 +602,10 @@ impl L1Instance {
         let lease = tracker.close().ok_or(QuiescedCaptureError::InvalidTicket)?;
         let watermark = self.wait_capture_boundary(&tracker, &lease, deadline, cancel)?;
         let parameters = self.capture_parameter_snapshot(&lease, deadline, cancel)?;
-        let bytes = match self.capture_read(wire::Command::SaveState, &lease, deadline, cancel)? {
-            wire::Reply::State { bytes } => bytes,
-            _ => return Err(QuiescedCaptureError::Host(HostError::Ipc)),
+        let wire::Reply::State { bytes } =
+            self.capture_read(wire::Command::SaveState, &lease, deadline, cancel)?
+        else {
+            return Err(QuiescedCaptureError::Host(HostError::Ipc));
         };
         if self.capture_parameter_snapshot(&lease, deadline, cancel)? != parameters {
             return Err(QuiescedCaptureError::ParameterBoundary);
@@ -667,10 +679,7 @@ mod tests {
         let denied = gate.enter();
         assert!(denied.denied);
         drop(denied);
-        assert_eq!(
-            lease.finish(),
-            Err(QuiescedCaptureError::ProcessAttempted)
-        );
+        assert_eq!(lease.finish(), Err(QuiescedCaptureError::ProcessAttempted));
         let resumed = gate.enter();
         assert!(!resumed.denied);
         drop(resumed);

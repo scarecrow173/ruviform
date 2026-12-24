@@ -1232,7 +1232,6 @@ fn state_exclusion_gate(phase: &str) {
     }
 }
 
-
 fn quiesced_capture_process_gate(dir: &std::path::Path) {
     // Test-only opt-in: a real ABI process invocation is inside this
     // barrier until the host's admission lease is observed by the test.
@@ -1307,7 +1306,9 @@ impl IAudioProcessorTrait for TestStatefulCaptureComponent {
     #[expect(unsafe_code)]
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         if let Some(dir) = &self.quiesced_process_gate
-            && !self.quiesced_process_gate_seen.swap(true, std::sync::atomic::Ordering::Relaxed)
+            && !self
+                .quiesced_process_gate_seen
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
             quiesced_capture_process_gate(dir);
         }

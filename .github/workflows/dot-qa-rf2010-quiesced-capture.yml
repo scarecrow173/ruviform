@@ -20,7 +20,7 @@ jobs:
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
-      PRODUCT_SHA: e6c60a63bb88ae7199878b6c4330ff97a0c3a1b6
+      PRODUCT_SHA: 866073e1a857e687c4019e73becd1959005b2145
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -34,6 +34,8 @@ jobs:
         with:
           mode: read-only
       - name: Strict host and ABI targets on exact product
+        id: strict
+        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
@@ -64,3 +66,7 @@ jobs:
             test "$(grep -c ': test$' <<<"$listed")" = 1
             cargo test --locked --profile ci -p ruviform-plugin-host --test l1_supervisor_real_abi_e2e "$name" -- --ignored --exact --nocapture --test-threads=1
           done
+      - name: Require exact strict verification
+        if: always()
+        shell: bash
+        run: test "${{ steps.strict.outcome }}" = success

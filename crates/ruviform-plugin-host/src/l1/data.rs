@@ -4686,7 +4686,9 @@ mod tests {
             }
             result_tx.try_push(mark_state_operation(seq)).unwrap();
             run_block_len(&mut leg, &input, &mut output).unwrap();
-            let outcome = run_block_len(&mut leg, &input, &mut output).unwrap();
+            let outcome = assert_no_alloc::assert_no_alloc(|| {
+                run_block_len(&mut leg, &input, &mut output).unwrap()
+            });
             assert_eq!(
                 outcome.provenance,
                 ProcessOutcomeProvenance::Substituted(
@@ -4709,8 +4711,7 @@ mod tests {
         use super::super::capture::QuiescedCaptureError;
         let input = [0.5_f32; 8];
         for frame_indexed in [false, true] {
-            let (mut leg, mut submit_rx, mut result_tx, staging) =
-                metadata_leg_staging(3, 1, 8);
+            let (mut leg, mut submit_rx, mut result_tx, staging) = metadata_leg_staging(3, 1, 8);
             if !frame_indexed {
                 leg.set_frame_metadata_mode(FrameMetadataMode::Disabled);
             }
