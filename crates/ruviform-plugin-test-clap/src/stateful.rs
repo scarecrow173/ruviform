@@ -658,6 +658,29 @@ impl PluginAudioProcessorParams for TestStatefulAudioProcessor<'_> {
 // State extension (main thread)
 // ---------------------------------------------------------------------------
 
+/// Windows L1 state-exclusion fixture barrier. Only test subprocesses
+/// explicitly given this environment enter it; regular plugin behavior and
+/// the audio hook are untouched. Arm inside the real non-RT ABI state call.
+#[cfg(windows)]
+fn state_exclusion_gate(phase: &str) {
+    if std::env::var("RUVIFORM_FIXTURE_STATE_GATE_PHASE").as_deref() != Ok(phase) {
+        return;
+    }
+    let Some(dir) = std::env::var_os("RUVIFORM_FIXTURE_STATE_GATE_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::write(dir.join("armed"), phase).expect("write ABI state gate");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !dir.join("go").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ABI state gate never released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 impl PluginStateImpl for TestStatefulMainThread<'_> {
     /// `clap.ext.state` `save` — writes the fixture's 16-byte blob:
     /// the persisted plain gain, serialized deterministically.
@@ -669,6 +692,8 @@ impl PluginStateImpl for TestStatefulMainThread<'_> {
     ///
     /// `PluginError::Message` — the host stream declined the write.
     fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
+        #[cfg(windows)]
+        state_exclusion_gate("save");
         let blob = encode_state_blob(self.shared.gain_mirror.load());
         output
             .write_all(&blob)
@@ -691,6 +716,8 @@ impl PluginStateImpl for TestStatefulMainThread<'_> {
     /// codec validation (malformed shape, unsupported version, or
     /// checksum mismatch).
     fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
+        #[cfg(windows)]
+        state_exclusion_gate("restore");
         let mut blob = Vec::new();
         input
             .read_to_end(&mut blob)

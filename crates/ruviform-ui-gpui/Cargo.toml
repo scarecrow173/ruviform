@@ -76,8 +76,8 @@ ruviform-ui = { path = "../ruviform-ui" }
 #   The standalone fork clips Windows DirectComposition around native
 #   child HWNDs even when idle (#1600). Keep both sources identical;
 #   recheck unassisted VST3 and CLAP before changing this revision.
-gpui = { git = "https://github.com/scarecrow173/gpui-standalone", rev = "90beacff3e83bb7fcb3195512469a19637ccb651", version = "=0.3.0", optional = true }
-gpui_platform = { git = "https://github.com/scarecrow173/gpui-standalone", rev = "90beacff3e83bb7fcb3195512469a19637ccb651", version = "=0.3.0", optional = true, default-features = false, features = ["x11", "wayland", "font-kit", "native-child-windows"] }
+gpui = { git = "https://github.com/scarecrow173/gpui-standalone", rev = "a091c70f35f5cdb0a328c60b6df2e48114be515d", version = "=0.3.0", optional = true }
+gpui_platform = { git = "https://github.com/scarecrow173/gpui-standalone", rev = "a091c70f35f5cdb0a328c60b6df2e48114be515d", version = "=0.3.0", optional = true, default-features = false, features = ["x11", "wayland", "font-kit", "native-child-windows"] }
 # - ruviform-ui-theme: Issue #387 renderer maps `ResolvedTheme` one-way
 #   into GPUI colors/lengths (second theme source of truth is never
 #   created). Optional: only needed by the gpui-gated render module.
