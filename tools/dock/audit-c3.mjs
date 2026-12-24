@@ -225,12 +225,12 @@ export function auditRun(text, name, withFallback = false, extended = false, mod
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  const mode = args[0] === '--historical-v18' ? (args.shift(), 'historical-v18') : 'current';
+  const mode = args[0]?.startsWith('--historical-v') ? args.shift().slice(2) : 'current';
   const withFallback = args[0] === '--with-fallback';
   const extended = args[0] === '--extended';
   const paths = args.slice(withFallback || extended ? 1 : 0);
   if (!paths.length) {
-    console.error('usage: node tools/dock/audit-c3.mjs [--historical-v18] [--with-fallback|--extended] <phase3-lifecycle.jsonl> [...]');
+    console.error('usage: node tools/dock/audit-c3.mjs [--historical-v18|--historical-v19|--historical-v20] [--with-fallback|--extended] <phase3-lifecycle.jsonl> [...]');
     process.exitCode = 2;
   }
   for (const path of paths) {

@@ -414,11 +414,10 @@ pub enum LoopAssessmentOutcome {
 ///   (producer channels → ring channels), and an unmapped edge
 ///   carries the producer layout through unchanged (the validator
 ///   already requires equal layouts or an explicit map).
-/// - **warm-up/reset** — plan activation, clock-epoch
-///   discontinuity, and plan-generation change re-`configure` the
-///   ring to deterministic silence (the `DelayLine::configure`
-///   zero-fill precedent); state carry-over is a consumer opt-in
-///   deferred to a later slice.
+/// - **warm-up/reset** — ordinary plan-generation change and
+///   clock-epoch discontinuity clear the ring to deterministic silence.
+///   Opt-in transactional continuity can retain a verified unchanged
+///   closing edge on the same arena slot; a discontinuity still clears it.
 ///
 /// **RT contract:** computed off RT; the callback uses the count
 /// of closing rings to identify their preallocated delay lines.

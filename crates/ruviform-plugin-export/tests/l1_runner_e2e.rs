@@ -253,23 +253,16 @@ impl MiniHost {
                 assert_eq!(version, wire::WIRE_VERSION, "Hello wire version");
                 #[cfg(windows)]
                 assert_eq!(
-                    capabilities,
-                    wire::WIRE_CAPABILITY_GUI_FLOATING
-                        | wire::WIRE_CAPABILITY_GUI_DOCKED
-                        | wire::WIRE_CAPABILITY_STATE_CAPTURE
-                        | wire::WIRE_CAPABILITY_PROVENANCE
-                        | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
-                        | wire::WIRE_CAPABILITY_DECLARED_TAIL,
-                    "the audio runner must advertise the floating/docked GUI, capture, provenance, parameter-snapshot and declared-tail mechanisms on Windows"
+                    capabilities, 0x7f,
+                    "Windows independent owner and GUI mechanisms"
                 );
-                #[cfg(not(windows))]
+                #[cfg(target_os = "linux")]
                 assert_eq!(
-                    capabilities,
-                    wire::WIRE_CAPABILITY_STATE_CAPTURE
-                        | wire::WIRE_CAPABILITY_PROVENANCE
-                        | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
-                        | wire::WIRE_CAPABILITY_DECLARED_TAIL
+                    capabilities, 0x6e,
+                    "Linux independent owner and no GUI bits"
                 );
+                #[cfg(not(any(windows, target_os = "linux")))]
+                assert_eq!(capabilities, 0x2e, "no independent owner or GUI mechanism");
             }
             other => panic!("expected Hello, got {other:?}"),
         }

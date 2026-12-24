@@ -475,6 +475,129 @@ mod execution {
         }
     }
 
+    fn compile_continuity(
+        fixture: &Fixture,
+        owner: &GraphRuntime,
+        retain: impl IntoIterator<Item = ConnectionId>,
+        reuse: bool,
+    ) -> ruviform_audio::typed::ContinuityCompiledPlan {
+        let mut factory = fixture.factory();
+        factory.reuse = reuse;
+        owner
+            .compile_with_delay_continuity(
+                &Compiler::new(config(BLOCK)),
+                &fixture.graph,
+                &mut factory,
+                owner.next_generation().unwrap(),
+                common::continuity_intent(fixture.graph.spec(), 91, 2, retain),
+                Some(&fixture.options),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn continuity_retains_unchanged_feedback_ring_and_rejects_changed_scc() {
+        use ruviform_audio::typed::{DelayContinuityError, PrecommitPublishError};
+
+        let fixture = fixture(64, None, false);
+        let (mut owner, mut rt) = GraphRuntime::new(&config(BLOCK), 8, 8);
+        let (mut oracle_owner, mut oracle) = GraphRuntime::new(&config(BLOCK), 8, 8);
+        for owner in [&mut owner, &mut oracle_owner] {
+            let seed = compile_continuity(&fixture, owner, [], false);
+            owner
+                .publish_with_precommit_retaining_delays(seed, || Ok::<_, ()>(()))
+                .unwrap();
+        }
+        let start = |frame| EngineFrame::new(ClockEpochId::new(2), frame);
+        let first = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let second = [0.0; 57];
+        for (frame, input) in [(0, first.as_slice()), (7, second.as_slice())] {
+            let actual = fixture.drive(&mut owner, &mut rt, start(frame), input);
+            let expected = fixture.drive(&mut oracle_owner, &mut oracle, start(frame), input);
+            assert_eq!(actual, expected);
+        }
+        let edge = owner.published_plan().feedback.rings[0].connection;
+        let candidate = compile_continuity(&fixture, &owner, [edge], true);
+        owner
+            .publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(()))
+            .unwrap();
+        // The first echo crosses the exact publication boundary.
+        let zero = [0.0; 17];
+        let block = fixture.drive(&mut owner, &mut rt, start(64), &zero);
+        let oracle_block = fixture.drive(&mut oracle_owner, &mut oracle, start(64), &zero);
+        assert_eq!(block, oracle_block);
+        assert_eq!(block[0][0].to_bits(), 0.5f32.to_bits());
+        assert!(block[0][1..17].iter().all(|v| v.to_bits() == 0));
+
+        let changed = build_loop(64, None, true, false);
+        let candidate = compile_continuity(&changed, &owner, [edge], true);
+        assert!(matches!(
+            owner.publish_with_precommit_retaining_delays(candidate, || -> Result<(), ()> { panic!("changed closing map must refuse before precommit") }),
+            Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::SignalChanged { connection }))) if connection == edge
+        ));
+        // The untouched recurrence survives rejection.
+        let zero = [0.0; 64];
+        let actual = fixture.drive(&mut owner, &mut rt, start(81), &zero);
+        let expected = fixture.drive(&mut oracle_owner, &mut oracle, start(81), &zero);
+        assert_eq!(actual, expected);
+        assert_eq!(actual[0][47].to_bits(), 0.25f32.to_bits());
+
+        let mut changed_epoch = build_loop(64, None, false, false);
+        changed_epoch.options.epoch = ClockEpochId::new(3);
+        for group in &mut changed_epoch.options.groups {
+            group.epoch = ClockEpochId::new(3);
+        }
+        let candidate = compile_continuity(&changed_epoch, &owner, [edge], true);
+        assert!(matches!(
+            owner.publish_with_precommit_retaining_delays(candidate, || -> Result<(), ()> {
+                panic!("changed feedback epoch must refuse")
+            }),
+            Err(PrecommitPublishError::Activation(
+                ActivationError::DelayContinuity(DelayContinuityError::ScopeChanged)
+            ))
+        ));
+    }
+
+    #[test]
+    fn feedback_continuity_requires_every_upstream_positive_ring() {
+        use ruviform_audio::typed::{DelayContinuityError, PrecommitPublishError};
+        let fixture = fixture(64, Some(explicit(1)), false);
+        let (mut owner, mut rt) = GraphRuntime::new(&config(BLOCK), 8, 8);
+        let seed = compile_continuity(&fixture, &owner, [], false);
+        owner
+            .publish_with_precommit_retaining_delays(seed, || Ok::<_, ()>(()))
+            .unwrap();
+        let _ = fixture.drive(
+            &mut owner,
+            &mut rt,
+            EngineFrame::new(ClockEpochId::new(2), 0),
+            &[1.0; 64],
+        );
+        let closing = owner.published_plan().feedback.rings[0].connection;
+        let candidate = compile_continuity(&fixture, &owner, [closing], true);
+        assert!(matches!(
+            owner.publish_with_precommit_retaining_delays(candidate, || -> Result<(), ()> { panic!("partial upstream retention must refuse") }),
+            Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(DelayContinuityError::UpstreamNotRetained { connection, upstream }))) if connection == closing && upstream != closing
+        ));
+        let all = fixture
+            .graph
+            .spec()
+            .connections()
+            .iter()
+            .filter(|e| e.delay() != EdgeDelay::Zero)
+            .map(ruviform_graph::Connection::id);
+        let candidate = compile_continuity(&fixture, &owner, all, true);
+        owner
+            .publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(()))
+            .unwrap();
+        let _ = fixture.drive(
+            &mut owner,
+            &mut rt,
+            EngineFrame::new(ClockEpochId::new(2), 64),
+            &[0.0; 64],
+        );
+    }
+
     #[test]
     fn same_validated_loop_requires_explicit_admission_and_separates_delay_from_latency() {
         let fixture = fixture(64, Some(explicit(1)), false);

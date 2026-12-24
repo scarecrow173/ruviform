@@ -15,6 +15,7 @@
 
 mod buffer;
 mod compile;
+mod continuity;
 pub mod control;
 mod feedback;
 #[doc(hidden)]
@@ -33,6 +34,7 @@ pub use compile::{
     CompilerConfig, DelaySpec, EdgeBinding, FactoryError, InputBinding, Install, InstalledInfo,
     NodeFactory, PrepareOutcome, PreparedPlan, ScheduledNode, SlotAllocator,
 };
+pub use continuity::{ContinuityCompiledPlan, DelayContinuityError, DelayContinuityIntent};
 pub use feedback::{
     ClipKind, ClippingPolicy, FeedbackContract, FeedbackPlan, FeedbackResourceBudget,
     FeedbackRingSpec, FeedbackRingSpecError, GainBound, LoopAssessment, LoopAssessmentOutcome,

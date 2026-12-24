@@ -212,16 +212,17 @@ export async function audit(dir) {
 }
 
 async function command(args) {
-  const historical = args[0] === '--historical-v18';
+  const historical = args[0]?.startsWith('--historical-v');
+  const mode = historical ? args[0].slice(2) : 'current';
   if (historical) args = args.slice(1);
   if (!historical && args.length === 1 && args[0] !== '--clap') return audit(args[0]);
-  check(args.length === 2 && args[0] === '--clap', 'usage: audit-native.mjs OUTPUT_DIR | [--historical-v18] --clap FILE');
+  check(args.length === 2 && args[0] === '--clap', 'usage: audit-native.mjs OUTPUT_DIR | [--historical-v18|--historical-v19|--historical-v20] --clap FILE');
   const rows = [];
   for await (const r of records(args[1])) {
     check(rows.length < 8, 'unexpected extra CLAP rows');
     rows.push(r);
   }
-  return clapControls(rows, historical ? 'historical-v18' : 'current');
+  return clapControls(rows, mode);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

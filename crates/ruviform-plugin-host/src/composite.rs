@@ -1220,10 +1220,11 @@ impl PluginHost {
     ///
     /// No process gate is held while a ticket is outstanding. The actual
     /// finite lease exists only inside [`Self::capture_quiesced_state`].
-    /// Dedicated audio runners are supported on every OS; Bundled runners
-    /// require the Windows v20 export runner's independent control owner.
-    /// Non-Windows Bundled routes are rejected *before* any state request
-    /// because their inline control hook can stall sibling processing.
+    /// Dedicated audio runners retain their existing scope. Bundled runners
+    /// must negotiate `WIRE_CAPABILITY_QUIESCED_STATE_ISOLATION` from their
+    /// actual child before any state request. The Windows and Linux export
+    /// runners implement this independent control-owner mechanism; an
+    /// unadvertised child is refused on every OS.
     ///
     /// **RT contract:** non-RT only.
     ///
@@ -1319,12 +1320,22 @@ impl PluginHost {
         {
             return Err(QuiescedCaptureError::InvalidTicket);
         }
+        let Slot::OutOfProcess(instance) = self.slot(handle).map_err(QuiescedCaptureError::Host)?
+        else {
+            return Err(QuiescedCaptureError::Unsupported);
+        };
         match self
             .runner_sharing(handle)
             .map_err(QuiescedCaptureError::Host)?
         {
             RunnerSharing::Dedicated => Ok(()),
-            RunnerSharing::Bundled { .. } if cfg!(windows) => Ok(()),
+            RunnerSharing::Bundled { .. }
+                if instance.negotiated_capabilities()
+                    & wire::WIRE_CAPABILITY_QUIESCED_STATE_ISOLATION
+                    != 0 =>
+            {
+                Ok(())
+            }
             _ => Err(QuiescedCaptureError::Unsupported),
         }
     }

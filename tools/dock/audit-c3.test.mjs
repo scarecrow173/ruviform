@@ -81,7 +81,7 @@ test('explicit C3.9 manifest: typed refusal, one same-request retry, degraded on
     ...rows[0], case: 'C3.9', sub: 'explicit-floating-fallback', runtime: 'Degraded',
     metrics: {
       native_dock_pass: false, gate: 'Err(Unsupported)', expected_capabilities: true,
-      runner_pid: 33, baseline_matched: 8, negotiated_mask: 1, wire_version: 19, window_pair: [8,9],
+      runner_pid: 33, baseline_matched: 8, negotiated_mask: 1, wire_version: 21, window_pair: [8,9],
       closed: true, retired: true, destroyed: true, orphans: 0, close_events: ['Closed'],
       fallback: {
         native_dock_pass: false, same_request: true, attached_floating: true,
@@ -106,9 +106,14 @@ test('explicit C3.9 manifest: typed refusal, one same-request retry, degraded on
   assert.equal(check(withRow(old)).complete, false);
   assert.equal(check(withRow(old), 'historical-v18').complete, true);
   assert.equal(check(withRow(old), 'historical-v18').wire_mode, 'historical-v18');
-  old.metrics.wire_version = 20;
+  for (const wire of [19, 20]) {
+    old.metrics.wire_version = wire;
+    assert.equal(check(withRow(old)).complete, false);
+    assert.equal(check(withRow(old), 'historical-v18').complete, false);
+    assert.equal(check(withRow(old), `historical-v${wire}`).complete, true);
+  }
+  old.metrics.wire_version = 22;
   assert.equal(check(withRow(old)).complete, false);
-  assert.equal(check(withRow(old), 'historical-v18').complete, false);
   for (const mutate of [
     r => { r.runtime = 'Attached'; }, r => { r.metrics.gate = 'Err(PluginFailed)'; },
     r => { r.metrics.negotiated_mask = 17; },

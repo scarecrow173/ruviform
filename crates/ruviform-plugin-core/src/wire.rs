@@ -205,7 +205,10 @@ use crate::{
 /// adapter event-loss diagnostics, and explicit per-instance state-operation
 /// block rejection (rf#1958). No ABI state hook runs on the audio thread.
 /// Host and runner update together.
-pub const WIRE_VERSION: u16 = 20;
+/// `21` assigns Hello bit 6 for per-instance state-control isolation
+/// (rf#2021). No command or reply payload changes; older peers reject
+/// this assigned bit, and the same-version Hello/SHM gates remain strict.
+pub const WIRE_VERSION: u16 = 21;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
 /// the floating GUI mechanism: [`OpenGuiMode::Floating`] attach for
@@ -263,6 +266,14 @@ pub const WIRE_CAPABILITY_GUI_DOCKED: u32 = 0x10;
 /// The audio runner can transport the adapter's control-side declaration.
 /// This does not mean the plugin supports tail reporting.
 pub const WIRE_CAPABILITY_DECLARED_TAIL: u32 = 0x20;
+
+/// `Hello.capabilities` bit 6 — the audio runner's fixed control-owner
+/// mechanism excludes the target's processing during state exchange
+/// without blocking another instance's audio/data dispatch in that child.
+/// Mechanism support is not a guarantee of arbitrary third-party plugin
+/// behavior. The host requires this bit for Bundled quiesced capture;
+/// Dedicated capture retains its existing boundary contract.
+pub const WIRE_CAPABILITY_QUIESCED_STATE_ISOLATION: u32 = 0x40;
 
 /// The machine-readable contract identity of the opt-in frame-indexed
 /// PCM delivery contract (rf#1206, implementation slice impl-s4).
@@ -499,7 +510,8 @@ pub(crate) const WIRE_CAPABILITIES_ASSIGNED: u32 = WIRE_CAPABILITY_GUI_FLOATING
     | WIRE_CAPABILITY_PROVENANCE
     | WIRE_CAPABILITY_PARAMETER_SNAPSHOT
     | WIRE_CAPABILITY_GUI_DOCKED
-    | WIRE_CAPABILITY_DECLARED_TAIL;
+    | WIRE_CAPABILITY_DECLARED_TAIL
+    | WIRE_CAPABILITY_QUIESCED_STATE_ISOLATION;
 
 /// Maximum frames per processing block carried on the wire
 /// (`Activate` configs and shm block payloads share this bound).
@@ -1002,12 +1014,13 @@ pub enum Message {
     Hello {
         /// Protocol version — [`WIRE_VERSION`] on a live handshake.
         version: u16,
-        /// Capability bitmask for protocol extensions — bits 0-4 are
+        /// Capability bitmask for protocol extensions — bits 0–6 are
         /// assigned ([`WIRE_CAPABILITY_GUI_FLOATING`] at
         /// [`WIRE_VERSION`] `6`, [`WIRE_CAPABILITY_STATE_CAPTURE`] at
         /// `11`, [`WIRE_CAPABILITY_PROVENANCE`] at `12`,
         /// [`WIRE_CAPABILITY_PARAMETER_SNAPSHOT`] at `13`,
-        /// [`WIRE_CAPABILITY_GUI_DOCKED`] at `15`); decode rejects
+        /// [`WIRE_CAPABILITY_GUI_DOCKED`] at `15`, declared tail at `19`,
+        /// quiesced state isolation at `21`); decode rejects
         /// any other bit as [`WireError::Malformed`], like any other
         /// nonzero reserved field.
         capabilities: u32,
@@ -5489,7 +5502,7 @@ mod tests {
                 capabilities: 0,
             }
         );
-        // `capabilities` is a mask of the bits assigned through wire v15 —
+        // `capabilities` is a mask of the bits assigned through wire v21 —
         // GUI floating/docking plus the mechanism bits decode; every
         // unassigned bit stays the defined rejection the v5 reserved
         // rule applied.
@@ -5523,7 +5536,7 @@ mod tests {
                 capabilities: WIRE_CAPABILITY_GUI_DOCKED,
             }
         );
-        for capabilities in [0b100_0000_u32, 0xFFFF_FFC0] {
+        for capabilities in [0b1000_0000_u32, 0xFFFF_FF80] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
@@ -6921,7 +6934,7 @@ mod tests {
         // `FailureCause`/`diagnostics_id` ride the host-side
         // `HostError` only, so the variant itself never bumps
         // `WIRE_VERSION` (the current pin lives in
-        // `wire_version_is_v20`).
+        // `wire_version_is_v21`).
         let spawn_failed = HostError::SpawnFailed {
             cause: FailureCause::Handshake,
             diagnostics_id: 42,
@@ -7537,8 +7550,22 @@ mod tests {
     }
 
     #[test]
-    fn wire_version_is_v20() {
-        assert_eq!(WIRE_VERSION, 20);
+    fn wire_version_is_v21() {
+        assert_eq!(WIRE_VERSION, 21);
+        assert_eq!(WIRE_CAPABILITY_QUIESCED_STATE_ISOLATION, 0x40);
+        assert_eq!(WIRE_CAPABILITIES_ASSIGNED, 0x7f);
+        for capabilities in [0x40, 0x7f] {
+            assert_eq!(
+                roundtrip(&Message::Hello {
+                    version: 21,
+                    capabilities
+                }),
+                Message::Hello {
+                    version: 21,
+                    capabilities
+                }
+            );
+        }
     }
 
     #[test]
@@ -8390,10 +8417,10 @@ mod tests {
                 capabilities: 0
             }
         );
-        // Bits 0–5 are assigned (GUI floating/state capture/provenance/
-        // parameter snapshot/GUI docking/declared tail); every unassigned bit stays the
+        // Bits 0–6 are assigned (GUI floating/state capture/provenance/
+        // parameter snapshot/GUI docking/declared tail/state isolation); every unassigned bit stays the
         // defined reserved rejection.
-        for capabilities in [0b100_0000_u32, 0xFFFF_FFC0] {
+        for capabilities in [0b1000_0000_u32, 0xFFFF_FF80] {
             let mut frame = Vec::new();
             encode(
                 &Message::Hello {
