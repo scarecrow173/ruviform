@@ -21,11 +21,11 @@ jobs:
       - name: Checkout immutable product SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9c98c37cc0395ca5f3deeb6b615d23f827ad2400
+          ref: 6a317adb2ed4de221433b47ea4e813fe7ebb7bbb
           persist-credentials: false
       - name: Verify SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = 9c98c37cc0395ca5f3deeb6b615d23f827ad2400
+        run: test "$(git rev-parse HEAD)" = 6a317adb2ed4de221433b47ea4e813fe7ebb7bbb
       - name: Setup locked toolchain
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
@@ -40,20 +40,9 @@ jobs:
         run: |
           cargo build --locked --profile ci -p ruviform-plugin-vst3 --features host
           cargo build --locked --profile ci -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
-      - name: State IPC boundary
+      - name: VST3 ABI-double partial-application regression
         shell: bash
-        run: cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e l1_state_budget_rejection_keeps_instance_live -- --exact --nocapture
-      - name: VST3 real L1 ordered backlog and loss
+        run: cargo test --locked --profile ci -p ruviform-plugin-vst3 --features host --lib state_restore_late_controller_failure_keeps_earlier_application -- --nocapture
+      - name: Real distributed VST3 late restore failure
         shell: bash
-        run: cargo test --locked --profile ci -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e real_adapter_l1_report_order_and_overflow -- --exact --ignored --nocapture
-      - name: Both real L1 input loss receipts
-        shell: bash
-        run: |
-          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test l1_real_test_plugin_e2e real_test_plugin_l1_event_loss_snapshot -- --exact --ignored --nocapture
-          cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e real_test_plugin_l1_event_loss_snapshot -- --exact --ignored --nocapture
-      - name: Native HWND loss through L1 wire and session
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          cargo build --locked --profile ci -p ruviform-plugin-export --bin ruviform-plugin-l1-runner
-          cargo test --locked --profile ci -p ruviform-plugin-host --test editor_session_l1 destroyed_native_owner_is_window_lost_not_success_or_child_death -- --nocapture
+        run: cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test l1_stateful_test_plugin_e2e real_stateful_test_plugin_l1_late_restore_failure_is_not_atomic -- --exact --ignored --nocapture
