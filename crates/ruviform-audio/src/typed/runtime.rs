@@ -909,7 +909,8 @@ impl GraphRuntime {
             Some(options) => compiler.compile_feedback(graph, factory, self, options)?,
             None => compiler.compile(graph, factory, &self.registry, &self.alloc, generation)?,
         };
-        let provenance = ContinuityProvenance::new(graph.spec(), &candidate.plan, intent, feedback)?;
+        let provenance =
+            ContinuityProvenance::new(graph.spec(), &candidate.plan, intent, feedback)?;
         Ok(ContinuityCompiledPlan {
             compiled: candidate,
             provenance,

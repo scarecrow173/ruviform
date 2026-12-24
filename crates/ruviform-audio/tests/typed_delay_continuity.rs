@@ -234,8 +234,8 @@ fn drive(f: &Fixture, rt: &mut RtRuntime, start: u64, frames: usize, epoch: u64)
     let mut output = [[[0.0; MAX]; 2]; 2];
     for (b, branch) in f.branches.iter().enumerate() {
         let block = rt.output_reader(branch.sink).unwrap();
-        for ch in 0..2 {
-            output[b][ch][..frames].copy_from_slice(&block.data.channel(ch).unwrap()[..frames]);
+        for (ch, plane) in output[b].iter_mut().enumerate() {
+            plane[..frames].copy_from_slice(&block.data.channel(ch).unwrap()[..frames]);
         }
     }
     output
@@ -353,11 +353,11 @@ fn reject_callback() -> Result<(), ()> {
     panic!("invalid candidate must not reach precommit")
 }
 
-fn assert_signal_changed(error: PrecommitPublishError<()>, connection: ConnectionId) {
+fn assert_signal_changed(error: &PrecommitPublishError<()>, connection: ConnectionId) {
     assert!(
         matches!(error, PrecommitPublishError::Activation(ActivationError::DelayContinuity(
         DelayContinuityError::SignalChanged { connection: actual }
-    )) if actual == connection),
+    )) if *actual == connection),
         "{error:?}"
     );
 }
@@ -413,7 +413,7 @@ fn delay_continuity_scope_identity_processor_and_callback_rejections_preserve_ol
         }
         let candidate = f.compile(&owner, intent, None);
         assert_signal_changed(
-            owner
+            &owner
                 .publish_with_precommit_retaining_delays(candidate, reject_callback)
                 .unwrap_err(),
             a.compensated,
@@ -421,14 +421,14 @@ fn delay_continuity_scope_identity_processor_and_callback_rejections_preserve_ol
     }
     let candidate = f.compile(&owner, f.intent([a.compensated]), Some((a.fast, 3.0, 0)));
     assert_signal_changed(
-        owner
+        &owner
             .publish_with_precommit_retaining_delays(candidate, reject_callback)
             .unwrap_err(),
         a.compensated,
     );
     let candidate = f.compile(&owner, f.intent([a.compensated]), Some((a.slow, 1.0, 4)));
     assert_signal_changed(
-        owner
+        &owner
             .publish_with_precommit_retaining_delays(candidate, reject_callback)
             .unwrap_err(),
         a.compensated,
@@ -617,7 +617,6 @@ fn delay_continuity_moved_ring_and_removed_history_are_never_misretained() {
     expected(&f, &block, cursor, MAX, [cursor, cursor], [1., 1.]);
 }
 
-
 #[test]
 fn delay_continuity_pending_and_superseded_retention_cannot_authorize_later_plan() {
     let f = Fixture::new();
@@ -631,21 +630,30 @@ fn delay_continuity_pending_and_superseded_retention_cannot_authorize_later_plan
     assert!(matches!(
         owner.publish_with_precommit_retaining_delays(pending, reject_callback),
         Err(PrecommitPublishError::Activation(
-            ActivationError::PreviousGenerationPending { published: 1, active: 0 }
+            ActivationError::PreviousGenerationPending {
+                published: 1,
+                active: 0
+            }
         ))
     ));
     let mut cursor = warm(&f, &mut owner, &mut active, &mut oracle_owner, &mut oracle);
     let candidate = f.compile(&owner, both(), None);
     let stale = f.compile(&owner, both(), None);
-    owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
+    owner
+        .publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(()))
+        .unwrap();
     assert!(matches!(
         owner.publish_with_precommit_retaining_delays(stale, reject_callback),
-        Err(PrecommitPublishError::Activation(ActivationError::GenerationNotFresh { .. }))
+        Err(PrecommitPublishError::Activation(
+            ActivationError::GenerationNotFresh { .. }
+        ))
     ));
     let still_pending = f.compile(&owner, both(), None);
     assert!(matches!(
         owner.publish_with_precommit_retaining_delays(still_pending, reject_callback),
-        Err(PrecommitPublishError::Activation(ActivationError::PreviousGenerationPending { .. }))
+        Err(PrecommitPublishError::Activation(
+            ActivationError::PreviousGenerationPending { .. }
+        ))
     ));
     let block = drive(&f, &mut active, cursor, 4, 1);
     let expected_block = drive(&f, &mut oracle, cursor, 4, 1);
@@ -658,7 +666,9 @@ fn delay_continuity_pending_and_superseded_retention_cannot_authorize_later_plan
     // Its queued retain commands must be stale, not authority to carry
     // history into a later ordinary publication.
     let candidate = f.compile(&owner, both(), None);
-    owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
+    owner
+        .publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(()))
+        .unwrap();
     let mut factory = |node: &NodeSpec, _: Option<&InstalledInfo>| {
         Ok(if node.kind() == NodeKind::Processor {
             PrepareOutcome::Reuse
@@ -666,16 +676,21 @@ fn delay_continuity_pending_and_superseded_retention_cannot_authorize_later_plan
             PrepareOutcome::Boundary
         })
     };
-    let later = Compiler::new(config()).compile(
-        &validate(&f.graph),
-        &mut factory,
-        owner.registry(),
-        owner.allocator(),
-        owner.next_generation().unwrap(),
-    ).unwrap();
+    let later = Compiler::new(config())
+        .compile(
+            &validate(&f.graph),
+            &mut factory,
+            owner.registry(),
+            owner.allocator(),
+            owner.next_generation().unwrap(),
+        )
+        .unwrap();
     owner.publish(later).unwrap();
     let block = drive(&f, &mut active, cursor, MAX, 1);
     expected(&f, &block, cursor, MAX, [cursor, cursor], [1., 1.]);
     assert!(owner.status().snapshot().stale_commands >= 2);
-    assert_eq!(owner.status().snapshot().fault_flags & RuntimeFault::DelayContinuityLost as u64, 0);
+    assert_eq!(
+        owner.status().snapshot().fault_flags & RuntimeFault::DelayContinuityLost as u64,
+        0
+    );
 }
