@@ -489,7 +489,7 @@ fn real_adapter_l1_report_order_and_overflow() {
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
 
-/// Real VST3 ABI → actual L1 child → wire → public PluginHost:
+/// Real VST3 ABI → actual L1 child → wire → public `PluginHost`:
 /// a full 1024-event reply requires a follow-up pull even if the
 /// adapter's current bounded buffer is exhausted. Kill the real
 /// child on that request; the valid prefix survives but the result
