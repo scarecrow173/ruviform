@@ -1,0 +1,84 @@
+name: dot-qa-rf1977-editor-lifecycle
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - '.github/workflows/dot-qa-rf1977-editor-lifecycle.yml'
+permissions:
+  contents: read
+jobs:
+  editor-lifecycle:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1977-editor-lifecycle'
+    name: Editor lifecycle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      CARGO_BUILD_JOBS: '2'
+      GIT_TERMINAL_PROMPT: '0'
+      PRODUCT_SHA: 710a994870c791c7599f9fa39abf8d5f66b05c75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 710a994870c791c7599f9fa39abf8d5f66b05c75
+          persist-credentials: false
+      - name: Assert immutable tested source
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          git rev-parse HEAD
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        id: toolchain
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Rustfmt
+        run: cargo fmt --all -- --check
+      - name: Exact failed-mirror state without consuming the host queue
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-host --lib composite::tests::editor_lifecycle_readers_observe_pending_child_exit_without_consuming -- --exact --nocapture 2>&1 | tee reader.log
+          grep -F 'test composite::tests::editor_lifecycle_readers_observe_pending_child_exit_without_consuming ... ok' reader.log
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' reader.log
+      - name: Actual worker child death and generation-safe editor lifecycle
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-host --test editor_session_l1 host_lifecycle:: -- --nocapture 2>&1 | tee lifecycle.log
+          grep -F 'test host_lifecycle::bundled_death_reconciles_on_events_verbs_and_tick_without_manual_pump ... ok' lifecycle.log
+          grep -F 'test host_lifecycle::destroy_and_graceful_close_preserve_terminal_semantics_and_mint_identity ... ok' lifecycle.log
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored' lifecycle.log
+      - name: Existing editor session and driver compatibility
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          for target in editor_session editor_session_driver; do
+            cargo test --locked --profile ci -p ruviform-plugin-host --test "$target" 2>&1 | tee "$target.log"
+            grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed' "$target.log"
+          done
+      - name: Build actual Windows L1 Runner
+        id: build
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && runner.os == 'Windows' }}
+        run: cargo build --locked --profile ci -p ruviform-plugin-export --bin ruviform-plugin-l1-runner
+      - name: Actual Windows runner death and conventional pump compatibility
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
+        run: |
+          set -euo pipefail
+          for testcase in natural_real_runner_session_terminates_on_event_drain_after_child_death pump_notifications_converges_the_session_on_child_death; do
+            cargo test --locked --profile ci -p ruviform-plugin-host --test editor_session_l1 "windows::$testcase" -- --exact --nocapture 2>&1 | tee "$testcase.log"
+            grep -F "test windows::$testcase ... ok" "$testcase.log"
+            grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' "$testcase.log"
+          done
