@@ -289,6 +289,9 @@ pub(crate) struct TestStatefulShared {
     // Only the isolated #1379 integration child opts in. The observation is
     // a regular dirty notice; no private wire opcode or audio-side logging.
     probe_owner: Option<std::thread::ThreadId>,
+    /// Strict owner oracle only for the explicit state-barrier fixture.
+    #[cfg(any(windows, target_os = "linux"))]
+    state_gate_owner: Option<std::thread::ThreadId>,
     queued_again: AtomicBool,
     /// The neutral lifecycle state machine, shared across threads.
     lifecycle: AtomicLifecycle,
@@ -321,6 +324,8 @@ impl TestStatefulShared {
     fn initialize() -> Result<Self, PluginError> {
         let shared = Self {
             probe_owner: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            state_gate_owner: None,
             queued_again: AtomicBool::new(false),
             lifecycle: AtomicLifecycle::new(),
             gain_mirror: ParamMirror::new(GAIN_PARAM.default_value),
@@ -435,6 +440,8 @@ pub(crate) struct TestStatefulAudioProcessor<'a> {
     context: ProcessContext,
     config: ProcessConfig,
     scratch: BlockScratch,
+    quiesced_process_gate: Option<std::path::PathBuf>,
+    quiesced_process_gate_seen: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -509,6 +516,10 @@ impl<const EXPLICIT_TAIL: bool> clack_plugin::entry::DefaultPluginFactory
         let mut shared = TestStatefulShared::initialize()?;
         if std::env::var_os("RUVIFORM_RF1379_PROBE").is_some() {
             shared.probe_owner = Some(std::thread::current().id());
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if std::env::var_os("RUVIFORM_FIXTURE_STATE_GATE_DIR").is_some() {
+            shared.state_gate_owner = Some(std::thread::current().id());
         }
         Ok(shared)
     }
@@ -658,10 +669,10 @@ impl PluginAudioProcessorParams for TestStatefulAudioProcessor<'_> {
 // State extension (main thread)
 // ---------------------------------------------------------------------------
 
-/// Windows L1 state-exclusion fixture barrier. Only test subprocesses
+/// L1 deferred-owner state-exclusion fixture barrier. Only test subprocesses
 /// explicitly given this environment enter it; regular plugin behavior and
 /// the audio hook are untouched. Arm inside the real non-RT ABI state call.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn state_exclusion_gate(phase: &str) {
     if std::env::var("RUVIFORM_FIXTURE_STATE_GATE_PHASE").as_deref() != Ok(phase) {
         return;
@@ -681,6 +692,19 @@ fn state_exclusion_gate(phase: &str) {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+impl Drop for TestStatefulMainThread<'_> {
+    fn drop(&mut self) {
+        if let Some(owner) = self.shared.state_gate_owner {
+            assert_eq!(
+                owner,
+                std::thread::current().id(),
+                "CLAP main object dropped on wrong owner"
+            );
+        }
+    }
+}
+
 impl PluginStateImpl for TestStatefulMainThread<'_> {
     /// `clap.ext.state` `save` — writes the fixture's 16-byte blob:
     /// the persisted plain gain, serialized deterministically.
@@ -692,8 +716,15 @@ impl PluginStateImpl for TestStatefulMainThread<'_> {
     ///
     /// `PluginError::Message` — the host stream declined the write.
     fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
-        #[cfg(windows)]
-        state_exclusion_gate("save");
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(owner) = self.shared.state_gate_owner {
+            assert_eq!(
+                owner,
+                std::thread::current().id(),
+                "CLAP state hook changed owner"
+            );
+            state_exclusion_gate("save");
+        }
         let blob = encode_state_blob(self.shared.gain_mirror.load());
         output
             .write_all(&blob)
@@ -716,8 +747,15 @@ impl PluginStateImpl for TestStatefulMainThread<'_> {
     /// codec validation (malformed shape, unsupported version, or
     /// checksum mismatch).
     fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
-        #[cfg(windows)]
-        state_exclusion_gate("restore");
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(owner) = self.shared.state_gate_owner {
+            assert_eq!(
+                owner,
+                std::thread::current().id(),
+                "CLAP state hook changed owner"
+            );
+            state_exclusion_gate("restore");
+        }
         let mut blob = Vec::new();
         input
             .read_to_end(&mut blob)
@@ -1206,7 +1244,39 @@ impl<'a> TestStatefulAudioProcessor<'a> {
             context,
             config,
             scratch: BlockScratch::new(block::MAX_CHANNELS, block::MAX_EVENTS_PER_BLOCK),
+            quiesced_process_gate: std::env::var_os("RUVIFORM_FIXTURE_PROCESS_GATE_DIR")
+                .map(std::path::PathBuf::from),
+            quiesced_process_gate_seen: false,
         })
+    }
+}
+
+fn quiesced_capture_process_gate(dir: &std::path::Path) {
+    // Test-only opt-in: a real ABI process invocation is inside this
+    // barrier until the host's admission lease is observed by the test.
+    let armed = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join("process-armed"))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return,
+        Err(error) => panic!("cannot arm ABI process gate: {error}"),
+    };
+    drop(armed);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !dir.join("process-go").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ABI process gate never released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+fn quiesced_capture_lifecycle_marker(dir: Option<&std::path::Path>, name: &str) {
+    if let Some(dir) = dir {
+        std::fs::write(dir.join(name), b"called").expect("write ABI lifecycle marker");
     }
 }
 
@@ -1240,6 +1310,12 @@ impl<'a> PluginAudioProcessor<'a, TestStatefulShared, TestStatefulMainThread<'a>
             .transition(LifecycleEvent::Process)
             .map_err(|_| PluginError::Message("process outside processing state"))?;
 
+        if let Some(dir) = &self.quiesced_process_gate
+            && !self.quiesced_process_gate_seen
+        {
+            self.quiesced_process_gate_seen = true;
+            quiesced_capture_process_gate(dir);
+        }
         if let Some(host) = self.probe {
             host.request_callback();
         }
@@ -1281,6 +1357,10 @@ impl<'a> PluginAudioProcessor<'a, TestStatefulShared, TestStatefulMainThread<'a>
     }
 
     fn deactivate(self, _main_thread: &TestStatefulMainThread<'a>) {
+        quiesced_capture_lifecycle_marker(
+            self.quiesced_process_gate.as_deref(),
+            "deactivate-called",
+        );
         // Activated → Initialized. A deactivate while Processing is a
         // host protocol violation: the transition is rejected and the
         // machine keeps its honest state for the eventual Destroy
@@ -1305,6 +1385,7 @@ impl<'a> PluginAudioProcessor<'a, TestStatefulShared, TestStatefulMainThread<'a>
     }
 
     fn stop_processing(&mut self) {
+        quiesced_capture_lifecycle_marker(self.quiesced_process_gate.as_deref(), "stop-called");
         if let Some(host) = self.probe {
             host.request_restart();
             host.request_process();
