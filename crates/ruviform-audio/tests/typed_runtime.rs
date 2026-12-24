@@ -389,7 +389,6 @@ fn invalid_install_defers_drop() {
     assert_eq!(probe.snapshot(), [0, 0, 0, 1]);
 }
 
-
 struct TransactionGain {
     events: Arc<Events>,
     gain: f32,

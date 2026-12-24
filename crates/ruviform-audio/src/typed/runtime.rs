@@ -880,9 +880,10 @@ impl GraphRuntime {
             });
         }
         let plan = Arc::new(plan);
-        let reservation = self.commands.try_reserve_batch(commands).map_err(|_| {
-            PrecommitPublishError::Activation(ActivationError::CommandChannelFull)
-        })?;
+        let reservation = self
+            .commands
+            .try_reserve_batch(commands)
+            .map_err(|_| PrecommitPublishError::Activation(ActivationError::CommandChannelFull))?;
         precommit().map_err(PrecommitPublishError::Precommit)?;
 
         reservation.commit();
