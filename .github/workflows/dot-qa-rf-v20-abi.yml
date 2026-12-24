@@ -21,11 +21,11 @@ jobs:
       - name: Checkout immutable product SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: fed035676331076b0bb226e6b13d4c3155f7dee3
+          ref: 26247d64f6a3fcd043d158ad1bc5df064e896b6d
           persist-credentials: false
       - name: Verify SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = fed035676331076b0bb226e6b13d4c3155f7dee3
+        run: test "$(git rev-parse HEAD)" = 26247d64f6a3fcd043d158ad1bc5df064e896b6d
       - name: Setup locked toolchain
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
@@ -35,6 +35,9 @@ jobs:
         uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           mode: read-only
+      - name: Verify existing ABI lane shell syntax
+        shell: bash
+        run: bash -n ci/verify-real-abi.sh
       - name: Build real ABI adapters and runners
         shell: bash
         run: |
