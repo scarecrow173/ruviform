@@ -995,14 +995,11 @@ impl ErasedControlPlugin for LifecycleControl {
             if state.len() != 64 {
                 return Err(HostError::PluginFailed);
             }
-            for (i, (cell, bytes)) in cells.iter().zip(state.chunks_exact(8)).enumerate() {
+            for (i, (cell, bytes)) in cells.iter().zip(state.as_chunks::<8>().0).enumerate() {
                 if i == 4 {
                     self.probe.pause("c.restore_state.midpoint");
                 }
-                cell.store(
-                    u64::from_le_bytes(bytes.try_into().expect("exact state cell")),
-                    Ordering::SeqCst,
-                );
+                cell.store(u64::from_le_bytes(*bytes), Ordering::SeqCst);
             }
             return Ok(());
         }
