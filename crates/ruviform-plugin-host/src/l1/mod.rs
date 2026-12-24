@@ -1256,11 +1256,13 @@ enum Demux {
     },
     /// Doorbell `(instance, seq)` completion — `Some` is a real
     /// `BlockDone` (out-slot read + `seq` push), `None` a flagged
-    /// `Reply` rejection (`mark_failed` push).
+    /// `Reply` rejection. Keep the deliberate state-operation reason
+    /// separate from other errors, whose process delivery is unknown.
     Complete {
         instance: u32,
         seq: u64,
         result: Option<ProcessResult>,
+        state_operation: bool,
     },
     /// Registered-but-not-live (`Creating`/`Destroying`/`Failed`)
     /// or unregistered-instance frame — silently dropped.
@@ -1295,7 +1297,13 @@ fn demux(inner: &mut Inner, msg: &wire::Message) -> Demux {
             if data::is_block_seq(*seq) {
                 // A block rejection — completes a doorbell like a
                 // `BlockDone`, just with a `mark_failed` element.
-                demux_block(inner, *instance, *seq, None)
+                demux_block(
+                    inner,
+                    *instance,
+                    *seq,
+                    None,
+                    matches!(result, Err(HostError::StateOperationInProgress)),
+                )
             } else {
                 // Correlation first: a waiter at `seq` resolves
                 // the reply regardless of the registered state of
@@ -1346,7 +1354,7 @@ fn demux(inner: &mut Inner, msg: &wire::Message) -> Demux {
             seq,
             instance,
             result,
-        } => demux_block(inner, *instance, *seq, Some(*result)),
+        } => demux_block(inner, *instance, *seq, Some(*result), false),
         // `Hello` twice, or a parent→child kind (`Command`,
         // `BlockIn`, `Shutdown`) arriving child→parent:
         // child-scope violation.
@@ -1357,7 +1365,13 @@ fn demux(inner: &mut Inner, msg: &wire::Message) -> Demux {
 /// The `BlockDone`/flagged-`Reply` half of the table — doorbell
 /// correlation on `(instance, seq)` first, then the
 /// instance-resolution rows.
-fn demux_block(inner: &mut Inner, instance: u32, seq: u64, result: Option<ProcessResult>) -> Demux {
+fn demux_block(
+    inner: &mut Inner,
+    instance: u32,
+    seq: u64,
+    result: Option<ProcessResult>,
+    state_operation: bool,
+) -> Demux {
     // The stamp must be a live-range handle — `NONE` or
     // out-of-range can never attribute a doorbell.
     if instance == wire::WIRE_INSTANCE_NONE || instance >= wire::WIRE_MAX_INSTANCES {
@@ -1370,6 +1384,7 @@ fn demux_block(inner: &mut Inner, instance: u32, seq: u64, result: Option<Proces
             instance,
             seq,
             result,
+            state_operation,
         };
     }
     // `(i, seq)` was never rung — flag-bit status included.
@@ -1449,11 +1464,17 @@ fn complete_doorbell(
     instance: u32,
     seq: u64,
     result: Option<ProcessResult>,
+    state_operation: bool,
 ) -> Verdict {
     shared.note_block_completion(instance);
     let Some(result) = result else {
         // Flagged-`Reply` rejection — `mark_failed`, no shm work.
-        shared.push_result(instance, data::mark_failed(seq));
+        let el = if state_operation {
+            data::mark_state_operation(seq)
+        } else {
+            data::mark_failed(seq)
+        };
+        shared.push_result(instance, el);
         return Verdict::Completed;
     };
     // One `inner` acquisition serves both lookups — the entry's
@@ -1594,7 +1615,8 @@ fn demux_execute(
             instance,
             seq,
             result,
-        } => complete_doorbell(shared, views, instance, seq, result),
+            state_operation,
+        } => complete_doorbell(shared, views, instance, seq, result, state_operation),
         Demux::Inert => Verdict::Inert,
         Demux::NonEvent => Verdict::NonEvent,
         Demux::Instance(instance) => {
@@ -2964,6 +2986,11 @@ impl L1Child {
                     None => return Err(HostError::Ipc),
                 }
             }
+            if let wire::Command::RestoreState { bytes } = &cmd
+                && bytes.len() > wire::WIRE_MAX_STATE_ROUND_TRIP_BYTES as usize
+            {
+                return Err(HostError::StateTooLarge);
+            }
             inner.waiters.insert(seq, waiter);
         }
         let sent = {
@@ -3589,6 +3616,16 @@ impl L1Instance {
             _ => self.instance,
         };
         self.child.request(instance, cmd)
+    }
+
+    /// Read adapter loss without draining queued reports. Non-RT only.
+    pub(crate) fn event_loss_stats(
+        &mut self,
+    ) -> Result<Option<ruviform_plugin_core::EventLossStats>, HostError> {
+        match self.execute(wire::Command::QueryEventLoss)? {
+            wire::Reply::EventLoss(stats) => Ok(stats),
+            _ => Err(HostError::Ipc),
+        }
     }
 
     /// Drains the child's plugin→host report backlog over the wire
@@ -5511,6 +5548,28 @@ mod tests {
         assert!(fixture.shared.lock().block_in_flight.is_empty());
     }
 
+    #[test]
+    fn demux_state_operation_rejection_preserves_non_delivery_reason() {
+        let mut fixture = DemuxFixture::live(1, LifecycleState::Processing);
+        let seq = data::BLOCK_SEQ_FLAG | 5;
+        fixture.shared.lock().block_in_flight.insert((0, seq));
+        let verdict = demux_execute(
+            &fixture.shared,
+            &wire::Message::Reply {
+                seq,
+                instance: 0,
+                result: Err(HostError::StateOperationInProgress),
+            },
+            &mut HashMap::new(),
+        );
+        assert_eq!(verdict, Verdict::Completed);
+        assert_eq!(
+            fixture.result_rxs.get_mut(&0).unwrap().try_pop().unwrap(),
+            data::mark_state_operation(seq)
+        );
+        assert!(fixture.shared.lock().block_in_flight.is_empty());
+    }
+
     /// `BlockDone` for `(i, seq)` not in `block_in_flight` — the
     /// attributable per-instance violation: `converge_instance(i)`
     /// fails that instance alone (`ChildExit{None, None}`), leaves
@@ -5588,7 +5647,8 @@ mod tests {
             Demux::Complete {
                 instance: 0,
                 seq: s,
-                result: Some(ProcessResult::CONTINUE)
+                result: Some(ProcessResult::CONTINUE),
+                state_operation: false,
             } if s == seq
         ));
         // Same frame for a `Failed` entry with no in-flight
@@ -5621,7 +5681,8 @@ mod tests {
             Demux::Complete {
                 instance: 0,
                 seq: s,
-                result: None
+                result: None,
+                state_operation: false,
             } if s == rejected
         ));
     }

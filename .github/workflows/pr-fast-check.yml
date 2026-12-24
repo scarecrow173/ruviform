@@ -118,11 +118,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 0c98666b82a652aeb893c0fd81b76cb86ff51fba
+          ref: 579b9150a5f4a1fac30b5461536afb1267542691
           persist-credentials: false
       - name: Verify exact product SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = 0c98666b82a652aeb893c0fd81b76cb86ff51fba
+        run: test "$(git rev-parse HEAD)" = 579b9150a5f4a1fac30b5461536afb1267542691
       - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust sccache
@@ -142,7 +142,7 @@ jobs:
           cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib short_rt_pump_window -- --nocapture
       - name: Build both real ABI test plugins and dedicated runners
         run: cargo build --locked -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
-      - name: Verify real ABI floating HWND lifecycle and explicit visibility without physical-screen input
+      - name: Verify real ABI floating HWND, visibility and docked owner destruction without physical-screen input
         run: cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib native_l1_floating_window_roundtrip_real_abi -- --ignored --nocapture --test-threads=1
       - name: Verify real scenario timeout/cancellation boundary without an interactive desktop
         shell: bash

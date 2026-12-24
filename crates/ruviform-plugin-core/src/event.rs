@@ -29,6 +29,14 @@
 //!   apply changes in list order without interpolation). Events for
 //!   *different* `ParamId`s at the same offset are independent and
 //!   both apply.
+//! - **ABI ordering boundary** — the neutral list/merge preserves
+//!   cross-type authored order. CLAP has a unified input event list,
+//!   but VST3 sends automation through independent parameter queues
+//!   and notes/MIDI through an event list. VST3 cannot transmit the
+//!   relative order of events in different channels at the same
+//!   frame offset. A plugin chooses its own tie policy; callers
+//!   requiring cross-channel causality must schedule distinct sample
+//!   offsets where possible, or select a backend that carries it.
 //! - **Process status / tail** — the neutral [`ProcessResult`] mapping
 //!   lives in [`crate::processor`]; adapters translate it to each
 //!   standard's own status codes.
@@ -555,7 +563,9 @@ pub struct MergeOutcome<'a> {
 /// topological solver over these explicit constraint classes:
 ///
 /// 1. same-source authored order, a hard causal constraint for every
-///    event including unrelated keys;
+///    event including unrelated keys in the neutral representation
+///    (not a guarantee that a split-queue ABI such as VST3 can
+///    communicate those cross-type ties);
 /// 2. same-identity note-state order inside a generated source, also
 ///    hard so a synthesized attack/release pair cannot invert;
 /// 3. cross-source same-identity note-off-before-note-on fail-safe

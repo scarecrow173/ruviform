@@ -56,7 +56,12 @@ case "${1:-}" in
     run_cases "$host" "$supervisor" real_abi_gui_less_ 2 prefix
     if [[ "$RUNNER_OS" == Windows ]]; then
       run_cases "$host" "$supervisor" real_abi_floating_close_recreate_keeps_channels_healthy_vst3_and_clap 1 exact
-      for case in e2e_owner_affinity_vst3_editor_real_abi e2e_owner_affinity_clap_editor_real_abi e2e_owner_affinity_clap_stateful_callback_real_abi; do
+      for case in \
+        e2e_owner_affinity_vst3_editor_real_abi \
+        e2e_owner_affinity_clap_editor_real_abi \
+        e2e_owner_affinity_clap_stateful_callback_real_abi \
+        e2e_vst3_state_exchange_excludes_own_audio_real_abi \
+        e2e_clap_state_exchange_excludes_own_audio_real_abi; do
         run_cases "$exporter" "$runner_test" "$case" 1 exact
       done
     fi
