@@ -759,33 +759,15 @@ mod windows {
         );
     }
 
-    /// Real Windows parent liveness through the real runner/wire and session.
-    /// The plugin is the runner's deterministic GuiPlugin, not a physical
-    /// VST3/CLAP editor; there is deliberately no screen/input assertion.
-    #[expect(unsafe_code)]
-    #[test]
-    fn destroyed_native_owner_is_window_lost_not_success_or_child_death() {
-        use ruviform_plugin_core::LifecycleState;
-        use windows_sys::Win32::Foundation::HWND;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, IsWindow, WS_POPUP,
-        };
-        struct Owner(HWND);
-        impl Drop for Owner {
-            fn drop(&mut self) {
-                if !self.0.is_null() {
-                    // SAFETY: the test owns this hidden HWND on its current thread.
-                    unsafe {
-                        DestroyWindow(self.0);
-                    }
-                }
-            }
-        }
-        for first_verb in 0..4 {
-            let (mut host, instance) = gui_host();
+    struct HiddenOwner(windows_sys::Win32::Foundation::HWND);
+
+    impl HiddenOwner {
+        #[expect(unsafe_code)]
+        fn new() -> Self {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
             let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
             // SAFETY: hidden predefined window on this test's thread.
-            let mut owner = Owner(unsafe {
+            let owner = Self(unsafe {
                 CreateWindowExW(
                     0,
                     class.as_ptr(),
@@ -798,10 +780,44 @@ mod windows {
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
-                    std::ptr::null(),
+                    std::ptr::null_mut(),
                 )
             });
             assert!(!owner.0.is_null());
+            owner
+        }
+
+        #[expect(unsafe_code)]
+        fn destroy(&mut self) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsWindow};
+            // SAFETY: the same thread that created the foreign owner destroys it.
+            assert_ne!(unsafe { DestroyWindow(self.0) }, 0);
+            assert_eq!(unsafe { IsWindow(self.0) }, 0);
+            self.0 = std::ptr::null_mut();
+        }
+    }
+
+    impl Drop for HiddenOwner {
+        #[expect(unsafe_code)]
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: the test owns this hidden HWND on its current thread.
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0);
+                }
+            }
+        }
+    }
+
+    /// Real Windows parent liveness through the real runner/wire and session.
+    /// The plugin is the runner's deterministic `GuiPlugin`, not a physical
+    /// VST3/CLAP editor; there is deliberately no screen/input assertion.
+    #[test]
+    fn destroyed_native_owner_is_window_lost_not_success_or_child_death() {
+        use ruviform_plugin_core::LifecycleState;
+        for first_verb in 0..4 {
+            let (mut host, instance) = gui_host();
+            let mut owner = HiddenOwner::new();
             let parent = owner.0 as u64;
             let mut sessions = PluginEditorSessions::new();
             let id = sessions.begin_session(instance).unwrap();
@@ -817,10 +833,7 @@ mod windows {
                     .unwrap();
                 session.set_size(&mut ops, SIZE).unwrap();
             }
-            // SAFETY: the same thread that created the foreign owner destroys it.
-            assert_ne!(unsafe { DestroyWindow(owner.0) }, 0);
-            assert_eq!(unsafe { IsWindow(owner.0) }, 0);
-            owner.0 = std::ptr::null_mut();
+            owner.destroy();
             let session = sessions.session_mut(id).unwrap();
             let failure = {
                 let mut ops = L1EditorOps::with_redeemer(
