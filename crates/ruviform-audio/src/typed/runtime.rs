@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ruviform_graph::{NodeId, NodeSpec, PortId};
+use ruviform_graph::{NodeId, NodeSpec, PortId, ValidatedGraph};
 use ruviform_rt::{
     Consumer, DropCollector, Producer, Retirer, RtContext, SnapshotReader, SnapshotWriter,
     retire_channel,
@@ -23,8 +23,11 @@ use ruviform_rt::{
 
 use super::buffer::{DelayLine, Slot};
 use super::compile::{
-    CompiledPlan, CompilerConfig, Install, InstalledInfo, PreparedPlan, ScheduledNode,
-    SlotAllocator,
+    AudioFeedbackOptions, CompileError, CompiledPlan, Compiler, CompilerConfig, Install,
+    InstalledInfo, NodeFactory, PreparedPlan, ScheduledNode, SlotAllocator,
+};
+use super::continuity::{
+    ContinuityCompiledPlan, ContinuityProvenance, DelayContinuityError, DelayContinuityIntent,
 };
 use super::feedback::{FeedbackContract, FeedbackPlan};
 use super::geometry::ProcessorIoGeometry;
@@ -164,6 +167,16 @@ pub enum RuntimeCommand {
         /// Registry slot.
         slot: usize,
     },
+    /// A compiler-verified unchanged delay line; generated only by
+    /// the transactional continuity publisher.
+    RetainDelay {
+        /// Target generation.
+        generation: u64,
+        /// Required prior active generation.
+        previous_generation: u64,
+        /// Verified same arena index on both plans.
+        line: usize,
+    },
 }
 
 /// Control event routed to a node's processor — only delivered when
@@ -195,6 +208,9 @@ pub enum RuntimeFault {
     /// A retired plan `Arc` overflowed the snapshot channel
     /// (leak-on-full, observed via `writer.retire_overflows()`).
     PlanRetireOverflow = 1 << 4,
+    /// The RT predecessor or geometry disagreed with an admitted
+    /// continuation. The implicated line was reset, never mis-retained.
+    DelayContinuityLost = 1 << 5,
 }
 
 /// Counters shared with the non-RT side — atomics only, safe to load
@@ -309,6 +325,8 @@ pub enum ActivationError {
         /// Greatest tag ever attempted.
         last_attempt: u64,
     },
+    /// A requested delay history could not be verified.
+    DelayContinuity(DelayContinuityError),
 }
 
 impl core::fmt::Display for ActivationError {
@@ -329,11 +347,19 @@ impl core::fmt::Display for ActivationError {
                 f,
                 "generation {attempted} must be newer than last attempt {last_attempt}"
             ),
+            Self::DelayContinuity(error) => core::fmt::Display::fmt(error, f),
         }
     }
 }
 
-impl core::error::Error for ActivationError {}
+impl core::error::Error for ActivationError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::DelayContinuity(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// A transactional graph publication was rejected before the plan changed.
 ///
@@ -405,6 +431,8 @@ struct RtState {
     procs_retirer: Retirer<Box<dyn GraphProcessor>>,
     /// Generation currently reflected by `processors`.
     active_generation: u64,
+    /// Preallocated retention mask cleared for every activation.
+    retain_delays: Vec<bool>,
     /// Callback counter — the slot write-stamp clock.
     seq: u64,
     /// Absolute frame position of the *next* block's first frame —
@@ -434,10 +462,12 @@ impl RtState {
         status: &SharedStatus,
         ctx: &RtContext,
     ) {
+        self.retain_delays.fill(false);
         while let Ok(cmd) = self.commands.try_pop() {
             let applies = match &cmd {
                 RuntimeCommand::Install { generation, .. }
-                | RuntimeCommand::Remove { generation, .. } => *generation == plan.generation,
+                | RuntimeCommand::Remove { generation, .. }
+                | RuntimeCommand::RetainDelay { generation, .. } => *generation == plan.generation,
             };
             if !applies {
                 status.record_stale_commands();
@@ -469,6 +499,20 @@ impl RtState {
                         self.retire_processor(status, old);
                     }
                 }
+                RuntimeCommand::RetainDelay {
+                    previous_generation,
+                    line,
+                    ..
+                } => {
+                    if previous_generation == self.active_generation
+                        && line < plan.delays.len()
+                        && let Some(keep) = self.retain_delays.get_mut(line)
+                    {
+                        *keep = true;
+                    } else {
+                        status.flag(RuntimeFault::DelayContinuityLost);
+                    }
+                }
             }
         }
         for (i, spec) in plan.slots.iter().enumerate() {
@@ -478,10 +522,15 @@ impl RtState {
         }
         for (i, spec) in plan.delays.iter().enumerate() {
             if let Some(cell) = delays.get(i) {
-                cell.borrow_mut().configure(
-                    spec.channels,
-                    usize::try_from(spec.delay).unwrap_or(usize::MAX),
-                );
+                let mut line = cell.borrow_mut();
+                let delay = usize::try_from(spec.delay).unwrap_or(usize::MAX);
+                if self.retain_delays[i] {
+                    if line.matches_shape(spec.channels, delay) {
+                        continue;
+                    }
+                    status.flag(RuntimeFault::DelayContinuityLost);
+                }
+                line.configure(spec.channels, delay);
             }
         }
         self.active_generation = plan.generation;
@@ -524,6 +573,8 @@ pub struct GraphRuntime {
     /// resolution (Issue #185) and other non-RT observers can read
     /// the active wiring without touching the snapshot slot.
     last_plan: Arc<PreparedPlan>,
+    /// Provenance from the last successful opt-in publication only.
+    continuity: Option<ContinuityProvenance>,
 }
 
 // A mixed bank is replaced wholesale. Retiring three snapshots per callback
@@ -631,6 +682,7 @@ impl GraphRuntime {
                 status: Arc::clone(&status),
                 generation: 0,
                 last_plan: empty,
+                continuity: None,
             },
             RtRuntime {
                 next_frame: None,
@@ -641,6 +693,7 @@ impl GraphRuntime {
                     processors: (0..config.max_processors).map(|_| None).collect(),
                     procs_retirer: retirer,
                     active_generation: 0,
+                    retain_delays: vec![false; config.max_delay_lines],
                     seq: 0,
                     frame_cursor: 0,
                 }),
@@ -785,6 +838,7 @@ impl GraphRuntime {
         self.writer.publish(Arc::clone(&plan));
         self.last_plan = plan;
         self.generation = generation;
+        self.continuity = None;
         Ok(())
     }
 
@@ -822,26 +876,121 @@ impl GraphRuntime {
         compiled: CompiledPlan,
         precommit: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), PrecommitPublishError<E>> {
-        let generation = compiled.plan.generation;
-        self.begin_attempt(generation)
+        self.begin_transaction(compiled.plan.generation)
             .map_err(PrecommitPublishError::Activation)?;
+        self.commit_transaction(compiled, None, Vec::new(), precommit)
+    }
+
+    /// Compiles an opaque candidate with caller-owned semantic identity.
+    /// The first opt-in publication seeds provenance with an empty
+    /// retention set; it still initializes all delay lines to silence.
+    /// The generation must be the runtime's next unused tag.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    /// Invalid identity maps, stale generation, mismatched compiler
+    /// capacity or the ordinary graph/processor compile errors.
+    pub fn compile_with_delay_continuity(
+        &self,
+        compiler: &Compiler,
+        graph: &ValidatedGraph,
+        factory: &mut dyn NodeFactory,
+        generation: u64,
+        intent: DelayContinuityIntent,
+        feedback: Option<&AudioFeedbackOptions>,
+    ) -> Result<ContinuityCompiledPlan, CompileError> {
+        if compiler.config != self.config || self.next_generation() != Some(generation) {
+            return Err(CompileError::Inconsistent {
+                reason: "delay continuity compiler/runtime capacity or generation mismatch",
+            });
+        }
+        let compiled = match feedback {
+            Some(options) => compiler.compile_feedback(graph, factory, self, options)?,
+            None => compiler.compile(graph, factory, &self.registry, &self.alloc, generation)?,
+        };
+        let provenance = ContinuityProvenance::new(graph.spec(), &compiled.plan, intent, feedback)?;
+        Ok(ContinuityCompiledPlan {
+            compiled,
+            provenance,
+            runtime: Arc::downgrade(&self.status),
+            previous_generation: self.generation,
+        })
+    }
+
+    /// Publishes an explicitly opted-in delay-continuity candidate.
+    ///
+    /// The current runtime and actual active predecessor must match
+    /// the opaque compile pin. Every requested ring must have the
+    /// exact same signal identity, geometry, slot and upstream proof,
+    /// with retained processors and complete upstream delay dependencies.
+    /// A request that cannot be proved is rejected before calling
+    /// `precommit`, not rounded down into a successful continuation.
+    /// All unnamed rings clear. A real clock discontinuity still
+    /// clears every ring through `process_at`.
+    ///
+    /// Uses the same atomic non-RT reservation and external commit
+    /// contract as [`Self::publish_with_precommit`]. The callback must
+    /// not reenter publication. A rejected callback cannot change the
+    /// active ring history or published proof.
+    ///
+    /// # Errors
+    /// [`PrecommitPublishError::Activation`] for an invalid continuity
+    /// proof, a stale/pending predecessor or insufficient queue capacity;
+    /// [`PrecommitPublishError::Precommit`] for a caller rejection.
+    pub fn publish_with_precommit_retaining_delays<E>(
+        &mut self,
+        candidate: ContinuityCompiledPlan,
+        precommit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), PrecommitPublishError<E>> {
+        let reject = |error| PrecommitPublishError::Activation(ActivationError::DelayContinuity(error));
+        if !candidate.runtime.ptr_eq(&Arc::downgrade(&self.status)) {
+            return Err(reject(DelayContinuityError::ForeignRuntime));
+        }
+        self.begin_transaction(candidate.generation())
+            .map_err(PrecommitPublishError::Activation)?;
+        if candidate.previous_generation != self.generation {
+            return Err(reject(DelayContinuityError::PreviousGenerationChanged {
+                expected: candidate.previous_generation,
+                actual: self.generation,
+            }));
+        }
+        let retained = candidate.provenance.retained_lines(
+            self.continuity.as_ref(),
+            &self.last_plan,
+            &candidate.compiled,
+            &self.registry,
+        ).map_err(reject)?;
+        self.commit_transaction(candidate.compiled, Some(candidate.provenance), retained, precommit)
+    }
+
+    fn begin_transaction(&mut self, generation: u64) -> Result<(), ActivationError> {
+        self.begin_attempt(generation)?;
         let active = self.status.active_generation.load(Ordering::Acquire);
         if active != self.generation {
-            return Err(PrecommitPublishError::Activation(
-                ActivationError::PreviousGenerationPending {
-                    published: self.generation,
-                    active,
-                },
-            ));
+            return Err(ActivationError::PreviousGenerationPending {
+                published: self.generation,
+                active,
+            });
         }
+        Ok(())
+    }
 
+    fn commit_transaction<E>(
+        &mut self,
+        compiled: CompiledPlan,
+        provenance: Option<ContinuityProvenance>,
+        retained: Vec<usize>,
+        precommit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), PrecommitPublishError<E>> {
+        let generation = compiled.plan.generation;
         let CompiledPlan {
             plan,
             installs,
             removes,
             alloc_after,
         } = compiled;
-        let mut commands = Vec::with_capacity(installs.len() + removes.len());
+        let mut commands = Vec::with_capacity(installs.len() + removes.len() + retained.len());
         let mut registry = self.registry.clone();
         let mut contracts = self.contracts.clone();
         // Match legacy mirror ordering (removes before inserts), while the
@@ -879,6 +1028,13 @@ impl GraphRuntime {
                 slot: pslot,
             });
         }
+        for line in retained {
+            commands.push(RuntimeCommand::RetainDelay {
+                generation,
+                previous_generation: self.generation,
+                line,
+            });
+        }
         let plan = Arc::new(plan);
         let reservation = self
             .commands
@@ -893,6 +1049,7 @@ impl GraphRuntime {
         self.writer.publish(Arc::clone(&plan));
         self.last_plan = plan;
         self.generation = generation;
+        self.continuity = provenance;
         Ok(())
     }
 
