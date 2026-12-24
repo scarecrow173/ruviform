@@ -1,0 +1,49 @@
+name: dot-qa-rf2000-graph-precommit
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-rf2000-graph-precommit.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf2000-graph-precommit'
+    runs-on: ${{ matrix.os }}
+    name: qualify (${{ matrix.os }})
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      PRODUCT_SHA: a458ef8c12053cf5eb374b4906cd205d77c6eb37
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Verify exact product and strict targets
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          cargo fmt --all -- --check
+          cargo clippy --locked --profile ci -p ruviform-rt -p ruviform-audio --all-targets -- -D warnings
+      - name: Full affected-package regressions and named transactional oracle
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --profile ci -p ruviform-rt -p ruviform-audio -- --nocapture |& tee "$RUNNER_TEMP/rf2000-tests.log"
+          for name in reserved_batch_is_invisible_until_commit_and_wraps_fifo reserved_batch_held_across_a_consumer_thread_keeps_values_unpublished reserved_batch_rejects_complete_delta_and_cancellation_leaves_room rt_transaction_pending_predecessor_is_rejected_then_fresh_success rt_transaction_callback_rejection_preserves_old_pcm_mirror_and_tag rt_transaction_batch_capacity_failure_has_no_partial_enqueue rt_stale_install_defers_drop rt_typed_process_no_alloc g2_05_stale_commands_discarded_on_next_activation; do
+            grep -F "$name ... ok" "$RUNNER_TEMP/rf2000-tests.log"
+          done
