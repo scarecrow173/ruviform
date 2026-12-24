@@ -364,7 +364,7 @@ mod host_lifecycle {
         );
         assert_eq!(session.state(), EditorSessionState::Closed);
         assert!(session.concluded());
-        assert!(session.drain_events().is_empty());
+        assert_eq!(session.drain_events(), [] as [EditorSessionEvent; 0]);
         assert_eq!(sessions.session_for_instance(instance), None);
     }
 
@@ -430,7 +430,7 @@ mod host_lifecycle {
         for (id, handle) in ids.into_iter().zip(handles) {
             host.execute(HostCommand::Destroy { handle }).unwrap();
             let session = sessions.session_mut(id).unwrap();
-            assert!(session.drain_events().is_empty());
+            assert_eq!(session.drain_events(), [] as [EditorSessionEvent; 0]);
             sessions.end_session(id).unwrap();
         }
     }
@@ -478,7 +478,10 @@ mod host_lifecycle {
         assert_ne!(second, first, "the slot must have a fresh generation");
         let new = open(&mut host, &mut sessions, second);
         assert_ne!(new, old);
-        assert!(sessions.session_mut(old).unwrap().drain_events().is_empty());
+        assert_eq!(
+            sessions.session_mut(old).unwrap().drain_events(),
+            [] as [EditorSessionEvent; 0]
+        );
         assert_eq!(
             sessions.session(new).unwrap().state(),
             EditorSessionState::Attached {
@@ -496,7 +499,10 @@ mod host_lifecycle {
         assert_eq!(sessions.session_for_instance(second), Some(new));
         host.execute(HostCommand::Destroy { handle: second })
             .unwrap();
-        assert!(sessions.session_mut(new).unwrap().drain_events().is_empty());
+        assert_eq!(
+            sessions.session_mut(new).unwrap().drain_events(),
+            [] as [EditorSessionEvent; 0]
+        );
         assert!(host.try_recv_notification().is_none());
         sessions.end_session(old).unwrap();
         sessions.end_session(new).unwrap();
@@ -927,7 +933,10 @@ mod windows {
             assert!(Instant::now() < deadline, "missing original notification");
             thread::sleep(Duration::from_millis(5));
         }
-        assert!(sessions.session_mut(id).unwrap().drain_events().is_empty());
+        assert_eq!(
+            sessions.session_mut(id).unwrap().drain_events(),
+            [] as [EditorSessionEvent; 0]
+        );
         host.execute(HostCommand::Destroy { handle: instance })
             .unwrap();
     }
