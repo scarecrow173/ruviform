@@ -74,25 +74,26 @@ pub(super) fn slider(
     if view.host.input_enabled(key) == Some(true) {
         let entity = cx.entity().downgrade();
         let command_key = key.clone();
-        let element = element.on_a11y_action(gpui::AccessibleAction::SetValue, move |data, _, cx| {
-            if let Some(gpui::accesskit::ActionData::NumericValue(value)) = data
-                && value.is_finite()
-            {
-                let _ = entity.update(cx, |this, cx| {
-                    this.input(
-                        &command_key,
-                        ControlInput::Set {
-                            value: ValueInput::Plain(*value),
-                            gesture_id: None,
-                            source: Some(InputSource::from(InputSource::KEYBOARD)),
-                            modifiers: None,
-                            seq: None,
-                        },
-                        cx,
-                    );
-                });
-            }
-        });
+        let element =
+            element.on_a11y_action(gpui::AccessibleAction::SetValue, move |data, _, cx| {
+                if let Some(gpui::accesskit::ActionData::NumericValue(value)) = data
+                    && value.is_finite()
+                {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.input(
+                            &command_key,
+                            ControlInput::Set {
+                                value: ValueInput::Plain(*value),
+                                gesture_id: None,
+                                source: Some(InputSource::from(InputSource::KEYBOARD)),
+                                modifiers: None,
+                                seq: None,
+                            },
+                            cx,
+                        );
+                    });
+                }
+            });
         [
             (gpui::AccessibleAction::Increment, 1.0),
             (gpui::AccessibleAction::Decrement, -1.0),
@@ -102,21 +103,21 @@ pub(super) fn slider(
             let entity = cx.entity().downgrade();
             let key = key.clone();
             element.on_a11y_action(action, move |_, _, cx| {
-                    let _ = entity.update(cx, |this, cx| {
-                        this.input(
-                            &key,
-                            ControlInput::Adjust {
-                                steps,
-                                gesture_id: None,
-                                source: Some(InputSource::from(InputSource::KEYBOARD)),
-                                modifiers: None,
-                                seq: None,
-                            },
-                            cx,
-                        );
-                    });
-                })
+                let _ = entity.update(cx, |this, cx| {
+                    this.input(
+                        &key,
+                        ControlInput::Adjust {
+                            steps,
+                            gesture_id: None,
+                            source: Some(InputSource::from(InputSource::KEYBOARD)),
+                            modifiers: None,
+                            seq: None,
+                        },
+                        cx,
+                    );
+                });
             })
+        })
     } else {
         element
     }
@@ -129,8 +130,11 @@ pub(super) fn switch(
     on: bool,
     cx: &mut Context<RvfView>,
 ) -> Stateful<Div> {
-    let element = component(div(), key, &spec.a11y, gpui::Role::Switch, None)
-        .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False });
+    let element = component(div(), key, &spec.a11y, gpui::Role::Switch, None).aria_toggled(if on {
+        gpui::Toggled::True
+    } else {
+        gpui::Toggled::False
+    });
     if view.host.input_enabled(key) == Some(true) {
         let entity = cx.entity().downgrade();
         let command_key = key.clone();

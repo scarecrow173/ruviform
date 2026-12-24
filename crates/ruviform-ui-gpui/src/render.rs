@@ -13,8 +13,8 @@
 //!
 //! **RT contract:** non-RT only.
 
-mod actions;
 mod accessibility;
+mod actions;
 mod appearance;
 mod splitter;
 mod tab_drag;
@@ -30,8 +30,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, LineLayout, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba,
     ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    UTF16Selection, Window,
-    WrappedLine, canvas, div, fill, point, px, rgb, size,
+    UTF16Selection, Window, WrappedLine, canvas, div, fill, point, px, rgb, size,
 };
 use ruviform_ui::behavior::{
     ControlInput, Extreme, GestureId, InputModifiers, InputSource, ValueInput,
@@ -1478,7 +1477,13 @@ impl RvfView {
                 });
             },
         );
-        accessibility::component(viz_slot(paint), &spec.key, &spec.a11y, gpui::Role::Image, None)
+        accessibility::component(
+            viz_slot(paint),
+            &spec.key,
+            &spec.a11y,
+            gpui::Role::Image,
+            None,
+        )
     }
 
     /// Level bars per channel band. Peaks grow from the band floor and
@@ -1517,7 +1522,11 @@ impl RvfView {
             },
         );
         accessibility::component(
-            viz_slot(paint), &spec.key, &spec.a11y, gpui::Role::Image, None,
+            viz_slot(paint),
+            &spec.key,
+            &spec.a11y,
+            gpui::Role::Image,
+            None,
         )
     }
 
@@ -1844,7 +1853,11 @@ impl RvfView {
             },
         );
         accessibility::component(
-            viz_slot(paint), &spec.key, &spec.a11y, gpui::Role::Image, None,
+            viz_slot(paint),
+            &spec.key,
+            &spec.a11y,
+            gpui::Role::Image,
+            None,
         )
     }
 
@@ -1884,8 +1897,7 @@ impl RvfView {
         if let Some(binding) = binding {
             el = self.add_splitter(el, s, binding, cx);
         }
-        accessibility::component(el, &s.key, &s.a11y, gpui::Role::Group, None)
-            .into_any_element()
+        accessibility::component(el, &s.key, &s.a11y, gpui::Role::Group, None).into_any_element()
     }
 
     fn tabs_element(
@@ -1969,8 +1981,7 @@ impl RvfView {
                 .measure(t, drag, header, child)
                 .into_any_element();
         }
-        let header =
-            accessibility::component(header, &t.key, &t.a11y, gpui::Role::TabList, None);
+        let header = accessibility::component(header, &t.key, &t.a11y, gpui::Role::TabList, None);
         let mut body = div().size_full().flex().flex_col().child(header);
         if let Some(tab) = t.tabs.get(active) {
             body = body.child(self.element_for(&tab.child, window, cx));
@@ -2956,19 +2967,17 @@ mod tests {
         };
         gain.a11y.label = Some("Probe gain".to_owned());
         panel.children.push(ComponentSpec::Fader(gain));
-        panel.children.push(
-            serde_json::from_value(inputs["view"]["root"]["children"][2].clone()).unwrap(),
-        );
+        panel
+            .children
+            .push(serde_json::from_value(inputs["view"]["root"]["children"][2].clone()).unwrap());
         let mut host = ViewHost::new(ViewInstanceId::new(1).unwrap(), AttachEpoch::new(1));
         host.mount(spec).unwrap();
-        let (_, cx) = cx.add_window_view(|_, _| {
-            RvfView::new(host, ViewPalette::fallback(), |_| {})
-        });
+        let (_, cx) =
+            cx.add_window_view(|_, _| RvfView::new(host, ViewPalette::fallback(), |_| {}));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         let tree: serde_json::Value = cx.update(|window, _| {
-            serde_json::from_str(&window.debug_a11y_tree_json().expect("AccessKit update"))
-                .unwrap()
+            serde_json::from_str(&window.debug_a11y_tree_json().expect("AccessKit update")).unwrap()
         });
         let nodes = tree["nodes"]
             .as_object()

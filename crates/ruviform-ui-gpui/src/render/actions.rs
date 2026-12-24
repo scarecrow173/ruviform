@@ -2,8 +2,8 @@
 //! separate from the host's optimistic selection and receipt state.
 use super::{
     ButtonSpec, ComponentKey, Context, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, RvfView, Styled,
-    Subscription, TableSpec, Window, div, px, table_plan,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, RvfView, Styled, Subscription,
+    TableSpec, Window, div, px, table_plan,
 };
 use gpui::{AccessibleAction, Role, StatefulInteractiveElement};
 
@@ -134,7 +134,11 @@ impl RvfView {
                 .children(cells.into_iter().enumerate().map(|(column, cell)| {
                     let mut child = div()
                         .id(("cell", column))
-                        .role(if header { Role::ColumnHeader } else { Role::Cell })
+                        .role(if header {
+                            Role::ColumnHeader
+                        } else {
+                            Role::Cell
+                        })
                         .aria_column_index(column)
                         .flex_grow(1.0)
                         .px(px(palette.space_sm))
@@ -145,23 +149,17 @@ impl RvfView {
                     child
                 }))
         };
-        let mut body = accessibility::component(
-            div(),
-            &spec.key,
-            &spec.a11y,
-            Role::Table,
-            None,
-        )
-        .aria_row_count(count + 1)
-        .aria_column_count(columns)
-        .flex()
-        .flex_col()
-        .child(row(
-            0,
-            plan.header.into_iter().map(Some).collect(),
-            self.palette.text_dim,
-            true,
-        ));
+        let mut body = accessibility::component(div(), &spec.key, &spec.a11y, Role::Table, None)
+            .aria_row_count(count + 1)
+            .aria_column_count(columns)
+            .flex()
+            .flex_col()
+            .child(row(
+                0,
+                plan.header.into_iter().map(Some).collect(),
+                self.palette.text_dim,
+                true,
+            ));
         let mut cursor = None;
         if let Some(handle) = &focus {
             let key = spec.key.clone();
@@ -196,13 +194,14 @@ impl RvfView {
                 );
                 let entity = cx.entity().downgrade();
                 let action_key = spec.key.clone();
-                line = line
-                    .aria_selected(selected == Some(index))
-                    .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                line = line.aria_selected(selected == Some(index)).on_a11y_action(
+                    AccessibleAction::Click,
+                    move |_, _, cx| {
                         let _ = entity.update(cx, |this, cx| {
                             this.select_row(&action_key, index, cx);
                         });
-                    });
+                    },
+                );
                 if selected == Some(index) {
                     line = line.bg(self.palette.surface_raised);
                 }
@@ -239,13 +238,8 @@ impl RvfView {
         let kb = key.clone();
         let focus = self.action_handle(&key, window, cx);
         let accent = self.palette.accent;
-        let element = accessibility::component(
-            div(),
-            &key,
-            &spec.a11y,
-            Role::Button,
-            Some(&spec.label),
-        );
+        let element =
+            accessibility::component(div(), &key, &spec.a11y, Role::Button, Some(&spec.label));
         let element = if self.host.input_enabled(&key) == Some(true) {
             let entity = cx.entity().downgrade();
             let action_key = key.clone();
