@@ -1085,6 +1085,16 @@ mod windows {
             host.register_out_of_process(spec).unwrap();
             let handle = instantiate(&mut host);
             host.execute(HostCommand::Initialize { handle }).unwrap();
+            // A co-resident stays registered after the target's Destroy.
+            // Its notification and diagnostics prove process-wide kill;
+            // destroying the last observed slot would drop its notification.
+            let sibling = instantiate(&mut host);
+            host.execute(HostCommand::Initialize { handle: sibling })
+                .unwrap();
+            assert!(matches!(
+                host.runner_sharing(handle),
+                Ok(ruviform_plugin_host::RunnerSharing::Bundled { co_residents: 1 })
+            ));
             arm_close_fault(&mut host, handle, 3);
             let mut sessions = PluginEditorSessions::new();
             let id = sessions.begin_session(handle).unwrap();
@@ -1112,9 +1122,32 @@ mod windows {
             let elapsed = started.elapsed();
             assert!(elapsed >= command_timeout, "early timeout: {elapsed:?}");
             assert!(elapsed < command_timeout + Duration::from_secs(10));
+            assert_eq!(host.lifecycle_state(sibling), Some(LifecycleState::Failed));
+            let deadline = Instant::now() + NOTIFY_TIMEOUT;
+            loop {
+                if let Some(HostNotification::InstanceFailed {
+                    handle: failed,
+                    cause,
+                    exit,
+                    ..
+                }) = host.try_recv_notification()
+                {
+                    assert_eq!(cause, FailureCause::Timeout);
+                    if failed == sibling {
+                        assert!(exit.code.is_some_and(|code| code != 0));
+                        break;
+                    }
+                    assert_eq!(failed, handle);
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "missing sibling failure notification"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
             let record = host
-                .diagnostics_for_handle(handle)
-                .expect("timeout diagnostics");
+                .diagnostics_for_handle(sibling)
+                .expect("timeout diagnostics after notification");
             assert_eq!(record.cause, Some(FailureCause::Timeout));
             if !destroy_first {
                 // The first timeout already initiated kill convergence.
@@ -1127,6 +1160,10 @@ mod windows {
             assert_eq!(
                 host.execute(HostCommand::CloseGui { handle }),
                 Err(HostError::InvalidHandle)
+            );
+            assert_eq!(
+                host.execute(HostCommand::Destroy { handle: sibling }),
+                Ok(HostReply::Ok)
             );
         }
     }
