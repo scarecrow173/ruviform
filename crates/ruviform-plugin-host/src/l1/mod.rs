@@ -5821,7 +5821,9 @@ mod tests {
     fn demux_state_operation_rejection_preserves_non_delivery_reason() {
         let mut fixture = DemuxFixture::live(1, LifecycleState::Processing);
         let seq = data::BLOCK_SEQ_FLAG | 5;
-        let tracker = fixture.shared.lock().instances[&0].capture_tracker().unwrap();
+        let tracker = fixture.shared.lock().instances[&0]
+            .capture_tracker()
+            .unwrap();
         tracker.submitted(seq);
         fixture.shared.lock().block_in_flight.insert((0, seq));
         let verdict = demux_execute(
@@ -6857,7 +6859,11 @@ mod tests {
             producers.insert(instance, tx);
         }
         let trackers: Vec<_> = (0..4)
-            .map(|i| fixture.shared.lock().instances[&i].capture_tracker().unwrap())
+            .map(|i| {
+                fixture.shared.lock().instances[&i]
+                    .capture_tracker()
+                    .unwrap()
+            })
             .collect();
         for (i, n) in [(0_usize, 5_u64), (0, 6), (1, 7), (2, 8), (3, 9)] {
             trackers[i].submitted(seq(n));

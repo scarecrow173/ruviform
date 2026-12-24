@@ -286,7 +286,10 @@ fn cancelled_abi_read(
     let watermark = fresh.proof().watermark();
     assert_eq!(watermark.capture_denials, 1);
     assert_eq!(watermark.submitted, watermark.settled);
-    assert!(host.revalidate_quiesced_capture(handle, fresh.proof()).unwrap());
+    assert!(
+        host.revalidate_quiesced_capture(handle, fresh.proof())
+            .unwrap()
+    );
 }
 
 #[cfg(windows)]
@@ -410,12 +413,7 @@ fn failed_read_and_child_death(descriptor: PluginDescriptor, runner: OsString) {
 
     let ticket = host.prepare_quiesced_state_capture(handle, token).unwrap();
     let denied = [fault_event(8.5 / 9.0)];
-    let _ = endpoint_block(
-        &mut target,
-        0.5,
-        -0.25,
-        EventList::new(&denied, 8).unwrap(),
-    );
+    let _ = endpoint_block(&mut target, 0.5, -0.25, EventList::new(&denied, 8).unwrap());
     assert!(matches!(
         host.capture_quiesced_state(handle, ticket, NOTIFY_TIMEOUT, &AtomicBool::new(false)),
         Err(QuiescedCaptureError::Host(
@@ -424,34 +422,30 @@ fn failed_read_and_child_death(descriptor: PluginDescriptor, runner: OsString) {
         ))
     ));
     assert!(!target.quiesced_capture_admission_closed());
-    assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Processing));
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Processing)
+    );
     assert_new_pcm(&mut sibling, 0.125, -0.25, 1.0);
 
     // Clear the fault via the real data plane and capture again. A failed
     // read never granted a proof, but did not abandon the live owner.
     let ticket = host.prepare_quiesced_state_capture(handle, token).unwrap();
     let clear = [fault_event(0.0)];
-    let _ = endpoint_block(
-        &mut target,
-        0.5,
-        -0.25,
-        EventList::new(&clear, 8).unwrap(),
-    );
+    let _ = endpoint_block(&mut target, 0.5, -0.25, EventList::new(&clear, 8).unwrap());
     let recovered = host
         .capture_quiesced_state(handle, ticket, NOTIFY_TIMEOUT, &AtomicBool::new(false))
         .unwrap();
-    assert!(host.revalidate_quiesced_capture(handle, recovered.proof()).unwrap());
+    assert!(
+        host.revalidate_quiesced_capture(handle, recovered.proof())
+            .unwrap()
+    );
 
     // A child-originated exit while the accepted block is unresolved must
     // not be mistaken for a settled successful receipt or state capture.
     let ticket = host.prepare_quiesced_state_capture(handle, token).unwrap();
     let exit = [fault_event(2.42 / 9.0)];
-    let _ = endpoint_block(
-        &mut target,
-        0.5,
-        -0.25,
-        EventList::new(&exit, 8).unwrap(),
-    );
+    let _ = endpoint_block(&mut target, 0.5, -0.25, EventList::new(&exit, 8).unwrap());
     assert!(matches!(
         host.capture_quiesced_state(handle, ticket, NOTIFY_TIMEOUT, &AtomicBool::new(false)),
         Err(QuiescedCaptureError::Host(

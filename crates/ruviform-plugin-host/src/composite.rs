@@ -2398,6 +2398,9 @@ impl PluginHost {
             Slot::OutOfProcess(instance) => {
                 if matches!(kind, LivenessProbeKind::PluginUiPump { .. }) {
                     instance.invalidate_quiesced_capture();
+                    if instance.capture_read_pending() {
+                        return Err(HostError::StateOperationInProgress);
+                    }
                 }
                 let pending = match kind {
                     LivenessProbeKind::CommandIpc => instance.begin_runner_probe(cmd)?,
@@ -2434,9 +2437,15 @@ impl PluginHost {
     ) -> Result<(), HostError> {
         match self.slot_mut(handle)? {
             Slot::InProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
-            Slot::OutOfProcess(instance) => instance
-                .begin_wire_probe(wire::Command::SendGuiKey { event })
-                .map(drop),
+            Slot::OutOfProcess(instance) => {
+                instance.invalidate_quiesced_capture();
+                if instance.capture_read_pending() {
+                    return Err(HostError::StateOperationInProgress);
+                }
+                instance
+                    .begin_wire_probe(wire::Command::SendGuiKey { event })
+                    .map(drop)
+            }
         }
     }
 
@@ -2450,14 +2459,19 @@ impl PluginHost {
     /// **RT contract:** non-RT only; bounded by `timeout` plus one
     /// polling granularity.
     pub(crate) fn execute_l1_teardown_timed(
-        &self,
+        &mut self,
         handle: PluginHandle,
         cmd: wire::Command,
         timeout: Duration,
     ) -> Result<(), HostError> {
-        let pending = match self.slot(handle)? {
+        let pending = match self.slot_mut(handle)? {
             Slot::InProcess(_) | Slot::OutOfProcessVideo(_) => return Err(HostError::Unsupported),
-            Slot::OutOfProcess(instance) => instance.begin_wire_probe(cmd)?,
+            Slot::OutOfProcess(instance) => {
+                // A deliberate supervisor lifecycle operation invalidates
+                // any earlier capture proof, even if teardown later fails.
+                instance.invalidate_quiesced_capture();
+                instance.begin_wire_probe(cmd)?
+            }
         };
         let started = std::time::Instant::now();
         loop {
