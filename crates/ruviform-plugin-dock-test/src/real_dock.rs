@@ -233,7 +233,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::time::{Duration, Instant};
@@ -16230,6 +16230,11 @@ const OOS_RT_CALL_BOUND: Duration = Duration::from_millis(250);
 /// `Fail`, never absorbed.
 const OOS_RT_PUMP_JOIN_BOUND: Duration = Duration::from_secs(10);
 
+/// Bounded observation window for one actual delivery while the editor is attached.
+/// The paced pump may still be filling its lookahead or recovering backpressure
+/// when the GUI verbs finish; a premature stop was not evidence of an RT fault.
+const OOS_RT_ATTACHED_DELIVERY_BOUND: Duration = Duration::from_secs(2);
+
 /// What the detached-leg pump thread observed — the cross-thread
 /// half of `real-session-rt-boundary`'s oracle. Every field is a
 /// measurement, never a claim: `calls`/`continued`/`errors` count
@@ -16265,7 +16270,11 @@ struct RtPumpReport {
 /// call path). Buffers and views are stack/borrowed per call — no
 /// heap traffic in the loop; a view-construction failure counts as
 /// an honest error, never a panic.
-fn oos_rt_pump(mut endpoint: PluginEndpoint, stop: &AtomicBool) -> RtPumpReport {
+fn oos_rt_pump(
+    mut endpoint: PluginEndpoint,
+    stop: &AtomicBool,
+    completed: &AtomicU64,
+) -> RtPumpReport {
     let mut report = RtPumpReport::default();
     let wall = Instant::now();
     let in_left = [0.5_f32; OOS_FRAMES];
@@ -16317,10 +16326,63 @@ fn oos_rt_pump(mut endpoint: PluginEndpoint, stop: &AtomicBool) -> RtPumpReport 
                 report.first_error.get_or_insert_with(|| error.to_string());
             }
         }
+        // Publish after the measured call and its accounting; the caller
+        // may not treat an in-flight call as a real completed block.
+        completed.store(report.calls, Ordering::Release);
         std::thread::sleep(OOS_RT_PUMP_PERIOD);
     }
     report.wall_ns = u64::try_from(wall.elapsed().as_nanos()).unwrap_or(u64::MAX);
     report
+}
+
+/// Conservative lower bound: the drop and passthrough counters can refer to
+/// the same call, so overlapping them is allowed only in the fail-safe
+/// direction. Never infer a real delivery from a successful call's status.
+fn pump_matched_lower_bound(calls: u64, passthrough: u64, dropped: u64) -> u64 {
+    calls.saturating_sub(passthrough).saturating_sub(dropped)
+}
+
+#[cfg(test)]
+#[test]
+fn short_rt_pump_window_cannot_be_misreported_as_delivery() {
+    assert_eq!(pump_matched_lower_bound(3, 2, 2), 0);
+    assert_eq!(pump_matched_lower_bound(4, 2, 2), 0);
+    assert_eq!(pump_matched_lower_bound(5, 2, 2), 1);
+}
+
+/// Wait for a genuine delivered block during the attached interval, not a
+/// blind sleep or a reduced oracle. The start reads counters before calls;
+/// the end reads calls before counters. Any overlap with an in-flight call
+/// therefore only underestimates delivery.
+fn wait_attached_pump_delivery(
+    host: &PluginHost,
+    handle: PluginHandle,
+    completed: &AtomicU64,
+    start_calls: u64,
+    start_passthrough: u64,
+    start_dropped: u64,
+) -> Option<u64> {
+    let deadline = Instant::now() + OOS_RT_ATTACHED_DELIVERY_BOUND;
+    loop {
+        let calls = completed
+            .load(Ordering::Acquire)
+            .saturating_sub(start_calls);
+        let counters = host.audio_counters(handle)?;
+        let matched = pump_matched_lower_bound(
+            calls,
+            counters
+                .passthrough_submits
+                .saturating_sub(start_passthrough),
+            counters.dropped_submits.saturating_sub(start_dropped),
+        );
+        if matched > 0 {
+            return Some(matched);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(OOS_RT_PUMP_PERIOD);
+    }
 }
 
 /// Bounded absence poll — the inverse of
@@ -18128,12 +18190,14 @@ fn oos_rt_boundary_body(
         None
     };
     let stop = Arc::new(AtomicBool::new(false));
+    let completed = Arc::new(AtomicU64::new(0));
     let (report_tx, report_rx) = mpsc::channel::<RtPumpReport>();
     let pump_thread = if failure.is_none() {
         endpoint.map(|endpoint| {
             let stop = Arc::clone(&stop);
+            let completed = Arc::clone(&completed);
             std::thread::spawn(move || {
-                let report = oos_rt_pump(endpoint, &stop);
+                let report = oos_rt_pump(endpoint, &stop, &completed);
                 // The send is the join signal — a dead receiver
                 // only means the caller already gave up.
                 let _ = report_tx.send(report);
@@ -18205,6 +18269,18 @@ fn oos_rt_boundary_body(
             }
         }
     }
+
+    let attached_start = if attached_ok {
+        host.audio_counters(handle).map(|counters| {
+            (
+                completed.load(Ordering::Acquire),
+                counters.passthrough_submits,
+                counters.dropped_submits,
+            )
+        })
+    } else {
+        None
+    };
 
     // --- child-owned floating window oracle — the same class +
     // foreign-pid attribution the crash/hang cases use ---------
@@ -18283,6 +18359,26 @@ fn oos_rt_boundary_body(
                 sessions.session_mut(id).map(|session| {
                     session.set_focus(&mut L1EditorOps::new(&mut host, handle), true)
                 }),
+            );
+        }
+    }
+
+    if attached_ok && failure.is_none() {
+        let matched = attached_start.and_then(|(calls, passthrough, dropped)| {
+            wait_attached_pump_delivery(&host, handle, &completed, calls, passthrough, dropped)
+        });
+        if let Some(matched) = matched {
+            steps.push(json!({
+                "step": "attached_pump_delivery",
+                "verdict": "pass",
+                "matched_lower_bound": matched,
+            }));
+        } else {
+            record_obs_fail(
+                &mut steps,
+                &mut failure,
+                "attached_pump_delivery",
+                "no proven delivered block during the bounded attached editor interval",
             );
         }
     }
@@ -18376,7 +18472,7 @@ fn oos_rt_boundary_body(
         // included), or drops as backpressure; a dropped submit
         // can *also* substitute its output, so the subtraction
         // underestimates, never fabricates.
-        let matched_lb = calls.saturating_sub(passthrough).saturating_sub(dropped);
+        let matched_lb = pump_matched_lower_bound(calls, passthrough, dropped);
         extras.insert(
             "pump_counters".to_string(),
             json!({
