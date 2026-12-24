@@ -6934,6 +6934,10 @@ mod tests {
                 .contains(&(0, seq(11)))
         );
         assert_no_frame(&mut sink);
+        assert_drain_submit_settlements(&trackers);
+    }
+
+    fn assert_drain_submit_settlements(trackers: &[Arc<CaptureTracker>]) {
         let live = trackers[0].watermark();
         assert_eq!(live.submitted, 3);
         assert_eq!(live.settled, 2);
