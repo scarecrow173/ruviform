@@ -18069,7 +18069,7 @@ fn oos_rt_boundary_body(
             &mut steps,
             &mut failure,
             "runner_pid",
-            "dedicated runner process is absent or ambiguous".into(),
+            "dedicated runner process is absent or ambiguous",
         );
     }
 
