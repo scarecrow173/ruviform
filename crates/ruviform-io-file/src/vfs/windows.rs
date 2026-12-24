@@ -237,21 +237,34 @@ impl VfsDir for WinVfsDir {
 // OwnedHandle.
 // ------------------------------------------------------------------
 
-/// Converts a Win32 absolute path to its NT `\\??\\` form.
-fn nt_path(path: &Path) -> Vec<u16> {
-    let text = path.as_os_str();
-    let wide: Vec<u16> = text.encode_wide().collect();
-    let s = String::from_utf16_lossy(&wide);
-    let nt = if let Some(rest) = s.strip_prefix(r"\\?\") {
-        format!(r"\??\{rest}")
-    } else if let Some(rest) = s.strip_prefix(r"\\.\") {
-        format!(r"\??\{rest}")
-    } else if let Some(rest) = s.strip_prefix(r"\\") {
-        format!(r"\??\UNC\{rest}")
-    } else {
-        format!(r"\??\{s}")
-    };
-    nt.encode_utf16().chain(std::iter::once(0)).collect()
+/// Converts an absolute Win32 path to its NT spelling, preserving
+/// every UTF-16 code unit outside the namespace prefix. In particular,
+/// an unpaired surrogate is a valid NTFS name unit, not U+FFFD.
+fn nt_path(path: &Path) -> io::Result<Vec<u16>> {
+    const SEP: u16 = 0x005c;
+    const QUESTION_MARK: u16 = 0x003f;
+    const DOT: u16 = 0x002e;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let mut nt: Vec<u16> = r"\??\".encode_utf16().collect();
+    match wide.as_slice() {
+        [SEP, SEP, QUESTION_MARK | DOT, SEP, rest @ ..] => nt.extend_from_slice(rest),
+        [SEP, SEP, rest @ ..] => {
+            nt.extend(r"UNC\".encode_utf16());
+            nt.extend_from_slice(rest);
+        }
+        rest => nt.extend_from_slice(rest),
+    }
+    // UNICODE_STRING uses u16 byte counts, including the terminating
+    // NUL in MaximumLength. Never hand NT an accidentally truncated
+    // root name or one containing an embedded NUL.
+    if nt.contains(&0) || nt.len() >= usize::from(u16::MAX) / 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "ruviform-io-file: invalid NT path length or embedded NUL",
+        ));
+    }
+    nt.push(0);
+    Ok(nt)
 }
 
 fn wide_component(name: &OsStr) -> Vec<u16> {
@@ -292,7 +305,7 @@ fn object_attributes(root: RawHandle, name: &UNICODE_STRING, attributes: u32) ->
     reason = "NtOpenFile is NT syscall FFI; see SAFETY comments"
 )]
 fn open_path_dir(path: &Path) -> io::Result<OwnedHandle> {
-    let name_buf = nt_path(path);
+    let name_buf = nt_path(path)?;
     let name = unicode_string(&name_buf);
     let attrs = OBJECT_ATTRIBUTES {
         Length: u32::try_from(size_of::<OBJECT_ATTRIBUTES>()).unwrap_or(u32::MAX),
@@ -972,6 +985,45 @@ fn list_each(
 mod tests {
     use super::*;
     use std::fs::File;
+
+    #[test]
+    fn nt_path_preserves_unpaired_surrogates_in_all_namespace_prefixes() {
+        for (win32, nt) in [
+            (r"C:\parent\", r"\??\C:\parent\"),
+            (r"\\?\C:\parent\", r"\??\C:\parent\"),
+            (r"\\.\C:\parent\", r"\??\C:\parent\"),
+            (r"\\server\share\", r"\??\UNC\server\share\"),
+            (r"\\?\UNC\server\share\", r"\??\UNC\server\share\"),
+        ] {
+            for units in [
+                [0xd800, 0x0078],
+                [0xdc00, 0x0078],
+                [0xfffd, 0x0078],
+                [0xd83d, 0xde00],
+            ] {
+                let spelling: Vec<u16> = win32.encode_utf16().chain(units).collect();
+                let path = PathBuf::from(OsString::from_wide(&spelling));
+                let expected: Vec<u16> = nt
+                    .encode_utf16()
+                    .chain(units)
+                    .chain(std::iter::once(0))
+                    .collect();
+                assert_eq!(nt_path(&path).unwrap(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn nt_path_rejects_unrepresentable_names_before_open() {
+        let embedded_nul = PathBuf::from(OsString::from_wide(&[0x0043, 0x003a, 0]));
+        let long = PathBuf::from(OsString::from_wide(&vec![0x0078; 32_767]));
+        for path in [embedded_nul, long] {
+            assert_eq!(
+                nt_path(&path).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
 
     /// FILETIME for ~year 3000 (ticks past 1601 epoch) — pre-fix this
     /// overflowed `ticks * 100` in `u64` and panicked in debug builds.

@@ -96,6 +96,31 @@ pub type GuiRequestSink = dyn FnMut(GuiRequest) -> GuiRequestVerdict + Send;
 /// produced by [`erase()`], which wraps any `P: Plugin` and exposes a
 /// dyn-safe surface (including [`Plugin::process_host`]).
 ///
+/// # Thread ownership and Windows COM
+///
+/// In-process (L0), hooks are called synchronously on the invoking
+/// host thread. Control and processing may therefore use different
+/// caller-selected threads when the processor endpoint is detached.
+/// Ruviform does not establish a COM apartment for those L0 callers;
+/// an existing apartment belongs to the caller. This does not grant
+/// any plugin access to thread-affine objects from another thread.
+///
+/// In the Windows out-of-process (L1) runner, the control face owns a
+/// fixed UI thread with an initialized STA (STA or main STA).
+/// Initialization, parameter enumeration, control prepare/deactivate,
+/// state save/restore and editor open/close happen there. The audio
+/// face owns the separate command/audio thread, where audio prepare,
+/// start, process, stop and audio deactivate run. That thread has no
+/// Ruviform-provided COM apartment; plugin-created threads and objects
+/// must follow their own marshaling/apartment rules. Host caller
+/// threads cannot select the child's thread or apartment. Other
+/// platforms do not inherit Windows COM semantics.
+///
+/// Adapters supplying independently owned faces must honor
+/// [`ErasedControlPlugin`], [`ErasedAudioPlugin`] and
+/// [`PluginFactory::create_faces`]; the L0 hook matrix cannot be
+/// assumed inside L1.
+///
 /// **RT contract:** [`Plugin::process_host`] is the RT entry point —
 /// no allocation, no blocking. Every other method here is **non-RT
 /// only**.
@@ -241,6 +266,14 @@ pub trait Plugin: PluginProcessor {
     /// Serializes plugin state into an opaque byte stream
     /// (plugin-defined encoding).
     ///
+    /// A host-provided serialization boundary must exclude concurrent
+    /// process calls on the same instance. Non-RT alone is not such a
+    /// boundary. The L1 runner serializes the complete byte exchange
+    /// against that instance's blocks without a lifecycle restart;
+    /// on Windows, overlapping submitted blocks receive an explicit
+    /// fallback instead of waiting on the state hook. This does not
+    /// elevate ad-hoc capture to a plugin-declared state agreement.
+    ///
     /// **RT contract:** non-RT only — may allocate.
     ///
     /// # Errors
@@ -255,6 +288,9 @@ pub trait Plugin: PluginProcessor {
     }
 
     /// Restores a byte stream produced by [`Plugin::save_state`].
+    ///
+    /// The same process-exclusion requirement as save applies to the
+    /// whole restore, including adapter readback and controller fold.
     ///
     /// **RT contract:** non-RT only — may allocate.
     ///
@@ -752,6 +788,11 @@ pub trait ErasedPlugin {
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         let _ = out;
     }
+
+    /// Non-RT adapter loss snapshot; absence means uninstrumented.
+    fn event_loss_stats(&mut self) -> Option<crate::EventLossStats> {
+        None
+    }
 }
 
 /// The control/editor face of a split plugin instance — every
@@ -966,6 +1007,11 @@ pub trait ErasedAudioPlugin {
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         let _ = out;
     }
+
+    /// Non-RT adapter loss snapshot; absence means uninstrumented.
+    fn event_loss_stats(&mut self) -> Option<crate::EventLossStats> {
+        None
+    }
 }
 
 /// One split plugin instance as the out-of-process runner holds it:
@@ -1033,6 +1079,10 @@ impl PluginProcessor for FacesPlugin {
 
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         self.audio.drain_output_reports(out);
+    }
+
+    fn event_loss_stats(&mut self) -> Option<crate::EventLossStats> {
+        self.audio.event_loss_stats()
     }
 }
 
@@ -1304,6 +1354,10 @@ impl<P: Plugin> ErasedPlugin for Erased<P> {
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         self.0.drain_output_reports(out);
     }
+
+    fn event_loss_stats(&mut self) -> Option<crate::EventLossStats> {
+        self.0.event_loss_stats()
+    }
 }
 
 /// Erases a concrete [`Plugin`] into the boxed [`ErasedPlugin`] the
@@ -1486,6 +1540,10 @@ impl ErasedAudioPlugin for AudioFaceFromErased {
     }
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         self.0.drain_output_reports(out);
+    }
+
+    fn event_loss_stats(&mut self) -> Option<crate::EventLossStats> {
+        self.0.event_loss_stats()
     }
 }
 
