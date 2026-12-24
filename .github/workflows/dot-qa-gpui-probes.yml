@@ -10,7 +10,7 @@ permissions:
 jobs:
   gpui-probes:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1933-1931-gpui-probes'
-    name: gpui-probe (1931, ${{ matrix.os }})
+    name: gpui-probe (1933, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -21,8 +21,8 @@ jobs:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       GIT_TERMINAL_PROMPT: "0"
-      EXACT_SHA: "1d7e06b7b0dab8598f6fecc9c4fc2c217dc92f5c"
-      TEST_NAME: "render::tests::ordinary_components_publish_platform_accessibility_nodes"
+      EXACT_SHA: "95096a5e4b20bff8246fae4e742dbdee447224d8"
+      TEST_NAME: "render::capture_loss::tests::capture_loss_without_focus_loss_cancels_only_old_drag"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -54,4 +54,5 @@ jobs:
           set -o pipefail
           cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --lib -- --nocapture | tee "$RUNNER_TEMP/result.log"
           grep -F "test $TEST_NAME ... ok" "$RUNNER_TEMP/result.log"
+          grep -F "test render::tests::ordinary_components_publish_platform_accessibility_nodes ... ok" "$RUNNER_TEMP/result.log"
           grep -E "test result: ok\. [1-9][0-9]* passed; 0 failed" "$RUNNER_TEMP/result.log"

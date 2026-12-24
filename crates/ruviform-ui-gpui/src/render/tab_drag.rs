@@ -94,6 +94,13 @@ impl TabState {
                     .map(|b| logical_rect_of(b.intersect(&clip)))
                     .collect();
             });
+        let header = super::accessibility::component(
+            header,
+            &tabs.key,
+            &tabs.a11y,
+            gpui::Role::TabList,
+            None,
+        );
         let frame = self.frame.clone();
         let binding = drag.clone();
         let key = tabs.key.clone();
