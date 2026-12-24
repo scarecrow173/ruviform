@@ -5611,17 +5611,21 @@ mod tests {
     #[test]
     fn terminal_attribution_counts_removed_doorbells_once_without_child_completions() {
         let fixture = DemuxFixture::live(3, LifecycleState::Processing);
-        let readers = {
+        let (readers, trackers) = {
             let mut inner = fixture.shared.lock();
             let readers: Vec<_> = (0..3)
                 .map(|i| inner.instances[&i].audio_counter_readers().unwrap())
                 .collect();
-            for i in 0..3 {
-                inner
-                    .block_in_flight
-                    .insert((i, data::BLOCK_SEQ_FLAG | u64::from(i)));
+            let trackers: Vec<_> = (0..3)
+                .map(|i| inner.instances[&i].capture_tracker().unwrap())
+                .collect();
+            for (i, tracker) in trackers.iter().enumerate() {
+                let instance = u32::try_from(i).unwrap();
+                let seq = data::BLOCK_SEQ_FLAG | u64::from(instance);
+                tracker.submitted(seq);
+                inner.block_in_flight.insert((instance, seq));
             }
-            readers
+            (readers, trackers)
         };
         converge_instance(&fixture.shared, 0, FailureCause::Protocol);
         converge_instance(&fixture.shared, 0, FailureCause::Protocol);
@@ -5646,6 +5650,14 @@ mod tests {
             assert_eq!(reader.results_failed_observed.read(), 0);
         }
         assert!(fixture.shared.lock().block_in_flight.is_empty());
+        for tracker in trackers {
+            let boundary = tracker.watermark();
+            assert_eq!(boundary.submitted, 1);
+            assert_eq!(boundary.settled, 1);
+            assert_eq!(boundary.abandoned, 1);
+            assert_eq!(boundary.child_completed, 0);
+            assert_eq!(boundary.child_rejected, 0);
+        }
     }
 
     /// Waiter-correlated `Reply` — delivered to its channel and
@@ -5809,6 +5821,8 @@ mod tests {
     fn demux_state_operation_rejection_preserves_non_delivery_reason() {
         let mut fixture = DemuxFixture::live(1, LifecycleState::Processing);
         let seq = data::BLOCK_SEQ_FLAG | 5;
+        let tracker = fixture.shared.lock().instances[&0].capture_tracker().unwrap();
+        tracker.submitted(seq);
         fixture.shared.lock().block_in_flight.insert((0, seq));
         let verdict = demux_execute(
             &fixture.shared,
@@ -5825,6 +5839,12 @@ mod tests {
             data::mark_state_operation(seq)
         );
         assert!(fixture.shared.lock().block_in_flight.is_empty());
+        let evidence = tracker.watermark();
+        assert_eq!(evidence.submitted, 1);
+        assert_eq!(evidence.settled, 1);
+        assert_eq!(evidence.child_rejected, 1);
+        assert_eq!(evidence.child_completed, 0);
+        assert_eq!(evidence.last_child_completed, None);
     }
 
     /// `BlockDone` for `(i, seq)` not in `block_in_flight` — the
@@ -6836,6 +6856,12 @@ mod tests {
             submits.insert(instance, rx);
             producers.insert(instance, tx);
         }
+        let trackers: Vec<_> = (0..4)
+            .map(|i| fixture.shared.lock().instances[&i].capture_tracker().unwrap())
+            .collect();
+        for (i, n) in [(0_usize, 5_u64), (0, 6), (1, 7), (2, 8), (3, 9)] {
+            trackers[i].submitted(seq(n));
+        }
         // Armed submit on the live instance → real doorbell.
         push_submit(&mut producers, 0, 5, 7);
         // Stale-generation submit on the live instance → drop.
@@ -6881,6 +6907,7 @@ mod tests {
         // doorbells — even an armed `Live` entry's submit is a
         // gated drop.
         fixture.shared.lock().shutdown_initiated = true;
+        trackers[0].submitted(seq(11));
         push_submit(&mut producers, 0, 11, 7);
         assert!(drain_submits(
             &fixture.shared,
@@ -6901,6 +6928,18 @@ mod tests {
                 .contains(&(0, seq(11)))
         );
         assert_no_frame(&mut sink);
+        let live = trackers[0].watermark();
+        assert_eq!(live.submitted, 3);
+        assert_eq!(live.settled, 2);
+        assert_eq!(live.never_rung, 2);
+        assert_eq!(live.child_completed, 0);
+        for tracker in &trackers[1..] {
+            let dropped = tracker.watermark();
+            assert_eq!(dropped.submitted, 1);
+            assert_eq!(dropped.settled, 1);
+            assert_eq!(dropped.never_rung, 1);
+            assert_eq!(dropped.child_completed, 0);
+        }
     }
 
     /// The reader's `views` map is insert-only — `RemoveInstance`

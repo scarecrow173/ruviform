@@ -3339,6 +3339,11 @@ mod tests {
         assert_eq!(counters.dropped_submits_slot_busy.read(), 0);
         assert_eq!(counters.dropped_submits_chan_full.read(), 1);
         assert_eq!(counters.passthrough_submits.read(), 1);
+        let boundary = counters.capture.watermark();
+        assert_eq!(boundary.backpressure_drops, 1);
+        assert_eq!(boundary.submitted, 0);
+        assert_eq!(boundary.settled, 0);
+        assert_eq!(boundary.capture_denials, 0);
     }
 
     /// Multiple failure causes on ONE block count at most once —
