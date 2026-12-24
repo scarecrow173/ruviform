@@ -49,8 +49,8 @@ pub fn channel<T: Send>(capacity: usize) -> (Producer<T>, Consumer<T>) {
 /// from the wrapped endpoint. Created together with its [`Consumer`]
 /// counterpart by [`channel`].
 ///
-/// **RT contract:** every method is RT-suitable; construction via
-/// [`channel`] is non-RT only.
+/// **RT contract:** single-element operations are RT-suitable;
+/// [`Producer::try_reserve_batch`] and construction via [`channel`] are non-RT only.
 ///
 /// # Examples
 ///
@@ -95,6 +95,27 @@ impl<T> Producer<T> {
         }
     }
 
+    /// Reserves room for an entire owned batch without making any item readable.
+    ///
+    /// The single producer remains exclusively borrowed until the reservation
+    /// is committed or dropped. The consumer can only free room concurrently;
+    /// it cannot invalidate the reservation. On insufficient capacity, every
+    /// original value is returned and nothing is enqueued.
+    ///
+    /// **RT contract:** non-RT only — owns a Vec and may run destructors.
+    ///
+    /// # Errors
+    /// [`TryPushError::Full`] when the complete batch cannot fit.
+    pub fn try_reserve_batch(
+        &mut self,
+        values: Vec<T>,
+    ) -> Result<ReservedBatch<'_, T>, TryPushError<Vec<T>>> {
+        match self.inner.write_chunk_uninit(values.len()) {
+            Ok(chunk) => Ok(ReservedBatch { chunk, values }),
+            Err(_) => Err(TryPushError::Full(values)),
+        }
+    }
+
     /// Returns `true` if the channel currently has no free slot.
     ///
     /// Diagnostic accessor: the value is an observation-time
@@ -135,6 +156,34 @@ impl<T> Producer<T> {
     #[must_use]
     pub fn capacity(&self) -> usize {
         self.inner.buffer().capacity()
+    }
+}
+
+/// Exclusive, uncommitted producer reservation for a complete batch.
+///
+/// Dropping the reservation cancels publication and drops its owned values on
+/// the calling thread. No item was made visible to the consumer. The wrapped
+/// channel's private chunk representation never escapes this API.
+///
+/// **RT contract:** non-RT only — owns values and a Vec.
+#[must_use = "commit the batch or drop it to cancel publication"]
+pub struct ReservedBatch<'a, T> {
+    chunk: rtrb::chunks::WriteChunkUninit<'a, T>,
+    values: Vec<T>,
+}
+
+impl<T> ReservedBatch<'_, T> {
+    /// Publishes all reserved values in FIFO order in one commit.
+    ///
+    /// No further capacity check or fallible operation is needed: the chunk
+    /// was reserved for exactly these values, and the exclusive producer
+    /// borrow prevents another writer changing the reservation.
+    ///
+    /// **RT contract:** non-RT only — consumes and frees the owned Vec.
+    pub fn commit(self) {
+        let count = self.values.len();
+        let written = self.chunk.fill_from_iter(self.values);
+        debug_assert_eq!(written, count);
     }
 }
 
@@ -489,6 +538,72 @@ mod tests {
         assert_ne!(full.to_string(), "");
         assert_eq!(full.into_inner(), 1);
         assert_ne!(TryPopError::Empty.to_string(), "");
+    }
+
+    #[test]
+    fn reserved_batch_is_invisible_until_commit_and_wraps_fifo() {
+        let (mut producer, mut consumer) = channel::<u32>(4);
+        for value in 1..=3 {
+            producer.try_push(value).unwrap();
+        }
+        assert_eq!(consumer.try_pop(), Ok(1));
+        assert_eq!(consumer.try_pop(), Ok(2));
+        // Tail at 3: the reservation spans both ring slices.
+        let reserved = producer.try_reserve_batch(vec![4, 5, 6]).unwrap();
+        assert_eq!(consumer.try_pop(), Ok(3));
+        assert_eq!(consumer.try_pop(), Err(TryPopError::Empty));
+        reserved.commit();
+        for expected in 4..=6 {
+            assert_eq!(consumer.try_pop(), Ok(expected));
+        }
+        assert_eq!(consumer.try_pop(), Err(TryPopError::Empty));
+    }
+
+    #[test]
+    fn reserved_batch_held_across_a_consumer_thread_keeps_values_unpublished() {
+        let (mut producer, mut consumer) = channel::<u32>(3);
+        producer.try_push(1).unwrap();
+        let reserved = producer.try_reserve_batch(vec![2, 3]).unwrap();
+        let (observed_tx, observed_rx) = std::sync::mpsc::sync_channel(0);
+        let (committed_tx, committed_rx) = std::sync::mpsc::sync_channel(0);
+        std::thread::scope(|scope| {
+            let consumer = scope.spawn(move || {
+                assert_eq!(consumer.try_pop(), Ok(1));
+                assert_eq!(consumer.try_pop(), Err(TryPopError::Empty));
+                observed_tx.send(()).unwrap();
+                committed_rx.recv().unwrap();
+                assert_eq!(consumer.try_pop(), Ok(2));
+                assert_eq!(consumer.try_pop(), Ok(3));
+                assert_eq!(consumer.try_pop(), Err(TryPopError::Empty));
+            });
+            observed_rx.recv().unwrap();
+            reserved.commit();
+            committed_tx.send(()).unwrap();
+            consumer.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn reserved_batch_rejects_complete_delta_and_cancellation_leaves_room() {
+        let (mut producer, mut consumer) = channel::<u32>(2);
+        producer.try_push(1).unwrap();
+        let Err(TryPushError::Full(values)) = producer.try_reserve_batch(vec![2, 3]) else {
+            panic!("partial reservation must fail");
+        };
+        assert_eq!(values, [2, 3]);
+        assert_eq!(consumer.try_pop(), Ok(1));
+        assert_eq!(consumer.try_pop(), Err(TryPopError::Empty));
+
+        let cancelled = producer.try_reserve_batch(values).unwrap();
+        drop(cancelled);
+        assert_eq!(consumer.try_pop(), Err(TryPopError::Empty));
+        producer.try_reserve_batch(Vec::new()).unwrap().commit();
+        assert_eq!(consumer.try_pop(), Err(TryPopError::Empty));
+
+        producer.try_reserve_batch(vec![4, 5]).unwrap().commit();
+        assert_eq!(consumer.try_pop(), Ok(4));
+        assert_eq!(consumer.try_pop(), Ok(5));
+        assert_eq!(consumer.try_pop(), Err(TryPopError::Empty));
     }
 
     /// `capacity` must be non-zero — the degenerate always-full

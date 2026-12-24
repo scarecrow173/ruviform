@@ -294,6 +294,21 @@ pub enum ActivationError {
     CommandChannelFull,
     /// The event channel is full.
     EventChannelFull,
+    /// A transactional publisher requires the prior published generation
+    /// to have completed RT activation before reserving a new delta.
+    PreviousGenerationPending {
+        /// Last published generation.
+        published: u64,
+        /// Generation observed active by the RT owner.
+        active: u64,
+    },
+    /// A plan tag was already attempted, or is older than an attempted tag.
+    GenerationNotFresh {
+        /// Candidate generation.
+        attempted: u64,
+        /// Greatest tag ever attempted.
+        last_attempt: u64,
+    },
 }
 
 impl core::fmt::Display for ActivationError {
@@ -301,11 +316,54 @@ impl core::fmt::Display for ActivationError {
         match self {
             Self::CommandChannelFull => f.write_str("command channel full — nothing published"),
             Self::EventChannelFull => f.write_str("event channel full"),
+            Self::PreviousGenerationPending { published, active } => {
+                write!(
+                    f,
+                    "published generation {published} is not yet RT-active ({active})"
+                )
+            }
+            Self::GenerationNotFresh {
+                attempted,
+                last_attempt,
+            } => write!(
+                f,
+                "generation {attempted} must be newer than last attempt {last_attempt}"
+            ),
         }
     }
 }
 
 impl core::error::Error for ActivationError {}
+
+/// A transactional graph publication was rejected before the plan changed.
+///
+/// **RT contract:** non-RT only — the caller's error may own resources.
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum PrecommitPublishError<E> {
+    /// Candidate admission failed before the callback was invoked.
+    Activation(ActivationError),
+    /// The callback refused its external commit. Nothing was published.
+    Precommit(E),
+}
+
+impl<E: core::fmt::Display> core::fmt::Display for PrecommitPublishError<E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Activation(error) => core::fmt::Display::fmt(error, f),
+            Self::Precommit(error) => write!(f, "precommit rejected — nothing published: {error}"),
+        }
+    }
+}
+
+impl<E: core::error::Error + 'static> core::error::Error for PrecommitPublishError<E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Activation(error) => Some(error),
+            Self::Precommit(error) => Some(error),
+        }
+    }
+}
 
 /// Runtime-side process failure.
 #[non_exhaustive]
@@ -429,7 +487,7 @@ impl RtState {
         self.active_generation = plan.generation;
         status
             .active_generation
-            .store(plan.generation, Ordering::Relaxed);
+            .store(plan.generation, Ordering::Release);
     }
 
     /// Deactivates and retires every installed processor — shutdown
@@ -624,11 +682,31 @@ impl GraphRuntime {
         &self.registry
     }
 
-    /// Generation of the last successfully published plan (the next
-    /// compile should stamp `generation() + 1`).
+    /// Generation of the last successfully published plan.
+    /// Use [`Self::next_generation`] to stamp a fresh attempt, including
+    /// after a rejected publication.
     #[must_use]
     pub const fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Next unused plan generation, or `None` at tag exhaustion.
+    ///
+    /// All fresh attempted tags, including rejected ones, are consumed.
+    #[must_use]
+    pub const fn next_generation(&self) -> Option<u64> {
+        self.last_attempt.checked_add(1)
+    }
+
+    fn begin_attempt(&mut self, generation: u64) -> Result<(), ActivationError> {
+        if generation <= self.last_attempt {
+            return Err(ActivationError::GenerationNotFresh {
+                attempted: generation,
+                last_attempt: self.last_attempt,
+            });
+        }
+        self.last_attempt = generation;
+        Ok(())
     }
 
     /// Shared fault/counter status.
@@ -650,9 +728,10 @@ impl GraphRuntime {
     /// # Errors
     /// [`ActivationError::CommandChannelFull`] when the command
     /// channel cannot hold the whole delta.
+    /// [`ActivationError::GenerationNotFresh`] for a used or older tag.
     pub fn publish(&mut self, compiled: CompiledPlan) -> Result<(), ActivationError> {
         let generation = compiled.plan.generation;
-        self.last_attempt = self.last_attempt.max(generation);
+        self.begin_attempt(generation)?;
         let mut registry_new = Vec::with_capacity(compiled.installs.len().min(1024));
         for install in compiled.installs {
             let Install {
@@ -703,6 +782,113 @@ impl GraphRuntime {
         }
         self.alloc = compiled.alloc_after;
         let plan = Arc::new(compiled.plan);
+        self.writer.publish(Arc::clone(&plan));
+        self.last_plan = plan;
+        self.generation = generation;
+        Ok(())
+    }
+
+    /// Reserves a complete graph delta, then lets a non-RT caller commit
+    /// its external state before the candidate becomes visible to RT.
+    ///
+    /// The previous published generation must already be RT-active (the
+    /// initial empty generation is active from construction). Otherwise an
+    /// old snapshot could still activate and discard future-tagged commands.
+    /// The RT owner publishes activation completion with Release; the
+    /// Acquire here observes that completed drain. This exclusive non-RT
+    /// publisher cannot install another plan during the callback. The old
+    /// graph may keep processing throughout the callback.
+    ///
+    /// All candidate bookkeeping, ownership and command capacity are prepared
+    /// before invoking `precommit`. The callback is invoked exactly once
+    /// only after admission succeeds. It must not reenter publication and
+    /// must leave its own state unchanged if it returns `Err`. If it
+    /// rejects, dropping the uncommitted reservation and staged values is
+    /// non-RT work; the original graph, mirror and allocator stay unchanged.
+    /// Every fresh attempted tag is consumed even on rejection.
+    ///
+    /// Once the callback succeeds, the already-reserved command batch is
+    /// committed without a fallible queue operation, the prepared mirror is
+    /// installed, and the plan is published for the next RT boundary.
+    ///
+    /// **RT contract:** non-RT only — allocates, owns and drops staged state.
+    ///
+    /// # Errors
+    /// [`PrecommitPublishError::Activation`] for a non-fresh generation,
+    /// pending prior activation, or insufficient complete-batch capacity;
+    /// [`PrecommitPublishError::Precommit`] for a caller rejection.
+    pub fn publish_with_precommit<E>(
+        &mut self,
+        compiled: CompiledPlan,
+        precommit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), PrecommitPublishError<E>> {
+        let generation = compiled.plan.generation;
+        self.begin_attempt(generation)
+            .map_err(PrecommitPublishError::Activation)?;
+        let active = self.status.active_generation.load(Ordering::Acquire);
+        if active != self.generation {
+            return Err(PrecommitPublishError::Activation(
+                ActivationError::PreviousGenerationPending {
+                    published: self.generation,
+                    active,
+                },
+            ));
+        }
+
+        let CompiledPlan {
+            plan,
+            installs,
+            removes,
+            alloc_after,
+        } = compiled;
+        let mut commands = Vec::with_capacity(installs.len() + removes.len());
+        let mut registry = self.registry.clone();
+        let mut contracts = self.contracts.clone();
+        // Match legacy mirror ordering (removes before inserts), while the
+        // actual command batch keeps legacy install-before-remove ordering.
+        for (node, _) in &removes {
+            registry.remove(node);
+            contracts.remove(node);
+        }
+        for install in installs {
+            let Install {
+                pslot,
+                node,
+                processor,
+                latency,
+                io_geometry,
+            } = install;
+            contracts.insert(node, processor.feedback_contract());
+            registry.insert(
+                node,
+                InstalledInfo {
+                    pslot,
+                    latency,
+                    io_geometry,
+                },
+            );
+            commands.push(RuntimeCommand::Install {
+                generation,
+                slot: pslot,
+                processor,
+            });
+        }
+        for (_, pslot) in removes {
+            commands.push(RuntimeCommand::Remove {
+                generation,
+                slot: pslot,
+            });
+        }
+        let plan = Arc::new(plan);
+        let reservation = self.commands.try_reserve_batch(commands).map_err(|_| {
+            PrecommitPublishError::Activation(ActivationError::CommandChannelFull)
+        })?;
+        precommit().map_err(PrecommitPublishError::Precommit)?;
+
+        reservation.commit();
+        self.registry = registry;
+        self.contracts = contracts;
+        self.alloc = alloc_after;
         self.writer.publish(Arc::clone(&plan));
         self.last_plan = plan;
         self.generation = generation;

@@ -62,7 +62,7 @@ pub use error::{Error, Result};
 pub use processor::{Processor, RtProcessor};
 pub use retire::{DropCollector, Retirer, retire_channel};
 pub use snapshot::{SnapshotGuard, SnapshotReader, SnapshotWriter, slot};
-pub use spsc::{Consumer, Producer, TryPopError, TryPushError, channel};
+pub use spsc::{Consumer, Producer, ReservedBatch, TryPopError, TryPushError, channel};
 
 /// Returns the crate version string.
 ///
