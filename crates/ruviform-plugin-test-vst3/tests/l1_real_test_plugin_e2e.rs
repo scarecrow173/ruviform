@@ -4805,6 +4805,62 @@ fn real_vst3_raw_duplicate_pitch_refuses_unbound_expression() {
     host.execute(HostCommand::Destroy { handle }).unwrap();
 }
 
+#[test]
+#[ignore = "requires the test_instrument cdylib and l1-runner"]
+fn real_vst3_legacy_zero_release_l1() {
+    const FLAG: &str = "RUVIFORM_RF1332_PROBE";
+    if std::env::var_os(FLAG).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "real_vst3_legacy_zero_release_l1",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(FLAG, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    assert_fixture_present();
+    let (mut host, handle) = instrument_host();
+    // Independent raw fixture: only the exact two typed On(1) and two
+    // typed Off(0) events produce the unrelated output acknowledgement.
+    let events = [
+        note_on(4, 60, u32::MAX),
+        note_on(4, 60, u32::MAX),
+        note_off(6, 60),
+        note_on(6, 60, 0),
+    ];
+    let (result, deltas) = host_block_transport(
+        &mut host,
+        handle,
+        &mut [0.0; FRAMES],
+        &mut [0.0; FRAMES],
+        EventList::new(&events, FRAMES_U32).unwrap(),
+        None,
+    );
+    result.unwrap();
+    assert_eq!(deltas.dropped, 0);
+    let mut reports = Vec::new();
+    let until = Instant::now() + Duration::from_secs(2);
+    while reports.is_empty() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(10));
+        host.drain_output_reports(handle, &mut reports).unwrap();
+    }
+    host.execute(HostCommand::StopProcessing { handle })
+        .unwrap();
+    host.execute(HostCommand::Deactivate { handle }).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+    assert_eq!(
+        reports,
+        [note_on(19, 62, u32::MAX)],
+        "legacy zero release did not reach typed VST3 NoteOff"
+    );
+    println!("raw VST3 ABI acknowledged both releases");
+}
+
 #[cfg(all(windows, feature = "c3-fixture"))]
 const OWNER_TEST_IS_CLAP: bool = false;
 

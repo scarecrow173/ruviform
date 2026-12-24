@@ -1073,6 +1073,46 @@ mod tests {
         assert_eq!(note.tuning, 0.0);
     }
 
+    #[cfg(feature = "host")]
+    #[test]
+    #[expect(unsafe_code)]
+    fn outgoing_legacy_zero_velocity_is_a_typed_release() {
+        let key = NoteKey::new(60).unwrap();
+        let release = midi_event(MidiKind::NoteOn { key, velocity: 0 });
+        assert!(release.is_note_off());
+        let raw = outgoing_event(19, &release, 3.25).unwrap();
+        assert_eq!(
+            (raw.busIndex, raw.sampleOffset, raw.ppqPosition),
+            (0, 19, 3.25)
+        );
+        assert_eq!(raw.r#type, enum_to_u16(kNoteOffEvent));
+        // SAFETY: the type identifies the noteOff union arm.
+        let note = unsafe { raw.__field0.noteOff };
+        assert_eq!((note.channel, note.pitch, note.noteId), (3, 60, -1));
+        assert_eq!((note.velocity.to_bits(), note.tuning.to_bits()), (0, 0));
+
+        // A minimally positive legacy velocity is not a release.
+        for velocity in [1, MidiValue::from_u7(64), u32::MAX] {
+            let on = midi_event(MidiKind::NoteOn { key, velocity });
+            let raw = outgoing_event(19, &on, 3.25).unwrap();
+            assert_eq!(raw.r#type, enum_to_u16(kNoteOnEvent));
+            // SAFETY: the type identifies the noteOn union arm.
+            let note = unsafe { raw.__field0.noteOn };
+            assert!(note.velocity > 0.0);
+            assert_eq!(note.velocity, u32_to_norm_f32(velocity));
+        }
+
+        // Normal typed release still carries its own release velocity.
+        let release = midi_event(MidiKind::NoteOff {
+            key,
+            velocity: u32::MAX,
+        });
+        let raw = outgoing_event(19, &release, 3.25).unwrap();
+        assert_eq!(raw.r#type, enum_to_u16(kNoteOffEvent));
+        // SAFETY: checked the discriminant.
+        assert_eq!(unsafe { raw.__field0.noteOff.velocity }, 1.0);
+    }
+
     // v18 cannot bind an identity to NoteOn; guessing an expression's
     // destination by pitch would select the wrong voice on retriggers.
     #[cfg(feature = "host")]
