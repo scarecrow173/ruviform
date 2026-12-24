@@ -555,7 +555,7 @@ mod tests {
     }
 
     /// Manual real-device check: `cargo test -p ruviform-midi-device
-    /// -- --ignored`. Passes trivially with no devices; with devices it
+    /// -- --ignored --nocapture`. Reports NotRun with no devices; otherwise it
     /// opens the first port, sends channel-voice + `SysEx`, and closes.
     #[test]
     #[ignore = "requires a MIDI output device; manual opt-in check"]
@@ -565,6 +565,7 @@ mod tests {
             // No output device on this host — record honestly, not a
             // failure (the `test-midi-real-device` lane owns real
             // evidence).
+            eprintln!("verdict: NotRun — no WinMM output ports");
             return;
         };
         let mut output = port.open().unwrap();
@@ -585,5 +586,6 @@ mod tests {
             Err(err) => panic!("send_sysex failed unexpectedly: {err:?}"),
         }
         output.close();
+        eprintln!("verdict: Pass — WinMM output smoke with documented SysEx capability boundary");
     }
 }
