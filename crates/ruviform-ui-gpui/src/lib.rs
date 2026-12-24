@@ -291,6 +291,8 @@ mod gpui_driver {
         /// or a coordinated dock handoff; target of
         /// [`GpuiDriver::update_view`].
         view: Option<Entity<crate::render::RvfView>>,
+        /// Whether deferred window creation carries a content mount.
+        mount_reserved: bool,
         inbox: Rc<RefCell<Vec<Event>>>,
         /// `ComponentKey → SurfaceSlotId` associations installed by
         /// [`GpuiDriver::bind_native_slot`] — the mounted view reads
@@ -740,18 +742,25 @@ mod gpui_driver {
         /// layout, so a `NativeSlot` in a now-inactive tab is
         /// suppressed through the slot port. A spec the view host
         /// rejects leaves the previous tree in place — the caller
-        /// observes the outcome through the projected slot state. A
-        /// window opened without a mounted view (`create_window`) accepts
-        /// the call and ignores the update.
+        /// observes the outcome through the projected slot state.
+        /// A window opened without a mounted view (`create_window`) rejects
+        /// the update, including before its deferred creation drains.
         /// Use [`Self::queue_view_update`] when the caller needs the
         /// outcome of applying a spec to the current mount.
         ///
         /// # Errors
-        /// [`UiError::Host`] when `window` is unknown or destroyed.
+        /// [`UiError::Host`] when `window` is unknown or destroyed;
+        /// [`UiError::Unsupported`] when it has no content mount.
         pub fn update_view(&self, window: WindowId, spec: ViewSpec) -> Result<(), UiError> {
             let mut inner = self.inner.borrow_mut();
-            if !inner.windows.contains_key(&window) {
+            let Some(slot) = inner.windows.get(&window) else {
                 return Err(UiError::host(format!("no window {window}")));
+            };
+            if slot.view.is_none() && !slot.mount_reserved {
+                return Err(UiError::unsupported(
+                    "update_mounted_window",
+                    "window has no mounted view",
+                ));
             }
             inner.ops.push_back(Op::UpdateView {
                 id: window,
@@ -1028,6 +1037,25 @@ mod gpui_driver {
             Ok(reserve_window(&self.inner, spec, None))
         }
 
+        fn create_mounted_window(
+            &mut self,
+            spec: &WindowSpec,
+            host: ruviform_ui::view::ViewHost,
+        ) -> Result<WindowId, UiError> {
+            if host.spec().is_none() {
+                return Err(UiError::host("view host has no mounted spec"));
+            }
+            self.create_view_window(spec, ViewMount { host, theme: None })
+        }
+
+        fn update_mounted_window(
+            &mut self,
+            window: WindowId,
+            spec: ViewSpec,
+        ) -> Result<(), UiError> {
+            self.update_view(window, spec)
+        }
+
         fn resize(&mut self, window: WindowId, size: LogicalSize) -> Result<(), UiError> {
             let mut inner = self.inner.borrow_mut();
             #[cfg(feature = "gpui-offscreen-test")]
@@ -1182,6 +1210,7 @@ mod gpui_driver {
                 raw_parent: None,
                 root: None,
                 view: None,
+                mount_reserved: mount.is_some(),
                 inbox: Rc::new(RefCell::new(Vec::new())),
                 surface_bindings: Rc::new(RefCell::new(BTreeMap::new())),
                 component_bounds: None,
@@ -1307,6 +1336,7 @@ mod gpui_driver {
                 raw_parent: None,
                 root: None,
                 view: None,
+                mount_reserved: true,
                 inbox: Rc::new(RefCell::new(Vec::new())),
                 surface_bindings: Rc::new(RefCell::new(BTreeMap::new())),
                 component_bounds: None,
@@ -1652,6 +1682,7 @@ mod gpui_driver {
                 if let Some(slot) = guard.windows.get_mut(&id) {
                     slot.root = Some(entity.clone());
                     slot.view = Some(view);
+                    slot.mount_reserved = false;
                     slot.component_bounds = Some(bounds);
                 }
             }
@@ -2336,6 +2367,7 @@ mod gpui_driver {
                 if let Some(slot) = guard.windows.get_mut(&id) {
                     slot.root = Some(entity.clone());
                     slot.view = view;
+                    slot.mount_reserved = false;
                     slot.component_bounds = component_bounds;
                 }
             }
@@ -3204,8 +3236,10 @@ pub use render::COMMAND_INTENT_OP;
 #[cfg(all(test, feature = "gpui"))]
 mod update_view_tests {
     use crate::GpuiDriver;
+    use ruviform_ui::dock::ViewInstanceId;
     use ruviform_ui::view::{
-        A11ySpec, ComponentKey, ComponentSpec, ComponentVisualState, PanelSpec, ViewSpec,
+        A11ySpec, AttachEpochAllocator, ComponentKey, ComponentSpec, ComponentVisualState,
+        PanelSpec, ViewHost, ViewSpec,
     };
     use ruviform_ui::{UiError, WindowDriver, WindowId, WindowSpec};
 
@@ -3222,11 +3256,38 @@ mod update_view_tests {
     }
 
     #[test]
-    fn update_view_queues_for_known_window_and_rejects_unknown() {
+    fn update_view_queues_for_reserved_mount_but_rejects_plain_or_unknown_windows() {
         let mut driver = GpuiDriver::new();
-        let window = WindowDriver::create_window(&mut driver, &WindowSpec::default())
-            .expect("reserve window");
-        assert!(driver.update_view(window, panel_only()).is_ok());
+        let mut epochs = AttachEpochAllocator::new();
+        let view = ViewInstanceId::new(1).unwrap();
+        let plain = driver.create_window(&WindowSpec::default()).unwrap();
+
+        let host = ViewHost::new(view, epochs.mint());
+        let driver_port: &mut dyn WindowDriver = &mut driver;
+        assert!(matches!(
+            driver_port.create_mounted_window(&WindowSpec::default(), host),
+            Err(UiError::Host { .. })
+        ));
+        assert_eq!(driver_port.windows(), [plain]);
+        assert!(matches!(
+            driver_port.update_mounted_window(plain, panel_only()),
+            Err(UiError::Unsupported { .. })
+        ));
+
+        let mut host = ViewHost::new(view, epochs.mint());
+        host.mount(panel_only()).unwrap();
+        let window = driver_port
+            .create_mounted_window(&WindowSpec::default(), host)
+            .unwrap();
+        assert!(
+            driver_port
+                .update_mounted_window(window, panel_only())
+                .is_ok()
+        );
+        assert!(matches!(
+            driver.update_view(plain, panel_only()),
+            Err(UiError::Unsupported { .. })
+        ));
         let unknown = WindowId::new(u64::MAX).expect("nonzero");
         assert!(matches!(
             driver.update_view(unknown, panel_only()),

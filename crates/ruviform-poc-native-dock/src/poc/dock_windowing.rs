@@ -229,8 +229,14 @@ fn screenshot(evidence_dir: Option<&Path>, label: &str, hwnd: usize) {
     ));
 }
 
+/// Map the viewport oracle into the same rounded integer pixel convention.
+#[expect(clippy::cast_possible_truncation)]
+fn rounded_probe_pixel(value: f64) -> i32 {
+    value.round() as i32
+}
+
 /// Classifies drained `(hwnd, message)` records into "container got a
-/// key" / "plugin tree got a key" for WM_KEYDOWN/WM_CHAR only.
+/// key" / "plugin tree got a key" for `WM_KEYDOWN`/`WM_CHAR` only.
 fn key_targets(log: &[(usize, u32)], container: usize, tree: &[usize]) -> (bool, bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN};
     let mut container_got = false;
@@ -578,10 +584,10 @@ impl Windowing {
         let vr = (sx + sw).min(vw);
         let vb = (sy + sh).min(vh);
         let expected = (
-            ((vx - sx) * scale).round() as i32,
-            ((vy - sy) * scale).round() as i32,
-            ((vr - sx) * scale).round() as i32,
-            ((vb - sy) * scale).round() as i32,
+            rounded_probe_pixel((vx - sx) * scale),
+            rounded_probe_pixel((vy - sy) * scale),
+            rounded_probe_pixel((vr - sx) * scale),
+            rounded_probe_pixel((vb - sy) * scale),
         );
         let region = region_box(self.container);
         let overhang = sw > vw || sh > vh || sx < 0.0 || sy < 0.0;
@@ -668,8 +674,8 @@ impl Windowing {
         let expected = (
             0,
             0,
-            (sw * 0.5 * scale).round() as i32,
-            (sh * scale).round() as i32,
+            rounded_probe_pixel(sw * 0.5 * scale),
+            rounded_probe_pixel(sh * scale),
         );
         let region = region_box(self.container);
         let region_ok = match region {
@@ -798,19 +804,19 @@ impl Windowing {
 
     /// Drain the message log and attribute the injected key.
     fn after_key_container_check(&mut self) {
-        let log = drain_msg_log();
+        let (log, lost) = drain_msg_log();
         let (container_got, plugin_got) = key_targets(&log, self.container, &self.plugin_tree);
         let probe_counts = probe_message_counts();
         ev(&format!(
-            "key_container log={} container_got={container_got} plugin_got={plugin_got} \
+            "key_container log={} container_got={container_got} plugin_got={plugin_got} lost={lost} \
              probe_counts={probe_counts:?} focus_hwnd=0x{:x}",
             log.len(),
             focus_hwnd()
         ));
         self.check(
             "key_to_container_not_plugin",
-            container_got && !plugin_got,
-            &format!("container_got={container_got} plugin_got={plugin_got}"),
+            container_got && !plugin_got && lost == 0,
+            &format!("container_got={container_got} plugin_got={plugin_got} lost={lost}"),
         );
         // Real click at the editor's center — the user path that moves
         // keyboard focus into the plugin window tree.
@@ -855,19 +861,19 @@ impl Windowing {
     /// The key sent while the plugin tree holds focus must be
     /// delivered to a plugin HWND — the routing evidence.
     fn after_key_plugin_check(&mut self) {
-        let log = drain_msg_log();
+        let (log, lost) = drain_msg_log();
         let (container_got, plugin_got) = key_targets(&log, self.container, &self.plugin_tree);
         let probe_counts = probe_message_counts();
         ev(&format!(
-            "key_plugin log={} container_got={container_got} plugin_got={plugin_got} \
+            "key_plugin log={} container_got={container_got} plugin_got={plugin_got} lost={lost} \
              probe_counts={probe_counts:?} focus_hwnd=0x{:x}",
             log.len(),
             focus_hwnd()
         ));
         self.check(
             "key_reaches_plugin",
-            plugin_got && !container_got,
-            &format!("container_got={container_got} plugin_got={plugin_got}"),
+            plugin_got && !container_got && lost == 0,
+            &format!("container_got={container_got} plugin_got={plugin_got} lost={lost}"),
         );
         // Boundary back: request_focus must return focus to the
         // container and keep keys out of the plugin tree.
@@ -885,13 +891,13 @@ impl Windowing {
     /// Same attribution as `key_to_container_not_plugin`, after the
     /// focus round-trip.
     fn after_key_back_check(&mut self) {
-        let log = drain_msg_log();
+        let (log, lost) = drain_msg_log();
         let (container_got, plugin_got) = key_targets(&log, self.container, &self.plugin_tree);
         self.check(
             "key_boundary_return",
-            container_got && !plugin_got && focus_hwnd() == self.container,
+            container_got && !plugin_got && lost == 0 && focus_hwnd() == self.container,
             &format!(
-                "container_got={container_got} plugin_got={plugin_got} focus_hwnd=0x{:x}",
+                "container_got={container_got} plugin_got={plugin_got} lost={lost} focus_hwnd=0x{:x}",
                 focus_hwnd()
             ),
         );
