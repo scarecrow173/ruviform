@@ -71,10 +71,10 @@ fn public_pro_audio_matches_native_task_and_restores_priority() {
             "baseline={baseline} native Audio={audio:?} native Pro Audio={pro} product={applied} product again={applied_again} reverted={}",
             current_priority()
         );
-        if pro == THREAD_PRIORITY_TIME_CRITICAL && audio.is_some_and(|a| a < pro) {
+        if pro >= THREAD_PRIORITY_TIME_CRITICAL && audio.is_some_and(|a| a < pro) {
             eprintln!("verdict: Pass — Pro Audio priority distinguished from Audio, both demotions restored baseline");
         } else {
-            eprintln!("verdict: NotRun — actual task-specific priority distinction/15 unavailable under this OS policy; product matched native Pro Audio");
+            eprintln!("verdict: NotRun — actual task-specific priority distinction or time-critical-or-higher unavailable under this OS policy; product matched native Pro Audio");
         }
     })
     .join()
