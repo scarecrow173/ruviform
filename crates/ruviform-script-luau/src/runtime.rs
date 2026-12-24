@@ -161,6 +161,28 @@ impl LuauBackend {
             .transpose()
     }
 
+    /// Installs the VM portion of the shared memory budget before eval.
+    fn configure_memory_limit(lua: &Lua, budget: &ExecutionBudget) -> Result<(), SessionError> {
+        if let Some(limit) = budget.max_memory_bytes {
+            let limit = usize::try_from(limit).map_err(|_| SessionError::UnsupportedBudget {
+                kind: BudgetKind::MemoryBytes,
+            })?;
+            // Reserve fixed native bookkeeping before script evaluation,
+            // then reserve the variable boundary cost before any host copy.
+            let vm_limit = limit - FIXED_HOST_RESERVE;
+            if lua.used_memory() > vm_limit {
+                return Err(SessionError::UnsupportedBudget {
+                    kind: BudgetKind::MemoryBytes,
+                });
+            }
+            lua.set_memory_limit(vm_limit)
+                .map_err(|e| SessionError::Backend {
+                    detail: format!("failed to set memory limit: {e}"),
+                })?;
+        }
+        Ok(())
+    }
+
     /// `artifact_kinds` 要求の検証 — 広告集合外・複数指定は
     /// `SessionError::Backend` で fail-closed（1 session 1 artifact）。
     fn validate_artifact_kinds(
@@ -289,23 +311,7 @@ impl ScriptBackend for LuauBackend {
         )?;
 
         let lua = Self::new_vm()?;
-        if let Some(limit) = config.budget.max_memory_bytes {
-            let limit = usize::try_from(limit).map_err(|_| SessionError::UnsupportedBudget {
-                kind: BudgetKind::MemoryBytes,
-            })?;
-            // Reserve fixed native bookkeeping before script evaluation,
-            // then reserve the variable boundary cost before any host copy.
-            let vm_limit = limit - FIXED_HOST_RESERVE;
-            if lua.used_memory() > vm_limit {
-                return Err(SessionError::UnsupportedBudget {
-                    kind: BudgetKind::MemoryBytes,
-                });
-            }
-            lua.set_memory_limit(vm_limit)
-                .map_err(|e| SessionError::Backend {
-                    detail: format!("failed to set memory limit: {e}"),
-                })?;
-        }
+        Self::configure_memory_limit(&lua, &config.budget)?;
 
         // Contract `CancelToken` を interrupt closure へ clone 注入 —
         // session.cancel_token() が返す clone を consumer が cancel
