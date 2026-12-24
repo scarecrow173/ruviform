@@ -440,6 +440,8 @@ pub(crate) struct TestStatefulAudioProcessor<'a> {
     context: ProcessContext,
     config: ProcessConfig,
     scratch: BlockScratch,
+    quiesced_process_gate: Option<std::path::PathBuf>,
+    quiesced_process_gate_seen: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1242,7 +1244,39 @@ impl<'a> TestStatefulAudioProcessor<'a> {
             context,
             config,
             scratch: BlockScratch::new(block::MAX_CHANNELS, block::MAX_EVENTS_PER_BLOCK),
+            quiesced_process_gate: std::env::var_os("RUVIFORM_FIXTURE_PROCESS_GATE_DIR")
+                .map(std::path::PathBuf::from),
+            quiesced_process_gate_seen: false,
         })
+    }
+}
+
+fn quiesced_capture_process_gate(dir: &std::path::Path) {
+    // Test-only opt-in: a real ABI process invocation is inside this
+    // barrier until the host's admission lease is observed by the test.
+    let armed = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join("process-armed"))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return,
+        Err(error) => panic!("cannot arm ABI process gate: {error}"),
+    };
+    drop(armed);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !dir.join("process-go").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ABI process gate never released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+fn quiesced_capture_lifecycle_marker(dir: Option<&std::path::Path>, name: &str) {
+    if let Some(dir) = dir {
+        std::fs::write(dir.join(name), b"called").expect("write ABI lifecycle marker");
     }
 }
 
@@ -1276,6 +1310,12 @@ impl<'a> PluginAudioProcessor<'a, TestStatefulShared, TestStatefulMainThread<'a>
             .transition(LifecycleEvent::Process)
             .map_err(|_| PluginError::Message("process outside processing state"))?;
 
+        if let Some(dir) = &self.quiesced_process_gate
+            && !self.quiesced_process_gate_seen
+        {
+            self.quiesced_process_gate_seen = true;
+            quiesced_capture_process_gate(dir);
+        }
         if let Some(host) = self.probe {
             host.request_callback();
         }
@@ -1317,6 +1357,10 @@ impl<'a> PluginAudioProcessor<'a, TestStatefulShared, TestStatefulMainThread<'a>
     }
 
     fn deactivate(self, _main_thread: &TestStatefulMainThread<'a>) {
+        quiesced_capture_lifecycle_marker(
+            self.quiesced_process_gate.as_deref(),
+            "deactivate-called",
+        );
         // Activated → Initialized. A deactivate while Processing is a
         // host protocol violation: the transition is rejected and the
         // machine keeps its honest state for the eventual Destroy
@@ -1341,6 +1385,7 @@ impl<'a> PluginAudioProcessor<'a, TestStatefulShared, TestStatefulMainThread<'a>
     }
 
     fn stop_processing(&mut self) {
+        quiesced_capture_lifecycle_marker(self.quiesced_process_gate.as_deref(), "stop-called");
         if let Some(host) = self.probe {
             host.request_restart();
             host.request_process();

@@ -42,15 +42,21 @@
 mod presentation;
 mod relocation;
 mod relocation_interaction;
-pub use presentation::tab_drag::{DockDrop, DockTabDragSpec, PaintedDockLeaf, TabDrag};
+pub use presentation::tab_drag::{
+    DockDrop, DockTabDragSpec, PaintedDockLeaf, TabDrag, ValidatedDockDrop,
+};
 pub use presentation::{DockProjection, DockProjectionError, DockView};
 pub use relocation::{
-    DockDestination, DockMountReceipt, DockOperation, DockRelocationError, DockRelocator,
+    DockDestination, DockExternalAbort, DockExternalAborted, DockExternalAuthority,
+    DockExternalCommit, DockExternalCommitted, DockExternalDecision, DockExternalFailure,
+    DockExternalMount, DockExternalRelocator, DockExternalRequest, DockExternalRollback,
+    DockHostStamp, DockMountReceipt, DockOperation, DockRelocationError, DockRelocator,
 };
 pub use relocation_interaction::DockChange;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -782,6 +788,9 @@ struct PendingMove {
 /// **RT contract:** non-RT only — driven on the UI thread.
 #[derive(Debug, Default)]
 pub struct DockWorkspace {
+    // Identity for external prepared moves. A Weak stamp cannot ABA
+    // with another workspace even when its local MoveToken matches.
+    authority: Arc<()>,
     /// Registered windows; `None` = open window with no dock tree.
     windows: BTreeMap<WindowId, Option<DockTree>>,
     /// Views owned by the workspace but not docked anywhere.
@@ -797,6 +806,7 @@ impl DockWorkspace {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            authority: Arc::new(()),
             windows: BTreeMap::new(),
             detached: BTreeSet::new(),
             pending: HashMap::new(),

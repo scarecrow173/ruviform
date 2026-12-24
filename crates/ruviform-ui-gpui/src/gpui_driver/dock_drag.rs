@@ -11,8 +11,9 @@ use super::{GpuiDriver, Inner, Op, cancelled};
 use crate::OsWindowGeometry;
 use geometry::Location;
 use ruviform_ui::{
-    DockDestination, DockDrop, DockOperation, DockRelocationError, DockRelocator, DockView,
-    LogicalPosition, LogicalRect, UiError, ViewInstanceId, WindowId, WindowSpec,
+    DockDestination, DockDrop, DockExternalFailure, DockExternalMount, DockOperation,
+    DockRelocationError, DockRelocator, DockView, LogicalPosition, LogicalRect, UiError,
+    ViewInstanceId, WindowId, WindowSpec,
     dock::{PaintedDockLeaf, TabDrag},
 };
 use std::{
@@ -361,6 +362,35 @@ impl GpuiDriver {
         deadline: Duration,
         lookup: impl FnMut(ViewInstanceId) -> Option<DockView>,
     ) -> Result<Option<DockOperation>, DockRelocationError> {
+        self.consume_dock_drop(|driver, proposal| {
+            let op = dock.begin_drop(driver, proposal, deadline, lookup)?;
+            Ok((op.target(), op))
+        })
+    }
+
+    /// Consume the same validated live painted release using an external
+    /// model authority. The callback must validate the opaque proposal
+    /// via the corresponding external relocator and call
+    /// its `prepare_drop` for that exact model token. The adapter retains Windows display placement for
+    /// the prepared target just as on the owned route.
+    ///
+    /// # Errors
+    /// Stale frame/desktop, or an authority/prepare rejection. An error
+    /// consumes the release, not the published source.
+    pub fn begin_external_dock_drop(
+        &mut self,
+        prepare: impl FnOnce(&mut Self, DockDrop) -> Result<DockExternalMount, DockExternalFailure>,
+    ) -> Result<Option<DockExternalMount>, DockExternalFailure> {
+        self.consume_dock_drop(|driver, proposal| {
+            let mount = prepare(driver, proposal)?;
+            Ok((mount.receipt().operation().target(), mount))
+        })
+    }
+
+    fn consume_dock_drop<T, E: From<DockRelocationError>>(
+        &mut self,
+        begin: impl FnOnce(&mut Self, DockDrop) -> Result<(WindowId, T), E>,
+    ) -> Result<Option<T>, E> {
         let candidate = {
             let inner = self.inner.borrow();
             let Some((origin, candidate)) = inner.dock.released.take() else {
@@ -374,7 +404,7 @@ impl GpuiDriver {
                 .is_some_and(|d| matches(&inner, d))
                 || !inner.dock.valid(origin, &candidate.proposal)
             {
-                return Err(DockRelocationError::LayoutChanged);
+                return Err(DockRelocationError::LayoutChanged.into());
             }
             candidate
         };
@@ -382,11 +412,13 @@ impl GpuiDriver {
         // the native pin independent of that reset, only for this operation.
         #[cfg(windows)]
         let placement = self.inner.borrow().dock.native.for_drop(&candidate)?;
-        let op = dock.begin_drop(self, candidate.proposal, deadline, lookup)?;
+        let (target, result) = begin(self, candidate.proposal)?;
         #[cfg(windows)]
         if let Some(placement) = placement {
-            self.inner.borrow().dock.native.pin(op.target(), placement);
+            self.inner.borrow().dock.native.pin(target, placement);
         }
-        Ok(Some(op))
+        #[cfg(not(windows))]
+        let _ = target;
+        Ok(Some(result))
     }
 }

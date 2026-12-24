@@ -1,6 +1,13 @@
 //! Explicit ordinary-view moves. Window lifecycle is observed, never polled in
 //! a private event loop. The consumer still owns domain state and close policy.
 
+mod external;
+pub use external::{
+    DockExternalAbort, DockExternalAborted, DockExternalAuthority, DockExternalCommit,
+    DockExternalCommitted, DockExternalDecision, DockExternalFailure, DockExternalMount,
+    DockExternalRelocator, DockExternalRequest, DockExternalRollback, DockHostStamp,
+};
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
