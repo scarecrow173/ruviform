@@ -752,6 +752,11 @@ pub trait ErasedPlugin {
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         let _ = out;
     }
+
+    /// Non-RT adapter loss snapshot; absence means uninstrumented.
+    fn event_loss_stats(&mut self) -> Option<crate::EventLossStats> {
+        None
+    }
 }
 
 /// The control/editor face of a split plugin instance — every
@@ -966,6 +971,11 @@ pub trait ErasedAudioPlugin {
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         let _ = out;
     }
+
+    /// Non-RT adapter loss snapshot; absence means uninstrumented.
+    fn event_loss_stats(&mut self) -> Option<crate::EventLossStats> {
+        None
+    }
 }
 
 /// One split plugin instance as the out-of-process runner holds it:
@@ -1033,6 +1043,10 @@ impl PluginProcessor for FacesPlugin {
 
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         self.audio.drain_output_reports(out);
+    }
+
+    fn event_loss_stats(&mut self) -> Option<crate::EventLossStats> {
+        self.audio.event_loss_stats()
     }
 }
 
@@ -1304,6 +1318,10 @@ impl<P: Plugin> ErasedPlugin for Erased<P> {
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         self.0.drain_output_reports(out);
     }
+
+    fn event_loss_stats(&mut self) -> Option<crate::EventLossStats> {
+        self.0.event_loss_stats()
+    }
 }
 
 /// Erases a concrete [`Plugin`] into the boxed [`ErasedPlugin`] the
@@ -1486,6 +1504,10 @@ impl ErasedAudioPlugin for AudioFaceFromErased {
     }
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         self.0.drain_output_reports(out);
+    }
+
+    fn event_loss_stats(&mut self) -> Option<crate::EventLossStats> {
+        self.0.event_loss_stats()
     }
 }
 

@@ -182,7 +182,7 @@ fn require_observed_gain(endpoint: &mut PluginEndpoint, input: &[[f32; FRAMES]; 
 #[test]
 #[ignore = "requires the opted-in first-party cdylib and generic CLAP L1 runner"]
 fn negotiated_state_and_zero_tail_on_one_clap_instance() {
-    assert_eq!(wire::WIRE_VERSION, 19);
+    assert_eq!(wire::WIRE_VERSION, 20);
     let (_stage, runner, launch) = stage_first_party_fixture();
     let mut host = PluginHost::new();
     let legacy = open_with_legacy_state(&mut host, &runner, &launch, EXPECTED);

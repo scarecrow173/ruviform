@@ -526,6 +526,27 @@ pub trait PluginProcessor {
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         let _ = out;
     }
+
+    /// Snapshot of adapter-observed event loss, or `None` if this
+    /// processor does not instrument that boundary. Non-RT only.
+    /// Reading it never drains reports or clears counters.
+    fn event_loss_stats(&mut self) -> Option<EventLossStats> {
+        None
+    }
+}
+
+/// Cumulative adapter-side event-loss counters for one live instance.
+/// These are loss observations, not proof of plugin-internal application.
+/// Counters saturate at u64::MAX; they are not drained on reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EventLossStats {
+    /// Canonical input events skipped by the ABI adapter.
+    pub input_skipped: u64,
+    /// Output translations or buffered reports dropped by the adapter.
+    pub output_skipped: u64,
+    /// Plugin-side output submissions visibly refused by the ABI buffer,
+    /// where the adapter supports instrumenting this refusal.
+    pub output_refused: u64,
 }
 
 #[cfg(test)]
