@@ -107,3 +107,38 @@ jobs:
           PACKAGE_ARGS: ${{ steps.scope.outputs.package_args }}
           NEED_PLUGIN_ABI: ${{ steps.scope.outputs.need_plugin_abi }}
         run: mise run verify-pr-fast
+
+  audio-attribution:
+    if: ${{ github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1978-audio-attribution' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 80e786cc17defe7dacdaa0a75f5d5470c315b653
+          persist-credentials: false
+      - name: Verify exact product SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 80e786cc17defe7dacdaa0a75f5d5470c315b653
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: 'false'
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Demux and all terminal retirement paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ruviform-plugin-host --lib result_attribution_stays_with_the_exact_mint_after_demux -- --nocapture
+          cargo test --locked -p ruviform-plugin-host --lib terminal_attribution_counts_removed_doorbells_once -- --nocapture
+      - name: Real L1 worker paired trailing cohort and terminal collector evidence
+        run: cargo test --locked -p ruviform-plugin-host --test l1_proxy_e2e audio_attribution_ -- --nocapture --test-threads=1
