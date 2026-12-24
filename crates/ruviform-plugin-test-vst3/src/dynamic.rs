@@ -36,19 +36,6 @@ enum Layout {
 }
 
 impl Layout {
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        match bytes {
-            [b'R', b'F', b'D', b'P', 1, 1, 0] => Some(Self::A),
-            [b'R', b'F', b'D', b'P', 1, 2, 0] => Some(Self::B),
-            [b'R', b'F', b'D', b'P', 1, 3, 0] => Some(Self::C),
-            _ => None,
-        }
-    }
-
-    const fn encode(self) -> [u8; 7] {
-        [b'R', b'F', b'D', b'P', 1, self as u8, 0]
-    }
-
     const fn ids(self) -> &'static [usize] {
         match self {
             Self::A => &[0, 1],
@@ -62,11 +49,72 @@ impl Layout {
     }
 }
 
+/// V1 remains initialized-only. V2 explicitly selects a pre-start state
+/// and, optionally, a controller that cannot authoritatively enumerate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StateMode {
+    Legacy,
+    Enumerated,
+    Unavailable,
+}
+
+impl StateMode {
+    const fn available(self) -> bool {
+        !matches!(self, Self::Unavailable)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FixtureState {
+    layout: Layout,
+    mode: StateMode,
+}
+
+impl FixtureState {
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let [b'R', b'F', b'D', b'P', version, layout, flag] = bytes else {
+            return None;
+        };
+        let layout = match layout {
+            1 => Layout::A,
+            2 => Layout::B,
+            3 => Layout::C,
+            _ => return None,
+        };
+        let mode = match (version, flag) {
+            (1, 0) => StateMode::Legacy,
+            (2, 0) => StateMode::Enumerated,
+            (2, 1) => StateMode::Unavailable,
+            _ => return None,
+        };
+        Some(Self { layout, mode })
+    }
+
+    const fn encode(self) -> [u8; 7] {
+        let (version, flag) = match self.mode {
+            StateMode::Legacy => (1, 0),
+            StateMode::Enumerated => (2, 0),
+            StateMode::Unavailable => (2, 1),
+        };
+        [b'R', b'F', b'D', b'P', version, self.layout as u8, flag]
+    }
+
+    const fn permits(self, lifecycle: LifecycleState) -> bool {
+        match self.mode {
+            StateMode::Legacy => matches!(lifecycle, LifecycleState::Initialized),
+            StateMode::Enumerated | StateMode::Unavailable => {
+                matches!(lifecycle, LifecycleState::Initialized | LifecycleState::Activated)
+            }
+        }
+    }
+}
+
 const NAMES: [&str; 3] = ["Gain", "Removable", "Removable"];
 const DEFAULTS: [f64; 3] = [1.0, 0.0, 0.0];
 
 struct Parameters {
     layout: Cell<Layout>,
+    mode: Cell<StateMode>,
     values: [AtomicU64; 3],
 }
 
@@ -79,14 +127,23 @@ impl Parameters {
         f64::from_bits(self.values[id].load(Ordering::Acquire))
     }
 
-    fn change_layout(&self, next: Layout) -> bool {
-        let previous = self.layout.replace(next);
+    fn state(&self) -> FixtureState {
+        FixtureState {
+            layout: self.layout.get(),
+            mode: self.mode.get(),
+        }
+    }
+
+    fn change_state(&self, next: FixtureState) -> bool {
+        let previous = self.layout.replace(next.layout);
+        let mode_changed = self.mode.replace(next.mode).available() != next.mode.available();
+        let next = next.layout;
         for (id, default) in DEFAULTS.into_iter().enumerate() {
             if previous.ids().contains(&id) != next.ids().contains(&id) {
                 self.set(id, default);
             }
         }
-        previous != next
+        previous != next || mode_changed
     }
 
     fn multiplier(&self) -> f32 {
@@ -110,6 +167,7 @@ impl TestDynamicComponent {
     pub(crate) fn new() -> Self {
         let params = Rc::new(Parameters {
             layout: Cell::new(Layout::A),
+            mode: Cell::new(StateMode::Legacy),
             values: DEFAULTS.map(|value| AtomicU64::new(value.to_bits())),
         });
         let mut events = EventScratch::empty();
@@ -206,7 +264,8 @@ impl IComponentTrait for TestDynamicComponent {
     }
 
     unsafe fn setState(&self, stream: *mut IBStream) -> tresult {
-        if self.inner.lifecycle_state() != LifecycleState::Initialized {
+        let lifecycle = self.inner.lifecycle_state();
+        if !matches!(lifecycle, LifecycleState::Initialized | LifecycleState::Activated) {
             return kResultFalse;
         }
         // SAFETY: the host owns the stream for this call.
@@ -230,10 +289,13 @@ impl IComponentTrait for TestDynamicComponent {
             }
             filled += usize::try_from(got).unwrap_or(0);
         }
-        let Some(next) = Layout::decode(&bytes[..filled]) else {
+        let Some(next) = FixtureState::decode(&bytes[..filled]) else {
             return kResultFalse;
         };
-        if self.params.change_layout(next) {
+        if !next.permits(lifecycle) {
+            return kResultFalse;
+        }
+        if self.params.change_state(next) {
             // SAFETY: the installed handler is borrowed for the component lifetime.
             if let Some(handler) = unsafe { ComRef::from_raw(self.handler.get()) } {
                 // The host may refuse the title restart. The fixture's layout has
@@ -249,7 +311,7 @@ impl IComponentTrait for TestDynamicComponent {
         let Some(stream) = (unsafe { ComRef::from_raw(stream) }) else {
             return kInvalidArgument;
         };
-        let mut bytes = self.params.layout.get().encode();
+        let mut bytes = self.params.state().encode();
         let mut written = 0;
         while written < bytes.len() {
             let remaining = &mut bytes[written..];
@@ -388,6 +450,14 @@ impl IEditControllerTrait for TestDynamicComponent {
         else {
             return kInvalidArgument;
         };
+        // Keep the reported row count, but decline the final valid row
+        // in the explicit unavailable state. The entire scan must fail;
+        // a describable prefix is not an authoritative current table.
+        if !self.params.mode.get().available()
+            && usize::try_from(index).ok() == Some(self.params.layout.get().ids().len() - 1)
+        {
+            return kResultFalse;
+        }
         // SAFETY: VST3 supplies a writable ParameterInfo out-parameter.
         let Some(info) = (unsafe { info.as_mut() }) else {
             return kInvalidArgument;
@@ -522,16 +592,46 @@ mod tests {
 
     #[test]
     fn state_blob_rejects_malformed_and_failure_mode() {
-        assert!(Layout::decode(b"RFDP\x01\x02\x00") == Some(Layout::B));
+        assert!(
+            FixtureState::decode(b"RFDP\x01\x02\x00")
+                == Some(FixtureState {
+                    layout: Layout::B,
+                    mode: StateMode::Legacy,
+                })
+        );
         for bad in [
             b"XFDP\x01\x02\x00".as_slice(),
-            b"RFDP\x02\x02\x00",
+            b"RFDP\x03\x02\x00",
+            b"RFDP\x02\x02\x02",
+            b"RFDP\x02\x04\x01",
             b"RFDP\x01\x04\x00",
             b"RFDP\x01\x02\x01",
             b"RFDP\x01\x02",
             b"RFDP\x01\x02\x00\x00",
         ] {
-            assert!(Layout::decode(bad).is_none(), "{bad:?}");
+            assert!(FixtureState::decode(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn all_versioned_state_blobs_round_trip_and_respect_pre_start_scope() {
+        for (version, flag, mode) in [
+            (1, 0, StateMode::Legacy),
+            (2, 0, StateMode::Enumerated),
+            (2, 1, StateMode::Unavailable),
+        ] {
+            for layout in [Layout::A, Layout::B, Layout::C] {
+                let expected = [b'R', b'F', b'D', b'P', version, layout as u8, flag];
+                let decoded = FixtureState::decode(&expected).unwrap();
+                assert!(decoded == (FixtureState { layout, mode }));
+                assert_eq!(decoded.encode(), expected);
+                assert!(decoded.permits(LifecycleState::Initialized));
+                assert_eq!(
+                    decoded.permits(LifecycleState::Activated),
+                    mode != StateMode::Legacy
+                );
+                assert!(!decoded.permits(LifecycleState::Processing));
+            }
         }
     }
 }
