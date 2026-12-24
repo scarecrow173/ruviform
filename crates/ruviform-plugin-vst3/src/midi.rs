@@ -15,7 +15,8 @@
 //!
 //! | Canonical `MidiKind` | VST3 `Event::type` | Notes |
 //! | --- | --- | --- |
-//! | `NoteOn` | `kNoteOnEvent` | velocity `u32` → `f32` normalized `[0,1]` |
+//! | `NoteOn` (velocity > 0) | `kNoteOnEvent` | velocity `u32` → `f32` normalized `[0,1]` |
+//! | `NoteOn` (velocity = 0, outgoing) | `kNoteOffEvent` | legacy MIDI1 release, no fabricated velocity/ID |
 //! | `NoteOff` | `kNoteOffEvent` | same velocity narrowing |
 //! | `PolyPressure` | `kPolyPressureEvent` | pressure `u32` → `f32` |
 //! | `ControlChange` | `kLegacyMIDICCOutEvent` | `controlNumber` = controller |
@@ -252,7 +253,7 @@ pub(crate) fn outgoing_event(
         )
     };
     match midi.kind {
-        MidiKind::NoteOn { key, velocity } => Some(event(
+        MidiKind::NoteOn { key, velocity } if velocity != 0 => Some(event(
             enum_to_u16(EventTypes_::kNoteOnEvent),
             Event__type0 {
                 noteOn: NoteOnEvent {
@@ -265,7 +266,9 @@ pub(crate) fn outgoing_event(
                 },
             },
         )),
-        MidiKind::NoteOff { key, velocity } => Some(event(
+        // Canonical legacy MIDI1 NoteOn(0) is a release in the shared
+        // ledger. Carry that meaning in the VST3 type, not just its velocity.
+        MidiKind::NoteOff { key, velocity } | MidiKind::NoteOn { key, velocity } => Some(event(
             enum_to_u16(EventTypes_::kNoteOffEvent),
             Event__type0 {
                 noteOff: NoteOffEvent {
