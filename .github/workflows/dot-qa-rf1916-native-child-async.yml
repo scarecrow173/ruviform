@@ -13,7 +13,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TERM_COLOR: never
   GIT_TERMINAL_PROMPT: '0'
-  FORK_SHA: a5331aef36d00cbe9e67316afc4af9bd9ba87a41
+  FORK_SHA: 991ab69209bcf7268c1cba9c76425156a72459a8
   OLD_SHA: a091c70f35f5cdb0a328c60b6df2e48114be515d
 jobs:
   native-child:
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: scarecrow173/gpui-standalone
-          ref: a5331aef36d00cbe9e67316afc4af9bd9ba87a41
+          ref: 991ab69209bcf7268c1cba9c76425156a72459a8
           fetch-depth: 0
           persist-credentials: false
       - name: Exact native fork identity and toolchain
@@ -42,13 +42,33 @@ jobs:
         timeout-minutes: 35
         run: |
           set -euo pipefail
+          failed=0
           for mode in 0 1; do
-            GPUI_DISABLE_DIRECT_COMPOSITION="$mode" cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::native_child_repaint_tests::native_child_async_repaint -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee "child-$mode.log"
-            grep -F 'async child repaint: clip=false' "child-$mode.log"
-            grep -F 'async child repaint: clip=true' "child-$mode.log"
-            grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' "child-$mode.log"
+            if GPUI_DISABLE_DIRECT_COMPOSITION="$mode" cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::native_child_repaint_tests::native_child_async_repaint -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee "child-$mode.log" &&
+              grep -F 'async child repaint: clip=false' "child-$mode.log" &&
+              grep -F 'async child repaint: clip=true' "child-$mode.log" &&
+              grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' "child-$mode.log"; then
+              :
+            else
+              failed=1
+            fi
           done
-          cargo test --locked -p gpui_renderer_d3d11 --features native-child-windows --test native_children -- --nocapture
+          exit "$failed"
+      - name: Combined exact native region and capture regression
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FORK_SHA"
+          cargo test --locked -p gpui_renderer_d3d11 --features native-child-windows --test native_children -- --nocapture 2>&1 | tee regions.log
+          grep -E '^test result: ok\. 3 passed; 0 failed; 0 ignored' regions.log
+          cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::capture_tests:: -- --nocapture 2>&1 | tee capture.log
+          grep -F 'test events::capture_tests::native_hwnd_chord_release_and_external_transfer ... ok' capture.log
+          grep -F 'test events::capture_tests::self_transition_requires_matching_gaining_and_current_owner ... ok' capture.log
+          grep -E '^test result: ok\. 4 passed; 0 failed; 0 ignored' capture.log
+          testcase=capture_loss_releases_hitbox_without_clicking_or_resurrecting_drag
+          cargo test --locked -p gpui --lib "$testcase" -- --nocapture 2>&1 | tee core.log
+          grep -E "^test .*::$testcase \.\.\. ok" core.log
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' core.log
       - name: Negative control - actual old ValidateRect path in real GPUI parent
         if: steps.positive.outcome == 'success'
         timeout-minutes: 10
