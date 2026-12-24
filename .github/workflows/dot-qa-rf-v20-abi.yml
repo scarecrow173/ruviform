@@ -21,11 +21,11 @@ jobs:
       - name: Checkout exact timeout product SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 2357f41f0e72be6527fc7162bca4d0b78d623a6f
+          ref: 52b11a3410249683c7c5bf596494e43e435092c3
           persist-credentials: false
       - name: Verify SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = 2357f41f0e72be6527fc7162bca4d0b78d623a6f
+        run: test "$(git rev-parse HEAD)" = 52b11a3410249683c7c5bf596494e43e435092c3
       - name: Setup locked toolchain
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
