@@ -805,4 +805,5 @@ mod desktop {
     }
 }
 
+#[path = "dock_relocation/external.rs"]
 mod external;

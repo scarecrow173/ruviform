@@ -1,6 +1,8 @@
 use super::*;
 use crate::DockNode;
-use crate::view::{A11ySpec, AttachEpochAllocator, ComponentKey, ComponentVisualState, LabelSpec};
+use crate::view::{
+    A11ySpec, AttachEpochAllocator, ComponentKey, ComponentSpec, ComponentVisualState, LabelSpec,
+};
 use std::{cell::Cell, time::Duration};
 
 fn id(n: u64) -> ViewInstanceId {

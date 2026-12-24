@@ -5,6 +5,8 @@ use ruviform_ui::{
 };
 use std::cell::Cell;
 
+type Publication = Rc<RefCell<Option<Result<MoveReport, DockExternalFailure>>>>;
+
 const END: Duration = Duration::from_secs(1);
 
 struct Authority {
@@ -165,10 +167,7 @@ impl External {
         mount: DockExternalMount,
         now: Duration,
         reject: bool,
-    ) -> (
-        Rc<RefCell<Option<Result<MoveReport, DockExternalFailure>>>>,
-        Rc<Cell<usize>>,
-    ) {
+    ) -> (Publication, Rc<Cell<usize>>) {
         let result = Rc::new(RefCell::new(None));
         let sink = result.clone();
         let authority = self.authority.clone();

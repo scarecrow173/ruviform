@@ -3,8 +3,16 @@
 //! originating workspace/token. Neither the SDK nor the adapter owns a copy
 //! of the consumer's live layout.
 
-use super::*;
+use super::{
+    DockMountReceipt, DockOperation, DockProjection, DockTarget, DockTree, DockView, DockWorkspace,
+    Error, Interaction, MoveReport, MoveToken, Pending, ViewInstanceId, project,
+};
+use crate::behavior::CommandIntent;
+use crate::dock::relocation_interaction::DockChange;
+use crate::view::{AttachEpoch, ViewHost};
+use crate::{UiError, WindowId};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 /// Identity of an already published endpoint host, not a model/layout id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

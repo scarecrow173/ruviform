@@ -178,11 +178,14 @@ fn publish_pair(
             slot.view = Some(stage.view.clone());
         }
     }
-    for stage in pair {
-        stage.root.update(cx, |root, cx| {
-            root.content = stage.view.into();
-            cx.notify();
+    for stage in &pair {
+        stage.root.update(cx, |root, _| {
+            root.content = stage.view.clone().into();
         });
+    }
+    // Both root contents are swapped before either root is notified.
+    for stage in pair {
+        stage.root.update(cx, |_, cx| cx.notify());
     }
     report
 }
