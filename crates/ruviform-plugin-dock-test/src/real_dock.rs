@@ -305,6 +305,16 @@ impl PluginFormat {
         }
     }
 
+    /// The real embedded fixture editor's registered HWND class. The
+    /// window class is queryable cross-process; child caption text need
+    /// not be (GetWindowTextW is limited for foreign controls).
+    fn editor_hwnd_class(self) -> &'static str {
+        match self {
+            Self::Vst3 => "RuviformTestEditor",
+            Self::Clap => "RuviformClapTestEditor",
+        }
+    }
+
     /// The L1 runner executable name this format's out-of-process
     /// route spawns (`<name>{EXE_SUFFIX}` resolved as a
     /// `current_exe` sibling).
@@ -1253,6 +1263,7 @@ struct OosRoute {
     descriptor: PluginDescriptor,
     /// The L1 runner executable the route spawns.
     program: std::ffi::OsString,
+    editor_class: &'static str,
 }
 
 /// Bound on `Instantiate` retries after a pre-mint
@@ -1366,6 +1377,7 @@ fn probe_out_of_process_route(
     floating.then_some(OosRoute {
         descriptor,
         program,
+        editor_class: format.editor_hwnd_class(),
     })
 }
 
@@ -16135,22 +16147,134 @@ fn runner_window_attribution_refuses_preexisting_or_ambiguous_children() {
     assert_eq!(new_runner_pid(&[11], &[11, 12, 13]), None);
 }
 
+/// Attribute a real embedded fixture editor by native class, immediate
+/// parent, PID and UI-thread identity. Cross-process GetWindowTextW is
+/// not a reliable child-control identity oracle; retain it as diagnostics.
+fn fixture_child_matches(
+    child: &ChildWindowFacts,
+    observation: &ChildWindowObservation,
+    pid: u32,
+    editor_class: &str,
+) -> bool {
+    if !child.attach.parent_matches
+        || !child.attach.alive
+        || child.thread_id != observation.container_thread
+    {
+        return false;
+    }
+    let facts = oschild::inventory(child.hwnd);
+    facts.alive
+        && facts.process_id == Some(pid)
+        && facts.thread_id == Some(observation.container_thread)
+        && facts
+            .class_name
+            .as_ref()
+            .is_ok_and(|class| class.as_str() == editor_class)
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires built real VST3/CLAP fixture and L1 runner artifacts"]
+fn native_l1_floating_window_roundtrip_real_abi() {
+    for format in [PluginFormat::Vst3, PluginFormat::Clap] {
+        let program = l1_runner_program(format).expect("dedicated L1 runner artifact");
+        let fixture = PathBuf::from(&program)
+            .parent()
+            .expect("runner parent directory")
+            .join(format.fixture_lib_name());
+        let library = PluginLibrary::load(format, &fixture)
+            .unwrap_or_else(|error| panic!("load real editor fixture: {error}"));
+        let descriptor = library
+            .descriptors()
+            .iter()
+            .find(|d| d.name == "test_editor")
+            .copied()
+            .expect("real test_editor descriptor");
+        let mut host = PluginHost::new();
+        let mut spec = OutOfProcessSpec::new(descriptor, program.clone());
+        spec.isolation = OutOfProcessIsolation::Dedicated;
+        host.register_out_of_process(spec).unwrap();
+        let before = ospres::runner_children(&program).unwrap();
+        let handle = oos_instantiate(&mut host, descriptor.id).unwrap();
+        let pid = new_runner_pid(&before, &ospres::runner_children(&program).unwrap())
+            .expect("one newly spawned dedicated runner");
+
+        let mut steps = Vec::new();
+        let mut failure = None;
+        assert!(
+            oos_drive_to_processing(&mut host, handle, &mut steps, &mut failure),
+            "{failure:?}; {steps:?}"
+        );
+        let mut sessions = PluginEditorSessions::new();
+        let id = sessions.begin_session(handle).unwrap();
+        let session = sessions.session_mut(id).unwrap();
+        session
+            .open(
+                &mut L1EditorOps::new(&mut host, handle),
+                &ParentSlotLease::new(0),
+                editor_size(),
+                AttachMode::Floating,
+            )
+            .unwrap();
+        let editor_class = format.editor_hwnd_class();
+        let (container, observation) = oos_observe_floating_window(pid, editor_class).unwrap();
+        let editor = observation
+            .children
+            .iter()
+            .find(|child| fixture_child_matches(child, &observation, pid, editor_class))
+            .expect("real embedded fixture child")
+            .hwnd;
+        // Open establishes the HWND; visibility is a separate explicit
+        // verb in this ownerless topology. The native visibility flag is
+        // not a claim about physical screen pixels or focus.
+        for visible in [true, false, true] {
+            session
+                .set_visibility(&mut L1EditorOps::new(&mut host, handle), visible)
+                .unwrap();
+            assert!(wait_real_condition(
+                || oschild::observe(container).children.iter().any(|child| {
+                    child.hwnd == editor
+                        && child.attach.alive
+                        && child.attach.parent_matches
+                        && child.attach.visible == visible
+                }),
+                OOS_NOTIFY_TIMEOUT,
+            ));
+        }
+        eprintln!(
+            "real ABI {}: runner={pid}, container={container}, children={}",
+            descriptor.id,
+            observation.children.len()
+        );
+        session
+            .close(&mut L1EditorOps::new(&mut host, handle))
+            .unwrap();
+        assert!(oos_wait_floating_gone(pid));
+        host.execute(HostCommand::StopProcessing { handle })
+            .unwrap();
+        host.execute(HostCommand::Deactivate { handle }).unwrap();
+        host.execute(HostCommand::Destroy { handle }).unwrap();
+    }
+}
+
 /// Bounded poll of the exact child and class. The general 256-window
 /// presentation prefix is not an existence oracle. Both a missing and an
 /// ambiguous container are errors, including for a hidden floating window.
-fn oos_observe_floating_window(pid: u32) -> Result<(u64, ChildWindowObservation), String> {
+fn oos_observe_floating_window(
+    pid: u32,
+    editor_class: &str,
+) -> Result<(u64, ChildWindowObservation), String> {
     let deadline = Instant::now() + OOS_NOTIFY_TIMEOUT;
     loop {
         let windows = ospres::windows_for_process_class(pid, OOS_CONTAINER_CLASS)?;
         match windows.as_slice() {
             [window] => {
                 let observation = oschild::observe(*window);
-                if observation.children.iter().any(|child| {
-                    child.attach.parent_matches
-                        && child.attach.alive
-                        && child.thread_id == observation.container_thread
-                        && child.title.starts_with("rvf-test-editor-attach-")
-                }) {
+                if observation
+                    .children
+                    .iter()
+                    .any(|child| fixture_child_matches(child, &observation, pid, editor_class))
+                {
                     return Ok((*window, observation));
                 }
             }
@@ -16665,7 +16789,7 @@ fn oos_session_body(
     if attached_ok {
         match runner_pid
             .ok_or_else(|| "no proven runner PID".to_string())
-            .and_then(oos_observe_floating_window)
+            .and_then(|pid| oos_observe_floating_window(pid, route.editor_class))
         {
             Ok((container, observation)) => {
                 let child_hwnds: Vec<u64> = observation.children.iter().map(|c| c.hwnd).collect();
@@ -18326,7 +18450,7 @@ fn oos_rt_boundary_body(
     if attached_ok {
         match runner_pid
             .ok_or_else(|| "no proven runner PID".to_string())
-            .and_then(oos_observe_floating_window)
+            .and_then(|pid| oos_observe_floating_window(pid, route.editor_class))
         {
             Ok((container, observation)) => {
                 let child_hwnds: Vec<u64> = observation.children.iter().map(|c| c.hwnd).collect();
