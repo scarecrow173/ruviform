@@ -10,13 +10,13 @@ publish.workspace = true
 [features]
 default = []
 # `logging` — Issue #276 (OBS-01) generic logging adapter on the standard
-# `tracing`/`tracing-subscriber`/`tracing-appender` stack. Off by default so
+# `tracing`/`tracing-subscriber` stack. Off by default so
 # the core counter pair keeps zero external dependencies; enabling it is the
 # only thing that pulls the tracing stack into the build.
 logging = [
     "dep:tracing",
     "dep:tracing-subscriber",
-    "dep:tracing-appender",
+    "dep:time",
 ]
 # `tracing-export` — Issue #278 (OBS-03) `ObservationBatch`/`DiagnosticsEvent`
 # → `tracing` event conversion. Off by default and independent of `logging`:
@@ -53,11 +53,9 @@ tracing-subscriber = { version = "0.3", optional = true, features = [
     "json",
     "std",
 ] }
-# `tracing-appender` — `RollingFileAppender` rotation + `max_log_files`
-# retention (0.2.3+). The bounded writer itself is implemented in-crate (ADR
-# `issue-276-logging-adapter-bounded-writer-ownership-and-build-time-sink-resilienc`)
-# because `non_blocking` exposes no drop/failure observability.
-tracing-appender = { version = "0.2.3", optional = true }
+# `time` provides UTC calendar fields for the fallible rolling writer.
+# Already locked via the tracing stack; no OS clock/rotation type leaks.
+time = { version = "0.3", optional = true }
 
 [dev-dependencies]
 ruviform-test-support = { path = "../ruviform-test-support" }

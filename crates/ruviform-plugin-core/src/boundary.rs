@@ -1652,6 +1652,10 @@ pub enum HostError {
     StateTooLarge,
     /// A native editor window disappeared during the operation.
     WindowLost,
+    /// A block was not processed: this instance was executing a
+    /// non-RT state capture or restore at a serialized block boundary.
+    /// The caller must not interpret the fallback as plugin output.
+    StateOperationInProgress,
     /// A `plugin_id` was registered twice — e.g. the same id claimed
     /// by both an in-process factory and an out-of-process spec.
     DuplicatePluginId,
@@ -1728,6 +1732,9 @@ impl fmt::Display for HostError {
             }
             Self::StateTooLarge => f.write_str("plugin state exceeds the L1 frame budget"),
             Self::WindowLost => f.write_str("native editor window was lost"),
+            Self::StateOperationInProgress => {
+                f.write_str("plugin block skipped during state operation")
+            }
             Self::DuplicatePluginId => f.write_str("plugin id already registered"),
             Self::InstanceLimit => f.write_str("child instance registry is full"),
             Self::EndpointUnavailable => {

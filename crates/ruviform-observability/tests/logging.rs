@@ -226,7 +226,7 @@ fn text_sink_writes_human_readable_line() {
     assert!(content.contains("text event"), "got: {content}");
 }
 
-// Upstream `tracing-appender` retention (`prune_old_logs`) orders
+// The rolling writer's retention orders
 // candidates by `Metadata::created()` (birth time), not by the date in
 // the file name. Seed files written back-to-back can share one
 // timestamp tick on filesystems with coarse granularity, leaving the

@@ -598,8 +598,8 @@ struct HeldCommand {
 /// instance-creating `CreateInstance`, the self-quiescing
 /// `DestroyInstance` (its own `destroy_pending` admission gate cuts
 /// the line ahead of held work), and the RT `BlockIn` data plane — a
-/// separate [`Message`], never a [`WireCommand`], that stays
-/// unsynchronized by design. Off Windows a control op finishes inline
+/// separate [`Message`], never a [`WireCommand`]. It stays
+/// unsynchronized except for a target instance's state exchange. Off Windows a control op finishes inline
 /// and serialization is trivially satisfied, so the predicate is
 /// Windows-only like the hold itself.
 #[cfg(windows)]
@@ -755,6 +755,22 @@ enum PendingOp {
     DrainDirtyNotices,
     /// `DrainParamNotices` — backlog + invalidate + chunk.
     DrainParamNotices,
+}
+
+#[cfg(windows)]
+impl PendingOp {
+    /// Calls which exchange bytes with plugin state. The agreed mode
+    /// already requires a non-processing boundary; include it here for
+    /// defence in depth if the command eligibility is ever extended.
+    const fn needs_audio_quiescence(self) -> bool {
+        matches!(
+            self,
+            Self::SaveState
+                | Self::RestoreState
+                | Self::CaptureAdHoc { .. }
+                | Self::CaptureAgreed { .. }
+        )
+    }
 }
 
 /// What a kind-specific runner supplies the shared [`serve`] loop:
@@ -1195,6 +1211,11 @@ struct InstanceEntry {
     /// records an *opened* surface.
     #[cfg(windows)]
     inflight_control: u32,
+    /// State exchange on the owner thread, from marshal admission to
+    /// post-hook completion. The command-thread block loop checks this
+    /// plain per-entry flag: no callback wait, lock or global pause.
+    #[cfg(windows)]
+    state_operation_pending: bool,
     /// A `DestroyInstance` arrived while a control op was still
     /// marshaled: teardown is deferred until the instance's ops have
     /// *all* drained — [`Runner::control_reply`] runs
@@ -1616,7 +1637,9 @@ impl Runner {
         // like `StartProcessing`/`GetParameterSnapshot` would otherwise
         // validate against the stale pre-transaction state. Only the
         // RT `BlockIn` data plane (a separate `Message`) stays
-        // unsynchronized; off Windows a control op finishes inline and
+        // unsynchronized for ordinary control verbs. State exchange
+        // explicitly suspends this instance's BlockIn path until its
+        // owner-thread completion; off Windows a control op finishes inline and
         // serializes by construction.
         #[cfg(windows)]
         if is_instance_entry_command(&command)
@@ -1737,6 +1760,12 @@ impl Runner {
             reply_tx,
         ) {
             Ok(()) => {
+                // The current command thread has already finished any
+                // earlier process block. Before reading another BlockIn,
+                // publish this state-operation gate in the same entry.
+                // An error to enqueue does not arm it. Other instances
+                // and ordinary GUI verbs keep their existing data path.
+                entry.state_operation_pending = op.needs_audio_quiescence();
                 pending_control.insert(
                     reply_id,
                     PendingControl {
@@ -1919,6 +1948,12 @@ impl Runner {
         let finished = self.instances.get_mut(&instance).map(|entry| {
             entry.inflight_control = entry.inflight_control.saturating_sub(1);
             let result = entry.finish_control(op, result);
+            if op.needs_audio_quiescence() {
+                // The entire ABI state exchange, including VST3 readback
+                // and controller fold, has returned. Release on either
+                // success or failure: failure is not a rollback promise.
+                entry.state_operation_pending = false;
+            }
             (result, entry.destroy_pending)
         });
         let Some((result, deferred_destroy)) = finished else {
@@ -2092,6 +2127,8 @@ impl Runner {
                 audio: faces.audio,
                 #[cfg(windows)]
                 inflight_control: 0,
+                #[cfg(windows)]
+                state_operation_pending: false,
                 destroy_pending: false,
                 pending_destroy_seqs: Vec::new(),
                 held_control: VecDeque::new(),
@@ -2273,6 +2310,15 @@ impl Runner {
         match self.instances.get_mut(&instance) {
             // Do not run blocks against a face awaiting teardown.
             Some(entry) if entry.destroy_pending => Err(HostError::InvalidHandle),
+            #[cfg(windows)]
+            Some(entry)
+                if entry.state_operation_pending
+                    && entry.lifecycle.state() == LifecycleState::Processing =>
+            {
+                // No process hook or input event was delivered for this
+                // doorbell; the host completes its slot with typed fallback.
+                Err(HostError::StateOperationInProgress)
+            }
             Some(entry) => entry.process_block(seq, events_scratch),
             None => Err(HostError::InvalidHandle),
         }

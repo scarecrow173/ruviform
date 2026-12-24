@@ -95,13 +95,12 @@ pub enum SinkDestination {
     /// [`RotationPeriod::Never`] there is no date component, so the names
     /// are `{filename_prefix}` / `{filename_prefix}.{filename_suffix}`.
     ///
-    /// Retention is delegated to the appender's built-in `max_log_files`
-    /// mechanism: when the appender is constructed and at each rotation,
-    /// files matching the prefix *and* the suffix (non-directory,
-    /// non-symlink) are deleted oldest-first until at most `max_files`
-    /// remain. Note the upstream caveat that the retained count can
-    /// occasionally dip *below* the maximum; `max_files` is a cap, not a
-    /// guaranteed minimum.
+    /// Retention runs after successfully opening a generation: matching
+    /// regular files (prefix and suffix) are removed oldest-first, up to
+    /// the configured cap. The active file is never a prune candidate.
+    /// If opening a new generation fails, no event is written to the
+    /// stale file; the worker counts the failure and retries on the next
+    /// event. Retention I/O errors remain best-effort diagnostics.
     ///
     /// `queue_capacity` bounds how many formatted events may wait in memory
     /// for the sink's background worker; events arriving beyond that bound
@@ -117,9 +116,8 @@ pub enum SinkDestination {
         /// Optional extension-like suffix appended after the rotation
         /// date, producing `{prefix}.{rotation-date}.{suffix}` file names
         /// (e.g. `Some("log")` → `app.2026-11-04.log`). `None` keeps the
-        /// original `{prefix}.{rotation-date}` naming. The value is passed
-        /// verbatim to `tracing_appender`'s `filename_suffix` — supply the
-        /// bare extension without a leading dot.
+        /// original `{prefix}.{rotation-date}` naming. Supply the bare
+        /// extension without a leading dot.
         filename_suffix: Option<String>,
         /// How often a new file is started (daily / hourly / minutely /
         /// never).

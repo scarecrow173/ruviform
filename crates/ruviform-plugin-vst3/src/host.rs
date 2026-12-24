@@ -3344,6 +3344,15 @@ fn map_process_context(
 }
 
 impl Vst3AudioPlugin {
+    fn accumulate_input_stats(&mut self, stats: MidiBridgeStats) {
+        self.midi_stats.translated = self.midi_stats.translated.saturating_add(stats.translated);
+        self.midi_stats.skipped = self.midi_stats.skipped.saturating_add(stats.skipped);
+        self.midi_stats.param_routed = self
+            .midi_stats
+            .param_routed
+            .saturating_add(stats.param_routed);
+    }
+
     /// `process` → `IAudioProcessor::process(ProcessData)` — see the
     /// module docs for the input bounce, direct output wiring, event
     /// queues and `processContext` mapping. Exactly one input bus and
@@ -3394,15 +3403,7 @@ impl Vst3AudioPlugin {
         // `IMidiMapping` snapshot routes to parameters.
         let param_stats =
             fill_param_queues(&self.event_queues, events, frames, self.midi_map.as_ref());
-        self.midi_stats.translated = self
-            .midi_stats
-            .translated
-            .saturating_add(param_stats.translated);
-        self.midi_stats.skipped = self.midi_stats.skipped.saturating_add(param_stats.skipped);
-        self.midi_stats.param_routed = self
-            .midi_stats
-            .param_routed
-            .saturating_add(param_stats.param_routed);
+        self.accumulate_input_stats(param_stats);
         // Translate canonical MIDI events into the preallocated
         // `IEventList` — `ParamValue`/unknown kinds are not MIDI and
         // are not counted; mapping-routed events are suppressed here
@@ -3416,9 +3417,7 @@ impl Vst3AudioPlugin {
                 self.sample_rate,
                 self.midi_map.as_ref(),
             );
-            self.midi_stats.translated =
-                self.midi_stats.translated.saturating_add(stats.translated);
-            self.midi_stats.skipped = self.midi_stats.skipped.saturating_add(stats.skipped);
+            self.accumulate_input_stats(stats);
         }
 
         let mut process_context = map_process_context(transport, self.sample_rate);
@@ -6484,7 +6483,7 @@ mod tests {
         let events = [note, foreign];
         let list = EventList::new(&events, FRAMES_U32).unwrap();
         assert_eq!(plugin.event_loss_stats().unwrap().input_skipped, 0);
-        for _ in 0..MAX_EVENTS_PER_BLOCK + 1 {
+        for _ in 0..=MAX_EVENTS_PER_BLOCK {
             let (result, _) = drive_block(&mut *plugin, list, None);
             assert_eq!(result.status, ProcessStatus::Continue);
         }

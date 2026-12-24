@@ -202,7 +202,9 @@ use crate::{
 /// the v18/v19 Hello and SHM version checks reject mixed peers. There is no
 /// version negotiation or implicit fallback to scanning or block results.
 /// `20` adds explicit state-size and native-window-loss replies,
-/// and adapter event-loss diagnostics. Host and runner update together.
+/// adapter event-loss diagnostics, and explicit per-instance state-operation
+/// block rejection (rf#1958). No ABI state hook runs on the audio thread.
+/// Host and runner update together.
 pub const WIRE_VERSION: u16 = 20;
 
 /// `Hello.capabilities` bit 0 — the child advertises it implements
@@ -3499,6 +3501,10 @@ pub fn encode_host_error(error: &HostError, out: &mut Vec<u8>) -> Result<(), Wir
             push_u8(out, 13);
             Ok(())
         }
+        HostError::StateOperationInProgress => {
+            push_u8(out, 14);
+            Ok(())
+        }
         _ => Err(WireError::UnsupportedVariant),
     };
     if let Err(e) = result {
@@ -3539,6 +3545,7 @@ pub fn decode_host_error(reader: &mut Reader<'_>) -> Result<HostError, WireError
         11 => Ok(HostError::PermissionDenied),
         12 => Ok(HostError::StateTooLarge),
         13 => Ok(HostError::WindowLost),
+        14 => Ok(HostError::StateOperationInProgress),
         _ => Err(WireError::Malformed),
     }
 }
@@ -5586,7 +5593,6 @@ mod tests {
             // Wire v12 (rf#1071) — instance-scoped provenance query.
             (Command::QueryProvenance, 0),
             (Command::QueryDeclaredTail, 0),
-            (Command::QueryEventLoss, 0),
             // Wire v13 (rf#1090) — parameter snapshot query/refresh.
             (Command::GetParameterSnapshot, 0),
             (Command::ReenumerateParameters, 0),
@@ -7460,6 +7466,12 @@ mod tests {
 
     #[test]
     fn event_loss_reply_distinguishes_measured_from_unavailable() {
+        let command = Message::Command {
+            seq: 4,
+            instance: 1,
+            cmd: Command::QueryEventLoss,
+        };
+        assert_eq!(roundtrip(&command), command);
         for stats in [
             None,
             Some(crate::EventLossStats::default()),
@@ -7486,6 +7498,18 @@ mod tests {
             seq: 3,
             instance: 1,
             result: Err(HostError::WindowLost),
+        };
+        let mut frame = Vec::new();
+        encode(&message, &mut frame).unwrap();
+        assert_eq!(decode(&frame).unwrap(), message);
+    }
+
+    #[test]
+    fn state_operation_rejection_roundtrips() {
+        let message = Message::Reply {
+            seq: 1 << 63,
+            instance: 1,
+            result: Err(HostError::StateOperationInProgress),
         };
         let mut frame = Vec::new();
         encode(&message, &mut frame).unwrap();

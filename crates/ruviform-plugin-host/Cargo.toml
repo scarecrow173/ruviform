@@ -69,6 +69,11 @@ path = "src/bin/l1-test-worker.rs"
 name = "l1-test-video-worker"
 path = "src/bin/l1-test-video-worker.rs"
 
+# Hidden real Win32 parent lifetime regression through the L1 runner.
+# This feature is test-only; product host remains GUI-toolkit-neutral.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 ruviform-test-support = { path = "../ruviform-test-support" }
 assert_no_alloc = "1.1"
