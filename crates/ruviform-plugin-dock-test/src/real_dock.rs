@@ -16370,7 +16370,9 @@ fn wait_attached_pump_delivery(
         let counters = host.audio_counters(handle)?;
         let matched = pump_matched_lower_bound(
             calls,
-            counters.passthrough_submits.saturating_sub(start_passthrough),
+            counters
+                .passthrough_submits
+                .saturating_sub(start_passthrough),
             counters.dropped_submits.saturating_sub(start_dropped),
         );
         if matched > 0 {
@@ -18363,14 +18365,7 @@ fn oos_rt_boundary_body(
 
     if attached_ok && failure.is_none() {
         let matched = attached_start.and_then(|(calls, passthrough, dropped)| {
-            wait_attached_pump_delivery(
-                &host,
-                handle,
-                &completed,
-                calls,
-                passthrough,
-                dropped,
-            )
+            wait_attached_pump_delivery(&host, handle, &completed, calls, passthrough, dropped)
         });
         if let Some(matched) = matched {
             steps.push(json!({
