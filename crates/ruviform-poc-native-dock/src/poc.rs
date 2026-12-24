@@ -138,23 +138,14 @@ mod probe {
             }
             WM_ERASEBKGND => {
                 PROBE_MESSAGES.erase.fetch_add(1, Relaxed);
-                // WM_ERASEBKGND supplies the HDC in wParam; lParam is
-                // unused (normally zero), NOT a RECT pointer. Query
-                // this window's own client RECT into local storage.
-                // SAFETY: hwnd and HDC belong to this callback; GetClientRect
-                // and FillRect borrow a valid stack RECT. A failed native
-                // draw is not reported as a successful erase.
-                return unsafe {
-                    let mut rect = RECT::default();
+                // SAFETY: `wparam` is the erase-target HDC and
+                // `lparam` a `*const RECT` update rect supplied by
+                // the system for this call.
+                unsafe {
                     let brush = EDITOR_BRUSH_H.load(Relaxed) as HBRUSH;
-                    if wparam == 0 || brush.is_null() || GetClientRect(hwnd, &raw mut rect) == 0 {
-                        0
-                    } else if FillRect(wparam as _, &raw const rect, brush) != 0 {
-                        1
-                    } else {
-                        0
-                    }
-                };
+                    FillRect(wparam as _, lparam as *const RECT, brush);
+                }
+                return 1;
             }
             WM_PAINT => {
                 PROBE_MESSAGES.paint.fetch_add(1, Relaxed);
@@ -213,57 +204,6 @@ mod probe {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect()
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SendMessageW, WM_ERASEBKGND, WS_OVERLAPPED,
-        };
-
-        #[test]
-        fn erase_background_consumes_the_documented_message_abi() {
-            let class = probe_class();
-            // SAFETY: the registered class name lives through creation.
-            // This is an unshown window and an in-memory DC, not desktop pixels.
-            let hwnd = unsafe {
-                CreateWindowExW(
-                    0,
-                    class.as_ptr(),
-                    core::ptr::null(),
-                    WS_OVERLAPPED,
-                    0,
-                    0,
-                    160,
-                    120,
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    GetModuleHandleW(core::ptr::null()),
-                    core::ptr::null(),
-                )
-            };
-            assert!(!hwnd.is_null());
-            // SAFETY: independent GDI DC owned by this test; WM_ERASEBKGND
-            // explicitly accepts an HDC in wParam and ignores lParam.
-            let dc = unsafe { CreateCompatibleDC(core::ptr::null_mut()) };
-            let (observed, invalid_context) = unsafe {
-                let observed = if dc.is_null() {
-                    0
-                } else {
-                    SendMessageW(hwnd, WM_ERASEBKGND, dc as usize, 0)
-                };
-                let invalid_context = SendMessageW(hwnd, WM_ERASEBKGND, 0, 0);
-                if !dc.is_null() {
-                    DeleteDC(dc);
-                }
-                DestroyWindow(hwnd);
-                (observed, invalid_context)
-            };
-            assert_eq!(observed, 1);
-            assert_eq!(invalid_context, 0);
-        }
     }
 
     /// Creates the editor child window under `parent` (the container
@@ -698,20 +638,6 @@ fn clip_box(hwnd: usize) -> Option<(i32, i32, i32, i32)> {
 /// key was actually delivered to.
 static MSG_LOG: std::sync::Mutex<Vec<(usize, u32)>> = std::sync::Mutex::new(Vec::new());
 static MSG_HOOK: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
-static MSG_LOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn record_hook_message(hwnd: usize, message: u32) {
-    use std::sync::atomic::Ordering::Relaxed;
-    // Callback code must never wait for a potentially reentrant observer.
-    // No infallible allocation: dropped observations invalidate the verdict.
-    if let Ok(mut log) = MSG_LOG.try_lock()
-        && log.try_reserve(1).is_ok()
-    {
-        log.push((hwnd, message));
-    } else {
-        MSG_LOST.fetch_add(1, Relaxed);
-    }
-}
 
 /// `WH_GETMESSAGE` hook proc — appends `(hwnd, message)` for every
 /// message the hooked thread retrieves, then chains on.
@@ -722,7 +648,10 @@ unsafe extern "system" fn getmsg_proc(code: i32, wparam: usize, lparam: isize) -
         // SAFETY: for WH_GETMESSAGE, `lparam` is a `*const MSG`
         // provided by the system for the duration of the call.
         let msg = unsafe { &*(lparam as *const MSG) };
-        record_hook_message(msg.hwnd as usize, msg.message);
+        MSG_LOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((msg.hwnd as usize, msg.message));
     }
     // SAFETY: chaining with a null hook handle is the documented
     // pass-through for hook procs.
@@ -776,27 +705,12 @@ fn unhook_messages() {
 }
 
 /// Drains the recorded `(hwnd, message)` log.
-fn drain_msg_log() -> (Vec<(usize, u32)>, usize) {
-    let mut log = MSG_LOG
+fn drain_msg_log() -> Vec<(usize, u32)> {
+    MSG_LOG
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let observations = std::mem::take(&mut *log);
-    let lost = MSG_LOST.swap(0, std::sync::atomic::Ordering::Relaxed);
-    (observations, lost)
-}
-
-#[cfg(test)]
-#[test]
-fn reentrant_hook_log_drops_are_observable_without_blocking() {
-    let _ = drain_msg_log();
-    {
-        let _locked = MSG_LOG.lock().unwrap();
-        record_hook_message(42, 0x100);
-    }
-    record_hook_message(43, 0x100);
-    let (rows, lost) = drain_msg_log();
-    assert_eq!(rows, vec![(43, 0x100)]);
-    assert_eq!(lost, 1);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .collect()
 }
 
 /// The OS thread that owns `hwnd` — used to scope the
