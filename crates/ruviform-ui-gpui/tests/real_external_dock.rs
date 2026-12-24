@@ -534,10 +534,11 @@ fn assert_exact_window(
         (pixels.width(), pixels.height()),
         (u32::from(independent.width), u32::from(independent.height))
     );
+    let (rgba, remainder) = pixels.pixels().as_chunks::<4>();
+    assert!(remainder.is_empty());
+    assert_eq!(rgba.len(), independent.pixels.len());
     assert!(
-        pixels
-            .pixels()
-            .chunks_exact(4)
+        rgba.iter()
             .zip(&independent.pixels)
             .all(|(a, b)| a[..3] == b[..]),
         "wrong window's X11 RGB readback"
