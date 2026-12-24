@@ -1,109 +1,100 @@
-name: pr-fast-check
+name: rf2055-qa-unmergeable
 
 on:
   pull_request:
     branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-fast-check-${{ github.event.pull_request.number }}
+  group: rf2055-qa-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  pr-fast-check:
-    name: pr-fast-check
-    if: >-
-      vars.PR_FAST_CHECK_DISABLED != '1' &&
-      !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+  real-vst3:
+    name: rf2055-real-abi (${{ matrix.os }})
+    if: github.head_ref == 'dot-qa/rf2055-vst3-abi-red-green' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       GIT_TERMINAL_PROMPT: "0"
     steps:
-      - name: Check out target commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out exact product candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.sha }}
+          ref: 38c6f089b3e517dcaab830aa8b3b4b840f2ddcd3
           fetch-depth: 0
           lfs: false
           persist-credentials: false
-
-      - name: Verify actual checkout SHA
-        uses: scarecrow173/actions/actions/verify-checkout@d6d1f54d19dac43678409b2626738dc922953ee1
-        with:
-          event-sha: ${{ github.sha }}
-
-      - name: Precheck verified PR diff and test size
-        id: precheck
-        uses: scarecrow173/actions/actions/pr-precheck@d6d1f54d19dac43678409b2626738dc922953ee1
-
-      - name: Check docs-only structure without a Rust toolchain
-        if: steps.precheck.outputs.skip == 'true'
-        run: node --test ci/summary/tests/instruction-routes.test.mjs ci/summary/tests/doc-paths.test.mjs
-
-      - name: Set up locked Rust and GNU Nextest
-        if: steps.precheck.outputs.skip != 'true'
+      - name: Verify exact source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = '38c6f089b3e517dcaab830aa8b3b4b840f2ddcd3'
+          git show -s --format='%H %T'
+      - name: Set up locked Rust
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: ${{ vars.CI_SCCACHE_DISABLE != '1' && 'rust node sccache cargo-nextest' || 'rust node cargo-nextest' }}
           cache_save: "false"
-
-      - name: Check locked GNU cargo-nextest
-        if: steps.precheck.outputs.skip != 'true'
-        shell: bash
-        run: |
-          cargo nextest --version | grep -Fx 'host: x86_64-unknown-linux-gnu'
-
       - name: Start read-only compiler cache
-        if: steps.precheck.outputs.skip != 'true' && vars.CI_SCCACHE_DISABLE != '1'
+        if: vars.CI_SCCACHE_DISABLE != '1'
         uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           mode: read-only
-
-      - name: Resolve impacted Ruviform crates
-        if: steps.precheck.outputs.skip != 'true'
-        id: scope
-        env:
-          PRECHECK_MODE: ${{ steps.precheck.outputs.mode }}
-          CHANGED_FILES: ${{ steps.precheck.outputs.changed_files }}
-        run: node ci/pr/resolve-scope.mjs
-
-      - name: Check structural contracts on full scope
-        if: steps.precheck.outputs.skip != 'true' && steps.scope.outputs.mode != 'adaptive'
-        run: mise run test-ci-static
-
-      - name: Install GPUI Ubuntu dependencies when needed
-        if: steps.precheck.outputs.skip != 'true' && steps.scope.outputs.need_gpui == 'true'
-        uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
-        with:
-          profile: build
-
-      - name: Install SDK audio and linker dependencies
-        if: steps.precheck.outputs.skip != 'true'
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
         shell: bash
-        env:
-          NEED_AUDIO: ${{ steps.scope.outputs.need_linux_audio }}
-          NEED_GPUI: ${{ steps.scope.outputs.need_gpui }}
+        run: bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends libasound2-dev libudev-dev binutils lld
+      - name: Strict target Clippy and new translation oracle
+        shell: bash
         run: |
-          packages=(binutils lld)
-          if [[ $NEED_AUDIO == true || $NEED_GPUI == true ]]; then
-            packages+=(libasound2-dev libudev-dev)
-          fi
-          bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends "${packages[@]}"
-          cc -fuse-ld=lld -Wl,--version | grep -F 'LLD'
-          printf 'fn main() {}\n' | rustc - -o "$RUNNER_TEMP/rf-link-probe"
-          readelf --string-dump=.comment "$RUNNER_TEMP/rf-link-probe" | grep -F 'Linker: LLD'
-
-      - name: Verify selected Ruviform SDK targets
-        if: steps.precheck.outputs.skip != 'true'
-        env:
-          VERIFY_MODE: ${{ steps.scope.outputs.mode }}
-          PACKAGE_ARGS: ${{ steps.scope.outputs.package_args }}
-          NEED_PLUGIN_ABI: ${{ steps.scope.outputs.need_plugin_abi }}
-        run: mise run verify-pr-fast
+          set -euo pipefail
+          cargo clippy --locked --profile ci -p ruviform-plugin-vst3 -p ruviform-plugin-test-vst3 --features ruviform-plugin-vst3/host,ruviform-plugin-test-vst3/l1-runner --all-targets -- -D warnings
+          cargo test --locked --profile ci -p ruviform-plugin-vst3 --features host --lib outgoing_legacy_zero_velocity_is_a_typed_release -- --nocapture | tee "$RUNNER_TEMP/mapping.txt"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/mapping.txt"
+      - name: Build real VST3 fixture and runner
+        shell: bash
+        run: cargo build --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner
+      - name: Actual L0 and L1 typed-release oracles
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test host_path real_vst3_legacy_zero_release_l0 -- --exact --nocapture | tee "$RUNNER_TEMP/l0.txt"
+          grep -F 'raw VST3 ABI acknowledged both releases' "$RUNNER_TEMP/l0.txt"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/l0.txt"
+          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test l1_real_test_plugin_e2e real_vst3_legacy_zero_release_l1 -- --exact --ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/l1.txt"
+          grep -F 'raw VST3 ABI acknowledged both releases' "$RUNNER_TEMP/l1.txt"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/l1.txt"
+      - name: Previous #1332 raw ABI and instrument release regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test l1_real_test_plugin_e2e real_vst3_raw_duplicate_pitch_refuses_unbound_expression -- --ignored --exact --nocapture --test-threads=1 | tee "$RUNNER_TEMP/identity.txt"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/identity.txt"
+          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test host_path instrument_note_lifecycle_releases_to_silence -- --exact --nocapture | tee "$RUNNER_TEMP/lifecycle.txt"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/lifecycle.txt"
+      - name: Negative control old production mapping through actual ABI
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach 3c136078b643b83f8911520d7a40f6efccbbf2d8
+          test "$(git rev-parse HEAD)" = '3c136078b643b83f8911520d7a40f6efccbbf2d8'
+          cargo build --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner
+          set +e
+          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test host_path real_vst3_legacy_zero_release_l0 -- --exact --nocapture > "$RUNNER_TEMP/red.txt" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/red.txt"
+          test "$status" -ne 0
+          grep -F 'legacy zero release did not reach typed VST3 NoteOff' "$RUNNER_TEMP/red.txt"
+          grep -F 'test result: FAILED. 0 passed; 1 failed;' "$RUNNER_TEMP/red.txt"
+          if grep -Fq 'raw VST3 ABI acknowledged both releases' "$RUNNER_TEMP/red.txt"; then exit 1; fi
+          echo 'baseline exact ABI assertion failed as expected, not compilation/skipped'
