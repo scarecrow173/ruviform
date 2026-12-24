@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - issue: 1933
-            sha: 031c0aa5bc17c238ea204636bc9bdafbfb425436
+            sha: ce61a456631c53ffc0b76a35735447807064aec1
             test: render::capture_loss::tests::capture_loss_without_focus_loss_cancels_only_old_drag
           - issue: 1931
             sha: 5893d1626dd13a755bdeb380442bf584377a0f20
@@ -50,6 +50,6 @@ jobs:
           TEST_NAME: ${{ matrix.test }}
         run: |
           set -o pipefail
-          cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --lib -- "$TEST_NAME" --exact --nocapture | tee "$RUNNER_TEMP/result.log"
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features gpui-test --lib -- --nocapture | tee "$RUNNER_TEMP/result.log"
           grep -F "test $TEST_NAME ... ok" "$RUNNER_TEMP/result.log"
-          grep -F "1 passed; 0 failed" "$RUNNER_TEMP/result.log"
+          grep -E "test result: ok\. [1-9][0-9]* passed; 0 failed" "$RUNNER_TEMP/result.log"
