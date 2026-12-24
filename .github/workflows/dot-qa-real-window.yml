@@ -1,0 +1,58 @@
+name: dot-qa-real-window
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-real-window.yml
+permissions:
+  contents: read
+jobs:
+  real-window:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1925-1907-real-window'
+    name: real-window (${{ matrix.issue }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - issue: 1925
+            sha: b09c3ca05e37d00c875864f3901ffaaf11c8f996
+            target: real_window_lifecycle
+            test: real_last_window_close_keeps_loop_alive_until_consumer_exit
+          - issue: 1907
+            sha: 9b30d7f18739a85cb581a1660f2f5f0141800bf7
+            target: real_window
+            test: application::application_can_mount_and_update_a_second_window_through_the_driver_port
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Verify exact product commit
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+          git rev-parse HEAD
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          profile: headless
+      - name: Install audio and linker dependencies
+        run: bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends binutils lld libasound2-dev libudev-dev
+      - name: Run exact test against a live Xvfb window
+        env:
+          TARGET: ${{ matrix.target }}
+          TEST_NAME: ${{ matrix.test }}
+        run: |
+          set -o pipefail
+          xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox >/dev/null 2>&1 & i=0; while [ $i -lt 50 ]; do xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break; sleep 0.1; i=$((i+1)); done; exec cargo test --locked --profile ci -p ruviform-ui-gpui --features real-scenario --test "$TARGET" -- "$TEST_NAME" --exact --nocapture --test-threads=1' | tee "$RUNNER_TEMP/result.log"
+          grep -F "test $TEST_NAME ... ok" "$RUNNER_TEMP/result.log"
+          grep -F "1 passed; 0 failed" "$RUNNER_TEMP/result.log"
