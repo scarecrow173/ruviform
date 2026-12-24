@@ -96,6 +96,31 @@ pub type GuiRequestSink = dyn FnMut(GuiRequest) -> GuiRequestVerdict + Send;
 /// produced by [`erase()`], which wraps any `P: Plugin` and exposes a
 /// dyn-safe surface (including [`Plugin::process_host`]).
 ///
+/// # Thread ownership and Windows COM
+///
+/// In-process (L0), hooks are called synchronously on the invoking
+/// host thread. Control and processing may therefore use different
+/// caller-selected threads when the processor endpoint is detached.
+/// Ruviform does not establish a COM apartment for those L0 callers;
+/// an existing apartment belongs to the caller. This does not grant
+/// any plugin access to thread-affine objects from another thread.
+///
+/// In the Windows out-of-process (L1) runner, the control face owns a
+/// fixed UI thread with an initialized STA (STA or main STA).
+/// Initialization, parameter enumeration, control prepare/deactivate,
+/// state save/restore and editor open/close happen there. The audio
+/// face owns the separate command/audio thread, where audio prepare,
+/// start, process, stop and audio deactivate run. That thread has no
+/// Ruviform-provided COM apartment; plugin-created threads and objects
+/// must follow their own marshaling/apartment rules. Host caller
+/// threads cannot select the child's thread or apartment. Other
+/// platforms do not inherit Windows COM semantics.
+///
+/// Adapters supplying independently owned faces must honor
+/// [`ErasedControlPlugin`], [`ErasedAudioPlugin`] and
+/// [`PluginFactory::create_faces`]; the L0 hook matrix cannot be
+/// assumed inside L1.
+///
 /// **RT contract:** [`Plugin::process_host`] is the RT entry point —
 /// no allocation, no blocking. Every other method here is **non-RT
 /// only**.
