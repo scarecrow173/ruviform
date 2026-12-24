@@ -153,6 +153,16 @@ pub enum OutOfProcessIsolation {
     /// deadline-sensitive processing that must be independent of
     /// other instances' bulk state work; do not assume larger
     /// lookahead or a particular size guarantees isolation.
+    /// On the Windows L1 editor path, co-resident editor verbs also
+    /// share one UI owner thread and execute serially. Even a slow but
+    /// healthy hook (for example, resize or a modal editor callback)
+    /// delays queued sibling editor verbs until that hook returns.
+    /// A successful reply does not guarantee timely editor response.
+    /// The asynchronous marshal leaves the command serve loop free to
+    /// process audio doorbells, not the shared UI owner queue.
+    /// Choose [`Dedicated`](OutOfProcessIsolation::Dedicated) when an editor must not
+    /// wait behind co-resident editor hooks; neither mode guarantees
+    /// an absolute response time.
     /// Isolation is state/attribution-granular, not address-space:
     /// a corrupting plugin could rewrite a co-resident instance's
     /// shm slots — the host's fail-closed out-slot checks confine

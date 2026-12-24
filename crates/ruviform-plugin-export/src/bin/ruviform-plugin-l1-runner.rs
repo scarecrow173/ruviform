@@ -677,9 +677,24 @@ impl Plugin for GuiPlugin {
         Ok(())
     }
 
-    fn set_gui_size(&mut self, _size: GuiSize) -> Result<(), HostError> {
+    fn set_gui_size(&mut self, size: GuiSize) -> Result<(), HostError> {
         if self.view.is_none() {
             return Err(HostError::Unsupported);
+        }
+        // Test-only finite editor occupancy: only the distinguished
+        // width blocks; the sibling's normal resize remains ungated.
+        if (320.5..321.5).contains(&size.width)
+            && let Some(dir) = std::env::var_os("RUVIFORM_GUI_RESIZE_GATE_DIR").map(PathBuf::from)
+        {
+            std::fs::write(dir.join("armed"), b"gui.resize\n")
+                .map_err(|_| HostError::PluginFailed)?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            while !dir.join("go").exists() {
+                if std::time::Instant::now() >= deadline {
+                    return Err(HostError::PluginFailed);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
         Ok(())
     }
