@@ -6174,6 +6174,7 @@ fn e2e_snapshot_query_held_behind_reenumerate() {
 /// lifecycle reset. The ABI tests separately exercise real plugins.
 #[test]
 #[cfg(windows)]
+#[expect(clippy::too_many_lines)]
 fn e2e_state_exchange_excludes_only_its_own_process_blocks() {
     const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
     for (tag, command) in [
@@ -6313,6 +6314,7 @@ fn e2e_state_exchange_excludes_only_its_own_process_blocks() {
 /// parameter event did not change state or audio. This is native hosted
 /// non-GUI ABI evidence, not a physical-device or display measurement.
 #[cfg(windows)]
+#[expect(clippy::too_many_lines)]
 fn real_abi_state_exclusion_lane(program: &std::path::Path, vst3: bool) {
     let arms = if vst3 {
         &[
@@ -6370,7 +6372,7 @@ fn real_abi_state_exclusion_lane(program: &std::path::Path, vst3: bool) {
             Ok(WireReply::State { bytes }) => bytes,
             other => panic!("expected initial ABI state: {other:?}"),
         };
-        assert!(!initial.is_empty());
+        assert_ne!(initial, [] as [u8; 0]);
         // Discard any initialization/save gate marker before arming the
         // actual experiment, so a stale marker cannot satisfy the oracle.
         let _ = std::fs::remove_file(gate.join("armed"));
