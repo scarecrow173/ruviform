@@ -3021,6 +3021,7 @@ impl InstanceEntry {
                 match result.as_ref().ok() {
                     Some(WireReply::Opened { gui, .. }) => self.gui_handle = Some(*gui),
                     Some(WireReply::Ok) if closing => self.gui_handle = None,
+                    _ if matches!(result, Err(HostError::WindowLost)) => self.gui_handle = None,
                     _ => {}
                 }
                 result

@@ -110,12 +110,13 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetClassInfoW, GetMessageW, IsChild, MSG, PM_NOREMOVE, PeekMessageW,
-    PostMessageW, PostThreadMessageW, RealChildWindowFromPoint, RegisterClassW, SW_HIDE, SW_SHOW,
-    SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    DispatchMessageW, GetClassInfoW, GetMessageW, GetWindowThreadProcessId, IsChild, IsWindow, MSG,
+    PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, RealChildWindowFromPoint,
+    RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_APP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_OVERLAPPED,
 };
 
 /// The `Opened.capabilities` bitfields this runner reports, in
@@ -766,7 +767,14 @@ fn run_verb(
     // control face is dereferenced only on this UI thread, so the
     // `&mut` is exclusive for the call's duration and never stored.
     let plugin = unsafe { &mut *plugin.0 };
-    match command {
+    // HWNDs can disappear despite a live child process. Guard every
+    // verb (including direct wire calls) on the UI thread, before a
+    // plugin sees a known-dead parent. Check again after the hook to
+    // catch losses occurring during synchronous message dispatch.
+    if retire_lost_surface(surfaces, instance, plugin) {
+        return Err(HostError::WindowLost);
+    }
+    let result = (|| match command {
         WireCommand::OpenGui {
             mode: wire::OpenGuiMode::Floating,
             parent,
@@ -785,10 +793,13 @@ fn run_verb(
                 return Err(HostError::InvalidValue);
             }
             crate::guarded(plugin, ErasedControlPlugin::close_gui).and_then(|inner| inner)?;
-            if let Some(surface) = surfaces.remove(&instance)
-                && surface.owns_container
-            {
-                destroy_container(surface.hwnd);
+            if let Some(surface) = surfaces.remove(&instance) {
+                if !surface.is_live() {
+                    return Err(HostError::WindowLost);
+                }
+                if surface.owns_container {
+                    destroy_container(surface.hwnd);
+                }
             }
             Ok(WireReply::Ok)
         }
@@ -875,6 +886,11 @@ fn run_verb(
         // Unreachable — the command thread only marshals the GUI
         // family — kept so `run_verb` is total.
         _ => Err(HostError::Unsupported),
+    })();
+    if retire_lost_surface(surfaces, instance, plugin) {
+        Err(HostError::WindowLost)
+    } else {
+        result
     }
 }
 
@@ -901,6 +917,7 @@ fn open_docked(
     if parent.payload() == 0 {
         return Err(HostError::InvalidValue);
     }
+    let surface = GuiSurface::new(parent.payload() as HWND, false)?;
     if !ensure_input_owner(input_owner) {
         return Err(HostError::Ipc);
     }
@@ -908,14 +925,7 @@ fn open_docked(
     // decline, the same policy `open_floating` implements.
     let result = crate::guarded(plugin, |plugin| plugin.open_gui(parent)).and_then(|inner| inner);
     result.map(|gui| {
-        surfaces.insert(
-            instance,
-            GuiSurface {
-                hwnd: parent.payload() as HWND,
-                buttons_down: 0,
-                owns_container: false,
-            },
-        );
+        surfaces.insert(instance, surface);
         WireReply::Opened {
             gui,
             capabilities: OPENED_DOCKED_CAPABILITIES,
@@ -959,20 +969,24 @@ fn open_floating(
         // and the child/UI thread stay alive.
         return Err(HostError::Ipc);
     };
+    let surface = match GuiSurface::new(hwnd, true) {
+        Ok(surface) => surface,
+        Err(error) => {
+            destroy_container(hwnd);
+            return Err(error);
+        }
+    };
     match crate::guarded(plugin, |plugin| {
         plugin.open_gui(ParentLease::new(parent.generation(), hwnd as u64))
     })
     .and_then(|inner| inner)
     {
         Ok(gui) => {
-            surfaces.insert(
-                instance,
-                GuiSurface {
-                    hwnd,
-                    buttons_down: 0,
-                    owns_container: true,
-                },
-            );
+            if !surface.is_live() {
+                surfaces.insert(instance, surface);
+                return Err(HostError::WindowLost);
+            }
+            surfaces.insert(instance, surface);
             Ok(WireReply::Opened {
                 gui,
                 capabilities: OPENED_FLOATING_CAPABILITIES,
@@ -1010,6 +1024,7 @@ fn retire_control(
         let _ = crate::guarded(&mut *plugin, ErasedControlPlugin::close_gui);
         if let Some(surface) = surfaces.remove(&instance)
             && surface.owns_container
+            && surface.is_live()
         {
             destroy_container(surface.hwnd);
         }
@@ -1023,7 +1038,7 @@ fn retire_control(
 /// request that hand-carries the plugin pointer.
 fn destroy_all(surfaces: &mut HashMap<u32, GuiSurface>) {
     for (_instance, surface) in surfaces.drain() {
-        if surface.owns_container {
+        if surface.owns_container && surface.is_live() {
             destroy_container(surface.hwnd);
         }
     }
@@ -1053,12 +1068,70 @@ struct GuiSurface {
     /// surface borrows its parent from the host: the runner never destroys,
     /// resizes, or hides that foreign window.
     owns_container: bool,
+    /// Window thread/process identity observed when the lease was attached.
+    /// A recycled handle with a different owner is not the same surface.
+    owner: Option<(u32, u32)>,
     /// Held-button bitmask for `MK_*` wParam synthesis — bit `0x1`
     /// left, `0x2` right, `0x4` middle; set on `ButtonDown`/
     /// `DoubleClick`, cleared on `ButtonUp`. Scoped to this surface:
     /// the OS-global button state a physical stream implies,
     /// reproduced per surface because delivery is synthesized.
     buttons_down: u8,
+}
+
+impl GuiSurface {
+    fn new(hwnd: HWND, owns_container: bool) -> Result<Self, HostError> {
+        let owner = window_identity(hwnd).ok_or(HostError::WindowLost)?;
+        Ok(Self {
+            hwnd,
+            owns_container,
+            owner: Some(owner),
+            buttons_down: 0,
+        })
+    }
+
+    fn is_live(&self) -> bool {
+        self.owner.is_some() && window_identity(self.hwnd) == self.owner
+    }
+}
+
+fn window_identity(hwnd: HWND) -> Option<(u32, u32)> {
+    let mut pid = 0;
+    // SAFETY: Win32 validates the opaque handle and pid is an out slot.
+    // These observations are neither a cross-process lease lock nor a proof
+    // against arbitrary same-thread HWND recycling. The owner must still
+    // serialize lifetime via its issued parent lease; this rejects known
+    // loss at both ends of each verb without touching a foreign window.
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    (tid != 0 && pid != 0 && unsafe { IsWindow(hwnd) } != 0).then_some((tid, pid))
+}
+
+/// Retire a definitively lost surface on its control thread. The plugin's
+/// logical GUI object still needs teardown even when Win32 already destroyed
+/// its HWND. Never claim close succeeded; report WindowLost to the caller.
+/// If the hook refuses, leave a tombstone for instance retirement rather
+/// than allowing a second live view to be claimed.
+fn retire_lost_surface(
+    surfaces: &mut HashMap<u32, GuiSurface>,
+    instance: u32,
+    plugin: &mut (dyn ErasedControlPlugin + 'static),
+) -> bool {
+    let Some(surface) = surfaces.get_mut(&instance) else {
+        return false;
+    };
+    if surface.is_live() {
+        return false;
+    }
+    // Mark before attempting cleanup; no delayed or recycled HWND can make
+    // this surface live again.
+    surface.owner = None;
+    if crate::guarded(plugin, ErasedControlPlugin::close_gui)
+        .and_then(|inner| inner)
+        .is_ok()
+    {
+        surfaces.remove(&instance);
+    }
+    true
 }
 
 /// `buttons_down` bit for the primary (left) button.
@@ -1629,6 +1702,23 @@ mod tests {
                 "a thread that never became ready must not report UiDied"
             );
         }
+    }
+
+    #[test]
+    fn hidden_surface_identity_rejects_destroyed_native_owner() {
+        let hwnd = create_container(GuiSize {
+            width: 320.0,
+            height: 240.0,
+        })
+        .expect("create live HWND");
+        let surface = GuiSurface::new(hwnd, false).unwrap();
+        assert!(surface.is_live());
+        destroy_container(hwnd);
+        assert!(!surface.is_live());
+        assert!(matches!(
+            GuiSurface::new(hwnd, false),
+            Err(HostError::WindowLost)
+        ));
     }
 
     /// The input owner uses a separate discovery key from the floating
