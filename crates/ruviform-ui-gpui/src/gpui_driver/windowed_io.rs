@@ -701,7 +701,9 @@ mod tests {
             let mounted = driver
                 .create_mounted_window(&WindowSpec::default(), host)
                 .unwrap();
-            driver.update_mounted_window(mounted, panel("after")).unwrap();
+            driver
+                .update_mounted_window(mounted, panel("after"))
+                .unwrap();
             assert!(matches!(
                 driver.update_mounted_window(plain, panel("rejected")),
                 Err(UiError::Unsupported { .. })
