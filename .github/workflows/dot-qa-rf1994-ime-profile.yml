@@ -1,0 +1,106 @@
+name: dot-qa-rf1994-ime-profile
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-rf1994-ime-profile.yml
+      - qa/rf1994-native-ime-profile.rs
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1994-ime-profile'
+    runs-on: ${{ matrix.os }}
+    name: qualify (${{ matrix.os }})
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      BASE_SHA: fce85c750903b2a14ae80e87d354e2cf3c8ede90
+      PRODUCT_SHA: 1acc7d478762a4bc576365a94b30f9be5f0f4d02
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: runner.os == 'Windows'
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Preserve independent native test source
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cp qa/rf1994-native-ime-profile.rs "$RUNNER_TEMP/rf1994-native-ime-profile.rs"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ runner.os == 'Windows' && env.BASE_SHA || env.PRODUCT_SHA }}
+          persist-credentials: false
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
+        if: runner.os == 'Linux'
+        with:
+          profile: headless
+      - name: Original native text-area observer (record genuine baseline failure)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          set -o pipefail
+          set +e
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features real-scenario --test real_window real_os_input_text_area -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/rf1994-baseline.log"
+          status=$?
+          set -e
+          echo "RF1994_BASELINE_EXIT=$status"
+          echo "$status" > "$RUNNER_TEMP/rf1994-baseline.exit"
+          grep -E 'real_os_input_text_area|test result:' "$RUNNER_TEMP/rf1994-baseline.log"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: runner.os == 'Windows'
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
+          clean: false
+      - name: Exact candidate checkout
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          git rev-parse HEAD
+      - name: Format contract (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: cargo fmt --all -- --check
+      - name: Feature Clippy and IME algorithm regressions
+        shell: bash
+        run: |
+          cargo clippy --locked --profile ci -p ruviform-ui-gpui --features real-scenario --all-targets -- -D warnings
+          set -o pipefail
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features real-scenario --lib os_ime::tests -- --nocapture |& tee "$RUNNER_TEMP/rf1994-unit.log"
+          grep -F 'japanese_romaji_preflight_requires_requested_native_profile_only ... ok' "$RUNNER_TEMP/rf1994-unit.log"
+          grep -F 'japanese_romaji_drive_rejects_incompatible_profile_before_any_side_effect ... ok' "$RUNNER_TEMP/rf1994-unit.log"
+          grep -F 'japanese_romaji_drive_rechecks_profile_after_focus ... ok' "$RUNNER_TEMP/rf1994-unit.log"
+      - name: Independent real HWND and actual active input locale oracle
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cp "$RUNNER_TEMP/rf1994-native-ime-profile.rs" crates/ruviform-ui-gpui/tests/dot_ime_profile_native.rs
+          set -o pipefail
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features real-scenario --test dot_ime_profile_native -- --nocapture |& tee "$RUNNER_TEMP/rf1994-native.log"
+          grep -F 'test native_foreign_ime_association_does_not_qualify_japanese_romaji ... ok' "$RUNNER_TEMP/rf1994-native.log"
+          grep -E 'verdict: (Pass|NotRun)' "$RUNNER_TEMP/rf1994-native.log"
+          rm crates/ruviform-ui-gpui/tests/dot_ime_profile_native.rs
+      - name: Candidate native text-area observer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --profile ci -p ruviform-ui-gpui --features real-scenario --test real_window real_os_input_text_area -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/rf1994-candidate.log"
+          grep -F 'test real_os_input_text_area ... ok' "$RUNNER_TEMP/rf1994-candidate.log"
+          grep -F 'rf1352-text-area-ime' "$RUNNER_TEMP/rf1994-candidate.log"
+          grep -F 'rf1352-text-area-keyboard' "$RUNNER_TEMP/rf1994-candidate.log"
