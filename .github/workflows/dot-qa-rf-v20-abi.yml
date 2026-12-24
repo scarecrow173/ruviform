@@ -37,7 +37,9 @@ jobs:
           mode: read-only
       - name: CLAP bridge ordering, tie and capacity regressions
         shell: bash
-        run: cargo test --locked --profile ci -p ruviform-plugin-clap --features host --lib
+        run: |
+          cargo build --locked --profile ci -p ruviform-plugin-clap --features host
+          cargo test --locked --profile ci -p ruviform-plugin-clap --features host --lib
       - name: Build matching CLAP fixture and runner
         shell: bash
         run: cargo build --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner
