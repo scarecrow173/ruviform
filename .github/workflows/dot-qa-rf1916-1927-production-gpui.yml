@@ -1,0 +1,159 @@
+name: dot-qa-rf1916-1927-production-gpui
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-rf1916-1927-production-gpui.yml
+permissions:
+  contents: read
+env:
+  MISE_ENV: ci
+  CARGO_INCREMENTAL: '0'
+  GIT_TERMINAL_PROMPT: '0'
+  PRODUCT_SHA: 20f27689719ce1c22488ebbb2e474300d2b05f4b
+  FORK_SHA: dde1d11264b4ec07f41408c4e847b78e33285bd1
+jobs:
+  product:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1916-1927-prod-gpui-pin'
+    name: canonical GPUI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Exact production source checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 20f27689719ce1c22488ebbb2e474300d2b05f4b
+          persist-credentials: false
+      - name: Verify immutable product and 19-package fork family
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(grep -Fc "rev=$FORK_SHA#$FORK_SHA" Cargo.lock)" = 19
+          python -m unittest discover -s tools/gpui -p test_candidate.py
+          rustc --version || true
+      - name: Set up locked CI toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: "false"
+          cargo_cache_suffix: ui-gpui
+      - name: Install GPUI Linux build and offscreen dependencies
+        run: |
+          bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends \
+            pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libxi-dev libxtst-dev libwayland-dev wayland-protocols \
+            libfontconfig1-dev libfreetype-dev libvulkan-dev libegl-dev \
+            libgl1-mesa-dev mesa-vulkan-drivers libvulkan1 \
+            xvfb xauth openbox x11-utils fonts-dejavu-core fontconfig
+        if: runner.os == 'Linux'
+      - name: Fetch locked cargo dependencies
+        run: cargo fetch --locked
+      - name: Start compiler cache
+        if: vars.CI_SCCACHE_DISABLE != '1'
+        uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Driver boundary guard (mise run check-ui-driver-boundary)
+        run: mise run check-ui-driver-boundary
+      - name: Driver contract fixtures (mise run test-ui-driver-contract)
+        run: mise run test-ui-driver-contract
+      - name: Driver parity fixtures (mise run test-ui-parity)
+        run: mise run test-ui-parity
+      - name: Native slot contract (mise run test-ui-native-slot)
+        run: mise run test-ui-native-slot
+      - name: Component/view fixtures (mise run test-ui-component-view)
+        run: mise run test-ui-component-view
+      - name: Golden core (mise run test-ui-golden)
+        run: mise run test-ui-golden
+      - name: Scenario contract (mise run test-ui-scenario-contract)
+        run: mise run test-ui-scenario-contract
+      - name: Check GPUI feature (mise run check-ui-gpui)
+        run: mise run check-ui-gpui
+        if: matrix.os == 'windows-latest'
+      - name: Lint GPUI feature (mise run lint-ui-gpui)
+        if: matrix.os == 'ubuntu-latest'
+        run: mise run lint-ui-gpui
+      - name: Test GPUI feature (mise run test-ui-gpui)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mise run test-ui-gpui 2>&1 | tee gpui.log
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            grep -F 'test gpui_driver::surface::tests::clip_clear_removes_os_region ... ok' gpui.log
+            grep -F 'test gpui_driver::surface::tests::geometry_move_reprojects_stored_clip ... ok' gpui.log
+            grep -F 'test gpui_driver::surface::tests::shared_surface_drives_real_hwnd_lifecycle ... ok' gpui.log
+          fi
+      - name: Consumer observation seam (mise run test-ui-consumer-observation)
+        run: mise run test-ui-consumer-observation
+      - name: Run offscreen golden lane (mise run test-ui-offscreen-xvfb)
+        run: |
+          mise run test-ui-offscreen-xvfb
+          mise run test-ui-offscreen-renderer
+        if: runner.os == 'Linux'
+      - name: Build production-feature actual lifecycle probe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: cargo build --locked --profile ci -p ruviform-ui-gpui --features gpui --example window_lifecycle_probe
+      - name: Synthetic WM_CLOSE exact decision trace (not physical input)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $root = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+          $exe = (Resolve-Path (Join-Path $root 'ci/examples/window_lifecycle_probe.exe')).Path
+          $out = @(powershell -NoProfile -ExecutionPolicy Bypass -File tools/gpui/wm-close.ps1 -Exe $exe -Steps "veto,veto,veto,main" -StartWaitMs 15000)
+          $code = $LASTEXITCODE
+          $out | Write-Host
+          $trace = $out -join [Environment]::NewLine
+          if ($code -ne 0 -or $trace -notmatch '(?m)^\[wm-close\] exited code=0\s*
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offscreen-evidence-attempt-${{ github.run_attempt }}
+          path: evidence/issue-314-offscreen-xvfb/
+          if-no-files-found: warn
+          retention-days: 30
+ -or $trace -notmatch '\[probe\] PASS' -or @($out | Where-Object { $_ -match "^\[wm-close\] WM_CLOSE ->" }).Count -ne 4 -or @($out | Where-Object { $_ -match "^\[wm-close\] after 'veto': process alive=True window still open=True" }).Count -ne 2) {
+            throw 'Synthetic lifecycle not qualified. No physical input is claimed.'
+          }
+      - name: Upload offscreen evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offscreen-evidence-attempt-${{ github.run_attempt }}
+          path: evidence/issue-314-offscreen-xvfb/
+          if-no-files-found: warn
+          retention-days: 30
+
+  remaining-fork-regressions:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1916-1927-prod-gpui-pin'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: scarecrow173/gpui-standalone
+          ref: dde1d11264b4ec07f41408c4e847b78e33285bd1
+          persist-credentials: false
+      - name: Exact merged fork, existing frame and minimize regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FORK_SHA"
+          testcase=nested_windows_frame_preserves_callbacks_until_app_is_available
+          cargo test --locked -p gpui --lib "$testcase" -- --nocapture 2>&1 | tee reentrant.log
+          grep -E "^test .*::$testcase \.\.\. ok" reentrant.log
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' reentrant.log
+          cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::minimize_tests:: -- --nocapture 2>&1 | tee minimize.log
+          grep -F 'test events::minimize_tests::duplicate_minimize_preserves_callback_for_restore ... ok' minimize.log
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' minimize.log
