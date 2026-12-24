@@ -103,7 +103,10 @@ impl FixtureState {
         match self.mode {
             StateMode::Legacy => matches!(lifecycle, LifecycleState::Initialized),
             StateMode::Enumerated | StateMode::Unavailable => {
-                matches!(lifecycle, LifecycleState::Initialized | LifecycleState::Activated)
+                matches!(
+                    lifecycle,
+                    LifecycleState::Initialized | LifecycleState::Activated
+                )
             }
         }
     }
@@ -265,7 +268,10 @@ impl IComponentTrait for TestDynamicComponent {
 
     unsafe fn setState(&self, stream: *mut IBStream) -> tresult {
         let lifecycle = self.inner.lifecycle_state();
-        if !matches!(lifecycle, LifecycleState::Initialized | LifecycleState::Activated) {
+        if !matches!(
+            lifecycle,
+            LifecycleState::Initialized | LifecycleState::Activated
+        ) {
             return kResultFalse;
         }
         // SAFETY: the host owns the stream for this call.

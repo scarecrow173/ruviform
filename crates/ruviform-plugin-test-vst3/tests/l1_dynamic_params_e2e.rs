@@ -233,10 +233,8 @@ fn assert_rescan_invalidated(
         host.drain_param_notices(handle, &mut notices),
         Ok(ReportDrain::Drained)
     );
-    assert!(
-        notices.iter().any(|notice| matches!(notice,
-            ParamNotice::RescanRequested { aspects } if aspects.contains(RescanAspects::ALL)))
-    );
+    assert!(notices.iter().any(|notice| matches!(notice,
+            ParamNotice::RescanRequested { aspects } if aspects.contains(RescanAspects::ALL))));
     assert_eq!(
         host.execute(HostCommand::GetParameterSnapshot { handle }),
         Ok(HostReply::ParameterSnapshot {
@@ -275,7 +273,10 @@ fn activated_v2_restore_distinguishes_available_changed_and_unavailable_paramete
             }),
             Err(HostError::PluginFailed)
         );
-        assert_eq!(host.execute(HostCommand::SaveState { handle }), Ok(original_blob));
+        assert_eq!(
+            host.execute(HostCommand::SaveState { handle }),
+            Ok(original_blob)
+        );
 
         // V2 unchanged metadata is a real successful state hook.
         restore_and_verify_blob(&mut host, handle, b"RFDP\x02\x01\x00");
@@ -286,7 +287,8 @@ fn activated_v2_restore_distinguishes_available_changed_and_unavailable_paramete
         );
         assert!(notices.is_empty());
         let same = snapshot(
-            host.execute(HostCommand::ReenumerateParameters { handle }).unwrap()
+            host.execute(HostCommand::ReenumerateParameters { handle })
+                .unwrap(),
         );
         assert_eq!(same.generation(), old.generation());
         assert_eq!(same.params(), old.params());
@@ -297,7 +299,8 @@ fn activated_v2_restore_distinguishes_available_changed_and_unavailable_paramete
         restore_and_verify_blob(&mut host, handle, b"RFDP\x02\x02\x00");
         assert_rescan_invalidated(&mut host, handle, same.generation());
         let changed = snapshot(
-            host.execute(HostCommand::ReenumerateParameters { handle }).unwrap()
+            host.execute(HostCommand::ReenumerateParameters { handle })
+                .unwrap(),
         );
         assert_rows(&changed, &[0, 2]);
         assert_eq!(changed.generation().get(), same.generation().get() + 1);
@@ -312,20 +315,33 @@ fn activated_v2_restore_distinguishes_available_changed_and_unavailable_paramete
             Err(HostError::PluginFailed)
         );
         assert_eq!(host.execute(query.clone()), Ok(invalidated));
-        assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Activated));
+        assert_eq!(
+            host.lifecycle_state(handle),
+            Some(LifecycleState::Activated)
+        );
 
         restore_and_verify_blob(&mut host, handle, b"RFDP\x02\x02\x00");
         // A second notice is required to honestly report the recovery.
         assert_rescan_invalidated(&mut host, handle, changed.generation());
         let recovered = snapshot(
-            host.execute(HostCommand::ReenumerateParameters { handle }).unwrap()
+            host.execute(HostCommand::ReenumerateParameters { handle })
+                .unwrap(),
         );
         assert_rows(&recovered, &[0, 2]);
         assert_eq!(recovered.generation().get(), changed.generation().get() + 1);
-        assert_eq!(recovered.enumeration_revision(), changed.enumeration_revision() + 1);
+        assert_eq!(
+            recovered.enumeration_revision(),
+            changed.enumeration_revision() + 1
+        );
         assert_eq!(snapshot(host.execute(query).unwrap()), recovered);
-        assert_eq!(host.execute(HostCommand::Deactivate { handle }), Ok(HostReply::Ok));
-        assert_eq!(host.execute(HostCommand::Destroy { handle }), Ok(HostReply::Ok));
+        assert_eq!(
+            host.execute(HostCommand::Deactivate { handle }),
+            Ok(HostReply::Ok)
+        );
+        assert_eq!(
+            host.execute(HostCommand::Destroy { handle }),
+            Ok(HostReply::Ok)
+        );
     }
 }
 
