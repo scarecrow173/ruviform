@@ -6281,3 +6281,97 @@ fn e2e_clap_state_exchange_excludes_own_audio_real_abi() {
     );
     real_abi_state_exclusion_lane(&runner, false);
 }
+
+/// A healthy editor hook may occupy the child UI owner without
+/// blocking the command serve loop; a co-resident editor waits on
+/// that same FIFO, but an editor in a separate child does not.
+#[test]
+#[cfg(windows)]
+fn e2e_gui_healthy_occupied_hook_serializes_sibling_editor_verbs() {
+    let gate = gate_dir("healthy-editor");
+    let mut host = MiniHost::spawn_with_env(
+        &[],
+        &[("RUVIFORM_GUI_RESIZE_GATE_DIR", gate.to_str().unwrap())],
+    );
+    let mut dedicated = MiniHost::spawn_runner();
+    host.expect_hello();
+    dedicated.expect_hello();
+    let a_key = unique_key("healthy-a");
+    let b_key = unique_key("healthy-b");
+    let c_key = unique_key("healthy-c");
+    let (_a_segment, _b_segment, _c_segment) = (
+        create_segment(&a_key),
+        create_segment(&b_key),
+        create_segment(&c_key),
+    );
+    assert_eq!(host.create_instance(0, GUI_ID, &a_key), Ok(WireReply::Ok));
+    assert_eq!(host.create_instance(1, GUI_ID, &b_key), Ok(WireReply::Ok));
+    assert_eq!(
+        dedicated.create_instance(0, GUI_ID, &c_key),
+        Ok(WireReply::Ok)
+    );
+
+    for result in [
+        try_open_gui_floating(&mut host, 0),
+        try_open_gui_floating(&mut host, 1),
+        try_open_gui_floating(&mut dedicated, 0),
+    ] {
+        match result {
+            Ok(WireReply::Opened { .. }) => {}
+            Err(HostError::Ipc) => {
+                // Same documented window-station refusal as the
+                // other floating tests; not evidence of serialization.
+                eprintln!("rf#1971: NotRun: container creation refused");
+                host.send(&Message::Shutdown);
+                dedicated.send(&Message::Shutdown);
+                assert_eq!(host.wait_exit().code(), Some(0));
+                assert_eq!(dedicated.wait_exit().code(), Some(0));
+                std::fs::remove_dir_all(&gate).unwrap();
+                return;
+            }
+            other => panic!("expected Opened or explicit environment refusal, got {other:?}"),
+        }
+    }
+
+    let resize = |width| WireCommand::SetGuiSize {
+        size: GuiSize {
+            width,
+            height: 240.0,
+        },
+    };
+    // Baseline, before occupying the owner.
+    assert_eq!(host.command(1, resize(320.0)), Ok(WireReply::Ok));
+    let slow = host.send_command(0, resize(321.0));
+    wait_armed(&gate, "gui.resize");
+    let sibling = host.send_command(1, resize(320.0));
+
+    // Scan is read after the sibling request but completes before the
+    // held hook, proving an active command loop, not a stuck wire.
+    assert_eq!(expect_scanned(host.scan()).len(), 5);
+    assert_eq!(dedicated.command(0, resize(320.0)), Ok(WireReply::Ok));
+    assert!(
+        matches!(
+            host.inbound.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "sibling editor completed while the shared owner was still occupied"
+    );
+
+    gate_open(&gate);
+    assert_eq!(host.recv_reply(slow, 0), Ok(WireReply::Ok));
+    assert_eq!(host.recv_reply(sibling, 1), Ok(WireReply::Ok));
+    // The same child recovers without timeout, kill, or restart.
+    assert_eq!(host.command(1, WireCommand::CloseGui), Ok(WireReply::Ok));
+    assert!(matches!(
+        try_open_gui_floating(&mut host, 1),
+        Ok(WireReply::Opened { .. })
+    ));
+    host.send(&Message::Shutdown);
+    dedicated.send(&Message::Shutdown);
+    assert_eq!(host.wait_exit().code(), Some(0));
+    assert_eq!(dedicated.wait_exit().code(), Some(0));
+    std::fs::remove_dir_all(&gate).unwrap();
+    eprintln!(
+        "rf#1971: occupied hook, queued sibling, independent child, healthy recovery observed"
+    );
+}

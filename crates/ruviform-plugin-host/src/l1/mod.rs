@@ -88,7 +88,8 @@
 //! converge the same way: the converging thread itself kills the
 //! child through `Shared.child` — that is what unwedges a driver
 //! blocked in a pipe `write_all` on a live-but-not-reading child —
-//! and pending waiters wake `Err(HostError::Ipc)`. Frames targeting
+//! and pending sibling waiters wake `Err(HostError::Ipc)`. The post-mint
+//! request whose own deadline expires returns `HostError::CommandTimeout`. Frames targeting
 //! registered-but-not-live entries (`Creating`/`Destroying`/
 //! `Failed`) or removed instances are inert drops — never
 //! violations; a `BlockDone{i, seq}` whose doorbell is still in
@@ -3020,7 +3021,7 @@ impl L1Child {
     /// `spawn_timeout`, the video `Render` window passes
     /// `render_timeout`. Timeout behavior is identical: waiter
     /// removal, child-scope `converge_child`,
-    /// `Err(HostError::Ipc)`.
+    /// `Err(HostError::CommandTimeout)` after mint (pre-mint remains `Ipc`).
     ///
     /// **RT contract:** non-RT only — waits at most `timeout`.
     pub(crate) fn request_timed(
@@ -3029,17 +3030,27 @@ impl L1Child {
         cmd: wire::Command,
         timeout: Duration,
     ) -> Result<wire::Reply, HostError> {
+        let pre_mint = matches!(
+            &cmd,
+            wire::Command::Scan
+                | wire::Command::CreateInstance { .. }
+                | wire::Command::CreateVideoInstance { .. }
+        );
         let pending = self.begin_request(instance, cmd)?;
         let seq = pending.seq;
         match lock_mutex(&pending.rx).recv_timeout(timeout) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.shared.lock().waiters.remove(&seq);
-                // A reply timeout is `Ipc` plus `Failed` — the child
-                // is presumed lost; `converge_child` kills it (which
-                // is also what unblocks a driver stuck mid-write).
+                // A deadline is not proof of a wedged hook. It is
+                // still a fail-closed child-scope convergence: the
+                // host cannot know whether a state mutation committed.
                 converge_child(&self.shared, None, FailureCause::Timeout);
-                Err(HostError::Ipc)
+                Err(if pre_mint {
+                    HostError::Ipc
+                } else {
+                    HostError::CommandTimeout
+                })
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(HostError::Ipc),
         }
@@ -3480,7 +3491,7 @@ impl L1Instance {
     /// post-open verbs either); an `Activate` config over [`wire::WIRE_MAX_FRAMES`]
     /// → `Err(HostError::Prepare(PrepareError::UnsupportedConfig))`.
     /// A reply that never arrives inside `command_timeout` is
-    /// `Err(HostError::Ipc)` — the timeout is unattributable, so
+    /// `Err(HostError::CommandTimeout)` — the deadline expires, so
     /// `converge_child` fails the whole child: this instance *and*
     /// every live sibling minted on it, not this instance alone.
     ///
@@ -3633,8 +3644,11 @@ impl L1Instance {
     /// reply carries fewer than `WIRE_MAX_EVENTS` events, appending
     /// them to `out` oldest-first. One host-level pull therefore
     /// retrieves a backlog larger than a single bounded reply — the
-    /// child chunks child-side and this loop re-asks. Lifecycle-
-    /// ungated like the L0 drain: the report buffer is plugin state,
+    /// child chunks child-side and this loop re-asks. A valid reply's
+    /// events have already been consumed by the child, so a later
+    /// error preserves the appended prefix; the missing tail is
+    /// unknown. Only a short reply proves the drain completed.
+    /// Lifecycle-ungated like the L0 drain: the report buffer is plugin state,
     /// not a lifecycle transition (`post_command_state`'s wildcard
     /// leaves the mirror alone).
     ///
@@ -3836,6 +3850,14 @@ impl L1Instance {
     /// load, technically non-blocking.
     pub(crate) fn lifecycle_state(&self) -> LifecycleState {
         data::mirror_decode(self.rt_state.load(Ordering::Acquire))
+    }
+
+    /// Clone only the exact mint's atomic mirror for a UI-owned session
+    /// reader. It survives slot retirement, which publishes Destroyed,
+    /// but cannot keep the plugin instance or its process alive.
+    pub(crate) fn editor_session_lifecycle_reader(&self) -> Box<dyn Fn() -> LifecycleState> {
+        let mirror = Arc::clone(&self.rt_state);
+        Box::new(move || data::mirror_decode(mirror.load(Ordering::Acquire)))
     }
 
     /// The `process` equivalent — the RT leg of the data plane.
@@ -7499,7 +7521,7 @@ mod tests {
         ));
         assert!(matches!(
             join.join().expect("request joined"),
-            Err(HostError::Ipc)
+            Err(HostError::CommandTimeout)
         ));
         assert!(
             started.elapsed() < Duration::from_secs(10),
