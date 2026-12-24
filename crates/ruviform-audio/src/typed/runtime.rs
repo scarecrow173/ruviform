@@ -1757,14 +1757,17 @@ mod delay_activation_tests {
         activation.finish(&plan(1, 6), &delays, &status);
         ring_history(&delays, 6);
 
-        activation.begin();
-        for (source, destination) in [(0, 1), (1, 2), (2, 0), (3, 4), (4, 3), (5, 6)] {
-            activation.retain(true, source, destination, 7);
-        }
-        for (a, b) in [(2, 0), (2, 1), (4, 3), (5, 6)] {
-            activation.swap(true, a, b);
-        }
-        activation.finish(&plan(2, 7), &delays, &status);
+        let next = plan(2, 7);
+        assert_no_alloc::assert_no_alloc(|| {
+            activation.begin();
+            for (source, destination) in [(0, 1), (1, 2), (2, 0), (3, 4), (4, 3), (5, 6)] {
+                activation.retain(true, source, destination, 7);
+            }
+            for (a, b) in [(2, 0), (2, 1), (4, 3), (5, 6)] {
+                activation.swap(true, a, b);
+            }
+            activation.finish(&next, &delays, &status);
+        });
         check_histories(
             &delays,
             &[Some(2), Some(0), Some(1), Some(4), Some(3), None, Some(5)],
