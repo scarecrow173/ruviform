@@ -611,9 +611,14 @@ mod execution {
             let main = || port(Direction::Input, PortRole::Main, stereo());
             let lanes = std::array::from_fn(|index| {
                 let (src, sp) = builder.add_node(&node(NodeKind::Source, vec![output()]));
-                let (processor, p) = builder.add_node(&node(NodeKind::Processor, vec![
-                    main(), port(Direction::Input, PortRole::Sidechain, stereo()), output(),
-                ]));
+                let (processor, p) = builder.add_node(&node(
+                    NodeKind::Processor,
+                    vec![
+                        main(),
+                        port(Direction::Input, PortRole::Sidechain, stereo()),
+                        output(),
+                    ],
+                ));
                 let (sink, dp) = builder.add_node(&node(NodeKind::Sink, vec![main()]));
                 builder.connect(&conn(pref(src, sp[0]), pref(processor, p[0])));
                 builder.connect(&conn(pref(processor, p[2]), pref(sink, dp[0])));
@@ -627,7 +632,9 @@ mod execution {
                     edge
                 };
                 if index == 1 && remap_second {
-                    back.channel_map = Some(ChannelMap { entries: vec![(0, 1), (1, 0)] });
+                    back.channel_map = Some(ChannelMap {
+                        entries: vec![(0, 1), (1, 0)],
+                    });
                 }
                 (sp[0], dp[0], processor, builder.connect(&back))
             });
@@ -639,33 +646,62 @@ mod execution {
                 max_payload_bytes: 65536,
                 clock: ClockDomainId::SAMPLE_CLOCK,
                 epoch,
-                groups: graph.feedback_sccs().iter().map(|scc| AudioLoopDeclaration {
-                    members: scc.members.clone(),
-                    epoch,
-                    latency: LoopLatency::Declared { frames: 0 },
-                }).collect(),
+                groups: graph
+                    .feedback_sccs()
+                    .iter()
+                    .map(|scc| AudioLoopDeclaration {
+                        members: scc.members.clone(),
+                        epoch,
+                        latency: LoopLatency::Declared { frames: 0 },
+                    })
+                    .collect(),
             };
-            Self { graph, lanes, options }
-        }
-
-        fn compile(&self, owner: &GraphRuntime, retain: impl IntoIterator<Item = ConnectionId>, reuse: bool)
-            -> ruviform_audio::typed::ContinuityCompiledPlan
-        {
-            let mut factory = MockFactory { reuse, ..MockFactory::default() };
-            for &(_, _, id, _) in &self.lanes {
-                factory.pending.insert(id, Box::new(AddEcho {
-                    contract: verified_contract(), latency: 0, offline: OfflineRenderSupport::Verified,
-                }));
+            Self {
+                graph,
+                lanes,
+                options,
             }
-            owner.compile_with_delay_continuity(
-                &Compiler::new(config(BLOCK)), &self.graph, &mut factory, owner.next_generation().unwrap(),
-                common::continuity_intent(self.graph.spec(), 91, 2, retain), Some(&self.options),
-            ).unwrap()
         }
 
-        fn process(&self, owner: &mut GraphRuntime, rt: &mut RtRuntime, base: u64, frames: usize)
-            -> [Vec<Vec<f32>>; 2]
-        {
+        fn compile(
+            &self,
+            owner: &GraphRuntime,
+            retain: impl IntoIterator<Item = ConnectionId>,
+            reuse: bool,
+        ) -> ruviform_audio::typed::ContinuityCompiledPlan {
+            let mut factory = MockFactory {
+                reuse,
+                ..MockFactory::default()
+            };
+            for &(_, _, id, _) in &self.lanes {
+                factory.pending.insert(
+                    id,
+                    Box::new(AddEcho {
+                        contract: verified_contract(),
+                        latency: 0,
+                        offline: OfflineRenderSupport::Verified,
+                    }),
+                );
+            }
+            owner
+                .compile_with_delay_continuity(
+                    &Compiler::new(config(BLOCK)),
+                    &self.graph,
+                    &mut factory,
+                    owner.next_generation().unwrap(),
+                    common::continuity_intent(self.graph.spec(), 91, 2, retain),
+                    Some(&self.options),
+                )
+                .unwrap()
+        }
+
+        fn process(
+            &self,
+            owner: &mut GraphRuntime,
+            rt: &mut RtRuntime,
+            base: u64,
+            frames: usize,
+        ) -> [Vec<Vec<f32>>; 2] {
             let mut input = [[[0.0; BLOCK]; 2]; 2];
             if base == 0 {
                 input[0][0][0] = 4.0;
@@ -677,8 +713,14 @@ mod execution {
                 for (i, &(src, _, _, _)) in self.lanes.iter().enumerate() {
                     common::feed(rt, src, &[&input[i][0][..frames], &input[i][1][..frames]]);
                 }
-                rt.process_at(EngineFrame::new(self.options.epoch, base), frames, &RtContext::mint()).unwrap();
+                rt.process_at(
+                    EngineFrame::new(self.options.epoch, base),
+                    frames,
+                    &RtContext::mint(),
+                )
+                .unwrap();
             });
+            owner.collect();
             let result = self.lanes.map(|(_, sink, _, _)| common::drain(rt, sink));
             owner.collect();
             result
@@ -694,23 +736,34 @@ mod execution {
         let (mut oracle_owner, mut oracle) = GraphRuntime::new(&config(BLOCK), 8, 8);
         let edge = f.lanes[1].3;
         for state in [&mut owner, &mut oracle_owner] {
-            state.publish_with_precommit_retaining_delays(f.compile(state, [], false), || Ok::<_, ()>(())).unwrap();
+            state
+                .publish_with_precommit_retaining_delays(f.compile(state, [], false), || {
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
         }
         assert_eq!(owner.published_plan().feedback.rings[1].connection, edge);
         for (base, n) in [(0, 7), (7, 57)] {
-            assert_eq!(f.process(&mut owner, &mut rt, base, n), f.process(&mut oracle_owner, &mut oracle, base, n));
+            assert_eq!(
+                f.process(&mut owner, &mut rt, base, n),
+                f.process(&mut oracle_owner, &mut oracle, base, n)
+            );
         }
         let changed = RelocationFixture::new(false, true);
         let candidate = changed.compile(&owner, [edge], true);
-        assert!(matches!(owner.publish_with_precommit_retaining_delays(candidate, || -> Result<(), ()> {
+        assert!(
+            matches!(owner.publish_with_precommit_retaining_delays(candidate, || -> Result<(), ()> {
             panic!("changed closing channel map must reject")
         }), Err(PrecommitPublishError::Activation(ActivationError::DelayContinuity(
             DelayContinuityError::SignalChanged { connection }
-        ))) if connection == edge));
+        ))) if connection == edge)
+        );
         let candidate = moved.compile(&owner, [edge], true);
         assert_eq!(candidate.plan().feedback.rings.len(), 1);
         assert_eq!(candidate.plan().feedback.rings[0].connection, edge);
-        owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
+        owner
+            .publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(()))
+            .unwrap();
         let mut base = 64;
         for (which, n) in [(false, 1), (false, 63), (true, 7), (true, 57), (true, 64)] {
             if base == 128 {
@@ -718,7 +771,9 @@ mod execution {
                 // closing ring must contain silence, not its old tail.
                 let candidate = f.compile(&owner, [edge], true);
                 assert_eq!(candidate.plan().feedback.rings[1].connection, edge);
-                owner.publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(())).unwrap();
+                owner
+                    .publish_with_precommit_retaining_delays(candidate, || Ok::<_, ()>(()))
+                    .unwrap();
             }
             let target = if which { &f } else { &moved };
             let actual = target.process(&mut owner, &mut rt, base, n);
@@ -731,7 +786,9 @@ mod execution {
                     let amplitude = if ch == 0 { 1.0 } else { 2.0 };
                     let echo = if frame % 64 == 0 {
                         amplitude * [1.0f32, 0.5, 0.25, 0.125][usize::try_from(frame / 64).unwrap()]
-                    } else { 0.0 };
+                    } else {
+                        0.0
+                    };
                     assert_eq!(sample.to_bits(), echo.to_bits());
                 }
             }

@@ -274,12 +274,17 @@ impl ContinuityProvenance {
             candidate,
             registry,
         };
-        let moves = self.intent
+        let moves = self
+            .intent
             .retain
             .iter()
             .map(|id| comparison.validate_retained(*id))
             .collect::<Result<Vec<_>, _>>()?;
-        DelayPlacement::new(moves, previous_plan.delays.len(), candidate.plan.delays.len())
+        DelayPlacement::new(
+            moves,
+            previous_plan.delays.len(),
+            candidate.plan.delays.len(),
+        )
     }
 
     fn connection(&self, id: ConnectionId) -> Option<&Connection> {
@@ -334,7 +339,10 @@ impl ContinuityComparison<'_> {
     }
 
     fn same_delay_binding(&self, old: ConnectionId, new: ConnectionId) -> bool {
-        match (self.old.audio_bindings.get(&old), self.new.audio_bindings.get(&new)) {
+        match (
+            self.old.audio_bindings.get(&old),
+            self.new.audio_bindings.get(&new),
+        ) {
             (None, None) => true,
             (Some(a), Some(b)) => {
                 // A slot number is a physical placement, not a signal
@@ -507,10 +515,18 @@ impl DelayPlacement {
         }
         // Complete the injection to a permutation. Unrequested new
         // rings will clear, regardless of which spare storage they get.
-        let mut spare = used.iter().enumerate().filter(|&(_, occupied)| !occupied).map(|(i, _)| i);
+        let mut spare = used
+            .iter()
+            .enumerate()
+            .filter(|&(_, occupied)| !occupied)
+            .map(|(i, _)| i);
         let desired: Vec<_> = desired
             .into_iter()
-            .map(|entry| entry.or_else(|| spare.next()).ok_or(DelayContinuityError::InvalidPlacement))
+            .map(|entry| {
+                entry
+                    .or_else(|| spare.next())
+                    .ok_or(DelayContinuityError::InvalidPlacement)
+            })
             .collect::<Result<_, _>>()?;
         let mut source_at: Vec<_> = (0..n).collect();
         let mut position = source_at.clone();
