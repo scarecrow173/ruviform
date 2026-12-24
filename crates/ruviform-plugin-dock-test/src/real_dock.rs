@@ -16214,6 +16214,171 @@ fn fixture_child_matches(
 }
 
 #[cfg(windows)]
+#[cfg(test)]
+#[expect(unsafe_code)]
+fn spawn_fixture_owner() -> (u64, mpsc::Sender<()>, std::thread::JoinHandle<bool>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        TranslateMessage, WS_POPUP,
+    };
+
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    let (retire_tx, retire_rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
+        // SAFETY: local class name; this thread owns and destroys the
+        // independent hidden WS_POPUP. No interactive display required.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                320,
+                240,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if ready_tx.send(hwnd as usize as u64).is_err() || hwnd.is_null() {
+            if !hwnd.is_null() {
+                unsafe { DestroyWindow(hwnd) };
+            }
+            return false;
+        }
+        // Cross-process parent/child messages must have a live owning
+        // message pump while the test thread waits on the L1 wire.
+        // Receiver disconnection also destroys the owner on test panic.
+        loop {
+            let mut msg = MSG::default();
+            // SAFETY: MSG is writable; this thread dispatches its own
+            // messages only, never messages from another queue.
+            unsafe {
+                while PeekMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&raw const msg);
+                    DispatchMessageW(&raw const msg);
+                }
+            }
+            if !matches!(retire_rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                // SAFETY: the window still belongs to this owner thread.
+                return unsafe { DestroyWindow(hwnd) } != 0;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let owner = ready_rx
+        .recv_timeout(OOS_NOTIFY_TIMEOUT)
+        .expect("independent native owner ready");
+    assert_ne!(owner, 0);
+    (owner, retire_tx, thread)
+}
+
+#[cfg(windows)]
+#[cfg(test)]
+fn verify_real_fixture_owner_death(
+    host: &mut PluginHost,
+    handle: PluginHandle,
+    pid: u32,
+    editor_class: &str,
+) {
+    let (owner, retire, thread) = spawn_fixture_owner();
+    let mut sessions = PluginEditorSessions::new();
+    let id = sessions.begin_session(handle).unwrap();
+    let session = sessions.session_mut(id).unwrap();
+    let mut ops = L1EditorOps::with_redeemer(
+        host,
+        handle,
+        Box::new(move |_| Ok(ParentLease::new(1, owner))),
+    );
+    session
+        .open(
+            &mut ops,
+            &ParentSlotLease::new(0xFEED),
+            editor_size(),
+            AttachMode::Docked,
+        )
+        .unwrap();
+    session.set_size(&mut ops, editor_size()).unwrap();
+    let mut actual_child = None;
+    assert!(wait_real_condition(
+        || {
+            actual_child = oschild::observe(owner)
+                .children
+                .into_iter()
+                .find(|child| {
+                    if !child.attach.parent_matches || !child.attach.alive {
+                        return false;
+                    }
+                    let facts = oschild::inventory(child.hwnd);
+                    facts.process_id == Some(pid)
+                        && facts
+                            .class_name
+                            .as_ref()
+                            .is_ok_and(|n| n.as_str() == editor_class)
+                })
+                .map(|child| child.hwnd);
+            actual_child.is_some()
+        },
+        OOS_NOTIFY_TIMEOUT,
+    ));
+    let child = actual_child.unwrap();
+    retire.send(()).unwrap();
+    assert!(wait_real_condition(
+        || thread.is_finished(),
+        OOS_NOTIFY_TIMEOUT
+    ));
+    assert!(thread.join().unwrap());
+    assert!(wait_real_condition(
+        || !oschild::is_alive(owner) && !oschild::is_alive(child),
+        OOS_NOTIFY_TIMEOUT,
+    ));
+    assert_eq!(
+        session.set_size(&mut ops, editor_size()),
+        Err(EditorSessionError::Ops(EditorOpError::WindowLost))
+    );
+    assert_eq!(session.state(), EditorSessionState::Closed);
+    assert!(session.concluded());
+    assert_eq!(
+        session.drain_events(),
+        vec![
+            EditorSessionEvent::Attached {
+                mode: AttachMode::Docked
+            },
+            EditorSessionEvent::Terminated {
+                cause: SessionFailCause::WindowLost
+            },
+        ]
+    );
+    drop(ops);
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Processing)
+    );
+    assert!(host.try_recv_notification().is_none());
+    sessions.end_session(id).unwrap();
+    let next = sessions.begin_session(handle).unwrap();
+    let session = sessions.session_mut(next).unwrap();
+    session
+        .open(
+            &mut L1EditorOps::new(host, handle),
+            &ParentSlotLease::new(0),
+            editor_size(),
+            AttachMode::Floating,
+        )
+        .unwrap();
+    oos_observe_floating_window(pid, editor_class).unwrap();
+    session.close(&mut L1EditorOps::new(host, handle)).unwrap();
+    assert!(oos_wait_floating_gone(pid));
+    eprintln!(
+        "real ABI {editor_class}: native owner {owner} and editor {child} destroyed; WindowLost exactly once, same instance reopened"
+    );
+}
+
+#[cfg(windows)]
 #[test]
 #[ignore = "requires built real VST3/CLAP fixture and L1 runner artifacts"]
 fn native_l1_floating_window_roundtrip_real_abi() {
@@ -16291,6 +16456,8 @@ fn native_l1_floating_window_roundtrip_real_abi() {
             .close(&mut L1EditorOps::new(&mut host, handle))
             .unwrap();
         assert!(oos_wait_floating_gone(pid));
+        sessions.end_session(id).unwrap();
+        verify_real_fixture_owner_death(&mut host, handle, pid, editor_class);
         host.execute(HostCommand::StopProcessing { handle })
             .unwrap();
         host.execute(HostCommand::Deactivate { handle }).unwrap();
