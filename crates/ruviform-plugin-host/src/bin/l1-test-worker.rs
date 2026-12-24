@@ -33,6 +33,7 @@
 //! | `--fail-start-processing` | `StartProcessing` replies `Err(HostError::PluginFailed)` without committing — the entry stays `Activated` (the real runner's rollback destination), so cleanup unwinds `Deactivate` → `Destroy` |
 //! | `--stderr-bytes=N` | emit `N` stderr bytes at startup, before `Hello` — the drain's pre-handshake capture oracle |
 //! | `--heir-stderr-bytes=N` / `--heir-stderr-delay-ms=M` | heir mode: emit `N` stderr bytes after `M` ms — forwarded into the heir's argv by the parent's `--leave-heir-after-msgs` spawn, exercising the drain's deadline flags |
+//! | `--crash-on-second-report-drain` | exit before answering the second `DrainOutputReports` request, after the first reply's events were consumed and sent |
 //! | `--reports-per-block=N` | queue `N` deterministic canonical `Event` reports per processed `BlockIn` (even indices `ParamValue`, odd `Midi`, content a pure function of a running index) — the wire-v4 `DrainOutputReports` fixture; `0` (default) queues nothing |
 //! | `--block-service-ms=N` | spend `N` ms inside each accepted `BlockIn` before touching the shared-memory slots — a test-only controlled child-service-time knob for delivery-budget load fixtures; `0` (default) keeps the immediate transform |
 //! | `--hang-blocks-after=N` | answer the first `N` `BlockIn` doorbells normally, then answer no later block doorbells while continuing to answer control commands — a test-only missing-completion knob that does not wedge lifecycle teardown |
@@ -194,6 +195,8 @@ struct Flags {
     /// Deterministic reports queued per processed `BlockIn`
     /// (wire v4 fixture) — `0` queues nothing.
     reports_per_block: u64,
+    /// Exit before replying to the second report-drain command.
+    crash_on_second_report_drain: bool,
     /// accepted `BlockIn` 内で shared-memory transform 前に費やす
     /// controlled child service time。`0` なら従来どおり即時 transform する。
     block_service_ms: u64,
@@ -242,6 +245,7 @@ fn parse_flags() -> Flags {
         heir_stderr_bytes: None,
         heir_stderr_delay_ms: None,
         reports_per_block: 0,
+        crash_on_second_report_drain: false,
         block_service_ms: 0,
         hang_blocks_after: None,
     };
@@ -297,6 +301,8 @@ fn parse_flags() -> Flags {
             flags.heir_stderr_bytes = value.parse().ok();
         } else if let Some(value) = arg.strip_prefix("--heir-stderr-delay-ms=") {
             flags.heir_stderr_delay_ms = value.parse().ok();
+        } else if arg == "--crash-on-second-report-drain" {
+            flags.crash_on_second_report_drain = true;
         } else if let Some(value) = arg.strip_prefix("--reports-per-block=") {
             flags.reports_per_block = value.parse().unwrap_or(0);
         } else if let Some(value) = arg.strip_prefix("--block-service-ms=") {
@@ -1066,6 +1072,7 @@ fn main() -> ExitCode {
     // counter (deliberately separate from `received`, which counts
     // every parent→child message).
     let mut blocks_received: u64 = 0;
+    let mut report_drains = 0_u64;
 
     loop {
         if flags
@@ -1104,6 +1111,14 @@ fn main() -> ExitCode {
         let hung = flags.hang_after_msgs.is_some_and(|limit| received > limit);
         match message {
             wire::Message::Command { seq, instance, cmd } => {
+                if flags.crash_on_second_report_drain
+                    && matches!(cmd, wire::Command::DrainOutputReports)
+                {
+                    report_drains += 1;
+                    if report_drains == 2 {
+                        std::process::exit(flags.crash_exit_code);
+                    }
+                }
                 let gui_hung =
                     flags.hang_gui && matches!(cmd, wire::Command::SetGuiVisibility { .. });
                 if !hung && !gui_hung {

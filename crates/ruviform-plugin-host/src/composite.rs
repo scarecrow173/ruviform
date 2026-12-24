@@ -1230,8 +1230,21 @@ impl PluginHost {
     /// exactly like every other `Shared` verb. L1 audio slots run
     /// the wire-v4 `DrainOutputReports` verb — the child chunks its
     /// backlog at `WIRE_MAX_EVENTS` per reply and the instance loops
-    /// until a short reply, so one call still retrieves everything
-    /// pending, oldest-first. L1 video slots keep answering
+    /// until a short reply. Each received, decoded chunk is appended
+    /// oldest-first as soon as it arrives; the L1 drain is not atomic.
+    ///
+    /// Record `out.len()` before calling. On an L1 error the newly
+    /// appended suffix is the received prefix of this drain, already
+    /// consumed by the child. The caller's previous entries are not
+    /// removed and the prefix is not rolled back. Treat that suffix
+    /// as incomplete on `Err`, not as a complete report batch; the
+    /// missing tail's count and contents are unknown and a retry is
+    /// not guaranteed to recover it. `Ok(Drained)` means the short
+    /// terminal reply was observed, not that the producer never
+    /// dropped reports. [`Self::event_loss_stats`] measures supported
+    /// producer/adapter losses separately, not this transport tail.
+    ///
+    /// L1 video slots keep answering
     /// [`ReportDrain::Unavailable`]: the video protocol has no
     /// report verb, and callers must not infer report silence from
     /// that answer.
@@ -1246,7 +1259,9 @@ impl PluginHost {
     ///
     /// [`HostError::InvalidHandle`] for a stale/unknown handle and
     /// [`HostError::Failed`] when an L0 `Shared` instance or an L1
-    /// audio instance has already converged.
+    /// audio instance has already converged; [`HostError::Ipc`] on an
+    /// L1 transport or reply-protocol failure (possibly after a prefix
+    /// was appended as described above).
     pub fn drain_output_reports(
         &mut self,
         handle: PluginHandle,

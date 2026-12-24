@@ -1226,6 +1226,36 @@ fn drain_output_reports_chunks_over_wire_max_events() {
     instance.destroy();
 }
 
+/// A child consumes and sends 1024 of its 1100 reports before
+/// dying on the second pull. The received prefix survives Err(Ipc);
+/// the subsequent Failed result cannot duplicate or erase it.
+#[test]
+fn drain_output_reports_keeps_received_prefix_on_child_exit() {
+    let mut instance = processing_instance(&[
+        "--reports-per-block=1100",
+        "--crash-on-second-report-drain",
+    ]);
+    let input = [0.5_f32; 8];
+    let mut output = [0.0_f32; 8];
+    run_block(&mut instance, &input, &mut output).unwrap();
+    pipeline_barrier(&mut instance);
+
+    let mut out = worker_reports(1, 10_001);
+    let mut expected = out.clone();
+    let all = worker_reports(1100, 0);
+    expected.extend_from_slice(&all[..wire::WIRE_MAX_EVENTS as usize]);
+    assert_eq!(instance.drain_output_reports(&mut out), Err(HostError::Ipc));
+    assert_eq!(out.len(), 1025);
+    assert_eq!(out, expected);
+    wait_for_failed(&instance);
+    assert_eq!(
+        instance.drain_output_reports(&mut out),
+        Err(HostError::Failed)
+    );
+    assert_eq!(out, expected);
+    instance.destroy();
+}
+
 /// Wire v4 failure surface: a converged `Failed` instance answers
 /// `Err(Failed)` — the same classification every other verb gets.
 #[test]
