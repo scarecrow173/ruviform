@@ -1,0 +1,54 @@
+name: dot-qa-rf2007-native-class-id
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  class-oracle:
+    if: github.event.pull_request.head.ref == 'dot-qa/rf2007-native-class-id'
+    name: class-oracle (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Check out immutable product SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c6f801b0a1b651dff2642fb82f1ecf9e7375132d
+          persist-credentials: false
+      - name: Confirm exact product SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = c6f801b0a1b651dff2642fb82f1ecf9e7375132d
+      - name: Set up locked Rust toolchain
+        uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust node sccache
+          cache_save: "false"
+      - name: Start read-only compiler cache
+        uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - name: Strict native descriptor parser and independent byte-order fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-vst3 --features host --test preset_v1 native_descriptor_id_is_strict_and_uses_platform_byte_order -- --exact --nocapture | tee "$RUNNER_TEMP/class.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/class.log"
+      - name: Build actual VST3 suite shared library
+        shell: bash
+        run: cargo build --locked --profile ci -p ruviform-plugin-test-vst3
+      - name: Actual Single and Distributed class scan and state preset roundtrip
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --test host_path native_descriptor_id_matches_real_preset_component_classes -- --exact --nocapture | tee "$RUNNER_TEMP/abi.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/abi.log"
