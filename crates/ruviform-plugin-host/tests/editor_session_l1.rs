@@ -534,6 +534,126 @@ mod windows {
         );
     }
 
+    /// Real Windows parent liveness through the real runner/wire and session.
+    /// The plugin is the runner's deterministic GuiPlugin, not a physical
+    /// VST3/CLAP editor; there is deliberately no screen/input assertion.
+    #[expect(unsafe_code)]
+    #[test]
+    fn destroyed_native_owner_is_window_lost_not_success_or_child_death() {
+        use ruviform_plugin_core::LifecycleState;
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, IsWindow, WS_POPUP,
+        };
+        struct Owner(HWND);
+        impl Drop for Owner {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    // SAFETY: the test owns this hidden HWND on its current thread.
+                    unsafe {
+                        DestroyWindow(self.0);
+                    }
+                }
+            }
+        }
+        for first_verb in 0..4 {
+            let (mut host, instance) = gui_host();
+            let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
+            // SAFETY: hidden predefined window on this test's thread.
+            let mut owner = Owner(unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    320,
+                    240,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            });
+            assert!(!owner.0.is_null());
+            let parent = owner.0 as u64;
+            let mut sessions = PluginEditorSessions::new();
+            let id = sessions.begin_session(instance).unwrap();
+            {
+                let session = sessions.session_mut(id).unwrap();
+                let mut ops = L1EditorOps::with_redeemer(
+                    &mut host,
+                    instance,
+                    Box::new(move |_| Ok(ParentLease::new(1, parent))),
+                );
+                session
+                    .open(&mut ops, &lease(), SIZE, AttachMode::Docked)
+                    .unwrap();
+                session.set_size(&mut ops, SIZE).unwrap();
+            }
+            // SAFETY: the same thread that created the foreign owner destroys it.
+            assert_ne!(unsafe { DestroyWindow(owner.0) }, 0);
+            assert_eq!(unsafe { IsWindow(owner.0) }, 0);
+            owner.0 = std::ptr::null_mut();
+            let session = sessions.session_mut(id).unwrap();
+            let failure = {
+                let mut ops = L1EditorOps::with_redeemer(
+                    &mut host,
+                    instance,
+                    Box::new(move |_| Ok(ParentLease::new(1, parent))),
+                );
+                match first_verb {
+                    0 => session.set_size(&mut ops, SIZE),
+                    1 => session.set_visibility(&mut ops, false),
+                    2 => session.send_key(&mut ops, key()),
+                    _ => session.close(&mut ops),
+                }
+            };
+            assert_eq!(
+                failure,
+                Err(EditorSessionError::Ops(EditorOpError::WindowLost))
+            );
+            assert_eq!(session.state(), EditorSessionState::Closed);
+            assert!(session.concluded());
+            assert_eq!(
+                session.drain_events(),
+                vec![
+                    EditorSessionEvent::Attached {
+                        mode: AttachMode::Docked
+                    },
+                    EditorSessionEvent::Terminated {
+                        cause: SessionFailCause::WindowLost
+                    },
+                ]
+            );
+            // Wire-level stale verb is refused: the remote GUI handle was
+            // retired, but the same L1 DSP instance remains alive.
+            assert_eq!(
+                host.execute(HostCommand::SetGuiVisibility {
+                    handle: instance,
+                    visible: false,
+                }),
+                Err(HostError::InvalidValue)
+            );
+            assert_eq!(
+                host.lifecycle_state(instance),
+                Some(LifecycleState::Initialized)
+            );
+            assert_eq!(pump_notifications(&mut host, &mut sessions), 0);
+            sessions.end_session(id).unwrap();
+            let next = sessions.begin_session(instance).unwrap();
+            let session = sessions.session_mut(next).unwrap();
+            let mut ops = L1EditorOps::new(&mut host, instance);
+            session
+                .open(&mut ops, &lease(), SIZE, AttachMode::Floating)
+                .unwrap();
+            session.close(&mut ops).unwrap();
+            host.execute(HostCommand::Destroy { handle: instance })
+                .unwrap();
+        }
+    }
+
     /// `pump_notifications` bridges the composite's `InstanceFailed`
     /// fan-out onto the registry's `Terminated{HostLost}` — open a
     /// floating session, kill the child, poll the pump, and the
