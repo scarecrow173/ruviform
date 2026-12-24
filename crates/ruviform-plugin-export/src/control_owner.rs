@@ -3,7 +3,7 @@
 //! Dormant, Send control faces move here once; the non-Send audio faces
 //! remain on the command thread. All ABI lifecycle/control/service/drop
 //! work runs on the same owner. The command loop never borrows the owner
-//! registry, waits on a hook, or locks it during BlockIn.
+//! registry, waits on a hook, or locks it during `BlockIn`.
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::panic::{AssertUnwindSafe, catch_unwind};

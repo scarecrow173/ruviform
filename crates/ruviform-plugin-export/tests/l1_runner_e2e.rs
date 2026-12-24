@@ -5894,7 +5894,7 @@ fn e2e_shutdown_flushes_replies_before_ui_join() {
 #[cfg(target_os = "linux")]
 fn linux_shutdown_does_not_overlap_audio_teardown_with_state_hook() {
     const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
-    let key = unique_key("lc-shutdown-processing");
+    let key = unique_key("lc-shut-proc");
     let _segment = create_segment(&key);
     let gate = gate_dir("shutdown-processing");
     let path = lifecycle_log_path("shutdown-processing");
@@ -5966,7 +5966,7 @@ fn linux_shutdown_does_not_overlap_audio_teardown_with_state_hook() {
 #[test]
 #[cfg(target_os = "linux")]
 fn linux_control_drop_panic_during_shutdown_is_fatal() {
-    let key = unique_key("linux-exit-control-panic");
+    let key = unique_key("lc-exit-panic");
     let _segment = create_segment(&key);
     let mut host = MiniHost::spawn_with_env(&[], &[("RUVIFORM_LIFECYCLE_DROP_PANIC", "1")]);
     host.expect_hello();
@@ -6415,7 +6415,7 @@ fn e2e_state_exchange_excludes_only_its_own_process_blocks() {
 #[cfg(target_os = "linux")]
 fn linux_hung_state_owner_keeps_child_responsive_until_parent_kill() {
     const LIFECYCLE_ID: &str = "dev.ruviform.mock.lifecycle";
-    let key = unique_key("linux-hung-state");
+    let key = unique_key("lc-hung-state");
     let _segment = create_segment(&key);
     let gate = gate_dir("hung-state");
     let mut host = MiniHost::spawn_with_env(

@@ -1160,8 +1160,8 @@ struct Runner {
     /// than answering `Ok` into a permanently blocked control plane
     /// (rf#1316 round 7). Keying by the token — not the instance id —
     /// keeps a stale ack for an earlier retire of a *reused* instance
-    /// id from releasing this retire's replies. Populated only on
-    /// Windows (the marshal seam); kept unconditional like
+    /// id from releasing this retire's replies. Populated by deferred
+    /// owners; kept unconditional like
     /// `pending_control` so the cross-platform teardown paths can
     /// drain it.
     pending_retires: HashMap<u64, (u32, Vec<u64>)>,
@@ -1238,8 +1238,8 @@ struct InstanceEntry {
     /// and an unrelated earlier marshal completing first cannot tear
     /// the instance down while ops are still queued on the UI thread
     /// (rf#1316 rounds 2–4). `true` also rejects new commands on the
-    /// dead handle. Only ever set on Windows — off Windows the control
-    /// op finishes inline and no transaction window exists.
+    /// dead handle. Only deferred owners have an in-flight
+    /// transaction window; inline platforms finish on the spot.
     destroy_pending: bool,
     /// Accepted destroy sequences, including uncontended destroys.
     /// The handle refuses new work immediately, but the reply waits
@@ -1250,10 +1250,8 @@ struct InstanceEntry {
     /// un-dispatched) and re-dispatched at their serialized position
     /// once the prior op's `finish_control` bookkeeping completes
     /// (rf#1316 round 7 per-instance transaction serialization — every
-    /// entry-scoped command, not only the marshaling ones). Only
-    /// populated on Windows (the marshal seam); always empty elsewhere,
-    /// where a control op finishes inline and serializes by
-    /// construction.
+    /// entry-scoped command, not only the marshaling ones). Populated
+    /// by deferred owners; inline platforms serialize by construction.
     held_control: VecDeque<HeldCommand>,
     /// Owned descriptor snapshot captured from the creating factory.
     descriptor: OwnedPluginDescriptor,
@@ -1831,16 +1829,15 @@ impl Runner {
         let Some(entry) = self.instances.get_mut(&instance) else {
             return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
         };
-        let owner = match self.linux_owner.as_mut() {
-            Some(owner) => owner,
-            None => {
-                let Some(reply_tx) = self.gui_reply_tx.clone() else {
-                    return DispatchOutcome::Answer(Err(HostError::Ipc));
-                };
-                match control_owner::Owner::spawn(reply_tx) {
-                    Ok(owner) => self.linux_owner.insert(owner),
-                    Err(error) => return DispatchOutcome::Answer(Err(error)),
-                }
+        let owner = if let Some(owner) = self.linux_owner.as_mut() {
+            owner
+        } else {
+            let Some(reply_tx) = self.gui_reply_tx.clone() else {
+                return DispatchOutcome::Answer(Err(HostError::Ipc));
+            };
+            match control_owner::Owner::spawn(reply_tx) {
+                Ok(owner) => self.linux_owner.insert(owner),
+                Err(error) => return DispatchOutcome::Answer(Err(error)),
             }
         };
         if let Some(face) = entry.control.take()
@@ -2330,8 +2327,7 @@ impl Runner {
     /// the entry. Teardown must wait for the instance's ops to drain to
     /// quiescence rather than fire on the first reply that happens to
     /// arrive, which would orphan every op still marshaled (rf#1316
-    /// round 4). Off Windows `pending_control` is always empty (control
-    /// ops finish inline), so this is never true there.
+    /// round 4). Inline platforms have no pending control transactions.
     fn has_pending_control(&self, instance: u32) -> bool {
         self.pending_control
             .values()
@@ -2806,8 +2802,8 @@ fn static_parameter_rows(plugin: &dyn ErasedControlPlugin) -> Vec<ParamInfoOwned
 /// One marshaled control request — the wire `command` plus the
 /// runner-minted capture `context` the command alone cannot carry
 /// (the context is issued child-side by [`StateCaptureIssuer`], not
-/// decoded from the wire). Sent to the UI thread on Windows, or run
-/// inline on the command thread off Windows.
+/// decoded from the wire). Sent to the UI thread on Windows or the
+/// logical control owner on Linux, and run inline on other platforms.
 pub(crate) struct ControlRequest {
     /// The wire command being serviced.
     pub command: WireCommand,
@@ -2817,11 +2813,9 @@ pub(crate) struct ControlRequest {
 }
 
 /// Runs one non-GUI control command against the control face and
-/// produces its [`ControlResult`]. This is the single dispatch both
-/// control executors share: the Windows UI thread (via the marshal
-/// seam) and the non-Windows command thread (inline — with no UI
-/// thread there is no concurrency, so the face is simply called on the
-/// spot). GUI verbs never reach here — they need the surface map and
+/// produces its [`ControlResult`]. Shared dispatch for the Windows UI
+/// thread, Linux logical owner and other platforms' inline executor.
+/// GUI verbs never reach here — they need the surface map and
 /// go through `gui::run_verb` instead.
 ///
 /// Every plugin call runs under [`guarded`]: a panic maps to
