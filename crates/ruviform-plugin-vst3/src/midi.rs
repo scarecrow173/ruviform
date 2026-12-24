@@ -60,7 +60,7 @@
 #![allow(clippy::unnecessary_cast)]
 
 #[cfg(feature = "host")]
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use ruviform_media_core::MusicalTimeInfo;
 use ruviform_media_core::{
@@ -513,6 +513,7 @@ pub(crate) unsafe fn collect_incoming(
 #[cfg(feature = "host")]
 pub(crate) struct BridgeEventList {
     events: RefCell<Vec<VstEvent>>,
+    refused: Cell<u64>,
 }
 
 #[cfg(feature = "host")]
@@ -522,6 +523,7 @@ impl BridgeEventList {
     pub(crate) fn with_capacity() -> Self {
         Self {
             events: RefCell::new(Vec::with_capacity(MAX_BLOCK_EVENTS)),
+            refused: Cell::new(0),
         }
     }
 
@@ -548,6 +550,11 @@ impl BridgeEventList {
         }
         events.push(event);
         true
+    }
+
+    /// Refusals from ABI addEvent calls since last read.
+    pub(crate) fn take_refused(&self) -> u64 {
+        self.refused.replace(0)
     }
 
     /// Copies the collected events into `out` — the plugin→host
@@ -606,6 +613,7 @@ impl IEventListTrait for BridgeEventList {
     #[expect(unsafe_code)]
     unsafe fn addEvent(&self, e: *mut VstEvent) -> tresult {
         if e.is_null() {
+            self.refused.set(self.refused.get().saturating_add(1));
             return kResultFalse;
         }
         // SAFETY: `e` is a valid `Event` pointer per the VST3 contract
@@ -614,6 +622,7 @@ impl IEventListTrait for BridgeEventList {
         if self.push_event(event) {
             kResultTrue
         } else {
+            self.refused.set(self.refused.get().saturating_add(1));
             kResultFalse
         }
     }

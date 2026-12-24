@@ -1482,7 +1482,7 @@ fn push_midi_event(
                     note_pckn(channel, key.get()),
                     unit_f64(velocity),
                 ));
-                stats.translated += 1;
+                stats.translated = stats.translated.saturating_add(1);
             }
             MidiKind::NoteOff { key, velocity } => {
                 buffer.push(&NoteOffEvent::new(
@@ -1490,16 +1490,16 @@ fn push_midi_event(
                     note_pckn(channel, key.get()),
                     unit_f64(velocity),
                 ));
-                stats.translated += 1;
+                stats.translated = stats.translated.saturating_add(1);
             }
             _ => {
                 if let Some(data) = midi_bytes(midi) {
                     buffer.push(&ClapMidiEvent::new(offset, 0, data));
-                    stats.translated += 1;
+                    stats.translated = stats.translated.saturating_add(1);
                 } else {
                     // Unreachable for the guarded kinds — counted
                     // anyway so the skip law stays total.
-                    stats.skipped += 1;
+                    stats.skipped = stats.skipped.saturating_add(1);
                 }
             }
         }
@@ -1508,14 +1508,14 @@ fn push_midi_event(
     match ump.encode(midi, offset) {
         UmpEncode::Packet { words } => {
             buffer.push(&Midi2Event::new(offset, 0, [words[0], words[1], 0, 0]));
-            stats.translated += 1;
+            stats.translated = stats.translated.saturating_add(1);
         }
-        UmpEncode::PendingAttribute => stats.translated += 1,
+        UmpEncode::PendingAttribute => stats.translated = stats.translated.saturating_add(1),
         // `UmpEncoder::skipped` already counted this defined skip.
         UmpEncode::Skipped => {}
         // A future `UmpEncode` variant lands here — count it rather
         // than silently dropping.
-        _ => stats.skipped += 1,
+        _ => stats.skipped = stats.skipped.saturating_add(1),
     }
 }
 
@@ -1544,6 +1544,7 @@ fn push_events(
     let frame_bound = u32::try_from(frames).unwrap_or(u32::MAX);
     for event in events.iter().take(MAX_INPUT_EVENTS) {
         if event.frame_offset() >= frame_bound {
+            stats.skipped = stats.skipped.saturating_add(1);
             continue;
         }
         match event.kind() {
@@ -1552,6 +1553,7 @@ fn push_events(
                     ClapId::from_raw(param.param_id.0),
                     params.iter().find(|info| info.id == param.param_id),
                 ) else {
+                    stats.skipped = stats.skipped.saturating_add(1);
                     continue;
                 };
                 buffer.push(&ParamValueEvent::new(
@@ -1564,14 +1566,16 @@ fn push_events(
             EventKind::Midi(midi) => {
                 push_midi_event(buffer, &mut ump, stats, &midi, event.frame_offset());
             }
-            _ => {}
+            _ => stats.skipped = stats.skipped.saturating_add(1),
         }
     }
     // Encoder-internal skips (overflow, displacement, unencodable
     // kinds) plus attributes whose note never arrived — counted
     // defined skips, never silent.
-    stats.skipped +=
-        u64::from(ump.skipped()) + u64::try_from(ump.pending_count()).unwrap_or(u64::MAX);
+    stats.skipped = stats
+        .skipped
+        .saturating_add(u64::from(ump.skipped()))
+        .saturating_add(u64::try_from(ump.pending_count()).unwrap_or(u64::MAX));
 }
 
 /// Neutral [`TransportInfo`] → CLAP [`TransportEvent`] — the inverse
@@ -1730,9 +1734,9 @@ impl ReportStats {
 fn push_report(reports: &mut Vec<Event>, stats: &mut ReportStats, event: Event) {
     if reports.len() < reports.capacity() {
         reports.push(event);
-        stats.translated += 1;
+        stats.translated = stats.translated.saturating_add(1);
     } else {
-        stats.skipped += 1;
+        stats.skipped = stats.skipped.saturating_add(1);
     }
 }
 
@@ -1759,7 +1763,7 @@ fn collect_midi_reports(
         return;
     };
     let time = unknown.header().time();
-    stats.skipped += u64::from(decode.skipped);
+    stats.skipped = stats.skipped.saturating_add(u64::from(decode.skipped));
     for midi in decode.events() {
         push_report(reports, stats, Event::new(time, EventKind::Midi(*midi)));
     }
@@ -1821,7 +1825,7 @@ impl OutputEventBuffer for BoundedOutputBuffer {
         if usize::try_from(self.buffer.len()).unwrap_or(usize::MAX) >= MAX_EVENTS_PER_BLOCK
             || event.as_bytes().len() > size_of::<TransportEvent>()
         {
-            self.refused += 1;
+            self.refused = self.refused.saturating_add(1);
             return Err(TryPushError::new());
         }
         self.buffer.push(event);
@@ -2974,7 +2978,10 @@ impl ClapAudioPlugin {
     /// produced (rare) and never contended (single producer).
     fn collect_output_reports(&mut self) {
         let params = self.routing_params.as_deref().unwrap_or(self.shared.params);
-        self.report_stats.refused += self.output_events.take_refused();
+        self.report_stats.refused = self
+            .report_stats
+            .refused
+            .saturating_add(self.output_events.take_refused());
         for unknown in self.output_events.iter() {
             match unknown.as_core_event() {
                 Some(CoreEventSpace::Midi(_) | CoreEventSpace::Midi2(_)) => {
@@ -3000,7 +3007,7 @@ impl ClapAudioPlugin {
                             notices.dropped += 1;
                         }
                     } else {
-                        self.report_stats.skipped += 1;
+                        self.report_stats.skipped = self.report_stats.skipped.saturating_add(1);
                     }
                 }
             }
@@ -3065,6 +3072,10 @@ impl ErasedAudioPlugin for ClapAudioPlugin {
         self.output_events = BoundedOutputBuffer::with_capacity(MAX_EVENTS_PER_BLOCK);
         // Report collection buffers — reserved once; `process` pushes
         // inside capacity (defined drop past it).
+        self.report_stats.skipped = self
+            .report_stats
+            .skipped
+            .saturating_add(u64::try_from(self.pending_reports.len()).unwrap_or(u64::MAX));
         self.pending_reports.clear();
         self.pending_reports.reserve(MAX_EVENTS_PER_BLOCK);
         self.report_sort_scratch.clear();
@@ -3237,6 +3248,14 @@ impl ErasedAudioPlugin for ClapAudioPlugin {
     /// Moves the accumulated canonical reports into `out`.
     fn drain_output_reports(&mut self, out: &mut Vec<Event>) {
         out.append(&mut self.pending_reports);
+    }
+
+    fn event_loss_stats(&mut self) -> Option<ruviform_plugin_core::EventLossStats> {
+        Some(ruviform_plugin_core::EventLossStats {
+            input_skipped: self.input_midi_stats.skipped,
+            output_skipped: self.report_stats.skipped,
+            output_refused: self.report_stats.refused,
+        })
     }
 }
 
@@ -4114,6 +4133,28 @@ mod tests {
     /// bytes, `group != 0` channel voice as a UMP `Midi2` packet.
     /// This is the fixture-facing half of the MIDI bridge the
     /// `test_instrument` L1 oracle exercises end to end.
+    #[test]
+    fn foreign_parameter_events_increment_input_loss() {
+        let events = [Event::new(
+            0,
+            EventKind::ParamValue(ParamEvent {
+                param_id: ParamId(999),
+                value: ParamValue::new(0.5).unwrap(),
+            }),
+        ); 20];
+        let mut buffer = EventBuffer::with_capacity(MAX_INPUT_EVENTS);
+        let mut stats = InputMidiStats::default();
+        push_events(
+            &mut buffer,
+            &[],
+            EventList::new(&events, 64).unwrap(),
+            64,
+            &mut stats,
+        );
+        assert_eq!(stats.skipped, 20);
+        assert_eq!(buffer.len(), 0);
+    }
+
     #[test]
     fn push_events_encodes_midi_kinds() {
         use clack_common::events::spaces::CoreEventSpace;
