@@ -1215,7 +1215,6 @@ impl<'a> TestStatefulAudioProcessor<'a> {
     }
 }
 
-
 fn quiesced_capture_process_gate(dir: &std::path::Path) {
     // Test-only opt-in: a real ABI process invocation is inside this
     // barrier until the host's admission lease is observed by the test.

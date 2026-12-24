@@ -1236,7 +1236,8 @@ impl PluginHost {
         endpoint: EndpointDetachToken,
     ) -> Result<QuiescedCaptureTicket, QuiescedCaptureError> {
         self.check_quiesced_capture_scope(handle, endpoint)?;
-        let Slot::OutOfProcess(instance) = self.slot_mut(handle).map_err(QuiescedCaptureError::Host)?
+        let Slot::OutOfProcess(instance) =
+            self.slot_mut(handle).map_err(QuiescedCaptureError::Host)?
         else {
             return Err(QuiescedCaptureError::Unsupported);
         };
@@ -1247,7 +1248,7 @@ impl PluginHost {
     /// while leaving the plugin's ABI lifecycle Processing. This one-shot
     /// non-RT operation closes admission only for the named endpoint, waits
     /// for its admitted RT call and accepted doorbells to settle, and
-    /// performs the existing read-only SaveState and registry reads.
+    /// performs the existing read-only `SaveState` and registry reads.
     ///
     /// The caller must independently stop transport/event dispatch, exclude
     /// other mutation sources, and check the returned watermark against
@@ -1275,7 +1276,8 @@ impl PluginHost {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<QuiescedStateCapture, QuiescedCaptureError> {
         self.check_quiesced_capture_scope(handle, ticket.endpoint)?;
-        let Slot::OutOfProcess(instance) = self.slot_mut(handle).map_err(QuiescedCaptureError::Host)?
+        let Slot::OutOfProcess(instance) =
+            self.slot_mut(handle).map_err(QuiescedCaptureError::Host)?
         else {
             return Err(QuiescedCaptureError::Unsupported);
         };
@@ -1298,7 +1300,8 @@ impl PluginHost {
         proof: &QuiescedCaptureProof,
     ) -> Result<bool, QuiescedCaptureError> {
         self.check_quiesced_capture_scope(handle, proof.endpoint)?;
-        let Slot::OutOfProcess(instance) = self.slot_mut(handle).map_err(QuiescedCaptureError::Host)?
+        let Slot::OutOfProcess(instance) =
+            self.slot_mut(handle).map_err(QuiescedCaptureError::Host)?
         else {
             return Err(QuiescedCaptureError::Unsupported);
         };
@@ -1316,7 +1319,10 @@ impl PluginHost {
         {
             return Err(QuiescedCaptureError::InvalidTicket);
         }
-        match self.runner_sharing(handle).map_err(QuiescedCaptureError::Host)? {
+        match self
+            .runner_sharing(handle)
+            .map_err(QuiescedCaptureError::Host)?
+        {
             RunnerSharing::Dedicated => Ok(()),
             RunnerSharing::Bundled { .. } if cfg!(windows) => Ok(()),
             _ => Err(QuiescedCaptureError::Unsupported),

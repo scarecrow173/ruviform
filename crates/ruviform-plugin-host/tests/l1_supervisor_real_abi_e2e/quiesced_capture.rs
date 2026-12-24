@@ -79,8 +79,7 @@ fn assert_new_pcm(endpoint: &mut PluginEndpoint, left: f32, right: f32, gain: f3
     // not simply replayed fallback PCM. Each loop advances the true ring.
     wait_for(
         || {
-            let (provenance, output) =
-                endpoint_block(endpoint, left, right, EventList::empty(8));
+            let (provenance, output) = endpoint_block(endpoint, left, right, EventList::empty(8));
             provenance == ProcessOutcomeProvenance::Observed
                 && output == [[left * gain; 8], [right * gain; 8]]
         },
@@ -158,7 +157,9 @@ fn positive_inflight_capture(
     dir: &Path,
 ) -> (PluginEndpoint, PluginEndpoint, Vec<u8>) {
     let endpoint_token = target.detach_token().unwrap();
-    let ticket = host.prepare_quiesced_state_capture(handle, endpoint_token).unwrap();
+    let ticket = host
+        .prepare_quiesced_state_capture(handle, endpoint_token)
+        .unwrap();
     // Genuine worker-side process invocation is held before its event
     // mutation. The parent call has returned, but the actual child has not.
     let event = [fault_event(0.875)];
@@ -195,12 +196,8 @@ fn positive_inflight_capture(
             }
             (target, sibling)
         });
-        let capture = host.capture_quiesced_state(
-            handle,
-            ticket,
-            NOTIFY_TIMEOUT,
-            &AtomicBool::new(false),
-        );
+        let capture =
+            host.capture_quiesced_state(handle, ticket, NOTIFY_TIMEOUT, &AtomicBool::new(false));
         let (target, sibling) = release.join().unwrap();
         (capture.unwrap(), target, sibling)
     });
@@ -217,10 +214,17 @@ fn positive_inflight_capture(
     assert_eq!(watermark.last_submitted, watermark.last_child_completed);
     assert!(!capture.parameters().params().is_empty());
     assert!(!returned_target.quiesced_capture_admission_closed());
-    assert!(host.revalidate_quiesced_capture(handle, capture.proof()).unwrap());
+    assert!(
+        host.revalidate_quiesced_capture(handle, capture.proof())
+            .unwrap()
+    );
     assert_eq!(capture.bytes(), save(host, handle));
     // An ordinary target control operation consumes the evidence scope.
-    assert!(!host.revalidate_quiesced_capture(handle, capture.proof()).unwrap());
+    assert!(
+        !host
+            .revalidate_quiesced_capture(handle, capture.proof())
+            .unwrap()
+    );
     (returned_target, returned_sibling, capture.into_bytes())
 }
 
@@ -281,23 +285,17 @@ fn pending_read_refusals(
     let ticket = host.prepare_quiesced_state_capture(handle, token).unwrap();
     let (outcome, back) = thread::scope(|scope| {
         let attempt = scope.spawn(move || {
-            wait_for(|| dir.join("armed").exists(), "second state hook did not arm");
+            wait_for(
+                || dir.join("armed").exists(),
+                "second state hook did not arm",
+            );
             assert!(target.quiesced_capture_admission_closed());
             let event = [fault_event(0.0)];
-            let _ = endpoint_block(
-                &mut target,
-                0.5,
-                -0.25,
-                EventList::new(&event, 8).unwrap(),
-            );
+            let _ = endpoint_block(&mut target, 0.5, -0.25, EventList::new(&event, 8).unwrap());
             target
         });
-        let outcome = host.capture_quiesced_state(
-            handle,
-            ticket,
-            NOTIFY_TIMEOUT,
-            &AtomicBool::new(false),
-        );
+        let outcome =
+            host.capture_quiesced_state(handle, ticket, NOTIFY_TIMEOUT, &AtomicBool::new(false));
         (outcome, attempt.join().unwrap())
     });
     target = back;
@@ -324,9 +322,10 @@ fn pending_read_refusals(
     let mut seen_exclusion = false;
     for _ in 0..6 {
         let (provenance, _) = endpoint_block(&mut target, 0.375, 0.125, EventList::empty(8));
-        seen_exclusion |= provenance == ProcessOutcomeProvenance::Substituted(
-            ProcessOutcomeSubstitution::StateOperationInProgress,
-        );
+        seen_exclusion |= provenance
+            == ProcessOutcomeProvenance::Substituted(
+                ProcessOutcomeSubstitution::StateOperationInProgress,
+            );
         thread::sleep(Duration::from_millis(3));
     }
     assert!(seen_exclusion);
@@ -365,43 +364,53 @@ fn capture_lane(descriptor: PluginDescriptor, runner: OsString, vst3: bool, dir:
     let old = host.prepare_quiesced_state_capture(handle, token).unwrap();
     let current = host.prepare_quiesced_state_capture(handle, token).unwrap();
     assert!(matches!(
-        host.capture_quiesced_state(
-            handle, old, NOTIFY_TIMEOUT, &AtomicBool::new(false)
-        ),
+        host.capture_quiesced_state(handle, old, NOTIFY_TIMEOUT, &AtomicBool::new(false)),
         Err(QuiescedCaptureError::InvalidTicket)
     ));
     assert!(matches!(
-        host.capture_quiesced_state(
-            handle, current, NOTIFY_TIMEOUT, &AtomicBool::new(true)
-        ),
+        host.capture_quiesced_state(handle, current, NOTIFY_TIMEOUT, &AtomicBool::new(true)),
         Err(QuiescedCaptureError::Cancelled)
     ));
     assert!(!target.quiesced_capture_admission_closed());
     let (mut target, mut sibling, bytes) =
         positive_inflight_capture(&mut host, handle, target, sibling, dir);
     assert_gain(&bytes, vst3, 1.75);
-    assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Processing));
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Processing)
+    );
     // Legacy provenance is still Unverified at a Processing boundary.
     let HostReply::CapturedState { outcome } = host
-        .execute(HostCommand::CaptureState { handle, mode: StateCaptureMode::AdHoc })
-        .unwrap() else {
+        .execute(HostCommand::CaptureState {
+            handle,
+            mode: StateCaptureMode::AdHoc,
+        })
+        .unwrap()
+    else {
         panic!("expected legacy ad-hoc capture");
     };
     assert_eq!(outcome.bytes, bytes);
     assert!(matches!(
         outcome.provenance,
-        StateCaptureProvenance::Unverified { lifecycle: LifecycleState::Processing }
+        StateCaptureProvenance::Unverified {
+            lifecycle: LifecycleState::Processing
+        }
     ));
     #[cfg(windows)]
     {
-        (target, sibling) =
-            pending_read_refusals(&mut host, handle, target, sibling, dir, &bytes);
+        (target, sibling) = pending_read_refusals(&mut host, handle, target, sibling, dir, &bytes);
     }
     assert_new_pcm(&mut target, 0.375, 0.125, 1.75);
     assert_new_pcm(&mut sibling, 0.25, -0.125, 1.0);
     assert_eq!(target.detach_token(), Some(token));
-    assert_eq!(host.lifecycle_state(handle), Some(LifecycleState::Processing));
-    assert_eq!(host.lifecycle_state(sibling_handle), Some(LifecycleState::Processing));
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(LifecycleState::Processing)
+    );
+    assert_eq!(
+        host.lifecycle_state(sibling_handle),
+        Some(LifecycleState::Processing)
+    );
     assert!(!dir.join("stop-called").exists());
     assert!(!dir.join("deactivate-called").exists());
     drop(target);
@@ -423,7 +432,10 @@ fn isolated_lane(name: &str, descriptor: PluginDescriptor, runner: OsString, vst
         "rf2010-{}-{}-{}",
         if vst3 { "vst3" } else { "clap" },
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir(&dir).unwrap();
     let status = std::process::Command::new(std::env::current_exe().unwrap())

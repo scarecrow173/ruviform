@@ -117,11 +117,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use self::capture::{CaptureSettlement, CaptureTracker};
 use ruviform_audio_core::SampleRate;
 use ruviform_observability::source::ObservationRegistrar;
 use ruviform_observability::{Counter, CounterReader};
 use ruviform_plugin_core::wire;
-use self::capture::{CaptureSettlement, CaptureTracker};
 use ruviform_plugin_core::{
     Event, EventList, FailureCause, FrameIndexedPcmBudget, HostError, HostInput, HostOutput,
     LifecycleState, PluginDescriptor, PrepareError, ProcessConfig, ProcessResult, TransportInfo,
@@ -795,11 +795,7 @@ impl InstShared {
         if let InstKind::Audio { counters, .. } = &self.kind {
             counters.terminal_inflight_abandoned.increment();
         }
-        self.finish_capture_receipt(
-            seq,
-            data::mark_failed(seq),
-            CaptureSettlement::Abandoned,
-        );
+        self.finish_capture_receipt(seq, data::mark_failed(seq), CaptureSettlement::Abandoned);
     }
 
     /// The armed staging ring clone — `None` for a video entry
@@ -2220,10 +2216,10 @@ fn drain_submits(
                             // `mark_failed` completion goes out
                             // here instead.
                             inst.finish_capture_receipt(
-                            seq,
-                            data::mark_failed(seq),
-                            CaptureSettlement::NeverRung,
-                        );
+                                seq,
+                                data::mark_failed(seq),
+                                CaptureSettlement::NeverRung,
+                            );
                             None
                         }
                     }
@@ -2281,10 +2277,10 @@ fn drain_submits(
                 inner.block_in_flight.remove(&(instance, seq));
                 if let Some(inst) = inner.instances.get(&instance) {
                     inst.finish_capture_receipt(
-                            seq,
-                            data::mark_failed(seq),
-                            CaptureSettlement::NeverRung,
-                        );
+                        seq,
+                        data::mark_failed(seq),
+                        CaptureSettlement::NeverRung,
+                    );
                 }
                 continue;
             };
