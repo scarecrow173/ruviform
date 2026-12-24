@@ -26,6 +26,8 @@
 //! unchanged — the parent's `command_timeout` → kill still converges
 //! a wedged hook — but the child no longer stalls its whole command
 //! loop (and with it the audio data plane) waiting for the editor.
+//! The UI FIFO is still shared by all instances in this child: even a
+//! healthy but slow hook delays subsequently queued sibling editor verbs.
 //!
 //! A floating container is an unowned top-level on the runner's UI
 //! thread. A cross-thread owner/owned relationship, even within one
@@ -617,8 +619,8 @@ fn ui_thread_main_with_com(
                             run_verb(&mut surfaces, &mut input_owner, instance, plugin, command);
                         // The deferred verdict rides the serve loop's
                         // channel — the command loop (single stdout
-                        // writer) emits the `Reply` itself, so a wedged
-                        // verb stalls only its own reply, never the loop.
+                        // writer) emits the `Reply` itself, so a slow or
+                        // wedged verb stalls the UI FIFO, not the loop.
                         let _ = reply.send(crate::LoopMsg::ControlReply {
                             reply_id,
                             result: Ok(crate::ControlResult::Reply(result)),
