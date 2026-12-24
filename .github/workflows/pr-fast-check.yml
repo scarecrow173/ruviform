@@ -118,11 +118,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 579b9150a5f4a1fac30b5461536afb1267542691
+          ref: 93e9bb484148fc3aaafb8e8a3d2916962b944a5f
           persist-credentials: false
       - name: Verify exact product SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = 579b9150a5f4a1fac30b5461536afb1267542691
+        run: test "$(git rev-parse HEAD)" = 93e9bb484148fc3aaafb8e8a3d2916962b944a5f
       - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust sccache
@@ -143,7 +143,13 @@ jobs:
       - name: Build both real ABI test plugins and dedicated runners
         run: cargo build --locked -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
       - name: Verify real ABI floating HWND, visibility and docked owner destruction without physical-screen input
-        run: cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib native_l1_floating_window_roundtrip_real_abi -- --ignored --nocapture --test-threads=1
+        shell: bash
+        run: |
+          set -euo pipefail
+          for repetition in 1 2 3; do
+            echo "Independent real-ABI HWND qualification $repetition"
+            cargo test --locked -p ruviform-plugin-dock-test --features real-dock --lib native_l1_floating_window_roundtrip_real_abi -- --ignored --nocapture --test-threads=1
+          done
       - name: Verify real scenario timeout/cancellation boundary without an interactive desktop
         shell: bash
         run: |

@@ -5793,6 +5793,7 @@ version = "0.1.0"
 dependencies = [
  "audio_thread_priority 0.38.0",
  "ruviform-rt",
+ "windows-sys",
 ]
 
 [[package]]

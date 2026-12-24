@@ -20,8 +20,7 @@
 //! Offline driving, job management and OS thread-priority operations are
 //! non-RT only. Call [`promote_current_thread_to_realtime`] before entering
 //! the RT interval and drop [`ThreadPriorityGuard`] or explicitly demote
-//! only after leaving it. The OS backend (`audio_thread_priority`) is
-//! private. See individual APIs for RT suitability of pure value types.
+//! only after leaving it. The platform scheduling adapters are private. See individual APIs for RT suitability of pure value types.
 //!
 //! `ruviform-exec` and `ruviform-media-core` must not depend on each other.
 //!

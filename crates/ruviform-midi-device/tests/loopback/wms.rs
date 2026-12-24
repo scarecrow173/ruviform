@@ -98,6 +98,7 @@ fn diagnostic_ump_round_trip() {
         }
     }
     eprintln!("WMS observed: diagnostic pair only; neither hardware nor default adapter verified");
+    eprintln!("verdict: Pass — isolated diagnostic pair round-trip");
 }
 
 /// Exercise the public driver on the SDK's diagnostic pair only, with
@@ -169,4 +170,5 @@ fn qualified_ump_adapter() {
         output.close();
         input.close();
     }
+    eprintln!("verdict: Pass — isolated WMS qualified adapter; no hardware claim");
 }
