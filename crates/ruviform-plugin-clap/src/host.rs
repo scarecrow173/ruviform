@@ -4964,7 +4964,7 @@ mod tests {
     #[test]
     fn collect_output_reports_preserves_block_order_and_bounded_prefix() {
         use clack_common::events::Event as _;
-        use ruviform_media_core::NoteKey;
+        use ruviform_media_core::{MidiChannel, NoteKey};
 
         let mut plugin = report_order_fixture();
         let event = |offset, key| {
