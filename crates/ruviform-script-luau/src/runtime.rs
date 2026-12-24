@@ -17,8 +17,8 @@
 //!   実行 seam が存在しないため VM へは注入しない。`max_host_calls`
 //!   は host call 経路が存在しないため vacuous に充足される。
 //! - budget: `max_wall_time` = interrupt callback の deadline 検査、
-//!   `max_memory_bytes` = `Lua::set_memory_limit`、`max_output_bytes`
-//!   = eval 後の canonical 直列化サイズ検査。`max_instructions` は
+//!   `max_memory_bytes` = VM allocator + bounded host result conversion、
+//!   `max_output_bytes` = canonical byte count checked before result expansion。`max_instructions` は
 //!   mlua に命令数 budget API がなく `UnsupportedBudget` で拒否。
 //! - cancel は契約 `CancelToken` を interrupt closure へ clone 注入
 //!   — consumer 側の `cancel_token().cancel()` も safepoint で観測
@@ -47,6 +47,9 @@ use ruviform_script::value::{
 
 use crate::analyzer::luau_language;
 use crate::ffi::bridge_versions;
+
+mod boundary;
+use boundary::{FIXED_HOST_RESERVE, preflight};
 
 /// Backend ID this implementation advertises.
 const BACKEND_ID: &str = "luau-mlua";
@@ -138,9 +141,9 @@ impl LuauBackend {
             });
         }
         if let Some(limit) = budget.max_memory_bytes {
-            // mlua maps 0 to "unlimited" — a zero-byte budget would
-            // silently fail open, so it is rejected instead.
-            if limit == 0 || usize::try_from(limit).is_err() {
+            // mlua maps zero to unlimited; budgets unable to hold
+            // fixed native bookkeeping plus a VM are unsupported.
+            if !usize::try_from(limit).is_ok_and(|n| n > FIXED_HOST_RESERVE) {
                 return Err(SessionError::UnsupportedBudget {
                     kind: BudgetKind::MemoryBytes,
                 });
@@ -156,6 +159,28 @@ impl LuauBackend {
                     })
             })
             .transpose()
+    }
+
+    /// Installs the VM portion of the shared memory budget before eval.
+    fn configure_memory_limit(lua: &Lua, budget: &ExecutionBudget) -> Result<(), SessionError> {
+        if let Some(limit) = budget.max_memory_bytes {
+            let limit = usize::try_from(limit).map_err(|_| SessionError::UnsupportedBudget {
+                kind: BudgetKind::MemoryBytes,
+            })?;
+            // Reserve fixed native bookkeeping before script evaluation,
+            // then reserve the variable boundary cost before any host copy.
+            let vm_limit = limit - FIXED_HOST_RESERVE;
+            if lua.used_memory() > vm_limit {
+                return Err(SessionError::UnsupportedBudget {
+                    kind: BudgetKind::MemoryBytes,
+                });
+            }
+            lua.set_memory_limit(vm_limit)
+                .map_err(|e| SessionError::Backend {
+                    detail: format!("failed to set memory limit: {e}"),
+                })?;
+        }
+        Ok(())
     }
 
     /// `artifact_kinds` 要求の検証 — 広告集合外・複数指定は
@@ -286,15 +311,7 @@ impl ScriptBackend for LuauBackend {
         )?;
 
         let lua = Self::new_vm()?;
-        if let Some(limit) = config.budget.max_memory_bytes {
-            let limit = usize::try_from(limit).map_err(|_| SessionError::UnsupportedBudget {
-                kind: BudgetKind::MemoryBytes,
-            })?;
-            lua.set_memory_limit(limit)
-                .map_err(|e| SessionError::Backend {
-                    detail: format!("failed to set memory limit: {e}"),
-                })?;
-        }
+        Self::configure_memory_limit(&lua, &config.budget)?;
 
         // Contract `CancelToken` を interrupt closure へ clone 注入 —
         // session.cancel_token() が返す clone を consumer が cancel
@@ -352,16 +369,25 @@ struct LuauSession {
     closed: bool,
 }
 
+// Share exactly the same Luau number lowering between the preflight
+// canonical-size counter and the value lift.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "f as i64 is guarded by the fract/range check"
+)]
+fn number_value(f: f64) -> ScriptValue {
+    if f.fract() == 0.0 && (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&f) {
+        ScriptValue::Integer(f as i64)
+    } else {
+        ScriptValue::Number(f)
+    }
+}
+
 impl LuauSession {
     /// Lifts an `mlua::Value` into the closed [`ScriptValue`] model.
     /// `nodes` is the remaining [`MAX_LIFT_NODES`] budget — every
     /// table element visit consumes one, which bounds the total work
     /// a shared-subtable DAG can force inside Rust code.
-    // `f as i64` below is guarded by the fract/range check.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "f as i64 is guarded by the fract/range check"
-    )]
     fn lift(value: LuaValue, depth: usize, nodes: &mut usize) -> Result<ScriptValue, ScriptError> {
         if depth > MAX_VALUE_DEPTH {
             return Err(ScriptError::new(
@@ -373,21 +399,7 @@ impl LuauSession {
             LuaValue::Nil => ScriptValue::Null,
             LuaValue::Boolean(b) => ScriptValue::Bool(b),
             LuaValue::Integer(i) => ScriptValue::Integer(i),
-            LuaValue::Number(f) => {
-                // Luau has a single f64 number type; integral values in
-                // i64 range lower to the exact-integer variant so spec
-                // fields like `version: 1` decode identically. Non-
-                // finite values (NaN/±inf) have no integral form and
-                // stay `Number` — the canonical form renders them as
-                // deterministic tag records.
-                if f.fract() == 0.0
-                    && (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&f)
-                {
-                    ScriptValue::Integer(f as i64)
-                } else {
-                    ScriptValue::Number(f)
-                }
-            }
+            LuaValue::Number(f) => number_value(f),
             LuaValue::String(s) => ScriptValue::String(
                 s.to_str()
                     .map_err(|_| {
@@ -423,7 +435,12 @@ impl LuauSession {
                 )
             })?;
             let (key, val) = pair.map_err(|e| {
-                ScriptError::new(ScriptErrorKind::Runtime, format!("table iteration: {e}"))
+                let kind = if matches!(e, mlua::Error::MemoryError(_)) {
+                    ScriptErrorKind::BudgetExceeded
+                } else {
+                    ScriptErrorKind::Runtime
+                };
+                ScriptError::new(kind, format!("table iteration: {e}"))
             })?;
             let lifted = Self::lift(val, depth + 1, nodes)?;
             match key {
@@ -510,16 +527,15 @@ impl LuauSession {
                 ),
             ));
         }
-        let mut nodes = MAX_LIFT_NODES;
-        let value = Self::lift(
-            values.into_iter().next().unwrap_or(LuaValue::Nil),
-            0,
-            &mut nodes,
-        )?;
-        if matches!(value, ScriptValue::Null) {
+        let raw = values.into_iter().next().unwrap_or(LuaValue::Nil);
+        if matches!(raw, LuaValue::Nil) {
             // `return nil` declares no artifact and no return value.
             return Ok(ScriptResult::default());
         }
+        let lua = self.lua.as_ref().expect("lower_result requires a live VM");
+        preflight(lua, &raw, &self.config.budget, self.artifact_kind.is_some())?;
+        let mut nodes = MAX_LIFT_NODES;
+        let value = Self::lift(raw, 0, &mut nodes)?;
 
         // Serialized-output budget — the lifted value is the largest
         // thing that crosses the boundary. canonical_value は lift
