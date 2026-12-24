@@ -17,18 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - issue: 1908
+          - issue: 1913
             os: windows-latest
-            sha: df73ddf8d35f55873a2711e499aa2c02e472c2c6
-          - issue: 1908-wiring
-            os: windows-latest
-            sha: df73ddf8d35f55873a2711e499aa2c02e472c2c6
-          - issue: 1908-midi-e2e
-            os: windows-latest
-            sha: df73ddf8d35f55873a2711e499aa2c02e472c2c6
-          - issue: winmm-probe
-            os: windows-latest
-            sha: df73ddf8d35f55873a2711e499aa2c02e472c2c6
+            sha: 936190695144a3954ceee3b3ce43275907daa87b
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
