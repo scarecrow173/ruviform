@@ -965,7 +965,8 @@ mod gpui_driver {
             let tick = tick.unwrap_or(DEFAULT_TICK);
             let inner = self.inner.clone();
             let driver = self.clone();
-            let app = gpui_platform::application();
+            // Closing the last window is a consumer policy, not app shutdown.
+            let app = gpui_platform::application().with_quit_mode(gpui::QuitMode::Explicit);
             app.run(move |cx| {
                 // Global teardown hook: any window close sweeps
                 // stale handles into the terminal `Destroyed` path.
