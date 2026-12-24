@@ -150,7 +150,13 @@
 //!   are foreign state delegated to the plugin unchanged — the
 //!   plugin owns its state format and its decline still surfaces as
 //!   `Unsupported`. Single-component plugins skip the controller
-//!   calls (`ctrl_len = 0`). These are non-RT verbs — the stream's
+//!   calls (`ctrl_len = 0`). Restore is non-atomic: an error after a
+//!   successful earlier verb may leave the component and/or
+//!   controller changed. The adapter does not infer rollback or retry
+//!   automatically, since the plugin defines payload semantics. A
+//!   corrupt adapter frame is rejected before any plugin state verb;
+//!   a payload rejected by the plugin's later verb is not such a
+//!   boundary rejection. These are non-RT verbs — the stream's
 //!   `Vec`/`RefCell` state exists only inside the call.
 //! - `open_gui`/`close_gui` are implemented for Windows
 //!   (`kPlatformTypeHWND`): `createView("editor")` →
@@ -4251,6 +4257,10 @@ fn save_component_state(
 /// Single-component plugins stop after the component pair — the
 /// controller calls have no separate object to drive.
 ///
+/// The calls are not transactional. A later failure returns the
+/// originating error without undoing an earlier successful hook.
+/// Even the failing hook's side effects are plugin-defined.
+///
 /// Blobs of at least [`FRAME_HEADER_BYTES`] must parse as this
 /// adapter's framing — a corrupt frame is `PluginFailed`. Shorter
 /// blobs cannot be our serialization, so they are foreign state
@@ -4642,6 +4652,10 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
     /// `component.setState` → `component.getState` →
     /// `controller.setComponentState` → `controller.setState`
     /// (single-component plugins run the component pair only).
+    ///
+    /// This sequence is not atomic. A controller failure may follow
+    /// successful component mutation and controller mirroring; neither
+    /// error nor success of an earlier hook implies rollback.
     ///
     /// **RT contract:** non-RT only — may allocate.
     ///
@@ -6744,6 +6758,7 @@ mod tests {
         component_state: RefCell<Vec<u8>>,
         controller_state: RefCell<Vec<u8>>,
         state_result: Cell<tresult>,
+        private_set_state_result: Cell<tresult>,
         log: CallLog,
     }
 
@@ -6753,6 +6768,7 @@ mod tests {
                 component_state: RefCell::new(Vec::new()),
                 controller_state: RefCell::new(Vec::new()),
                 state_result: Cell::new(kResultOk),
+                private_set_state_result: Cell::new(kResultOk),
                 log,
             }
         }
@@ -6796,6 +6812,10 @@ mod tests {
             let override_result = self.state_result.get();
             if override_result != kResultOk {
                 return override_result;
+            }
+            let private_result = self.private_set_state_result.get();
+            if private_result != kResultOk {
+                return private_result;
             }
             match unsafe { stream_read_all(state) } {
                 Ok(bytes) => {
@@ -7155,6 +7175,46 @@ mod tests {
                 "controller.setState",
             ]
         );
+    }
+
+    #[test]
+    fn state_restore_late_controller_failure_keeps_earlier_application() {
+        let (comp_wrapper, comp, ctrl_wrapper, ctrl, log) = stateful_pair();
+        *comp_wrapper.stored.borrow_mut() = b"old-component".to_vec();
+        *ctrl_wrapper.component_state.borrow_mut() = b"old-mirror".to_vec();
+        *ctrl_wrapper.controller_state.borrow_mut() = b"old-private".to_vec();
+        ctrl_wrapper.private_set_state_result.set(kResultFalse);
+
+        let blob = frame_state(b"new-component", b"rejected-private");
+        assert_eq!(
+            restore_component_state(&comp, Some(&ctrl), false, &blob),
+            Err(HostError::PluginFailed)
+        );
+        assert_eq!(*comp_wrapper.stored.borrow(), b"new-component");
+        assert_eq!(*ctrl_wrapper.component_state.borrow(), b"new-component");
+        assert_eq!(*ctrl_wrapper.controller_state.borrow(), b"old-private");
+        assert_eq!(
+            *log.borrow(),
+            [
+                "component.setState",
+                "component.getState",
+                "controller.setComponentState",
+                "controller.setState",
+            ]
+        );
+
+        // A failure at the first hook is a different boundary.
+        log.borrow_mut().clear();
+        comp_wrapper.state_result.set(kResultFalse);
+        let blob = frame_state(b"not-applied", b"not-applied");
+        assert_eq!(
+            restore_component_state(&comp, Some(&ctrl), false, &blob),
+            Err(HostError::PluginFailed)
+        );
+        assert_eq!(*comp_wrapper.stored.borrow(), b"new-component");
+        assert_eq!(*ctrl_wrapper.component_state.borrow(), b"new-component");
+        assert_eq!(*ctrl_wrapper.controller_state.borrow(), b"old-private");
+        assert_eq!(*log.borrow(), ["component.setState"]);
     }
 
     #[test]

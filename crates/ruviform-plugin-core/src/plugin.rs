@@ -281,6 +281,16 @@ pub trait Plugin: PluginProcessor {
 
     /// Restores a byte stream produced by [`Plugin::save_state`].
     ///
+    /// Restore is not a general transaction or rollback guarantee.
+    /// An error may follow earlier successful state mutations (for
+    /// example, a distributed VST3 component restored before its
+    /// controller's private state was rejected). Unless the backend
+    /// explicitly promises atomicity, callers must treat a failed
+    /// restore as a potentially changed instance. Reconcile live state
+    /// at a stable boundary or recreate/reinitialize the instance
+    /// from a known-good blob; do not retain stale host metadata on
+    /// the assumption that `Err` is a no-op.
+    ///
     /// **RT contract:** non-RT only — may allocate.
     ///
     /// # Errors
