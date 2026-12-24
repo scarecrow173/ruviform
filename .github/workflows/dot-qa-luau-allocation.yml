@@ -22,7 +22,7 @@ jobs:
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
-      PRODUCT_SHA: ${{ matrix.mode == 'baseline' && 'd4a8b98304117145440a0a6825f34060aba61af3' || '6dfe36cfa1eb94429d0818b6fa465bf3147ffca7' }}
+      PRODUCT_SHA: ${{ matrix.mode == 'baseline' && 'd4a8b98304117145440a0a6825f34060aba61af3' || 'c0c6826e927b71e2c28d194a8583798b77dace84' }}
     steps:
       - name: Checkout QA-only measurement oracle
         if: matrix.mode == 'baseline'
