@@ -87,6 +87,7 @@ use crate::instrument_core::TestInstrumentCore;
 /// the same shape `test_gain` uses.
 pub(crate) struct TestInstrumentShared {
     probe_midi2: bool,
+    probe_report_order: bool,
     /// The neutral lifecycle state machine, shared across threads.
     lifecycle: AtomicLifecycle,
     /// The gain parameter's current plain value, mirrored for the
@@ -108,6 +109,7 @@ impl TestInstrumentShared {
     fn initialize() -> Result<Self, PluginError> {
         let shared = Self {
             probe_midi2: false,
+            probe_report_order: false,
             lifecycle: AtomicLifecycle::new(),
             gain_mirror: ParamMirror::new(GAIN_PARAM.default_value),
         };
@@ -193,6 +195,7 @@ impl clack_plugin::entry::DefaultPluginFactory for TestInstrumentClapPlugin {
     fn new_shared(_host: HostSharedHandle<'_>) -> Result<TestInstrumentShared, PluginError> {
         let mut shared = TestInstrumentShared::initialize()?;
         shared.probe_midi2 = std::env::var_os("RUVIFORM_RF1332_PROBE").is_some();
+        shared.probe_report_order = std::env::var_os("RUVIFORM_RF1986_REPORT_ORDER").is_some();
         Ok(shared)
     }
 
@@ -274,18 +277,44 @@ fn probe_midi2(events: &mut Events<'_>) {
         .try_push(Midi2Event::new(19, 0, [0x4592_3E03, 0x4000_5678, 0, 0]));
 }
 
+// Test-only real ABI report-order oracle. Two distinct exact input
+// markers produce groups of MIDI2 note+attribute packets with tied
+// offsets and different note identities in each block. It neither
+// calls the host translation nor allocates in the audio hook.
+fn probe_report_order(events: &mut Events<'_>) {
+    use clack_common::events::{event_types::Midi2Event, spaces::CoreEventSpace};
+    let mut input = events.input.iter();
+    let Some(first) = input.next() else { return };
+    let Some(CoreEventSpace::Midi(cc)) = first.as_core_event() else {
+        return;
+    };
+    if first.header().time() != 2 || cc.port_index() != 0 || input.next().is_some() {
+        return;
+    }
+    let (offset, keys) = match cc.data() {
+        [0xB0, 7, 61] => (20, [62_u32, 63]),
+        [0xB0, 7, 62] => (4, [64_u32, 65]),
+        _ => return,
+    };
+    for key in keys {
+        let packet = Midi2Event::new(offset, 0, [0x4592_0003 | (key << 8), 0x4000_5678, 0, 0]);
+        let _ = events.output.try_push(packet);
+    }
+}
+
 impl PluginNotePortsImpl for TestInstrumentMainThread<'_> {
     fn count(&self, is_input: bool) -> u32 {
-        u32::from(is_input || self.shared.probe_midi2)
+        u32::from(is_input || self.shared.probe_midi2 || self.shared.probe_report_order)
     }
     fn get(&self, index: u32, is_input: bool, writer: &mut NotePortInfoWriter) {
-        if index != 0 || (!is_input && !self.shared.probe_midi2) {
+        if index != 0 || (!is_input && !self.shared.probe_midi2 && !self.shared.probe_report_order)
+        {
             return;
         }
         writer.set(&NotePortInfo {
             id: ClapId::new(0),
             name: b"Notes",
-            supported_dialects: if self.shared.probe_midi2 {
+            supported_dialects: if self.shared.probe_midi2 || self.shared.probe_report_order {
                 NoteDialects::CLAP | NoteDialects::MIDI | NoteDialects::MIDI2
             } else {
                 NoteDialects::CLAP | NoteDialects::MIDI
@@ -461,6 +490,9 @@ impl<'a> PluginAudioProcessor<'a, TestInstrumentShared, TestInstrumentMainThread
 
         if self.shared.probe_midi2 {
             probe_midi2(&mut events);
+        }
+        if self.shared.probe_report_order {
+            probe_report_order(&mut events);
         }
         let mut views = match audio.port_pair(0) {
             Some(mut pair) => {
