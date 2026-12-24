@@ -1179,6 +1179,8 @@ impl IComponentTrait for TestStatefulCaptureComponent {
     }
     #[expect(unsafe_code)]
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        #[cfg(windows)]
+        state_exclusion_gate("restore");
         let armed = Self::inspect_wrong_echo_control(state);
         let result = unsafe { self.inner.setState(state) };
         if result == kResultOk
@@ -1190,7 +1192,32 @@ impl IComponentTrait for TestStatefulCaptureComponent {
     }
     #[expect(unsafe_code)]
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        #[cfg(windows)]
+        state_exclusion_gate("save");
         unsafe { self.inner.getState(state) }
+    }
+}
+
+/// Windows L1 state-exclusion fixture barrier. Only test subprocesses
+/// explicitly given this environment enter it; regular plugin behavior and
+/// the audio hook are untouched. Arm inside the real non-RT ABI state call.
+#[cfg(windows)]
+fn state_exclusion_gate(phase: &str) {
+    if std::env::var("RUVIFORM_FIXTURE_STATE_GATE_PHASE").as_deref() != Ok(phase) {
+        return;
+    }
+    let Some(dir) = std::env::var_os("RUVIFORM_FIXTURE_STATE_GATE_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::write(dir.join("armed"), phase).expect("write ABI state gate");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !dir.join("go").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ABI state gate never released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
 
