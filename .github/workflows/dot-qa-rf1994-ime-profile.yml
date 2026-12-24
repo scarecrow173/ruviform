@@ -22,7 +22,7 @@ jobs:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       BASE_SHA: fce85c750903b2a14ae80e87d354e2cf3c8ede90
-      PRODUCT_SHA: 1eb3d86a25cc295acf995a05ef73335ba80d396f
+      PRODUCT_SHA: f21a7d30f6a701f9b114f4dafe455e74b955a1cf
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: runner.os == 'Windows'
@@ -92,7 +92,8 @@ jobs:
           cp "$RUNNER_TEMP/rf1994-native-ime-profile.rs" crates/ruviform-ui-gpui/tests/dot_ime_profile_native.rs
           set -o pipefail
           cargo test --locked --profile ci -p ruviform-ui-gpui --features real-scenario --test dot_ime_profile_native -- --nocapture |& tee "$RUNNER_TEMP/rf1994-native.log"
-          grep -F 'test native_foreign_ime_association_does_not_qualify_japanese_romaji ... ok' "$RUNNER_TEMP/rf1994-native.log"
+          grep -F 'native_foreign_ime_association_does_not_qualify_japanese_romaji' "$RUNNER_TEMP/rf1994-native.log"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/rf1994-native.log"
           grep -E 'verdict: (Pass|NotRun)' "$RUNNER_TEMP/rf1994-native.log"
           rm crates/ruviform-ui-gpui/tests/dot_ime_profile_native.rs
       - name: Candidate native text-area observer
@@ -101,6 +102,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked --profile ci -p ruviform-ui-gpui --features real-scenario --test real_window real_os_input_text_area -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/rf1994-candidate.log"
-          grep -F 'test real_os_input_text_area ... ok' "$RUNNER_TEMP/rf1994-candidate.log"
+          grep -F 'real_os_input_text_area' "$RUNNER_TEMP/rf1994-candidate.log"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/rf1994-candidate.log"
           grep -F 'rf1352-text-area-ime' "$RUNNER_TEMP/rf1994-candidate.log"
           grep -F 'rf1352-text-area-keyboard' "$RUNNER_TEMP/rf1994-candidate.log"
