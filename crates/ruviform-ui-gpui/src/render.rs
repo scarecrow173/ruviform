@@ -1041,10 +1041,16 @@ impl RvfView {
         self.drags.clear();
     }
 
-    /// Projects `post_event` inbox payloads into the host — the
-    /// driver→view half of the mount seam. Decode lives in
-    /// [`ViewHost::deliver_event`], the single wire→view path shared
-    /// with the fake scenario adapter (Issue #464).
+    /// Dispatches a Ready window's event during the driver App turn,
+    /// not at paint time. Any residual pre-Ready backlog precedes it.
+    pub(crate) fn deliver_posted_event(&mut self, event: &Event, cx: &mut Context<Self>) {
+        self.drain_inbox();
+        self.host.deliver_event(event);
+        cx.notify();
+    }
+
+    /// Flushes the bounded pre-Ready backlog into the host. Decode lives
+    /// in [`ViewHost::deliver_event`], shared with the fake adapter.
     fn drain_inbox(&mut self) {
         let Some(inbox) = &self.inbox else { return };
         let events: Vec<Event> = inbox.borrow_mut().drain(..).collect();
@@ -2189,9 +2195,8 @@ impl Render for RvfView {
         if let Some(spacing) = self.spacing {
             spacing.apply(&mut self.palette, f64::from(window.scale_factor()));
         }
-        // Explicit consumption point: `post_event` payloads posted
-        // since the last paint project into the host before the
-        // element tree is built from it.
+        // Flush any residual pre-Ready backlog before the first paint.
+        // Ready events are delivered in the driver App turn.
         self.drain_inbox();
         self.reconcile_areas();
         // Painted-bounds frame boundary: entries for components absent

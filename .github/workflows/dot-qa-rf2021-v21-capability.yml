@@ -23,12 +23,12 @@ jobs:
       - name: Check out immutable v21 product SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 6bb2dc1b372f818352e4c79db87e56d59b627c65
+          ref: 5127cfbb1666d727a2412055bab7567df9d40121
           persist-credentials: false
       - name: Confirm exact product and version
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 6bb2dc1b372f818352e4c79db87e56d59b627c65
+          test "$(git rev-parse HEAD)" = 5127cfbb1666d727a2412055bab7567df9d40121
           grep -Fx 'pub const WIRE_VERSION: u16 = 21;' crates/ruviform-plugin-core/src/wire.rs
       - name: Set up locked Rust toolchain
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1

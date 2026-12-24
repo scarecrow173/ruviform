@@ -271,8 +271,8 @@ impl RootedDir {
 
     // Compare two simultaneously held objects. The public read-only
     // capability is only a witness, never a source of publication rights.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn verify_selected_linux_dir(&self, selected: &File) -> Result<(), FileError> {
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn verify_selected_dir(&self, selected: &File) -> Result<(), FileError> {
         let expected = self.dir_identity()?;
         let observed = self.ops.stat_file(selected).map_err(ops_error)?;
         if observed.kind != VfsKind::Dir || expected.inner != observed.identity {

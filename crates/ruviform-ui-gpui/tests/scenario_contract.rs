@@ -68,10 +68,13 @@ fn fader_view() -> ViewSpec {
 /// once so the window opens and the view renders.
 fn mounted() -> (GpuiGuiTest, ruviform_ui_test::ScenarioTarget) {
     let mut gui = GpuiGuiTest::new();
-    let mut host = ViewHost::new(
-        ViewInstanceId::new(464).expect("nonzero"),
-        AttachEpoch::new(1),
-    );
+    let target = mount_faders(&mut gui, 464, 1);
+    (gui, target)
+}
+
+fn mount_faders(gui: &mut GpuiGuiTest, id: u64, epoch: u64) -> ruviform_ui_test::ScenarioTarget {
+    let view = ViewInstanceId::new(id).expect("nonzero");
+    let mut host = ViewHost::new(view, AttachEpoch::new(epoch));
     host.mount(fader_view()).expect("mount");
     host.drain_events();
     let window = gui
@@ -80,10 +83,8 @@ fn mounted() -> (GpuiGuiTest, ruviform_ui_test::ScenarioTarget) {
         .create_view_window(&WindowSpec::default(), ViewMount { host, theme: None })
         .expect("create_view_window");
     gui.settle().expect("settle mount");
-    let target = gui
-        .resolve_target(&TargetQuery::new(window, ViewInstanceId::new(464).unwrap()))
-        .expect("resolve");
-    (gui, target)
+    gui.resolve_target(&TargetQuery::new(window, view))
+        .expect("resolve")
 }
 
 #[test]
@@ -326,6 +327,124 @@ fn gpui_post_event_routes_receipt_and_projection() {
     let snapshot = gui.observe(&target, &k).expect("observe");
     assert!(snapshot.observed.is_some(), "projection observed");
     assert_eq!(snapshot.phase, CommandPhase::Observed);
+}
+
+fn pending_commit(
+    gui: &mut GpuiGuiTest,
+    target: &ruviform_ui_test::ScenarioTarget,
+    gesture: &str,
+) -> (Event, String) {
+    let (intents, snapshot) = parity_gesture_scenario(
+        gui,
+        target,
+        &key("fader-ch1"),
+        gesture,
+        ValueInput::Plain(0.7),
+    )
+    .expect("real mounted gesture");
+    assert_eq!(snapshot.phase, CommandPhase::Pending);
+    let commit = intents
+        .iter()
+        .find(|m| matches!(m.intent, CommandIntent::Commit { .. }))
+        .expect("commit intent");
+    let CommandIntent::Commit { control_id, .. } = &commit.intent else {
+        unreachable!()
+    };
+    (
+        Event::result_ok(
+            commit.command_id.clone(),
+            json!({"status": "applied", "revision": 1}),
+        ),
+        control_id.clone(),
+    )
+}
+
+fn post_burst(gui: &mut GpuiGuiTest, target: &ruviform_ui_test::ScenarioTarget, first: &Event) {
+    gui.post_event(target, first).unwrap();
+    // No settle or render between these posts. Unknown controls are
+    // deliberately unrouted, but must not evict an earlier receipt.
+    for seq in 1..=48 {
+        gui.post_event(
+            target,
+            &Event::Notify {
+                seq,
+                data: json!({
+                    "control_id": "unrelated-telemetry",
+                    "revision": seq,
+                    "value": {"normalized": 0.1},
+                }),
+            },
+        )
+        .unwrap();
+    }
+}
+
+fn projection(control_id: &str, revision: u64, normalized: f64) -> Event {
+    Event::Notify {
+        seq: revision,
+        data: json!({
+            "control_id": control_id,
+            "revision": revision,
+            "value": {"normalized": normalized},
+        }),
+    }
+}
+
+#[test]
+fn gpui_ready_event_burst_preserves_receipts_and_projection_order_between_windows() {
+    let (mut gui, first) = mounted();
+    let second = mount_faders(&mut gui, 465, 2);
+    let control = key("fader-ch1");
+    let (receipt_a, id_a) = pending_commit(&mut gui, &first, "burst-a");
+    let (receipt_b, id_b) = pending_commit(&mut gui, &second, "burst-b");
+
+    // No projection can manufacture the receipt's Applied state.
+    post_burst(&mut gui, &first, &receipt_a);
+    // A receipt from a different host (same component key) must not
+    // settle the second host's pending command.
+    post_burst(&mut gui, &second, &receipt_a);
+    gui.settle().unwrap();
+    let a = gui.observe(&first, &control).unwrap();
+    assert_eq!(a.phase, CommandPhase::Applied, "first ready receipt lost");
+    assert!(a.observed.is_none());
+    assert_eq!(
+        gui.observe(&second, &control).unwrap().phase,
+        CommandPhase::Pending
+    );
+
+    // Applied precedes the projection in a single turn. The binding
+    // retires a terminal head on projection; reversed delivery would
+    // leave phase Applied instead of Observed.
+    post_burst(&mut gui, &second, &receipt_b);
+    gui.post_event(&second, &projection(&id_b, 2, 0.25))
+        .unwrap();
+    gui.post_event(&second, &projection(&id_b, 1, 0.95))
+        .unwrap();
+    gui.settle().unwrap();
+    let b = gui.observe(&second, &control).unwrap();
+    assert_eq!(b.phase, CommandPhase::Observed);
+    assert_eq!(b.observed.unwrap().value, json!({"normalized": 0.25}));
+    assert_eq!(
+        gui.observe(&first, &control).unwrap().phase,
+        CommandPhase::Applied
+    );
+
+    // A normal projection to the first host remains independently
+    // routable; retirement of one window must not touch the other.
+    gui.post_event(&first, &projection(&id_a, 2, 0.75)).unwrap();
+    gui.settle().unwrap();
+    assert_eq!(
+        gui.observe(&first, &control).unwrap().phase,
+        CommandPhase::Observed
+    );
+    let driver = gui.observer_mut().driver_mut();
+    ruviform_ui::WindowDriver::destroy_window(driver, first.window).unwrap();
+    ruviform_ui::WindowDriver::post_event(driver, first.window, &receipt_b);
+    gui.settle().unwrap();
+    assert!(gui.observe(&first, &control).is_err());
+    let b = gui.observe(&second, &control).unwrap();
+    assert_eq!(b.phase, CommandPhase::Observed);
+    assert_eq!(b.observed.unwrap().value, json!({"normalized": 0.25}));
 }
 
 #[path = "../../ruviform-ui-test/tests/support/submit_text.rs"]
