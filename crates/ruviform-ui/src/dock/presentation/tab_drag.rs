@@ -10,7 +10,7 @@ use crate::view::{ComponentKey, ComponentSpec, TabsSpec, ViewError, ViewHost};
 use crate::{LogicalRect, WindowId};
 
 mod desktop;
-pub use desktop::DockDrop;
+pub use desktop::{DockDrop, ValidatedDockDrop};
 
 const DROP: &str = "dock-tab-drop";
 const INVALID: DockProjectionError = DockProjectionError::InvalidTabDrop;

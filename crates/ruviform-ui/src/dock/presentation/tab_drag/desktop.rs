@@ -2,9 +2,11 @@
 //! topology and pointer capture stay adapter concerns.
 use super::{PaintedDockLeaf, TabDrag, contains, highlight, same_layout, zone};
 use crate::{
-    DockDestination, DockOperation, DockRelocationError as Error, DockRelocator, DockTarget,
-    DockView, DropZone, LogicalRect, ViewInstanceId, WindowDriver, WindowId, WindowSpec,
+    DockDestination, DockOperation, DockProjection, DockRelocationError as Error, DockRelocator,
+    DockTarget, DockTree, DockView, DockWorkspace, DropZone, LogicalRect, MoveToken,
+    ViewInstanceId, WindowDriver, WindowId, WindowSpec,
 };
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 /// A candidate resolved by the capturing adapter. Never serialize this or
@@ -18,7 +20,116 @@ pub struct DockDrop {
     hit: Option<(PaintedDockLeaf, LogicalRect)>,
 }
 
+/// A captured release validated against the currently published
+/// projections and the real layout authority. Move-only; prepare the
+/// matching operation while those stamps remain current.
+#[derive(Debug)]
+pub struct ValidatedDockDrop {
+    view: ViewInstanceId,
+    source: WindowId,
+    destination: DockDestination,
+    authority: Weak<()>,
+    source_tree: DockTree,
+    target_tree: Option<DockTree>,
+}
+
+impl ValidatedDockDrop {
+    /// Logical view being relocated.
+    #[must_use]
+    pub const fn view(&self) -> ViewInstanceId {
+        self.view
+    }
+
+    /// Window which owns the view until commit.
+    #[must_use]
+    pub const fn source(&self) -> WindowId {
+        self.source
+    }
+
+    /// Validated placement/target to reserve through the model authority.
+    #[must_use]
+    pub const fn destination(&self) -> &DockDestination {
+        &self.destination
+    }
+
+    pub(crate) fn check_move(
+        self,
+        workspace: &DockWorkspace,
+        token: MoveToken,
+        provisional: bool,
+    ) -> Result<(), Error> {
+        let authority = self.authority;
+        if !authority.ptr_eq(&Arc::downgrade(&workspace.authority)) {
+            return Err(Error::Stale);
+        }
+        let pending = workspace.pending.get(&token.0).ok_or(Error::Stale)?;
+        if pending.view != self.view
+            || workspace.owner_of(self.view) != Some(self.source)
+            || workspace.tree(self.source) != Some(&self.source_tree)
+        {
+            return Err(Error::LayoutChanged);
+        }
+        let target = pending.target;
+        let matches = match self.destination {
+            DockDestination::Redock(expected) => {
+                !provisional
+                    && expected == target
+                    && workspace.tree(target.window()) == self.target_tree.as_ref()
+            }
+            DockDestination::Detach(_) => {
+                provisional
+                    && matches!(target, DockTarget::Window(window) if window != self.source)
+                    && workspace.tree(target.window()).is_none()
+            }
+        };
+        if !matches {
+            return Err(Error::LayoutChanged);
+        }
+        Ok(())
+    }
+}
+
 impl DockDrop {
+    pub(crate) fn validate_model<'a>(
+        self,
+        workspace: &DockWorkspace,
+        projection: impl Fn(WindowId) -> Option<&'a DockProjection>,
+    ) -> Result<ValidatedDockDrop, Error> {
+        let matches = |leaf: &PaintedDockLeaf| {
+            let b = &leaf.binding;
+            let Some(p) = projection(b.window) else {
+                return false;
+            };
+            p.tab_generation == Some(b.generation)
+                && p.prefix == b.projection
+                && p.selections
+                    .get(&leaf.target)
+                    .is_some_and(|s| !s.native && s.key == leaf.key && s.views == b.views)
+                && workspace
+                    .tree(b.window)
+                    .is_some_and(|tree| same_layout(tree.root(), &p.spec.root))
+        };
+        let source = self.source.binding.window;
+        if workspace.owner_of(self.view) != Some(source)
+            || !matches(&self.source)
+            || self.hit.as_ref().is_some_and(|(leaf, _)| !matches(leaf))
+        {
+            return Err(Error::LayoutChanged);
+        }
+        Ok(ValidatedDockDrop {
+            view: self.view,
+            source,
+            authority: Arc::downgrade(&workspace.authority),
+            source_tree: workspace.tree(source).ok_or(Error::LayoutChanged)?.clone(),
+            target_tree: self
+                .hit
+                .as_ref()
+                .and_then(|(leaf, _)| workspace.tree(leaf.binding.window))
+                .cloned(),
+            destination: self.destination,
+        })
+    }
+
     /// The visual highlight belongs to the destination, not the capture
     /// window. A floating-window proposal does not have a pane highlight.
     #[must_use]
@@ -142,27 +253,7 @@ impl DockRelocator {
         deadline: Duration,
         lookup: impl FnMut(ViewInstanceId) -> Option<DockView>,
     ) -> Result<DockOperation, Error> {
-        let matches = |leaf: &PaintedDockLeaf| {
-            let b = &leaf.binding;
-            let Some(p) = self.projection(b.window) else {
-                return false;
-            };
-            p.tab_generation == Some(b.generation)
-                && p.prefix == b.projection
-                && p.selections
-                    .get(&leaf.target)
-                    .is_some_and(|s| !s.native && s.key == leaf.key && s.views == b.views)
-                && self
-                    .workspace()
-                    .tree(b.window)
-                    .is_some_and(|tree| same_layout(tree.root(), &p.spec.root))
-        };
-        if self.workspace().owner_of(release.view) != Some(release.source.binding.window)
-            || !matches(&release.source)
-            || release.hit.as_ref().is_some_and(|(l, _)| !matches(l))
-        {
-            return Err(Error::LayoutChanged);
-        }
+        let release = release.validate_model(self.workspace(), |window| self.projection(window))?;
         self.begin(driver, release.view, release.destination, deadline, lookup)
     }
 }
