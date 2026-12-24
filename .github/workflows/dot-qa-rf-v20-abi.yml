@@ -6,67 +6,46 @@ on:
 permissions:
   contents: read
 jobs:
-  paired-abi:
+  timeout:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       CARGO_BUILD_JOBS: "2"
     steps:
-      - name: Checkout immutable product SHA
+      - name: Checkout exact timeout product SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 26247d64f6a3fcd043d158ad1bc5df064e896b6d
+          ref: 2357f41f0e72be6527fc7162bca4d0b78d623a6f
           persist-credentials: false
       - name: Verify SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = 26247d64f6a3fcd043d158ad1bc5df064e896b6d
+        run: test "$(git rev-parse HEAD)" = 2357f41f0e72be6527fc7162bca4d0b78d623a6f
       - name: Setup locked toolchain
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust node sccache
           cache_save: "false"
-      - name: Use read-only cache
+      - name: Read-only compiler cache
         uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           mode: read-only
-      - name: Verify existing ABI lane shell syntax
+      - name: Healthy restore with chosen deadlines
         shell: bash
-        run: bash -n ci/verify-real-abi.sh
-      - name: Build real ABI adapters and runners
+        run: cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e healthy_restore_respects_chosen_route_deadline -- --exact --nocapture
+      - name: Existing command and spawn deadline controls
         shell: bash
-        run: |
-          cargo build --locked --profile ci -p ruviform-plugin-vst3 --features host
-          cargo build --locked --profile ci -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner
-      - name: State IPC boundary
-        shell: bash
-        run: cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e l1_state_budget_rejection_keeps_instance_live -- --exact --nocapture
-      - name: VST3 real L1 ordered backlog and loss
-        shell: bash
-        run: cargo test --locked --profile ci -p ruviform-plugin-vst3 --features host --test l1_real_adapter_e2e real_adapter_l1_report_order_and_overflow -- --exact --ignored --nocapture
-      - name: Both real L1 input loss receipts
+        run: cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e timeout -- --nocapture --test-threads=1
+      - name: Wedged pipe and child crash controls
         shell: bash
         run: |
-          cargo test --locked --profile ci -p ruviform-plugin-test-vst3 --features l1-runner --test l1_real_test_plugin_e2e real_test_plugin_l1_event_loss_snapshot -- --exact --ignored --nocapture
-          cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e real_test_plugin_l1_event_loss_snapshot -- --exact --ignored --nocapture
-      - name: Native HWND loss through L1 wire and session
-        if: runner.os == 'Windows'
+          cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e wedged_child_write_converges_and_teardown_is_bounded -- --exact --nocapture
+          cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e crash_transitions_failed_and_notifies -- --exact --nocapture
+      - name: Video deadline attribution controls
         shell: bash
-        run: |
-          cargo build --locked --profile ci -p ruviform-plugin-export --bin ruviform-plugin-l1-runner
-          cargo test --locked --profile ci -p ruviform-plugin-host --test editor_session_l1 destroyed_native_owner_is_window_lost_not_success_or_child_death -- --nocapture
-      - name: State exclusion typed provenance and frame ring
-        shell: bash
-        run: cargo test --locked --profile ci -p ruviform-plugin-host --lib state_operation -- --nocapture
-      - name: Deterministic 8-cell state exchange and real ABI gates
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e e2e_state_exchange_excludes_only_its_own_process_blocks -- --exact --nocapture
-          cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e e2e_vst3_state_exchange_excludes_own_audio_real_abi -- --exact --ignored --nocapture
-          cargo test --locked --profile ci -p ruviform-plugin-export --test l1_runner_e2e e2e_clap_state_exchange_excludes_own_audio_real_abi -- --exact --ignored --nocapture
+        run: cargo test --locked --profile ci -p ruviform-plugin-host --test l1_video_e2e timeout -- --nocapture --test-threads=1
