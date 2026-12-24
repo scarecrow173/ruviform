@@ -882,8 +882,8 @@ mod imp {
     };
 
     use super::{
-        GCS_COMPSTR_BIT, ImeDeliveredMessage, ImeDelivery, ImeProbe, OsImeOutcome, WM_CHAR_ID,
-        WM_IME_CHAR_ID, WM_IME_COMPOSITION_ID, WM_IME_ENDCOMPOSITION_ID, WM_IME_KEYUP_ID,
+        GCS_COMPSTR_BIT, ImeDeliveredMessage, ImeDelivery, ImeProbe, InputLocale, OsImeOutcome,
+        WM_CHAR_ID, WM_IME_CHAR_ID, WM_IME_COMPOSITION_ID, WM_IME_ENDCOMPOSITION_ID, WM_IME_KEYUP_ID,
         WM_IME_SETCONTEXT_ID, WM_IME_STARTCOMPOSITION_ID, analyze,
     };
 
@@ -1347,7 +1347,7 @@ mod imp {
 mod imp {
     use std::time::Duration;
 
-    use super::{ImeDelivery, ImeProbe, OsImeOutcome};
+    use super::{ImeDelivery, ImeProbe, InputLocale, OsImeOutcome};
 
     /// Non-Windows stub — `supported()` is false here so the public
     /// entry points never reach this probe's dishonest-looking zeros;
