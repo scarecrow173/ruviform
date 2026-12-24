@@ -2672,7 +2672,7 @@ mod tests {
         for lease in [lease_a, lease_b, lease_c] {
             surface.release_lease(lease).unwrap();
         }
-        assert!(sibling_tokens(&parent).is_empty());
+        assert_eq!(sibling_tokens(&parent), [] as [u64; 0]);
         // Record before attachment; create in a different order from z.
         for (slot, z) in [(a, 10), (b, 20), (c, 15)] {
             surface.set_zorder(slot, z).unwrap();
