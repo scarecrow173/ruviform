@@ -331,8 +331,33 @@ fn abort_not_confirmed_never_claims_rollback() {
         .unwrap_err();
     assert!(matches!(
         failure.rollback,
-        DockExternalRollback::Failed(Error::Busy)
+        DockExternalRollback::Failed(error) if matches!(*error, Error::Busy)
     ));
     assert!(f.workspace.is_transferring(id(2)));
     assert_eq!(f.workspace.owner_of(id(2)), Some(f.source));
+}
+
+#[test]
+fn cancelled_or_stale_token_never_retires_a_newer_window_transfer() {
+    let mut f = Fixture::new(true);
+    let mount = f.prepare();
+    let old_token = mount.receipt().operation().token;
+    f.workspace.abort_move(old_token).unwrap();
+    let newer = f
+        .workspace
+        .begin_move(id(2), DockTarget::Window(f.destination))
+        .unwrap();
+    assert_ne!(old_token, newer);
+    assert_eq!(mount.cancel(|op| f.authority(op)).unwrap(), None);
+    assert!(f.workspace.is_transferring(id(2)));
+    assert!(f.workspace.is_registered(f.destination));
+    f.workspace.abort_move(newer).unwrap();
+    f.assert_old();
+
+    let mount = f.prepare();
+    assert_eq!(
+        mount.cancel(|op| f.authority(op)).unwrap(),
+        Some(f.destination)
+    );
+    f.assert_old();
 }

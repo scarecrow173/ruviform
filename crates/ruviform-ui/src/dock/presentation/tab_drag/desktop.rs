@@ -53,12 +53,13 @@ impl ValidatedDockDrop {
     }
 
     pub(crate) fn check_move(
-        &self,
+        self,
         workspace: &DockWorkspace,
         token: MoveToken,
         provisional: bool,
     ) -> Result<(), Error> {
-        if !self.authority.ptr_eq(&Arc::downgrade(&workspace.authority)) {
+        let authority = self.authority;
+        if !authority.ptr_eq(&Arc::downgrade(&workspace.authority)) {
             return Err(Error::Stale);
         }
         let pending = workspace.pending.get(&token.0).ok_or(Error::Stale)?;
@@ -69,10 +70,10 @@ impl ValidatedDockDrop {
             return Err(Error::LayoutChanged);
         }
         let target = pending.target;
-        let matches = match &self.destination {
+        let matches = match self.destination {
             DockDestination::Redock(expected) => {
                 !provisional
-                    && *expected == target
+                    && expected == target
                     && workspace.tree(target.window()) == self.target_tree.as_ref()
             }
             DockDestination::Detach(_) => {

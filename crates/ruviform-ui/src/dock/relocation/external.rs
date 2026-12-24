@@ -60,13 +60,6 @@ impl Stamp {
         if !self.same_workspace(workspace) {
             return Err(Error::Stale);
         }
-        let pending = workspace
-            .pending
-            .get(&self.op.token.0)
-            .ok_or(Error::Stale)?;
-        if pending.view != self.view || pending.target != self.target {
-            return Err(Error::Stale);
-        }
         for (window, tree) in [self.op.source, self.op.target]
             .into_iter()
             .zip(&self.before)
@@ -78,6 +71,13 @@ impl Stamp {
                 return Err(Error::LayoutChanged);
             }
         }
+        let pending = workspace
+            .pending
+            .get(&self.op.token.0)
+            .ok_or(Error::Stale)?;
+        if pending.view != self.view || pending.target != self.target {
+            return Err(Error::Stale);
+        }
         if workspace.owner_of(self.view) != Some(self.op.source) {
             return Err(Error::LayoutChanged);
         }
@@ -88,10 +88,7 @@ impl Stamp {
     }
 
     fn cleanup_window(&self, workspace: &DockWorkspace) -> Option<WindowId> {
-        (self.provisional
-            && workspace.is_registered(self.op.target)
-            && workspace.tree(self.op.target).is_none())
-        .then_some(self.op.target)
+        provisional_cleanup(workspace, self.op.target, self.provisional)
     }
 }
 
@@ -165,7 +162,7 @@ pub enum DockExternalRollback {
         cleanup: Option<WindowId>,
     },
     /// The authority did not confirm abort; do not claim rollback.
-    Failed(Error),
+    Failed(Box<Error>),
 }
 
 /// An unsuccessful external publication.
@@ -219,7 +216,7 @@ impl DockExternalFailure {
 
 /// The borrowed-authority counterpart to `DockRelocator`. It owns
 /// published interactive projection metadata and one pending private pair,
-/// never a second live DockWorkspace. UI thread; non-RT.
+/// never a second live `DockWorkspace`. UI thread; non-RT.
 pub struct DockExternalRelocator {
     namespace: String,
     interaction: Interaction,
@@ -552,6 +549,21 @@ impl DockExternalRelocator {
     }
 }
 
+fn provisional_cleanup(
+    workspace: &DockWorkspace,
+    target: WindowId,
+    provisional: bool,
+) -> Option<WindowId> {
+    (provisional
+        && workspace.is_registered(target)
+        && workspace.tree(target).is_none()
+        && !workspace
+            .pending
+            .values()
+            .any(|p| p.target.window() == target || workspace.owner_of(p.view) == Some(target)))
+    .then_some(target)
+}
+
 fn preparation_failed(
     workspace: &mut DockWorkspace,
     request: DockExternalRequest,
@@ -560,12 +572,9 @@ fn preparation_failed(
 ) -> DockExternalFailure {
     let rollback = match workspace.abort_move(request.token) {
         Ok(()) => DockExternalRollback::Aborted {
-            cleanup: (request.provisional
-                && workspace.is_registered(destination)
-                && workspace.tree(destination).is_none())
-            .then_some(destination),
+            cleanup: provisional_cleanup(workspace, destination, request.provisional),
         },
-        Err(error) => DockExternalRollback::Failed(Error::Model(error)),
+        Err(error) => DockExternalRollback::Failed(Box::new(Error::Model(error))),
     };
     DockExternalFailure {
         cause,
@@ -576,6 +585,7 @@ fn preparation_failed(
 
 /// Prepared, privately mounted roots bound to one external controller and
 /// workspace. Move-only; it cannot be reused after finish or cancellation.
+#[must_use = "finish or cancel the prepared move"]
 pub struct DockExternalMount {
     stamp: Arc<Stamp>,
     receipt: DockMountReceipt,
@@ -654,10 +664,9 @@ fn abort_exact(
     stamp: Arc<Stamp>,
     authority: &mut impl FnMut(DockExternalAuthority) -> Result<DockExternalDecision, Error>,
 ) -> Result<Option<WindowId>, Error> {
-    match authority(DockExternalAuthority::Abort(DockExternalAbort {
-        stamp: Arc::clone(&stamp),
-    }))? {
-        DockExternalDecision::Aborted(proof) if Arc::ptr_eq(&proof.stamp, &stamp) => {
+    let identity = Arc::downgrade(&stamp);
+    match authority(DockExternalAuthority::Abort(DockExternalAbort { stamp }))? {
+        DockExternalDecision::Aborted(proof) if identity.ptr_eq(&Arc::downgrade(&proof.stamp)) => {
             Ok(proof.cleanup)
         }
         _ => Err(Error::Stale),
@@ -671,7 +680,7 @@ fn failed(
 ) -> DockExternalFailure {
     let rollback = match abort_exact(stamp, authority) {
         Ok(cleanup) => DockExternalRollback::Aborted { cleanup },
-        Err(error) => DockExternalRollback::Failed(error),
+        Err(error) => DockExternalRollback::Failed(Box::new(error)),
     };
     DockExternalFailure {
         cause,
