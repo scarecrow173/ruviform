@@ -33,7 +33,7 @@ FORK = "https://github.com/scarecrow173/gpui-standalone"
 # The historical A/B replay retains its measured revision forever.
 FORK_REV = "7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
 # Expected approved dependency for --production, independent of the measured trial.
-PRODUCTION_REV = "90beacff3e83bb7fcb3195512469a19637ccb651"
+PRODUCTION_REV = "a091c70f35f5cdb0a328c60b6df2e48114be515d"
 CHILD = "native-child-windows"
 CHECKSUM = {
     "gpui": "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c",
