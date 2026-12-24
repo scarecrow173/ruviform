@@ -568,7 +568,8 @@ impl RvfView {
         let up = key.clone();
         let wheel = key.clone();
         let accent = self.palette.accent;
-        let input = self.accessible_area(spec)
+        let input = self
+            .accessible_area(spec)
             .w_full()
             .h(px(112.))
             .overflow_hidden()
