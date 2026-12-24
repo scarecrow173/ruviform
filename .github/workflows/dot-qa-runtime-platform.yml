@@ -32,6 +32,8 @@ jobs:
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
+      RUVIFORM_RUN_SHA: ${{ matrix.sha }}
+      RUVIFORM_RUN_REPO: scarecrow173/ruviform
     steps:
       - name: Checkout QA-only raw WinMM probe
         if: matrix.issue == 'winmm-probe'
