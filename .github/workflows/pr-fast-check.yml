@@ -107,3 +107,54 @@ jobs:
           PACKAGE_ARGS: ${{ steps.scope.outputs.package_args }}
           NEED_PLUGIN_ABI: ${{ steps.scope.outputs.need_plugin_abi }}
         run: mise run verify-pr-fast
+
+  x11-measured-dock-qualification:
+    if: ${{ github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf2029-x11-measured-dock' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 591a9ab17eed1c946c0607cc30379f0fec9ac6c3
+          persist-credentials: false
+      - name: Verify exact product SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 591a9ab17eed1c946c0607cc30379f0fec9ac6c3
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust sccache
+          cache_save: 'false'
+      - uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          mode: read-only
+      - uses: scarecrow173/actions/actions/setup-gpui-linux-deps@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          profile: build
+      - name: Install X11 and software Vulkan fixture dependencies
+        shell: bash
+        run: |
+          bash ci/verify-linux/install-ubuntu-packages.sh --no-install-recommends binutils lld libasound2-dev libudev-dev xvfb xauth openbox x11-utils fonts-dejavu-core fontconfig mesa-vulkan-drivers dbus
+      - name: Deterministic X11 property, work-area and routing regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ruviform-ui-gpui --features gpui-test --lib x11_ -- --nocapture | tee "$RUNNER_TEMP/x11-unit.log"
+          grep -E '[1-9][0-9]* passed; 0 failed' "$RUNNER_TEMP/x11-unit.log"
+          cargo test --locked -p ruviform-ui-gpui --features gpui-test --test dock_relocation --test dock_workbench -- --test-threads=1
+      - name: Strict simulated and real target lint
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo clippy --locked -p ruviform-ui-gpui --features gpui-test --test dock_workbench -- -D warnings
+          cargo clippy --locked -p ruviform-ui-gpui --features real-scenario --test real_external_dock --example dock_workbench -- -D warnings
+      - name: Real X11 per-window capture and EWMH reserved work area
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' sh -c 'openbox >/dev/null 2>&1 & sleep 0.5; cargo test --locked -p ruviform-ui-gpui --features real-scenario --test real_external_dock -- --test-threads=1 --nocapture && cargo test --locked -p ruviform-ui-gpui --features real-scenario --test real_window lab_story_ -- --test-threads=1 --nocapture'
+          git diff --exit-code -- Cargo.lock
