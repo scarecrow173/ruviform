@@ -153,6 +153,8 @@ use ruviform_plugin_core::{
 };
 use ruviform_video_core::VideoFrame;
 
+#[cfg(target_os = "linux")]
+mod control_owner;
 #[cfg(windows)]
 #[expect(unsafe_code)]
 mod gui;
@@ -486,10 +488,10 @@ pub(crate) enum LoopMsg {
     /// backlogs, the audio half of `Activate`/`Deactivate`), then
     /// writes the matching `Reply`.
     #[cfg_attr(
-        not(windows),
+        not(any(windows, target_os = "linux")),
         expect(
             dead_code,
-            reason = "Only Windows posts deferred replies; the command loop is shared."
+            reason = "Only deferred owners post replies; the command loop is shared."
         )
     )]
     ControlReply {
@@ -505,7 +507,7 @@ pub(crate) enum LoopMsg {
     /// the serve loop normalizes and exits rather than keep serving
     /// audio while silently leaking a control face per create/destroy
     /// cycle (rf#1316 rounds 6–7).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     UiDied,
     /// A `RetireControl` teardown observably completed on the UI
     /// thread — `deactivate_control`/`close_gui`/the face's `Drop`
@@ -515,7 +517,7 @@ pub(crate) enum LoopMsg {
     /// destroy command outstanding for the parent's `command_timeout`
     /// → kill convergence instead of answering `Ok` into a
     /// permanently blocked control plane (rf#1316 round 7).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     RetireDone {
         /// The caller's unique token for *this* retire — pins the ack
         /// to exactly the `RetireControl` that ran, so a stale ack
@@ -568,10 +570,10 @@ struct HeldCommand {
     seq: u64,
     /// The wire command, re-dispatched verbatim on release.
     #[cfg_attr(
-        not(windows),
+        not(any(windows, target_os = "linux")),
         expect(
             dead_code,
-            reason = "Only the Windows UI thread releases queued commands."
+            reason = "Only deferred control owners release queued commands."
         )
     )]
     command: WireCommand,
@@ -599,10 +601,9 @@ struct HeldCommand {
 /// `DestroyInstance` (its own `destroy_pending` admission gate cuts
 /// the line ahead of held work), and the RT `BlockIn` data plane — a
 /// separate [`Message`], never a [`WireCommand`]. It stays
-/// unsynchronized except for a target instance's state exchange. Off Windows a control op finishes inline
-/// and serialization is trivially satisfied, so the predicate is
-/// Windows-only like the hold itself.
-#[cfg(windows)]
+/// unsynchronized except for a target instance's state exchange. On
+/// a platform without a separate owner, serialization is inline.
+#[cfg(any(windows, target_os = "linux"))]
 fn is_instance_entry_command(command: &WireCommand) -> bool {
     !matches!(
         command,
@@ -616,11 +617,9 @@ fn is_instance_entry_command(command: &WireCommand) -> bool {
 /// may ever produce `Reply::Ok`: an unacknowledged or undeliverable
 /// retire means teardown observably did *not* finish, and the destroy
 /// contract answers a defined error instead of a false `Ok`.
-// `Queued`/`Undeliverable` are constructed only inside the
-// `#[cfg(windows)]` marshal seam — off Windows every retire runs
-// inline and completes, so the enum stays whole for the shared
-// teardown paths without dead-variant warnings.
-#[cfg_attr(not(windows), allow(dead_code))]
+// Deferred owner platforms use the queued/undeliverable arms;
+// inline platforms keep the enum whole for shared teardown.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 #[derive(Clone, Copy)]
 enum RetireOutcome {
     /// UI-side teardown observably finished — no control face
@@ -645,7 +644,7 @@ enum RetireOutcome {
 /// `Result<_, HostError>` (a hook error or panic already mapped), so
 /// the command side never re-derives success from a bare payload.
 pub(crate) enum ControlResult {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Serviced(Option<ControlService>),
     /// A GUI verb, or an op whose wire reply is already final.
     #[cfg(windows)]
@@ -757,7 +756,7 @@ enum PendingOp {
     DrainParamNotices,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl PendingOp {
     /// Calls which exchange bytes with plugin state. The agreed mode
     /// already requires a non-processing boundary; include it here for
@@ -832,15 +831,17 @@ trait RunnerCore {
     /// instance's deferred `DestroyInstance` replies parked on the ack
     /// are released into `ready_replies`. The default ignores it:
     /// only the audio runner owns the marshal seam (rf#1316 round 7).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn retire_done(&mut self, _retire_id: u64) {}
     /// Drains and joins the UI thread — the unbounded wait every exit
     /// path runs *after* `flush_ready_replies` has written the
     /// generated replies, so a wedged pump can never hold them
     /// unwritten (rf#1316 round 7). The default is a no-op: only the
     /// audio runner spawns a UI thread.
-    #[cfg(windows)]
-    fn shutdown_gui(&mut self) {}
+    #[cfg(any(windows, target_os = "linux"))]
+    fn shutdown_gui(&mut self) -> bool {
+        true
+    }
     /// Best-effort lifecycle normalization of every live entry.
     fn normalize_all(&mut self);
 }
@@ -965,9 +966,9 @@ fn serve(
             // defined reply) and exit rather than keep serving audio
             // while each create/destroy leaks another control face
             // (rf#1316 round 6).
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Ok(LoopMsg::UiDied) => {
-                eprintln!("ruviform-plugin-export: GUI thread exited unexpectedly");
+                eprintln!("ruviform-plugin-export: control owner exited unexpectedly");
                 return finish_exit(runner, output, encode_buf, ExitCode::FAILURE);
             }
             // A queued `RetireControl` teardown observably completed on
@@ -977,7 +978,7 @@ fn serve(
             // round 7: the destroy reply is emitted only after BOTH
             // halves of teardown finished; `retire_id` pins the ack to
             // exactly this retire).
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Ok(LoopMsg::RetireDone { retire_id }) => {
                 runner.retire_done(retire_id);
                 continue;
@@ -1050,8 +1051,10 @@ fn finish_exit(
 ) -> ExitCode {
     runner.normalize_all();
     flush_ready_replies(runner, output, encode_buf);
-    #[cfg(windows)]
-    runner.shutdown_gui();
+    #[cfg(any(windows, target_os = "linux"))]
+    if !runner.shutdown_gui() {
+        return ExitCode::FAILURE;
+    }
     code
 }
 
@@ -1117,23 +1120,32 @@ struct Runner {
     /// identical to before. `Some` ⟹ a live pump; teardown joins it.
     #[cfg(windows)]
     gui: Option<gui::Ui>,
+    /// Linux's fixed logical control thread. Dormant faces are
+    /// transferred on first marshal; no GUI capability is implied.
+    #[cfg(target_os = "linux")]
+    linux_owner: Option<control_owner::Owner>,
+    /// Exit-only transferred entries retained until the owner barrier
+    /// establishes that control hooks have returned. Never drop their
+    /// audio faces while a state exchange is still running.
+    #[cfg(target_os = "linux")]
+    exit_entries: Vec<(u32, InstanceEntry)>,
     /// The serve loop's inbound-channel sender clone — the route a
     /// deferred GUI marshal's `LoopMsg::GuiReply` takes back to the
     /// command loop. `None` only before `adopt_loop_tx` runs (the
     /// loop adopts it before the first dispatch, so a marshal always
     /// finds `Some`).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     gui_reply_tx: Option<mpsc::Sender<LoopMsg>>,
     /// Monotonic id source correlating a marshaled control op with its
     /// deferred `ControlReply` — the reply id is unique while its
     /// `pending_control` entry lives.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     next_gui_reply_id: u64,
     /// Deferred control ops the command loop has dispatched but not
     /// yet answered — keyed by the marshal's `reply_id` so a
     /// `ControlReply` finishes exactly its command's bookkeeping.
-    /// Populated only on Windows (the marshal seam); always empty
-    /// elsewhere, so the field stays unconditional for the teardown
+    /// Populated by deferred owner platforms; always empty on inline
+    /// platforms, so the field stays unconditional for the teardown
     /// paths that purge it.
     pending_control: HashMap<u64, PendingControl>,
     /// `DestroyInstance` `seq`s whose command-side teardown completed
@@ -1157,7 +1169,7 @@ struct Runner {
     /// `retire_id` — unique for the process lifetime, so a
     /// `RetireDone` ack can only ever match the one retire it
     /// belongs to (rf#1316 round 7).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     next_retire_id: u64,
     /// `Reply` messages the runner produced as bookkeeping side
     /// effects rather than a single `dispatch`/`control_reply` return —
@@ -1188,8 +1200,9 @@ struct InstanceEntry {
     serviced: OwnerBatches,
     /// The control/editor face — UI-thread-resident on Windows. An
     /// `Option` because teardown *takes* the `Box` and hands it to the
-    /// UI thread (`RetireControl`) so it drops there, never on the
-    /// command thread; `None` only after that hand-off.
+    /// UI thread (`RetireControl`) on Windows. Linux transfers the
+    /// dormant box to the owner registry on its first marshal; `None`
+    /// in a live Linux entry then means that owner owns the face.
     control: Option<Box<dyn ErasedControlPlugin>>,
     /// The control face's raw address, captured **once** at create while
     /// no marshal is in flight. Windows marshals copy this `*mut` into
@@ -1209,12 +1222,12 @@ struct InstanceEntry {
     /// while this is non-zero — the UI thread may still hold its raw
     /// pointer. Tracked independently of `gui_handle`, which only
     /// records an *opened* surface.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     inflight_control: u32,
     /// State exchange on the owner thread, from marshal admission to
     /// post-hook completion. The command-thread block loop checks this
     /// plain per-entry flag: no callback wait, lock or global pause.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     state_operation_pending: bool,
     /// A `DestroyInstance` arrived while a control op was still
     /// marshaled: teardown is deferred until the instance's ops have
@@ -1349,7 +1362,7 @@ fn run_service(
     guarded(control, ErasedControlPlugin::service_control)?
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) enum OwnerRequest {
     Wire(ControlRequest),
     Service,
@@ -1358,7 +1371,7 @@ pub(crate) enum OwnerRequest {
 /// Reserve the internal completion *before* publishing to the UI queue.
 /// A rejected send did not borrow the control face: release the reservation,
 /// never consume its mailbox and never manufacture a wire reply.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn queue_owner_service(
     pending: &mut HashMap<u64, PendingControl>,
     inflight: &mut u32,
@@ -1457,7 +1470,7 @@ mod owner_tests {
             })
         ));
         assert!(r.ready_replies.is_empty());
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         assert!(
             r.control_reply(0, Ok(ControlResult::Serviced(None)))
                 .is_none()
@@ -1523,7 +1536,7 @@ impl Runner {
         self.owner_clock.next
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn dispatch_service(&mut self, instance: u32) {
         let Some(entry) = self.instances.get_mut(&instance) else {
             return;
@@ -1558,7 +1571,26 @@ impl Runner {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(target_os = "linux")]
+    fn dispatch_service(&mut self, instance: u32) {
+        let (Some(entry), Some(owner)) =
+            (self.instances.get_mut(&instance), self.linux_owner.as_ref())
+        else {
+            return;
+        };
+        if entry.control.is_some() || entry.destroy_pending {
+            return;
+        }
+        queue_owner_service(
+            &mut self.pending_control,
+            &mut entry.inflight_control,
+            &mut self.next_gui_reply_id,
+            instance,
+            |id| owner.request(instance, OwnerRequest::Service, id),
+        );
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
     fn complete_service(&mut self, instance: u32, result: &Result<ControlResult, HostError>) {
         let Some(entry) = self.instances.get_mut(&instance) else {
             return;
@@ -1584,13 +1616,17 @@ impl Runner {
             owner_clock: OwnerClock::default(),
             #[cfg(windows)]
             gui: None,
-            #[cfg(windows)]
+            #[cfg(target_os = "linux")]
+            linux_owner: None,
+            #[cfg(target_os = "linux")]
+            exit_entries: Vec::new(),
+            #[cfg(any(windows, target_os = "linux"))]
             gui_reply_tx: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             next_gui_reply_id: 0,
             pending_control: HashMap::new(),
             pending_retires: HashMap::new(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             next_retire_id: 0,
             ready_replies: VecDeque::new(),
             events_scratch: Vec::new(),
@@ -1639,9 +1675,9 @@ impl Runner {
         // RT `BlockIn` data plane (a separate `Message`) stays
         // unsynchronized for ordinary control verbs. State exchange
         // explicitly suspends this instance's BlockIn path until its
-        // owner-thread completion; off Windows a control op finishes inline and
-        // serializes by construction.
-        #[cfg(windows)]
+        // owner-thread completion. Platforms without a separate owner
+        // serialize by inline execution.
+        #[cfg(any(windows, target_os = "linux"))]
         if is_instance_entry_command(&command)
             && self.has_pending_control(instance)
             && let Some(entry) = self.instances.get_mut(&instance)
@@ -1701,9 +1737,9 @@ impl Runner {
 
     /// The control-command leg of [`Runner::dispatch`]: run `request`
     /// on the instance's control face — marshaled to the UI thread on
-    /// Windows (the same deferred-reply contract as a GUI verb), or
-    /// inline on the command thread elsewhere (no UI thread exists to
-    /// race, so the face is simply called and finished on the spot) —
+    /// Windows (the same deferred-reply contract as a GUI verb),
+    /// or a non-GUI logical control owner on Linux. Other platforms
+    /// still use inline control —
     /// then finish the op's bookkeeping via [`InstanceEntry::finish_control`].
     #[cfg(windows)]
     fn dispatch_control(
@@ -1782,10 +1818,71 @@ impl Runner {
         }
     }
 
-    /// The non-Windows control leg: no UI thread exists, so the
+    /// Linux control leg. The owner owns the dormant face from the
+    /// first admitted operation to its acknowledged retirement.
+    #[cfg(target_os = "linux")]
+    fn dispatch_control(
+        &mut self,
+        seq: u64,
+        instance: u32,
+        request: ControlRequest,
+        op: PendingOp,
+    ) -> DispatchOutcome {
+        let Some(entry) = self.instances.get_mut(&instance) else {
+            return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
+        };
+        let owner = match self.linux_owner.as_mut() {
+            Some(owner) => owner,
+            None => {
+                let Some(reply_tx) = self.gui_reply_tx.clone() else {
+                    return DispatchOutcome::Answer(Err(HostError::Ipc));
+                };
+                match control_owner::Owner::spawn(reply_tx) {
+                    Ok(owner) => self.linux_owner.insert(owner),
+                    Err(error) => return DispatchOutcome::Answer(Err(error)),
+                }
+            }
+        };
+        if let Some(face) = entry.control.take()
+            && let Err(face) = owner.install(instance, face)
+        {
+            entry.control = Some(face);
+            return DispatchOutcome::Answer(Err(HostError::Ipc));
+        }
+        let reply_id = self.next_gui_reply_id;
+        if self.pending_control.contains_key(&reply_id) {
+            return DispatchOutcome::Answer(Err(HostError::Ipc));
+        }
+        self.next_gui_reply_id = reply_id.wrapping_add(1);
+        entry.inflight_control += 1;
+        match owner.request(instance, OwnerRequest::Wire(request), reply_id) {
+            Ok(()) => {
+                // Same command-thread admission point as Windows:
+                // earlier process blocks are complete; subsequent
+                // target blocks receive typed fallback until the
+                // complete owner hook and bookkeeping return.
+                entry.state_operation_pending = op.needs_audio_quiescence();
+                self.pending_control.insert(
+                    reply_id,
+                    PendingControl {
+                        instance,
+                        command: Some((seq, op)),
+                    },
+                );
+                DispatchOutcome::DeferredControl
+            }
+            Err(error) => {
+                entry.inflight_control -= 1;
+                DispatchOutcome::Answer(Err(error))
+            }
+        }
+    }
+
+    /// Inline leg on platforms without a separate control owner: the
+
     /// control face runs inline on the command thread and finishes
     /// immediately — there is no concurrency to marshal around.
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "Keep the owning dispatch signature of the Windows marshal."
@@ -1926,7 +2023,7 @@ impl Runner {
     /// `gui_handle` set/clear for [`PendingOp::Gui`]), then returns the
     /// `Reply` message to write. `None` drops the reply — the marshal
     /// drifted or its instance is already gone.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn control_reply(
         &mut self,
         reply_id: u64,
@@ -1996,7 +2093,7 @@ impl Runner {
     /// [`Runner::control_reply`] once an op's `finish_control`
     /// bookkeeping completes (rf#1316 round 7), and from nowhere else —
     /// a held command only ever releases into a provably idle instance.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn release_held(&mut self, instance: u32) {
         loop {
             if self.has_pending_control(instance) {
@@ -2081,6 +2178,16 @@ impl Runner {
         if self.instances.len() >= usize::try_from(wire::WIRE_MAX_INSTANCES).unwrap_or(usize::MAX) {
             return Err(HostError::InstanceLimit);
         }
+        #[cfg(target_os = "linux")]
+        if self
+            .pending_retires
+            .values()
+            .any(|(retired, _)| *retired == instance)
+        {
+            // The former owner seat has not acknowledged retirement.
+            // A remint before the matching reply is not a fresh handle.
+            return Err(HostError::Ipc);
+        }
         if self.instances.contains_key(&instance) {
             // Minting a live handle twice is a host-side contract
             // violation — defined `Err(Ipc)`, not a crash.
@@ -2125,9 +2232,9 @@ impl Runner {
                 #[cfg(windows)]
                 control_ptr,
                 audio: faces.audio,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 inflight_control: 0,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 state_operation_pending: false,
                 destroy_pending: false,
                 pending_destroy_seqs: Vec::new(),
@@ -2310,7 +2417,7 @@ impl Runner {
         match self.instances.get_mut(&instance) {
             // Do not run blocks against a face awaiting teardown.
             Some(entry) if entry.destroy_pending => Err(HostError::InvalidHandle),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Some(entry)
                 if entry.state_operation_pending
                     && entry.lifecycle.state() == LifecycleState::Processing =>
@@ -2361,6 +2468,20 @@ impl Runner {
             std::mem::take(&mut self.instances).into_iter().collect();
         for (instance, mut entry) in entries {
             entry.capture_issuer.invalidate();
+            #[cfg(target_os = "linux")]
+            if entry.control.is_none() {
+                for held in entry.held_control.drain(..) {
+                    self.ready_replies.push_back(Message::Reply {
+                        seq: held.seq,
+                        instance,
+                        result: Err(HostError::InvalidHandle),
+                    });
+                }
+                let destroys = std::mem::take(&mut entry.pending_destroy_seqs);
+                self.finish_destroy(instance, RetireOutcome::Undeliverable, destroys);
+                self.exit_entries.push((instance, entry));
+                continue;
+            }
             let needs_deactivate_control = entry.teardown_command_side();
             // Same ordering invariant as `teardown_instance`: the audio
             // face's teardown/hand-back completes before the control
@@ -2445,10 +2566,9 @@ impl Runner {
     /// A wedged earlier marshal holds the retire (and the face)
     /// forever — the defined leak the wedge contract accepts.
     ///
-    /// With no UI thread (non-Windows, or a Windows instance that
-    /// never ran a control command) the face is command-thread
-    /// resident and holds no UI-created objects, so `deactivate_control`
-    /// runs inline and the `Box` drops here.
+    /// Linux's transferred seat is retired on its registry owner and
+    /// also must acknowledge. A dormant/untransferred control face or
+    /// a platform without a separate owner can be retired inline.
     ///
     /// Returns [`RetireOutcome::Queued`] only when the retire was
     /// queued on the UI thread and a `LoopMsg::RetireDone`
@@ -2464,25 +2584,38 @@ impl Runner {
     /// replies take the same defined-error path as an unacked retire
     /// on an exit path (rf#1316 round 8).
     #[cfg_attr(
-        not(windows),
+        not(any(windows, target_os = "linux")),
         expect(
             clippy::unused_self,
-            reason = "Windows retire IDs are allocated by this runner."
+            reason = "Deferred retire IDs are allocated by this runner."
         )
     )]
     fn retire_control_face(
         &mut self,
         #[cfg_attr(
-            not(windows),
+            not(any(windows, target_os = "linux")),
             expect(
                 unused_variables,
-                reason = "Only Windows schedules per-instance UI retirement."
+                reason = "Only deferred owners schedule per-instance retirement."
             )
         )]
         instance: u32,
         control: Option<Box<dyn ErasedControlPlugin>>,
         needs_deactivate_control: bool,
     ) -> RetireOutcome {
+        #[cfg(target_os = "linux")]
+        if control.is_none() {
+            let Some(owner) = self.linux_owner.as_ref() else {
+                return RetireOutcome::Undeliverable;
+            };
+            let retire_id = self.next_retire_id;
+            self.next_retire_id = retire_id.wrapping_add(1);
+            return if owner.retire(instance, needs_deactivate_control, retire_id) {
+                RetireOutcome::Queued(retire_id)
+            } else {
+                RetireOutcome::Undeliverable
+            };
+        }
         let Some(mut control) = control else {
             return RetireOutcome::Complete;
         };
@@ -2516,7 +2649,7 @@ impl Runner {
     /// Replies ride `ready_replies` — one ack can release several
     /// deferred destroy seqs. An ack matching nothing parked is stale
     /// (a duplicate or post-`normalize_all` straggler) and is ignored.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "linux", test))]
     fn retire_done(&mut self, retire_id: u64) {
         let Some((instance, seqs)) = self.pending_retires.remove(&retire_id) else {
             return;
@@ -2538,6 +2671,35 @@ impl Runner {
             ui.shutdown();
         }
     }
+
+    #[cfg(target_os = "linux")]
+    fn shutdown_gui(&mut self) -> bool {
+        let Some(owner) = self.linux_owner.take() else {
+            return self.exit_entries.is_empty();
+        };
+        // Reply cancellation has been flushed before this exit-only
+        // wait. No StopProcessing/deactivation may race an outstanding
+        // state hook. A wedged owner never acknowledges the barrier;
+        // the parent must kill as on the Windows wedged join path.
+        let mut clean = owner.barrier();
+        if clean {
+            for (instance, mut entry) in self.exit_entries.drain(..) {
+                let needs_deactivate = entry.teardown_command_side();
+                drop(entry.audio);
+                let retire_id = self.next_retire_id;
+                self.next_retire_id = retire_id.wrapping_add(1);
+                clean &= owner.retire(instance, needs_deactivate, retire_id);
+            }
+        } else {
+            // The owner died unexpectedly. No successful teardown can
+            // be claimed, and calling audio ABI hooks on unknown shared
+            // state is unsafe. Process termination reclaims these faces.
+            for (_, entry) in self.exit_entries.drain(..) {
+                std::mem::forget(entry.audio);
+            }
+        }
+        owner.shutdown() && clean
+    }
 }
 
 impl RunnerCore for Runner {
@@ -2548,7 +2710,7 @@ impl RunnerCore for Runner {
         Runner::dispatch(self, seq, instance, command)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn control_reply(
         &mut self,
         reply_id: u64,
@@ -2557,7 +2719,7 @@ impl RunnerCore for Runner {
         Runner::control_reply(self, reply_id, result)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn adopt_loop_tx(&mut self, tx: mpsc::Sender<LoopMsg>) {
         self.gui_reply_tx = Some(tx);
     }
@@ -2566,14 +2728,20 @@ impl RunnerCore for Runner {
         self.ready_replies.pop_front()
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn retire_done(&mut self, retire_id: u64) {
         Runner::retire_done(self, retire_id);
     }
 
     #[cfg(windows)]
-    fn shutdown_gui(&mut self) {
+    fn shutdown_gui(&mut self) -> bool {
         Runner::shutdown_gui(self);
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    fn shutdown_gui(&mut self) -> bool {
+        Runner::shutdown_gui(self)
     }
 
     fn block_in(&mut self, instance: u32, seq: u64) -> Option<Message> {
@@ -3608,6 +3776,16 @@ impl VideoRunner {
         // handle first would make `InstanceLimit` unreachable.
         if self.instances.len() >= usize::try_from(wire::WIRE_MAX_INSTANCES).unwrap_or(usize::MAX) {
             return Err(HostError::InstanceLimit);
+        }
+        #[cfg(target_os = "linux")]
+        if self
+            .pending_retires
+            .values()
+            .any(|(retired, _)| *retired == instance)
+        {
+            // The former owner seat has not acknowledged retirement.
+            // A remint before the matching reply is not a fresh handle.
+            return Err(HostError::Ipc);
         }
         if self.instances.contains_key(&instance) {
             // Minting a live handle twice is a host-side contract

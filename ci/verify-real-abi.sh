@@ -61,14 +61,14 @@ case "${1:-}" in
     set_pair clap "${CARGO_TARGET_DIR:-target}"
     run_cases "$host" "$supervisor" real_abi_gui_less_ 2 prefix
     run_cases "$host" --lib composite::dedicated_candidate_tests::dedicated_candidate_real_ 2 prefix
+    run_cases "$exporter" "$runner_test" e2e_vst3_state_exchange_excludes_own_audio_real_abi 1 exact
+    run_cases "$exporter" "$runner_test" e2e_clap_state_exchange_excludes_own_audio_real_abi 1 exact
     if [[ "$RUNNER_OS" == Windows ]]; then
       run_cases "$host" "$supervisor" real_abi_floating_close_recreate_keeps_channels_healthy_vst3_and_clap 1 exact
       for case in \
         e2e_owner_affinity_vst3_editor_real_abi \
         e2e_owner_affinity_clap_editor_real_abi \
-        e2e_owner_affinity_clap_stateful_callback_real_abi \
-        e2e_vst3_state_exchange_excludes_own_audio_real_abi \
-        e2e_clap_state_exchange_excludes_own_audio_real_abi; do
+        e2e_owner_affinity_clap_stateful_callback_real_abi; do
         run_cases "$exporter" "$runner_test" "$case" 1 exact
       done
     fi
