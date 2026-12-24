@@ -60,6 +60,9 @@ use ruviform_plugin_core::{
 use crate::endpoint::{
     EndpointAttachOptions, EndpointBounds, EndpointInner, L1Endpoint, PluginEndpoint,
 };
+use crate::l1::capture::{
+    QuiescedCaptureError, QuiescedCaptureProof, QuiescedCaptureTicket, QuiescedStateCapture,
+};
 use crate::l1::data::{
     EndpointDetachFailure, EndpointDetachReceipt, EndpointDetachStatus, EndpointDetachToken,
     EndpointDetachUnknown, EndpointDetachUnobservability, FrameMetadataMode,
@@ -1212,6 +1215,114 @@ impl PluginHost {
         }
     }
 
+    /// Prepare a one-use, expiring request for an L1 endpoint whose
+    /// activation is already Processing and whose editor is closed.
+    ///
+    /// No process gate is held while a ticket is outstanding. The actual
+    /// finite lease exists only inside [`Self::capture_quiesced_state`].
+    /// Dedicated audio runners are supported on every OS; Bundled runners
+    /// require the Windows v20 export runner's independent control owner.
+    /// Non-Windows Bundled routes are rejected *before* any state request
+    /// because their inline control hook can stall sibling processing.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    /// Invalid, stale, unsupported or busy target/activation; no lifecycle
+    /// transition, read hook, or RT admission change on preparation failure.
+    pub fn prepare_quiesced_state_capture(
+        &mut self,
+        handle: PluginHandle,
+        endpoint: EndpointDetachToken,
+    ) -> Result<QuiescedCaptureTicket, QuiescedCaptureError> {
+        self.check_quiesced_capture_scope(handle, endpoint)?;
+        let Slot::OutOfProcess(instance) = self.slot_mut(handle).map_err(QuiescedCaptureError::Host)?
+        else {
+            return Err(QuiescedCaptureError::Unsupported);
+        };
+        instance.prepare_quiesced_capture(endpoint)
+    }
+
+    /// Take an opaque state image at a host-proved quiesced L1 boundary,
+    /// while leaving the plugin's ABI lifecycle Processing. This one-shot
+    /// non-RT operation closes admission only for the named endpoint, waits
+    /// for its admitted RT call and accepted doorbells to settle, and
+    /// performs the existing read-only SaveState and registry reads.
+    ///
+    /// The caller must independently stop transport/event dispatch, exclude
+    /// other mutation sources, and check the returned watermark against
+    /// its own delivery receipts. This host proof is **not** plugin agreement,
+    /// a claim of arbitrary private plugin stability, or evidence that every
+    /// previously submitted event or PCM block was applied/heard.
+    ///
+    /// The ticket and entire lease expire at most 30 seconds after prepare;
+    /// the caller may request a shorter timeout and may cancel atomically.
+    /// Every exit releases the host gate. A cancelled/timed-out outstanding
+    /// read remains correlated and may still hold the child's target gate:
+    /// a failure is not proof of restored target PCM or plugin-private state.
+    /// No normal command-timeout child-wide kill is introduced by this read.
+    ///
+    /// **RT contract:** non-RT only — may wait, allocate and call an ABI hook.
+    ///
+    /// # Errors
+    /// Untrusted target/receipt/parameter boundary, deadline, cancellation,
+    /// attempted new process, or any defined underlying host/plugin error.
+    pub fn capture_quiesced_state(
+        &mut self,
+        handle: PluginHandle,
+        ticket: QuiescedCaptureTicket,
+        timeout: Duration,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<QuiescedStateCapture, QuiescedCaptureError> {
+        self.check_quiesced_capture_scope(handle, ticket.endpoint)?;
+        let Slot::OutOfProcess(instance) = self.slot_mut(handle).map_err(QuiescedCaptureError::Host)?
+        else {
+            return Err(QuiescedCaptureError::Unsupported);
+        };
+        instance.capture_quiesced(ticket, timeout, cancel)
+    }
+
+    /// Revalidate the most recent successful capture against the same
+    /// live instance, activation, endpoint and released admission epoch.
+    /// Any ordinary target command, subsequent capture or target process
+    /// call invalidates positive evidence. This is a point-in-time check;
+    /// the caller still owns exclusion until its external transaction commits.
+    ///
+    /// **RT contract:** non-RT only.
+    ///
+    /// # Errors
+    /// Invalid or unsupported target, or failed transport/instance.
+    pub fn revalidate_quiesced_capture(
+        &mut self,
+        handle: PluginHandle,
+        proof: &QuiescedCaptureProof,
+    ) -> Result<bool, QuiescedCaptureError> {
+        self.check_quiesced_capture_scope(handle, proof.endpoint)?;
+        let Slot::OutOfProcess(instance) = self.slot_mut(handle).map_err(QuiescedCaptureError::Host)?
+        else {
+            return Err(QuiescedCaptureError::Unsupported);
+        };
+        instance.validate_quiesced_capture(proof)
+    }
+
+    fn check_quiesced_capture_scope(
+        &self,
+        handle: PluginHandle,
+        endpoint: EndpointDetachToken,
+    ) -> Result<(), QuiescedCaptureError> {
+        if endpoint.host_run() != self.run_id
+            || endpoint.slot() != handle.slot()
+            || endpoint.instance_generation() != handle.generation()
+        {
+            return Err(QuiescedCaptureError::InvalidTicket);
+        }
+        match self.runner_sharing(handle).map_err(QuiescedCaptureError::Host)? {
+            RunnerSharing::Dedicated => Ok(()),
+            RunnerSharing::Bundled { .. } if cfg!(windows) => Ok(()),
+            _ => Err(QuiescedCaptureError::Unsupported),
+        }
+    }
+
     /// Attaches (or clears, `None`) the [`ObservationRegistrar`]
     /// every subsequent L1 audio `Instantiate` registers its eight
     /// diagnostic counter sources against — Issue #279's OBS-04
@@ -2279,6 +2390,9 @@ impl PluginHost {
         match self.slot_mut(handle)? {
             Slot::InProcess(_) | Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
             Slot::OutOfProcess(instance) => {
+                if matches!(kind, LivenessProbeKind::PluginUiPump { .. }) {
+                    instance.invalidate_quiesced_capture();
+                }
                 let pending = match kind {
                     LivenessProbeKind::CommandIpc => instance.begin_runner_probe(cmd)?,
                     LivenessProbeKind::PluginUiPump { .. } => instance.begin_wire_probe(cmd)?,

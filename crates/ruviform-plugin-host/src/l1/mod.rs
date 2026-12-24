@@ -98,6 +98,7 @@
 //! initiated is a non-event.
 
 pub(crate) mod artifact_scan;
+pub(crate) mod capture;
 pub(crate) mod data;
 pub(crate) mod diag;
 pub(crate) mod shm;
@@ -120,6 +121,7 @@ use ruviform_audio_core::SampleRate;
 use ruviform_observability::source::ObservationRegistrar;
 use ruviform_observability::{Counter, CounterReader};
 use ruviform_plugin_core::wire;
+use self::capture::{CaptureSettlement, CaptureTracker};
 use ruviform_plugin_core::{
     Event, EventList, FailureCause, FrameIndexedPcmBudget, HostError, HostInput, HostOutput,
     LifecycleState, PluginDescriptor, PrepareError, ProcessConfig, ProcessResult, TransportInfo,
@@ -589,6 +591,7 @@ impl AudioCounters {
         let (terminal_inflight_abandoned, terminal_abandoned_r) = ruviform_observability::counter();
         Self {
             leg: data::RtLegCounters {
+                capture: Arc::new(CaptureTracker::default()),
                 submitted_blocks,
                 dropped_submits,
                 dropped_submits_slot_busy,
@@ -740,20 +743,37 @@ impl InstShared {
     /// channel (every caller names an audio entry in-protocol: doorbell
     /// seqs only ever exist for `InstKind::Audio`, so the video arm
     /// is unreachable and deliberately silent).
-    fn push_result(&self, el: u64) {
+    fn push_result(&self, el: u64) -> bool {
         if let InstKind::Audio {
             result_tx,
             counters,
             ..
         } = &self.kind
-            && lock_mutex(result_tx).try_push(el).is_err()
         {
+            if lock_mutex(result_tx).try_push(el).is_ok() {
+                return true;
+            }
             // The enqueue failed — the completion element is lost.
             // Only reader-side `try_push` failures count: a seq
             // delivered and later never consumed is a different
             // window (`results_dropped - results_failed_observed`
             // is not a meaningful loss figure).
             counters.results_dropped.increment();
+        }
+        false
+    }
+
+    fn finish_capture_receipt(&self, seq: u64, el: u64, kind: CaptureSettlement) {
+        let enqueued = self.push_result(el);
+        if let InstKind::Audio { counters, .. } = &self.kind {
+            counters.leg.capture.settle(seq, kind, enqueued);
+        }
+    }
+
+    fn capture_tracker(&self) -> Option<Arc<CaptureTracker>> {
+        match &self.kind {
+            InstKind::Audio { counters, .. } => Some(Arc::clone(&counters.leg.capture)),
+            InstKind::Video { .. } => None,
         }
     }
 
@@ -775,7 +795,11 @@ impl InstShared {
         if let InstKind::Audio { counters, .. } = &self.kind {
             counters.terminal_inflight_abandoned.increment();
         }
-        self.push_result(data::mark_failed(seq));
+        self.finish_capture_receipt(
+            seq,
+            data::mark_failed(seq),
+            CaptureSettlement::Abandoned,
+        );
     }
 
     /// The armed staging ring clone — `None` for a video entry
@@ -941,12 +965,19 @@ impl Shared {
     /// The reader may finish after the numeric wire ID has been
     /// recycled; only the mint that owned the correlated doorbell
     /// may receive its result element.
-    fn push_result_for_mint(&self, instance: u32, mint: &Arc<AtomicU8>, el: u64) {
+    fn push_result_for_mint(
+        &self,
+        instance: u32,
+        mint: &Arc<AtomicU8>,
+        seq: u64,
+        el: u64,
+        kind: CaptureSettlement,
+    ) {
         let inner = self.lock();
         if let Some(inst) = inner.instances.get(&instance)
             && Arc::ptr_eq(&inst.rt_state, mint)
         {
-            inst.push_result(el);
+            inst.finish_capture_receipt(seq, el, kind);
         }
     }
 }
@@ -1522,7 +1553,7 @@ fn complete_doorbell(
         } else {
             data::mark_failed(seq)
         };
-        shared.push_result_for_mint(instance, mint, el);
+        shared.push_result_for_mint(instance, mint, seq, el, CaptureSettlement::Rejected);
         return Verdict::Completed;
     };
     // One `inner` acquisition serves both lookups — the entry's
@@ -1632,7 +1663,12 @@ fn complete_doorbell(
         // — the data is withheld and the RT leg's tag check fails
         // closed; the done still completes the alternation either way.
     }
-    shared.push_result_for_mint(instance, mint, seq);
+    let kind = if result.status == ruviform_plugin_core::ProcessStatus::Error {
+        CaptureSettlement::ProcessError
+    } else {
+        CaptureSettlement::Completed
+    };
+    shared.push_result_for_mint(instance, mint, seq, seq, kind);
     Verdict::Completed
 }
 
@@ -2183,7 +2219,11 @@ fn drain_submits(
                             // never sees it — the owed
                             // `mark_failed` completion goes out
                             // here instead.
-                            inst.push_result(data::mark_failed(seq));
+                            inst.finish_capture_receipt(
+                            seq,
+                            data::mark_failed(seq),
+                            CaptureSettlement::NeverRung,
+                        );
                             None
                         }
                     }
@@ -2192,7 +2232,11 @@ fn drain_submits(
                     // no doorbell, but the seq still owes the leg
                     // its completion.
                     Some(inst) => {
-                        inst.push_result(data::mark_failed(seq));
+                        inst.finish_capture_receipt(
+                            seq,
+                            data::mark_failed(seq),
+                            CaptureSettlement::NeverRung,
+                        );
                         None
                     }
                     // The entry raced removal — the `result_tx`
@@ -2236,7 +2280,11 @@ fn drain_submits(
                 let mut inner = shared.lock();
                 inner.block_in_flight.remove(&(instance, seq));
                 if let Some(inst) = inner.instances.get(&instance) {
-                    inst.push_result(data::mark_failed(seq));
+                    inst.finish_capture_receipt(
+                            seq,
+                            data::mark_failed(seq),
+                            CaptureSettlement::NeverRung,
+                        );
                 }
                 continue;
             };
@@ -3309,6 +3357,15 @@ pub(crate) struct L1Instance {
     /// composite reads it to size the endpoint input scratch.
     /// `Some` exactly when a staging ring is armed.
     activated_sample_rate: Option<u32>,
+    /// One-shot host-side preparation/validation for the opt-in capture.
+    capture_nonce: u64,
+    prepared_capture_nonce: Option<u64>,
+    last_capture_nonce: Option<u64>,
+    /// An abandoned read correlation must finish before another target
+    /// control command, avoiding destructive ordinary command timeouts.
+    pending_capture_read: Option<PendingWireReply>,
+    /// Conservatively refuse while an editor may be independently mutable.
+    capture_editor_open: bool,
     /// The named shm segment — owner-side lifecycle anchor (kept
     /// alive so the child and the I/O threads' `View`s can attach;
     /// it unlinks when the instance drops). RAII-only — never read.
@@ -3401,6 +3458,11 @@ impl L1Instance {
             active_detach_token: None,
             accepted_detach_token: None,
             activated_sample_rate: None,
+            capture_nonce: 0,
+            prepared_capture_nonce: None,
+            last_capture_nonce: None,
+            pending_capture_read: None,
+            capture_editor_open: false,
             segment: parts.segment,
             source_leases: parts.source_leases,
         }
@@ -3555,6 +3617,10 @@ impl L1Instance {
     ///
     /// **RT contract:** non-RT only — waits at most `command_timeout`.
     pub(crate) fn execute(&mut self, cmd: wire::Command) -> Result<wire::Reply, HostError> {
+        self.invalidate_quiesced_capture();
+        if self.capture_read_pending() {
+            return Err(HostError::StateOperationInProgress);
+        }
         // The non-RT entry-point drain — collects a returned leg,
         // re-sends `pending_arm` and drains the arm
         // `DropCollector` before any command work.
@@ -3591,7 +3657,16 @@ impl L1Instance {
             wire::Command::Activate { config } => Some(*config),
             _ => None,
         };
+        let close_editor = matches!(&cmd, wire::Command::CloseGui);
+        // Even a failed open may have called a plugin hook. Only an
+        // acknowledged close clears this conservative proof boundary.
+        if matches!(&cmd, wire::Command::OpenGui { .. }) {
+            self.capture_editor_open = true;
+        }
         let result = self.request(cmd);
+        if close_editor && matches!(&result, Ok(wire::Reply::Ok)) {
+            self.capture_editor_open = false;
+        }
         let committed = match &result {
             Ok(_) => post,
             // `Err(Lifecycle)` is always the pre-commit legality
@@ -4815,6 +4890,11 @@ impl L1Instance {
             active_detach_token: None,
             accepted_detach_token: None,
             activated_sample_rate: activated_frames.map(|_| 48_000),
+            capture_nonce: 0,
+            prepared_capture_nonce: None,
+            last_capture_nonce: None,
+            pending_capture_read: None,
+            capture_editor_open: false,
             segment,
             // Fixture instances minted no sources — the registrar
             // path never ran.

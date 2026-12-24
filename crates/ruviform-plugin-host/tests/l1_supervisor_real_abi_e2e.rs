@@ -674,3 +674,6 @@ fn real_abi_floating_close_recreate_keeps_channels_healthy_vst3_and_clap() {
     run_floating_close_reopen_case(VST3_EDITOR, vst3_runner());
     run_floating_close_reopen_case(CLAP_EDITOR, clap_runner());
 }
+
+#[path = "l1_supervisor_real_abi_e2e/quiesced_capture.rs"]
+mod quiesced_capture;

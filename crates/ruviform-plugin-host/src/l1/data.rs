@@ -96,6 +96,7 @@ use ruviform_plugin_core::{
 };
 use ruviform_rt::{Consumer, Producer, Retirer};
 
+use super::capture::CaptureTracker;
 use super::shm::{get_u32, get_u64, put_u32, put_u64};
 
 /// A fallback result the endpoint can prove never had a plugin
@@ -120,9 +121,9 @@ pub enum ProcessOutcomeSubstitution {
     /// The block was never submitted to the child, so no child outcome
     /// can exist for it.
     SubmitDropped,
-    /// The child skipped the expected instance block to exclude an
-    /// in-flight state capture or restore. Its events were not applied.
-    /// A late reply outside the observation horizon is still `Missing`.
+    /// The host or child excluded the expected instance block during a
+    /// state operation. Its events were not delivered. A late child reply
+    /// outside the observation horizon is still `Missing`.
     StateOperationInProgress,
 }
 
@@ -856,6 +857,7 @@ pub(crate) enum FrameSubmitDisposition {
     Submitted,
     DroppedSlotBusy,
     DroppedSubmitChannelFull,
+    StateCaptureExcluded,
 }
 
 /// Completion observation state for one submit metadata entry.
@@ -927,6 +929,7 @@ fn disposition_encode(value: FrameSubmitDisposition) -> u32 {
         FrameSubmitDisposition::Submitted => 1,
         FrameSubmitDisposition::DroppedSlotBusy => 2,
         FrameSubmitDisposition::DroppedSubmitChannelFull => 3,
+        FrameSubmitDisposition::StateCaptureExcluded => 4,
     }
 }
 
@@ -935,6 +938,7 @@ fn disposition_decode(value: u32) -> FrameSubmitDisposition {
         1 => FrameSubmitDisposition::Submitted,
         2 => FrameSubmitDisposition::DroppedSlotBusy,
         3 => FrameSubmitDisposition::DroppedSubmitChannelFull,
+        4 => FrameSubmitDisposition::StateCaptureExcluded,
         _ => FrameSubmitDisposition::Empty,
     }
 }
@@ -1602,6 +1606,8 @@ const SCRATCH_CAP: usize = if shm::TRANSPORT_LEN > shm::EVENT_WIRE_SIZE {
 /// wait-free, no-alloc, bounded.
 #[derive(Clone, Debug)]
 pub(crate) struct RtLegCounters {
+    /// Host-side state capture gate and exact receipt ledger for this mint.
+    pub(crate) capture: Arc<CaptureTracker>,
     /// Blocks whose doorbell was accepted into the submit channel —
     /// paired with `dropped_submits`, this is the host-side audio
     /// callback activity oracle the non-RT monitor reads. It is not
@@ -1650,6 +1656,7 @@ impl RtLegCounters {
         let (passthrough_submits, _) = ruviform_observability::counter();
         let (results_failed_observed, _) = ruviform_observability::counter();
         Self {
+            capture: Arc::new(CaptureTracker::default()),
             submitted_blocks,
             dropped_submits,
             dropped_submits_slot_busy,
@@ -1689,11 +1696,10 @@ pub(crate) struct RtLeg {
     /// `(frames, channels)` submitted per slot — the authoritative
     /// dims of the block a done seq answers.
     submit_dims: Vec<(u32, u32)>,
-    /// Last submit disposition per slot — `(wire seq, dropped)`. The
-    /// entry lives for at least `depth` blocks, so the lookahead horizon
-    /// can distinguish "never reached the child" from "completion not
-    /// observed" without allocation or unbounded state.
-    submit_states: Vec<Option<(u64, bool)>>,
+    /// Last submit disposition per slot — `(wire seq, non-delivery reason)`.
+    /// The entry lives for at least `depth` blocks so the lookahead horizon
+    /// distinguishes a gate-excluded block from a missing child completion.
+    submit_states: Vec<Option<(u64, Option<ProcessOutcomeSubstitution>)>>,
     /// Explicit crate-internal metadata gate. `Disabled` leaves the
     /// legacy block-count path as the only externally visible behavior.
     frame_metadata_mode: FrameMetadataMode,
@@ -2021,6 +2027,7 @@ impl RtLeg {
         self.last_frames = 0;
         self.last_channels = 0;
         self.have_output = false;
+        self.counters.capture.arm(generation);
     }
 
     /// The endpoint-side ring swap — **RT-suitable** twin of
@@ -2064,6 +2071,7 @@ impl RtLeg {
         self.last_frames = 0;
         self.last_channels = 0;
         self.have_output = false;
+        self.counters.capture.arm(generation);
     }
 
     /// The generation of the currently armed ring — `0` when
@@ -2075,6 +2083,12 @@ impl RtLeg {
         self.staging
             .as_ref()
             .map_or(0, |staging| staging.generation)
+    }
+
+    /// Instantaneous host-side admission gate observation, not a proof
+    /// of child readiness or completed capture.
+    pub(crate) fn capture_admission_closed(&self) -> bool {
+        self.counters.capture.admission_closed()
     }
 
     /// Per-channel sample capacity of the currently armed ring —
@@ -2394,6 +2408,7 @@ impl RtLeg {
                 })
                 .is_ok()
             {
+                self.counters.capture.submitted(seq);
                 self.counters.submitted_blocks.increment();
                 self.last_pushed[slot] = Some(seq);
                 self.submit_dims[slot] = (block_data.frames, block_data.channels);
@@ -2403,6 +2418,7 @@ impl RtLeg {
                     seq,
                     FrameSubmitDisposition::DroppedSubmitChannelFull,
                 );
+                self.counters.capture.backpressure_drop();
                 self.counters.dropped_submits.increment();
                 self.counters.dropped_submits_chan_full.increment();
                 self.frame_ring_submit_drops_total =
@@ -2417,6 +2433,7 @@ impl RtLeg {
                 production_violation,
                 FrameSubmitDisposition::DroppedSlotBusy,
             );
+            self.counters.capture.backpressure_drop();
             self.counters.dropped_submits.increment();
             self.counters.dropped_submits_slot_busy.increment();
             self.frame_ring_submit_drops_total =
@@ -2483,6 +2500,9 @@ impl RtLeg {
         // evidence even when the legacy physical submit path continues.
         let frame_output_start = self.frame_indexed.as_ref().map(|plane| plane.stream_cursor);
         let block_data = Self::block_data(inputs, outputs, events, transport, &staging)?;
+        // The one-shot admission RMW linearizes with the non-RT lease.
+        // Keep the RAII guard through all staging and result bookkeeping.
+        let admission = self.counters.capture.enter();
 
         // (2) Stage the input into `ins[seq % D]` and submit the
         // doorbell — only while the slot's previous occupant is done
@@ -2495,9 +2515,25 @@ impl RtLeg {
         let seq = block | BLOCK_SEQ_FLAG;
         let slot =
             usize::try_from(seq % u64::from(self.depth)).expect("slot index always fits usize");
-        let submit_dropped =
-            self.submit_staged_block(&staging, slot, seq, &block_data, production_violation);
-        self.submit_states[slot] = Some((seq, submit_dropped));
+        let substitution = if admission.denied {
+            // Do not stage events or PCM and do not ring a doorbell. Advance
+            // the ordinary pipeline horizon so a later release cannot replay
+            // a stale physical block under the current time.
+            self.record_frame_indexed_submit(
+                seq,
+                staging.generation,
+                block_data.frames,
+                production_violation,
+                FrameSubmitDisposition::StateCaptureExcluded,
+            );
+            self.frame_ring_submit_drops_total =
+                self.frame_ring_submit_drops_total.saturating_add(1);
+            Some(ProcessOutcomeSubstitution::StateOperationInProgress)
+        } else {
+            self.submit_staged_block(&staging, slot, seq, &block_data, production_violation)
+                .then_some(ProcessOutcomeSubstitution::SubmitDropped)
+        };
+        self.submit_states[slot] = Some((seq, substitution));
 
         // (3) The block this call may output is `block - lookahead`
         // — underflow means none exists yet (defined silence), but
@@ -2640,11 +2676,7 @@ impl RtLeg {
         let latency_frames = u64::from(self.lookahead) * staging.frame_capacity as u64;
         let out_slot = usize::try_from(expected % u64::from(self.depth))
             .expect("slot index always fits usize");
-        let submit_dropped = self
-            .submit_states
-            .get(out_slot)
-            .and_then(|state| *state)
-            .is_some_and(|(seen, dropped)| seen == expected && dropped);
+        let substitution = self.submit_substitution(out_slot, expected);
         let mut positive_result = None;
         let provenance = if call.output_start < latency_frames {
             self.pass_through(outputs);
@@ -2655,11 +2687,10 @@ impl RtLeg {
         } else {
             let Some(el) = resolved else {
                 self.pass_through(outputs);
-                let provenance = if submit_dropped {
-                    ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
-                } else {
-                    ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing)
-                };
+                let provenance = substitution.map_or(
+                    ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing),
+                    ProcessOutcomeProvenance::Substituted,
+                );
                 let outcome = EndpointProcessOutcome::new(ProcessResult::CONTINUE, provenance);
                 self.note_frame_ring_observation(staging, Some(expected), call, outcome);
                 return outcome;
@@ -2667,9 +2698,9 @@ impl RtLeg {
             if el & RESULT_FAILED != 0 {
                 self.pass_through(outputs);
                 rejected_provenance(el)
-            } else if submit_dropped {
+            } else if let Some(reason) = substitution {
                 self.pass_through(outputs);
-                ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
+                ProcessOutcomeProvenance::Substituted(reason)
             } else if !self.frame_completion_positive(expected, staging.generation) {
                 self.pass_through(outputs);
                 ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Mismatch)
@@ -2727,6 +2758,13 @@ impl RtLeg {
     ) -> EndpointProcessOutcome {
         let out_slot = usize::try_from(expected % u64::from(self.depth))
             .expect("slot index always fits usize");
+        if let Some(reason) = self.submit_substitution(out_slot, expected) {
+            self.pass_through(outputs);
+            return EndpointProcessOutcome::new(
+                ProcessResult::CONTINUE,
+                ProcessOutcomeProvenance::Substituted(reason),
+            );
+        }
         if let Some(el) = resolved {
             if el & RESULT_FAILED != 0 {
                 self.pass_through(outputs);
@@ -2750,17 +2788,22 @@ impl RtLeg {
             );
         }
         self.pass_through(outputs);
-        let provenance = if self
-            .submit_states
-            .get(out_slot)
+        EndpointProcessOutcome::new(
+            ProcessResult::CONTINUE,
+            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing),
+        )
+    }
+
+    fn submit_substitution(
+        &self,
+        slot: usize,
+        expected: u64,
+    ) -> Option<ProcessOutcomeSubstitution> {
+        self.submit_states
+            .get(slot)
             .and_then(|state| *state)
-            .is_some_and(|(seen, dropped)| seen == expected && dropped)
-        {
-            ProcessOutcomeProvenance::Substituted(ProcessOutcomeSubstitution::SubmitDropped)
-        } else {
-            ProcessOutcomeProvenance::Unobservable(ProcessOutcomeUnobservability::Missing)
-        };
-        EndpointProcessOutcome::new(ProcessResult::CONTINUE, provenance)
+            .filter(|(seen, _)| *seen == expected)
+            .and_then(|(_, reason)| reason)
     }
 
     /// Computes the legacy block shape from the first input/output
@@ -4658,6 +4701,49 @@ mod tests {
                 assert!(!staging.frame_output.frame_valid(0));
             }
             assert!(output.iter().all(|sample| *sample == 0.0));
+        }
+    }
+
+    #[test]
+    fn rt_quiesced_capture_refusal_is_explicit_and_allocation_free() {
+        use super::super::capture::QuiescedCaptureError;
+        let input = [0.5_f32; 8];
+        for frame_indexed in [false, true] {
+            let (mut leg, mut submit_rx, mut result_tx, staging) =
+                metadata_leg_staging(3, 1, 8);
+            if !frame_indexed {
+                leg.set_frame_metadata_mode(FrameMetadataMode::Disabled);
+            }
+            let tracker = Arc::clone(&leg.counters.capture);
+            let lease = tracker.close().unwrap();
+            let mut output = [0.0_f32; 8];
+            let refused = assert_no_alloc::assert_no_alloc(|| {
+                // Two warmup calls, then the first denied production's
+                // horizon. No input/event may enter the actual submit queue.
+                for _ in 0..2 {
+                    run_block_len(&mut leg, &input, &mut output).unwrap();
+                }
+                run_block_len(&mut leg, &input, &mut output).unwrap()
+            });
+            assert_eq!(
+                refused.provenance,
+                ProcessOutcomeProvenance::Substituted(
+                    ProcessOutcomeSubstitution::StateOperationInProgress
+                )
+            );
+            assert!(submit_rx.try_pop().is_err());
+            assert_eq!(tracker.watermark().capture_denials, 3);
+            assert_eq!(tracker.watermark().submitted, 0);
+            assert_eq!(lease.finish(), Err(QuiescedCaptureError::ProcessAttempted));
+            assert!(!tracker.admission_closed());
+            // Release does not reset the seq or replay a denied production.
+            let _ = run_block_len(&mut leg, &input, &mut output).unwrap();
+            let resumed = submit_rx.try_pop().unwrap();
+            assert_eq!(resumed.seq, BLOCK_SEQ_FLAG | 3);
+            if frame_indexed {
+                stage_frame_output(&leg, &staging, resumed.seq, true);
+            }
+            result_tx.try_push(resumed.seq).unwrap();
         }
     }
 

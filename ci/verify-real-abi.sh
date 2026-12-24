@@ -61,6 +61,8 @@ case "${1:-}" in
     set_pair clap "${CARGO_TARGET_DIR:-target}"
     run_cases "$host" "$supervisor" real_abi_gui_less_ 2 prefix
     run_cases "$host" --lib composite::dedicated_candidate_tests::dedicated_candidate_real_ 2 prefix
+    run_cases "$host" "$supervisor" quiesced_capture::real_abi_quiesced_capture_vst3 1 exact
+    run_cases "$host" "$supervisor" quiesced_capture::real_abi_quiesced_capture_clap 1 exact
     if [[ "$RUNNER_OS" == Windows ]]; then
       run_cases "$host" "$supervisor" real_abi_floating_close_recreate_keeps_channels_healthy_vst3_and_clap 1 exact
       for case in \
