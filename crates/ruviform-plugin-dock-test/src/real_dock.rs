@@ -668,16 +668,20 @@ pub fn run_selected_with_format(
         )
     };
 
+    // Preserve already observed case results when a live session, rather
+    // than its startup environment, fails at teardown or loses the UI pump.
+    let mut executed_reports = None;
     let outcome = RealOsGuiTest::run(mounts, RealWindowOptions::default(), |gui| {
         let mut windows = gui.windows().into_iter();
         let Some(window) = windows.next() else {
-            return blocked_reports(
+            executed_reports = Some(blocked_reports(
                 &run_id,
                 env,
                 plugin_evidence.as_ref(),
                 "real-window session reported no mounted window",
                 format,
-            );
+            ));
+            return;
         };
         let window_b = windows.next();
         let window_c = windows.next();
@@ -749,12 +753,34 @@ pub fn run_selected_with_format(
             pixel_artifacts,
             format,
         };
-        run_entries(&selected, &run_id, &mut ctx)
+        executed_reports = Some(run_entries(&selected, &run_id, &mut ctx));
     });
 
-    match outcome {
-        Ok(reports) => reports,
-        Err(error) => blocked_reports(
+    match (outcome, executed_reports) {
+        (Ok(()), reports) => reports.expect("live session must produce reports"),
+        (Err(error), Some(mut reports)) => {
+            // A started session's lost response or shutdown is a runtime
+            // failure, not EnvironmentBlocked. Preserve preceding observations;
+            // attach the session failure to the first failed case (or the
+            // last case if teardown alone failed).
+            let index = reports
+                .iter()
+                .position(|r| r.verdict == ScenarioVerdict::Fail)
+                .or_else(|| reports.len().checked_sub(1));
+            if let Some(index) = index {
+                let report = &mut reports[index];
+                report.verdict = ScenarioVerdict::Fail;
+                let previous = report.detail.take().unwrap_or_default();
+                report.detail = Some(format!("{previous}; real-window runtime failure: {error}"));
+                if let Some(Value::Object(observed)) = report.observed.as_mut() {
+                    observed.insert("runtime_failure".into(), json!(error.to_string()));
+                } else {
+                    report.observed = Some(json!({ "runtime_failure": error.to_string() }));
+                }
+            }
+            reports
+        }
+        (Err(error), None) => blocked_reports(
             &run_id,
             env,
             plugin_evidence.as_ref(),
@@ -3838,6 +3864,31 @@ fn verify_host_popup_round(
         "key_release": if close_with_escape { "down/up both posted" } else { "not-applicable" },
     }));
 
+    // A Closed lifecycle event alone is not evidence that the old popup's
+    // HWND is gone or that the GPUI app thread responds to the next round.
+    // Keep the OS disappearance and driver ledger oracles independent.
+    if !wait_real_condition(|| !oschild::is_alive(raw), Duration::from_millis(2000)) {
+        fail!(format!("closed host popup hwnd {raw} is still alive"));
+    }
+    match gui.host_popup_raw_handle(popup) {
+        Ok(None) => {}
+        Ok(Some(handle)) => fail!(format!("closed popup remains registered: {handle}")),
+        Err(error) => fail!(format!("post-close driver query failed: {error}")),
+    }
+    let after_close_painted = match gui.painted_component(target, &key) {
+        Ok(painted) => painted,
+        Err(error) => fail!(format!("owner paint query after popup close: {error}")),
+    };
+    if !after_close_painted.visible || after_close_painted.bounds.is_none() {
+        fail!("owner native slot did not remain painted after popup close".to_string());
+    }
+    steps.push(json!({
+        "step": "host_popup_retired_owner_responsive",
+        "verdict": "pass",
+        "closed_hwnd": raw,
+        "owner_paint_observed": true,
+    }));
+
     let focus_restored = wait_real_condition(
         || {
             let state = osoccl::gui_thread_input_state(owner_hwnd);
@@ -3847,17 +3898,16 @@ fn verify_host_popup_round(
     );
     let owner_input_state = osoccl::gui_thread_input_state(owner_hwnd);
     let owner_global_foreground = osoccl::foreground_window();
-    let harness_raw_windows: Vec<u64> = gui
-        .windows()
-        .into_iter()
-        .filter_map(|window| {
-            gui.os_foreground_state(window)
-                .ok()
-                .and_then(|state| state.target_os_handle)
-        })
-        .collect();
-    let foreground_in_harness = owner_global_foreground
-        .is_some_and(|foreground| foreground == raw || harness_raw_windows.contains(&foreground));
+    // Do not turn a timed-out GPUI query into an empty window set via
+    // windows()/filter_map(... .ok()). A lost response must fail this
+    // round, rather than masquerading as a focus-not-run observation.
+    let post_close_foreground = match gui.os_foreground_state(owner) {
+        Ok(state) => state,
+        Err(error) => fail!(format!("post-close foreground query failed: {error}")),
+    };
+    let foreground_in_harness = post_close_foreground.foreground_process_id
+        == Some(std::process::id())
+        || owner_global_foreground == Some(raw);
     if !focus_restored && foreground_in_harness {
         cleanup_fail!(
             popup,
