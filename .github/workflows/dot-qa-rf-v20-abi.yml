@@ -6,45 +6,46 @@ on:
 permissions:
   contents: read
 jobs:
-  paired-abi:
+  timeout:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
       CARGO_BUILD_JOBS: "2"
     steps:
-      - name: Checkout immutable product SHA
+      - name: Checkout exact timeout product SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: cf260b38e17d850e30f0e68cf81dd6852d4948f7
+          ref: ad9ed46a67dfcaa553b87f38abe15c79c5bc76c4
           persist-credentials: false
       - name: Verify SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = cf260b38e17d850e30f0e68cf81dd6852d4948f7
+        run: test "$(git rev-parse HEAD)" = ad9ed46a67dfcaa553b87f38abe15c79c5bc76c4
       - name: Setup locked toolchain
         uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust node sccache
           cache_save: "false"
-      - name: Use read-only cache
+      - name: Read-only compiler cache
         uses: scarecrow173/actions/actions/compiler-cache@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           mode: read-only
-      - name: CLAP bridge ordering, tie and capacity regressions
+      - name: Healthy restore with chosen deadlines
+        shell: bash
+        run: cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e healthy_restore_respects_chosen_route_deadline -- --exact --nocapture
+      - name: Existing command and spawn deadline controls
+        shell: bash
+        run: cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e timeout -- --nocapture --test-threads=1
+      - name: Wedged pipe and child crash controls
         shell: bash
         run: |
-          cargo build --locked --profile ci -p ruviform-plugin-clap --features host
-          cargo test --locked --profile ci -p ruviform-plugin-clap --features host --lib
-      - name: Build matching CLAP fixture and runner
+          cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e wedged_child_write_converges_and_teardown_is_bounded -- --exact --nocapture
+          cargo test --locked --profile ci -p ruviform-plugin-host --test l1_proxy_e2e crash_transitions_failed_and_notifies -- --exact --nocapture
+      - name: Video deadline attribution controls
         shell: bash
-        run: cargo build --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner
-      - name: Real CLAP ABI block order and existing MIDI2 causal order
-        shell: bash
-        run: |
-          cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e real_clap_l1_reports_preserve_backlog_block_order -- --exact --ignored --nocapture
-          cargo test --locked --profile ci -p ruviform-plugin-test-clap --features l1-runner --test l1_real_test_plugin_e2e real_midi2_raw_delivery_and_reverse_note_attribute -- --exact --ignored --nocapture
+        run: cargo test --locked --profile ci -p ruviform-plugin-host --test l1_video_e2e timeout -- --nocapture --test-threads=1
