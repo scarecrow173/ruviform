@@ -334,9 +334,14 @@ fn pending_commit(
     target: &ruviform_ui_test::ScenarioTarget,
     gesture: &str,
 ) -> (Event, String) {
-    let (intents, snapshot) =
-        parity_gesture_scenario(gui, target, &key("fader-ch1"), gesture, ValueInput::Plain(0.7))
-            .expect("real mounted gesture");
+    let (intents, snapshot) = parity_gesture_scenario(
+        gui,
+        target,
+        &key("fader-ch1"),
+        gesture,
+        ValueInput::Plain(0.7),
+    )
+    .expect("real mounted gesture");
     assert_eq!(snapshot.phase, CommandPhase::Pending);
     let commit = intents
         .iter()
@@ -426,8 +431,7 @@ fn gpui_ready_event_burst_preserves_receipts_and_projection_order_between_window
 
     // A normal projection to the first host remains independently
     // routable; retirement of one window must not touch the other.
-    gui.post_event(&first, &projection(&id_a, 2, 0.75))
-        .unwrap();
+    gui.post_event(&first, &projection(&id_a, 2, 0.75)).unwrap();
     gui.settle().unwrap();
     assert_eq!(
         gui.observe(&first, &control).unwrap().phase,

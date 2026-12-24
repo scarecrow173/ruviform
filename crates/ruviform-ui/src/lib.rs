@@ -65,11 +65,15 @@ pub use data::{
 pub use demo::DemoService;
 pub use detect::{BackendReport, BackendState};
 pub use dock::{
-    Axis, DockChange, DockDestination, DockDrop, DockError, DockEvent, DockMountReceipt, DockNode,
+    Axis, DockChange, DockDestination, DockDrop, DockError, DockEvent, DockExternalAbort,
+    DockExternalAborted, DockExternalAuthority, DockExternalCommit, DockExternalCommitted,
+    DockExternalDecision, DockExternalFailure, DockExternalMount, DockExternalRelocator,
+    DockExternalRequest, DockExternalRollback, DockHostStamp, DockMountReceipt, DockNode,
     DockOperation, DockPath, DockProjection, DockProjectionError, DockRelocationError,
     DockRelocator, DockTarget, DockTree, DockView, DockWorkspace, DropZone, LAYOUT_SCHEMA_VERSION,
-    LayoutSnapshot, MonitorHint, MoveReport, MoveToken, RestoredLayout, ViewInstanceId,
-    ViewLocation, WindowCloseDisposition, WindowGeometry, WindowPlacement, WindowSnapshot,
+    LayoutSnapshot, MonitorHint, MoveReport, MoveToken, RestoredLayout, ValidatedDockDrop,
+    ViewInstanceId, ViewLocation, WindowCloseDisposition, WindowGeometry, WindowPlacement,
+    WindowSnapshot,
 };
 pub use driver::{
     Capability, DriverEvent, LogicalPosition, LogicalSize, WindowCapabilities, WindowDriver,
