@@ -374,6 +374,7 @@ impl fmt::Display for EditorOpError {
             Self::Timeout => "operation deadline elapsed",
             Self::HostLost => "host or instance is gone",
             Self::GraphicsLost => "graphics device or driver lost",
+            Self::WindowLost => "native editor parent window or container was lost",
             Self::Plugin => "plugin hook declined",
             Self::Closed => "editor session is closed",
             Self::InvalidState => "operation illegal for adapter state",
