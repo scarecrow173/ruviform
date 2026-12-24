@@ -200,7 +200,7 @@ fn initialized_fault_injection_restore_publishes_removal_and_readd() {
     );
 }
 
-fn restore_and_verify_blob(host: &mut PluginHost, handle: PluginHandle, payload: &[u8; 7]) {
+fn restore_and_verify_blob(host: &mut PluginHost, handle: PluginHandle, payload: [u8; 7]) {
     assert_eq!(
         host.execute(HostCommand::RestoreState {
             handle,
@@ -211,7 +211,7 @@ fn restore_and_verify_blob(host: &mut PluginHost, handle: PluginHandle, payload:
     // Single-component adapter framing: component payload, then empty
     // controller payload. Test bytes are independent of its encoder.
     let mut expected = vec![7, 0, 0, 0];
-    expected.extend_from_slice(payload);
+    expected.extend_from_slice(&payload);
     expected.extend_from_slice(&[0; 4]);
     assert_eq!(
         host.execute(HostCommand::SaveState { handle }),
@@ -279,13 +279,13 @@ fn activated_v2_restore_distinguishes_available_changed_and_unavailable_paramete
         );
 
         // V2 unchanged metadata is a real successful state hook.
-        restore_and_verify_blob(&mut host, handle, b"RFDP\x02\x01\x00");
+        restore_and_verify_blob(&mut host, handle, *b"RFDP\x02\x01\x00");
         let mut notices = Vec::new();
         assert_eq!(
             host.drain_param_notices(handle, &mut notices),
             Ok(ReportDrain::Drained)
         );
-        assert!(notices.is_empty());
+        assert_eq!(notices, []);
         let same = snapshot(
             host.execute(HostCommand::ReenumerateParameters { handle })
                 .unwrap(),
@@ -296,7 +296,7 @@ fn activated_v2_restore_distinguishes_available_changed_and_unavailable_paramete
 
         // Layout change returns successfully before the control surface
         // reports different IDs. No processing callback is needed.
-        restore_and_verify_blob(&mut host, handle, b"RFDP\x02\x02\x00");
+        restore_and_verify_blob(&mut host, handle, *b"RFDP\x02\x02\x00");
         assert_rescan_invalidated(&mut host, handle, same.generation());
         let changed = snapshot(
             host.execute(HostCommand::ReenumerateParameters { handle })
@@ -307,7 +307,7 @@ fn activated_v2_restore_distinguishes_available_changed_and_unavailable_paramete
 
         // This hook also returns successfully and really saved the new
         // state. Subsequent authoritative enumeration, not restore, fails.
-        restore_and_verify_blob(&mut host, handle, b"RFDP\x02\x02\x01");
+        restore_and_verify_blob(&mut host, handle, *b"RFDP\x02\x02\x01");
         assert_rescan_invalidated(&mut host, handle, changed.generation());
         let invalidated = host.execute(query.clone()).unwrap();
         assert_eq!(
@@ -320,7 +320,7 @@ fn activated_v2_restore_distinguishes_available_changed_and_unavailable_paramete
             Some(LifecycleState::Activated)
         );
 
-        restore_and_verify_blob(&mut host, handle, b"RFDP\x02\x02\x00");
+        restore_and_verify_blob(&mut host, handle, *b"RFDP\x02\x02\x00");
         // A second notice is required to honestly report the recovery.
         assert_rescan_invalidated(&mut host, handle, changed.generation());
         let recovered = snapshot(
