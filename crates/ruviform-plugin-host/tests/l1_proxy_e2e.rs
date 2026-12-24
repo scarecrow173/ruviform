@@ -686,7 +686,11 @@ fn handshake_descriptor_mismatch() {
 fn handshake_version_mismatch() {
     // A stale matched-pair runner and a not-yet-known newer runner must
     // both die at Hello, before the host can mint any instance.
-    for flag in ["--hello-version=18", "--hello-version=99"] {
+    for flag in [
+        "--hello-version=18",
+        "--hello-version=20",
+        "--hello-version=99",
+    ] {
         assert!(matches!(
             L1Instance::spawn(&spec(&[flag]), &DiagRegistry::new(), None).map(|_| ()),
             Err(HostError::SpawnFailed {
@@ -4533,6 +4537,66 @@ mod composite_e2e {
         assert_eq!(next_loss.lifecycle, SourceLifecycle::Active);
         assert_counter_raw(next_loss, 0);
         host.execute(HostCommand::Destroy { handle: next }).unwrap();
+    }
+
+    /// A same-revision real worker lacks the isolation mechanism bit.
+    /// Its `SaveState` trap proves the host denies before any read hook.
+    #[test]
+    fn bundled_quiesced_capture_refuses_unadvertised_worker_before_read() {
+        use ruviform_plugin_host::{QuiescedCaptureError, RunnerSharing};
+
+        let mut host = mixed_host(&["--crash-on-save-state"]);
+        let handle = instantiate(&mut host, WORKER_DESCRIPTOR.id);
+        let sibling = instantiate(&mut host, WORKER_DESCRIPTOR.id);
+        drive_to_processing(&mut host, handle);
+        drive_to_processing(&mut host, sibling);
+        assert_eq!(
+            host.runner_sharing(handle),
+            Ok(RunnerSharing::Bundled { co_residents: 1 })
+        );
+        let mask = host.negotiated_gui_capabilities(handle).unwrap();
+        assert_eq!(
+            mask & ruviform_plugin_core::wire::WIRE_CAPABILITY_QUIESCED_STATE_ISOLATION,
+            0
+        );
+        assert_ne!(
+            mask & ruviform_plugin_core::wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT,
+            0
+        );
+        let endpoint = host
+            .prepare_endpoint(
+                handle,
+                EndpointBounds {
+                    max_frames: 512,
+                    channels: 2,
+                },
+            )
+            .unwrap();
+        let before = host.audio_counters(handle).unwrap();
+        assert!(matches!(
+            host.prepare_quiesced_state_capture(handle, endpoint.detach_token().unwrap()),
+            Err(QuiescedCaptureError::Unsupported)
+        ));
+        assert!(!endpoint.quiesced_capture_admission_closed());
+        assert_eq!(host.audio_counters(handle).unwrap(), before);
+        assert_eq!(
+            host.lifecycle_state(handle),
+            Some(LifecycleState::Processing)
+        );
+        assert_eq!(
+            host.lifecycle_state(sibling),
+            Some(LifecycleState::Processing)
+        );
+        // Ordinary SaveState is still available independently of the
+        // quiesced mechanism. The deliberate trap kills this fixture
+        // only now, proving that a hidden earlier read would fail.
+        assert!(host.execute(HostCommand::SaveState { handle }).is_err());
+        wait_host_failed(&host, handle);
+        wait_host_failed(&host, sibling);
+        drop(endpoint);
+        host.execute(HostCommand::Destroy { handle }).unwrap();
+        host.execute(HostCommand::Destroy { handle: sibling })
+            .unwrap();
     }
 
     /// The same counter cells behind a detached endpoint:

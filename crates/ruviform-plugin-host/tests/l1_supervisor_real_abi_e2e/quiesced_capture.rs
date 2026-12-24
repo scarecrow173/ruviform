@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut};
 use ruviform_plugin_core::{HostInput, HostOutput, StateCaptureMode, StateCaptureProvenance};
 use ruviform_plugin_host::{ProcessOutcomeProvenance, QuiescedCaptureError};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use ruviform_plugin_host::{ProcessOutcomeSubstitution, QuiescedReadAbort};
 
 use super::*;
@@ -125,7 +125,7 @@ fn register(
     host
 }
 
-// The Linux/macOS inline control owner cannot promise bundled sibling
+// An unadvertised inline control owner cannot promise bundled sibling
 // continuity. This negative preflight must not create a lease or read hook.
 fn assert_bundled_unsupported(descriptor: PluginDescriptor, runner: OsString) {
     let mut host = register(descriptor, runner, OutOfProcessIsolation::Bundled);
@@ -178,11 +178,11 @@ fn positive_inflight_capture(
                 || target.quiesced_capture_admission_closed(),
                 "host gate was not closed while ABI process held",
             );
-            if cfg!(windows) {
+            if cfg!(any(windows, target_os = "linux")) {
                 mark(dir, "process-go");
                 wait_for(|| dir.join("armed").exists(), "ABI save hook never armed");
                 // Same Bundled child, while the actual target save hook is
-                // held on the Windows owner. Sibling must render real PCM.
+                // held on the independent control owner. Sibling must render real PCM.
                 assert_new_pcm(&mut sibling, 0.125, -0.375, 1.0);
                 assert!(target.quiesced_capture_admission_closed());
                 mark(dir, "go");
@@ -234,7 +234,7 @@ fn positive_inflight_capture(
     (returned_target, returned_sibling, capture.into_bytes())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn cancelled_abi_read(
     host: &mut PluginHost,
     handle: PluginHandle,
@@ -292,7 +292,7 @@ fn cancelled_abi_read(
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn pending_read_refusals(
     host: &mut PluginHost,
     handle: PluginHandle,
@@ -465,7 +465,7 @@ fn failed_read_and_child_death(descriptor: PluginDescriptor, runner: OsString) {
 }
 
 fn capture_lane(descriptor: PluginDescriptor, runner: OsString, vst3: bool, dir: &Path) {
-    let isolation = if cfg!(windows) {
+    let isolation = if cfg!(any(windows, target_os = "linux")) {
         OutOfProcessIsolation::Bundled
     } else {
         OutOfProcessIsolation::Dedicated
@@ -478,12 +478,17 @@ fn capture_lane(descriptor: PluginDescriptor, runner: OsString, vst3: bool, dir:
     let target = host.prepare_endpoint(handle, bounds()).unwrap();
     let sibling = host.prepare_endpoint(sibling_handle, bounds()).unwrap();
     let token = target.detach_token().unwrap();
-    let expected_sharing = if cfg!(windows) {
+    let expected_sharing = if cfg!(any(windows, target_os = "linux")) {
         RunnerSharing::Bundled { co_residents: 1 }
     } else {
         RunnerSharing::Dedicated
     };
     assert_eq!(host.runner_sharing(handle), Ok(expected_sharing));
+    let capabilities = host.negotiated_gui_capabilities(handle).unwrap();
+    assert_eq!(
+        capabilities & ruviform_plugin_core::wire::WIRE_CAPABILITY_QUIESCED_STATE_ISOLATION != 0,
+        cfg!(any(windows, target_os = "linux"))
+    );
     remove(dir, "stop-called");
     remove(dir, "deactivate-called");
 
@@ -527,7 +532,7 @@ fn capture_lane(descriptor: PluginDescriptor, runner: OsString, vst3: bool, dir:
             lifecycle: LifecycleState::Processing
         }
     ));
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         (target, sibling) = pending_read_refusals(&mut host, handle, target, sibling, dir, &bytes);
     }
@@ -548,7 +553,7 @@ fn capture_lane(descriptor: PluginDescriptor, runner: OsString, vst3: bool, dir:
     drop(sibling);
     destroy(&mut host, handle);
     destroy(&mut host, sibling_handle);
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "linux")) {
         assert_bundled_unsupported(descriptor, runner.clone());
     }
     failed_read_and_child_death(if vst3 { VST3_FAULT } else { CLAP_FAULT }, runner);

@@ -777,17 +777,11 @@ fn cross_kind_create_is_a_defined_rejection() {
     // mechanism bits everywhere and adds the verified Windows GUI
     // floating/docked mechanism bits.
     audio.expect_hello_caps(if cfg!(windows) {
-        wire::WIRE_CAPABILITY_GUI_FLOATING
-            | wire::WIRE_CAPABILITY_GUI_DOCKED
-            | wire::WIRE_CAPABILITY_STATE_CAPTURE
-            | wire::WIRE_CAPABILITY_PROVENANCE
-            | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
-            | wire::WIRE_CAPABILITY_DECLARED_TAIL
+        0x7f
+    } else if cfg!(target_os = "linux") {
+        0x6e
     } else {
-        wire::WIRE_CAPABILITY_STATE_CAPTURE
-            | wire::WIRE_CAPABILITY_PROVENANCE
-            | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT
-            | wire::WIRE_CAPABILITY_DECLARED_TAIL
+        0x2e
     });
     assert_eq!(
         audio.command(
