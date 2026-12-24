@@ -229,8 +229,14 @@ fn screenshot(evidence_dir: Option<&Path>, label: &str, hwnd: usize) {
     ));
 }
 
+/// Map the viewport oracle into the same rounded integer pixel convention.
+#[expect(clippy::cast_possible_truncation)]
+fn rounded_probe_pixel(value: f64) -> i32 {
+    value.round() as i32
+}
+
 /// Classifies drained `(hwnd, message)` records into "container got a
-/// key" / "plugin tree got a key" for WM_KEYDOWN/WM_CHAR only.
+/// key" / "plugin tree got a key" for `WM_KEYDOWN`/`WM_CHAR` only.
 fn key_targets(log: &[(usize, u32)], container: usize, tree: &[usize]) -> (bool, bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN};
     let mut container_got = false;
@@ -578,10 +584,10 @@ impl Windowing {
         let vr = (sx + sw).min(vw);
         let vb = (sy + sh).min(vh);
         let expected = (
-            ((vx - sx) * scale).round() as i32,
-            ((vy - sy) * scale).round() as i32,
-            ((vr - sx) * scale).round() as i32,
-            ((vb - sy) * scale).round() as i32,
+            rounded_probe_pixel((vx - sx) * scale),
+            rounded_probe_pixel((vy - sy) * scale),
+            rounded_probe_pixel((vr - sx) * scale),
+            rounded_probe_pixel((vb - sy) * scale),
         );
         let region = region_box(self.container);
         let overhang = sw > vw || sh > vh || sx < 0.0 || sy < 0.0;
@@ -668,8 +674,8 @@ impl Windowing {
         let expected = (
             0,
             0,
-            (sw * 0.5 * scale).round() as i32,
-            (sh * scale).round() as i32,
+            rounded_probe_pixel(sw * 0.5 * scale),
+            rounded_probe_pixel(sh * scale),
         );
         let region = region_box(self.container);
         let region_ok = match region {

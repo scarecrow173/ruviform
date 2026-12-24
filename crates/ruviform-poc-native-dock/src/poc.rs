@@ -63,7 +63,7 @@ mod probe {
     /// visually distinguishable inside the GPUI window.
     const EDITOR_BRUSH: u32 = 0x00_00_00_FF;
 
-    /// Message counters observed by the probe editor's wnd_proc —
+    /// Message counters observed by the probe editor's `wnd_proc` —
     /// deterministic key/focus delivery evidence for the in-process
     /// probe (the external-VST3 path relies on the `WH_GETMESSAGE`
     /// hook instead).
@@ -76,7 +76,7 @@ mod probe {
     }
 
     /// Process-wide probe message counters — one probe editor exists
-    /// per PoC run, so statics are sufficient.
+    /// per probe run, so statics are sufficient.
     pub(super) static PROBE_MESSAGES: ProbeMessages = ProbeMessages {
         keydown: std::sync::atomic::AtomicUsize::new(0),
         char: std::sync::atomic::AtomicUsize::new(0),
@@ -149,10 +149,8 @@ mod probe {
                     let brush = EDITOR_BRUSH_H.load(Relaxed) as HBRUSH;
                     if wparam == 0 || brush.is_null() || GetClientRect(hwnd, &raw mut rect) == 0 {
                         0
-                    } else if FillRect(wparam as _, &raw const rect, brush) != 0 {
-                        1
                     } else {
-                        0
+                        isize::from(FillRect(wparam as _, &raw const rect, brush) != 0)
                     }
                 };
             }
@@ -213,57 +211,6 @@ mod probe {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect()
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SendMessageW, WM_ERASEBKGND, WS_OVERLAPPED,
-        };
-
-        #[test]
-        fn erase_background_consumes_the_documented_message_abi() {
-            let class = probe_class();
-            // SAFETY: the registered class name lives through creation.
-            // This is an unshown window and an in-memory DC, not desktop pixels.
-            let hwnd = unsafe {
-                CreateWindowExW(
-                    0,
-                    class.as_ptr(),
-                    core::ptr::null(),
-                    WS_OVERLAPPED,
-                    0,
-                    0,
-                    160,
-                    120,
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    GetModuleHandleW(core::ptr::null()),
-                    core::ptr::null(),
-                )
-            };
-            assert!(!hwnd.is_null());
-            // SAFETY: independent GDI DC owned by this test; WM_ERASEBKGND
-            // explicitly accepts an HDC in wParam and ignores lParam.
-            let dc = unsafe { CreateCompatibleDC(core::ptr::null_mut()) };
-            let (observed, invalid_context) = unsafe {
-                let observed = if dc.is_null() {
-                    0
-                } else {
-                    SendMessageW(hwnd, WM_ERASEBKGND, dc as usize, 0)
-                };
-                let invalid_context = SendMessageW(hwnd, WM_ERASEBKGND, 0, 0);
-                if !dc.is_null() {
-                    DeleteDC(dc);
-                }
-                DestroyWindow(hwnd);
-                (observed, invalid_context)
-            };
-            assert_eq!(observed, 1);
-            assert_eq!(invalid_context, 0);
-        }
     }
 
     /// Creates the editor child window under `parent` (the container
@@ -360,6 +307,56 @@ mod probe {
         // DestroyWindow on an already-dead handle is a harmless error.
         unsafe {
             DestroyWindow(hwnd as HWND);
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SendMessageW, WM_ERASEBKGND, WS_OVERLAPPED,
+        };
+
+        #[test]
+        fn erase_background_consumes_the_documented_message_abi() {
+            let class = probe_class();
+            // SAFETY: the registered class name lives through creation.
+            // This is an unshown window and an in-memory DC, not desktop pixels.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    core::ptr::null(),
+                    WS_OVERLAPPED,
+                    0,
+                    0,
+                    160,
+                    120,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    GetModuleHandleW(core::ptr::null()),
+                    core::ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            // SAFETY: independent GDI DC owned by this test; WM_ERASEBKGND
+            // explicitly accepts an HDC in wParam and ignores lParam.
+            let dc = unsafe { CreateCompatibleDC(core::ptr::null_mut()) };
+            let (observed, invalid_context) = unsafe {
+                let observed = if dc.is_null() {
+                    0
+                } else {
+                    SendMessageW(hwnd, WM_ERASEBKGND, dc as usize, 0)
+                };
+                let invalid_context = SendMessageW(hwnd, WM_ERASEBKGND, 0, 0);
+                if !dc.is_null() {
+                    DeleteDC(dc);
+                }
+                DestroyWindow(hwnd);
+                (observed, invalid_context)
+            };
+            assert_eq!(observed, 1);
+            assert_eq!(invalid_context, 0);
         }
     }
 }
@@ -514,16 +511,26 @@ fn ancestor_line(hwnd: usize, depth: usize) -> String {
     // yield zeroed fields, which is itself diagnostic.
     unsafe {
         let mut name = [0u16; 64];
-        let n = GetClassNameW(hwnd as HWND, name.as_mut_ptr(), name.len() as i32);
+        let n = GetClassNameW(hwnd as HWND, name.as_mut_ptr(), 64);
         let cls = if n > 0 {
-            String::from_utf16_lossy(&name[..n as usize])
+            String::from_utf16_lossy(&name[..usize::try_from(n).unwrap_or(0)])
         } else {
             "?".to_string()
         };
         let mut rc = RECT::default();
         GetWindowRect(hwnd as HWND, &raw mut rc);
-        let style = GetWindowLongPtrW(hwnd as HWND, GWL_STYLE) as u32;
-        let exstyle = GetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE) as u32;
+        // Win32 style and extended style are DWORD bitsets; the pointer-sized
+        // query may sign-extend. Extract exactly the low four native bytes.
+        let style = u32::from_le_bytes(
+            GetWindowLongPtrW(hwnd as HWND, GWL_STYLE).to_le_bytes()[..4]
+                .try_into()
+                .expect("DWORD"),
+        );
+        let exstyle = u32::from_le_bytes(
+            GetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE).to_le_bytes()[..4]
+                .try_into()
+                .expect("DWORD"),
+        );
         format!(
             "{depth}: hwnd=0x{hwnd:x} cls={cls} rect=({},{},{},{}) style=0x{style:08x} \
              exstyle=0x{exstyle:08x} region={:?} clip={:?}",
@@ -696,33 +703,20 @@ fn clip_box(hwnd: usize) -> Option<(i32, i32, i32, i32)> {
 /// `(hwnd, message)` pairs retrieved by this thread's message queue,
 /// recorded by the `WH_GETMESSAGE` hook — which window each injected
 /// key was actually delivered to.
-static MSG_LOG: std::sync::Mutex<Vec<(usize, u32)>> = std::sync::Mutex::new(Vec::new());
+static MSG_LOG: ruviform_poc_native_dock::HookMessageLog =
+    ruviform_poc_native_dock::HookMessageLog::new();
 static MSG_HOOK: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
-static MSG_LOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn record_hook_message(hwnd: usize, message: u32) {
-    use std::sync::atomic::Ordering::Relaxed;
-    // Callback code must never wait for a potentially reentrant observer.
-    // No infallible allocation: dropped observations invalidate the verdict.
-    if let Ok(mut log) = MSG_LOG.try_lock()
-        && log.try_reserve(1).is_ok()
-    {
-        log.push((hwnd, message));
-    } else {
-        MSG_LOST.fetch_add(1, Relaxed);
-    }
-}
 
 /// `WH_GETMESSAGE` hook proc — appends `(hwnd, message)` for every
 /// message the hooked thread retrieves, then chains on.
 #[expect(unsafe_code)]
 unsafe extern "system" fn getmsg_proc(code: i32, wparam: usize, lparam: isize) -> isize {
     use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, HC_ACTION, MSG};
-    if code == HC_ACTION as i32 {
+    if code == HC_ACTION.cast_signed() {
         // SAFETY: for WH_GETMESSAGE, `lparam` is a `*const MSG`
         // provided by the system for the duration of the call.
         let msg = unsafe { &*(lparam as *const MSG) };
-        record_hook_message(msg.hwnd as usize, msg.message);
+        MSG_LOG.record(msg.hwnd as usize, msg.message);
     }
     // SAFETY: chaining with a null hook handle is the documented
     // pass-through for hook procs.
@@ -777,26 +771,7 @@ fn unhook_messages() {
 
 /// Drains the recorded `(hwnd, message)` log.
 fn drain_msg_log() -> (Vec<(usize, u32)>, usize) {
-    let mut log = MSG_LOG
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let observations = std::mem::take(&mut *log);
-    let lost = MSG_LOST.swap(0, std::sync::atomic::Ordering::Relaxed);
-    (observations, lost)
-}
-
-#[cfg(test)]
-#[test]
-fn reentrant_hook_log_drops_are_observable_without_blocking() {
-    let _ = drain_msg_log();
-    {
-        let _locked = MSG_LOG.lock().unwrap();
-        record_hook_message(42, 0x100);
-    }
-    record_hook_message(43, 0x100);
-    let (rows, lost) = drain_msg_log();
-    assert_eq!(rows, vec![(43, 0x100)]);
-    assert_eq!(lost, 1);
+    MSG_LOG.drain()
 }
 
 /// The OS thread that owns `hwnd` — used to scope the
