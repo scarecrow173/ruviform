@@ -323,7 +323,7 @@ fn arrange(gui: &mut RealOsGuiTest, conn: &RustConnection, screen: usize, [a, b]
                 32,
                 xid,
                 moveresize,
-                ClientMessageData::from([10 | (0xf << 8) | (2 << 12), x, 80, 420, 240]),
+                ClientMessageData::from([0x000a | (0xf << 8) | (0x2 << 12), x, 80, 420, 240]),
             );
             conn.send_event(
                 false,
