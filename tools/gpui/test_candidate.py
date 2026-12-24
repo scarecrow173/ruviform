@@ -76,12 +76,12 @@ class CandidateTests(unittest.TestCase):
             self.assertTrue(dep["optional"])
             self.assertIn("dep:" + name, manifest["features"]["gpui"])
             self.assertEqual((dep["git"], dep["rev"], dep["version"]),
-                             (candidate.FORK, candidate.FORK_REV, "=0.3.0"))
+                             (candidate.FORK, candidate.PRODUCTION_REV, "=0.3.0"))
         platform = manifest["dependencies"]["gpui_platform"]
         self.assertFalse(platform["default-features"])
         self.assertCountEqual(platform["features"], ["x11", "wayland", "font-kit", candidate.CHILD])
         lock = candidate.tomllib.loads((candidate.ROOT / "Cargo.lock").read_text("utf-8"))
-        candidate.lock_guard(lock["package"], True, candidate.FORK_REV)
+        candidate.lock_guard(lock["package"], True, candidate.PRODUCTION_REV)
 
     def test_trial_requires_a_single_exact_fork_source_across_the_family(self):
         rev = "b2" * 20
