@@ -16,7 +16,7 @@ use super::{MAX_LIFT_NODES, MAX_VALUE_DEPTH, number_value};
 /// Larger variable host allocations are separately reserved per node,
 /// key, value and canonical byte before materialization. This is not a
 /// process-RSS limit, nor an allowance for another script/session.
-pub(super) const FIXED_HOST_RESERVE: usize = 128 * 1024;
+pub(super) const FIXED_HOST_RESERVE: usize = 512 * 1024;
 
 /// Conservative B-tree node capacity/metadata allowance for the
 /// locked Rust toolchain's 11-key nodes, including internal links.
@@ -213,7 +213,7 @@ impl Preflight<'_> {
                     ints += 1;
                     // Temporary Vec<(i64, ScriptValue)> growth, then
                     // final array storage (and its artifact copies).
-                    self.charge_payload(4 * size_of::<(i64, ScriptValue)>())?;
+                    self.charge_payload(8 * size_of::<(i64, ScriptValue)>())?;
                 }
                 _ => {
                     return Err(ScriptError::new(

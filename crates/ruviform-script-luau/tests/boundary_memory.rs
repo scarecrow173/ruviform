@@ -7,8 +7,9 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ruviform_script::{
-    ArtifactKind, ExecutionBudget, HostApiSurface, ScriptBackend, ScriptError, ScriptErrorKind,
-    ScriptResult, ScriptSource, SessionConfig, SourceRevision, canonical_value,
+    ArtifactKind, BudgetKind, ExecutionBudget, HostApiSurface, ScriptBackend, ScriptError,
+    ScriptErrorKind, ScriptResult, ScriptSource, SessionConfig, SessionError, SourceRevision,
+    canonical_value,
 };
 use ruviform_script_luau::{LuauBackend, luau_language};
 
@@ -119,6 +120,20 @@ fn boundary_budget_caps_requested_native_peak_and_output_before_copy() {
     assert_eq!(PEAK.load(Ordering::Relaxed) - baseline, bytes.capacity());
     drop(bytes);
     assert_eq!(LIVE.load(Ordering::Relaxed), baseline);
+
+    // A one-MiB session still supports small results; a limit below
+    // the fixed native reservation is rejected before opening a VM.
+    let (tiny, peak) = measured(config("return {name = 'ok'}", Some(1 << 20), None));
+    assert!(tiny.is_ok());
+    eprintln!("1 MiB small control native peak = {peak}");
+    assert!(peak <= 1 << 20);
+    drop(tiny);
+    assert!(matches!(
+        LuauBackend::new().open_session(config("return {}", Some(128 * 1024), None)),
+        Err(SessionError::UnsupportedBudget {
+            kind: BudgetKind::MemoryBytes
+        })
+    ));
 
     let memory = Some(u64::try_from(LIMIT).unwrap());
     let (small, peak) = measured(config("return {name = 'ok'}", memory, None));
