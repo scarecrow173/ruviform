@@ -1,0 +1,75 @@
+name: dot-qa-rf1927-capture
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - .github/workflows/dot-qa-rf1927-capture.yml
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  GIT_TERMINAL_PROMPT: '0'
+  FORK_SHA: f941aef97e28579a7fd3c316546ce96c178f96dc
+  BASELINE_SHA: 7686f65468f79661d4e982d67b884e843a631539
+jobs:
+  fork:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf1927-capture'
+    name: Native Win32 exact hidden HWND capture old red and fixed green
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: scarecrow173/gpui-standalone
+          ref: f941aef97e28579a7fd3c316546ce96c178f96dc
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact fork and native host
+        id: fork_pin
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FORK_SHA"
+          test "$(git rev-parse HEAD^)" = "$BASELINE_SHA"
+          rustup show
+          rustc --version --verbose
+          rustc --version --verbose | tr -d '\r' | grep -Fx 'host: x86_64-pc-windows-msvc'
+      - name: Old behavior must fail native chord regression at expected assertion
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BASELINE_SHA"
+          test "$(git rev-parse HEAD)" = "$BASELINE_SHA"
+          set +e
+          cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::capture_tests::native_hwnd_chord_release_and_external_transfer -- --exact --nocapture 2>&1 | tee old.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          test "$rc" -ne 0
+          grep -E 'second down must not call redundant SetCapture|self-transition must not cancel active chord' old.log
+          grep -E '^test result: FAILED\. 0 passed; 1 failed; 0 ignored' old.log
+      - name: Fixed fork native HWND and ledger capture tests
+        if: ${{ !cancelled() && steps.fork_pin.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          git checkout --detach "$FORK_SHA"
+          test "$(git rev-parse HEAD)" = "$FORK_SHA"
+          cargo test --locked -p gpui_platform_windows --features native-child-windows --lib events::capture_tests:: -- --nocapture 2>&1 | tee capture.log
+          grep -F 'test events::capture_tests::native_hwnd_chord_release_and_external_transfer ... ok' capture.log
+          grep -F 'test events::capture_tests::self_transition_requires_matching_gaining_and_current_owner ... ok' capture.log
+          grep -F 'test events::capture_tests::nc_move_reports_the_owned_chord_and_cancel_clears_it ... ok' capture.log
+          grep -F 'test events::capture_tests::capture_lasts_until_every_owned_button_is_up ... ok' capture.log
+          grep -E '^test result: ok\. 4 passed; 0 failed; 0 ignored' capture.log
+      - name: Existing GPUI simulated core capture loss control
+        if: ${{ !cancelled() && steps.fork_pin.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          git checkout --detach "$FORK_SHA"
+          testcase=capture_loss_releases_hitbox_without_clicking_or_resurrecting_drag
+          cargo test --locked -p gpui --lib "$testcase" -- --nocapture 2>&1 | tee core.log
+          grep -E "^test .*::$testcase \.\.\. ok" core.log
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored' core.log
