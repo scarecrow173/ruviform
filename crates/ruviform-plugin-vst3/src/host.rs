@@ -6411,7 +6411,7 @@ mod tests {
         assert_eq!(reports, [first, second].concat());
         reports.clear();
         plugin.drain_output_reports(&mut reports);
-        assert!(reports.is_empty());
+        assert_eq!(reports, Vec::<Event>::new());
     }
 
     #[test]
