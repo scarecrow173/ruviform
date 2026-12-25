@@ -1352,11 +1352,19 @@ fn evidence_artifact() -> ArtifactOutcome {
 #[derive(Default)]
 struct CrashTimeoutObservation {
     lifecycle_state: Option<String>,
-    failure_cause: Option<String>,
+    failure_cause: Option<FailureCause>,
     exit_code: Option<i32>,
     exit_signal: Option<i32>,
     command_timeout_ms: Option<u64>,
-    control_probe: Option<String>,
+    control_probe: Option<Result<HostReply, HostError>>,
+}
+
+impl CrashTimeoutObservation {
+    fn probe_detail(&self) -> Option<String> {
+        self.control_probe
+            .as_ref()
+            .map(|probe| format!("SaveState control probe after render: {probe:?}"))
+    }
 }
 
 struct ProvenanceOutcome {
@@ -1514,14 +1522,12 @@ fn observe_fault_injection(
     if matches!(fault, FaultInjection::Hang) {
         observation.command_timeout_ms =
             Some(u64::try_from(HANG_COMMAND_TIMEOUT.as_millis()).expect("timeout fits in u64"));
-        let probe = host.execute(HostCommand::SaveState { handle });
-        observation.control_probe =
-            Some(format!("SaveState control probe after render: {probe:?}"));
+        observation.control_probe = Some(host.execute(HostCommand::SaveState { handle }));
     }
     if let Some((exit, cause)) = wait_instance_failure(host, handle) {
         observation.exit_code = exit.code;
         observation.exit_signal = exit.signal;
-        observation.failure_cause = Some(format!("{cause:?}"));
+        observation.failure_cause = Some(cause);
     }
     observation.lifecycle_state = host
         .lifecycle_state(handle)
@@ -1540,11 +1546,11 @@ fn observation_matches(fault: FaultInjection, observation: &CrashTimeoutObservat
                 && observation.exit_code == Some(i32::try_from(code).unwrap_or(i32::MAX))
         }
         FaultInjection::Hang => {
-            observation.failure_cause.as_deref() == Some("Timeout")
-                && observation
-                    .control_probe
-                    .as_deref()
-                    .is_some_and(|probe| probe.contains("Err(Ipc)"))
+            observation.failure_cause == Some(FailureCause::Timeout)
+                && matches!(
+                    observation.control_probe,
+                    Some(Err(HostError::CommandTimeout))
+                )
         }
     }
 }
@@ -1556,7 +1562,7 @@ fn observation_summary(observation: &CrashTimeoutObservation) -> String {
         observation.failure_cause,
         observation.exit_code,
         observation.exit_signal,
-        observation.control_probe
+        observation.probe_detail()
     )
 }
 
@@ -2486,11 +2492,17 @@ fn outcome_json(outcome: &PhaseOutcome) -> String {
     let results_failed = opt_u64(outcome.results_failed_observed);
     let results_dropped = opt_u64(outcome.results_dropped);
     let lifecycle_state = opt_str(outcome.crash_timeout.lifecycle_state.as_deref());
-    let failure_cause = opt_str(outcome.crash_timeout.failure_cause.as_deref());
+    let failure_cause = opt_str(
+        outcome
+            .crash_timeout
+            .failure_cause
+            .map(|cause| format!("{cause:?}"))
+            .as_deref(),
+    );
     let exit_code = opt_i32(outcome.crash_timeout.exit_code);
     let exit_signal = opt_i32(outcome.crash_timeout.exit_signal);
     let command_timeout_ms = opt_u64(outcome.crash_timeout.command_timeout_ms);
-    let control_probe = opt_str(outcome.crash_timeout.control_probe.as_deref());
+    let control_probe = opt_str(outcome.crash_timeout.probe_detail().as_deref());
     let capture = capture_json(outcome);
     let provenance = provenance_json(outcome.provenance.as_ref());
     let judgment = json_escape(outcome.judgment);
@@ -2855,13 +2867,16 @@ fn real_stateful_offline_render_verification_harness() {
     assert!(exit_case.crash_timeout.failure_cause.is_some());
 
     assert_negative_outcome(&hang, "plugin_timeout_hang");
-    assert_eq!(hang.crash_timeout.failure_cause.as_deref(), Some("Timeout"));
+    assert_eq!(
+        hang.crash_timeout.failure_cause,
+        Some(FailureCause::Timeout)
+    );
     assert_eq!(hang.crash_timeout.command_timeout_ms, Some(500));
     assert!(
-        hang.crash_timeout
-            .control_probe
-            .as_deref()
-            .is_some_and(|probe| probe.contains("Err(Ipc)")),
+        matches!(
+            hang.crash_timeout.control_probe,
+            Some(Err(HostError::CommandTimeout))
+        ),
         "the bounded post-render control probe must be the timeout observation seam"
     );
 

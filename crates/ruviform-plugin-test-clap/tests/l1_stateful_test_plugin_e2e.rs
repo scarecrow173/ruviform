@@ -1434,9 +1434,6 @@ fn real_stateful_test_plugin_l1_capture_save_failure_not_promoted() {
     let handle = instantiate(&mut host, expected.id);
     drive_to_processing(&mut host, handle);
 
-    // Arm the permission-denied trigger (normalized 8.5/9 → plain 8.5)
-    // and poll the synchronous state verb until the armed block has
-    // been applied — the fault suite's ordering contract.
     let events = [Event::new(
         0,
         EventKind::ParamValue(ParamEvent {
@@ -1444,33 +1441,20 @@ fn real_stateful_test_plugin_l1_capture_save_failure_not_promoted() {
             value: ParamValue::new(8.5 / 9.0).unwrap(),
         }),
     )];
-    let mut landed = false;
-    for _ in 0..MUTATION_RESEND_CALLS {
-        let (_l, _r, deltas) = submit_block(
+    assert!(
+        submit_mutation_until_landed(
             &mut host,
             handle,
-            EventList::new(&events, FRAMES_U32).unwrap(),
-        );
-        if deltas.dropped == 0 {
-            landed = true;
-            break;
-        }
-    }
-    assert!(landed, "the permission arming event never landed");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match host.execute(HostCommand::SaveState { handle }) {
-            Err(HostError::PermissionDenied) => break,
-            Ok(_) => {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "permission save denial never arrived"
-                );
-                thread::sleep(Duration::from_millis(5));
-            }
-            other => panic!("unexpected armed save result: {other:?}"),
-        }
-    }
+            EventList::new(&events, FRAMES_U32).unwrap()
+        ),
+        "the permission arming event never landed"
+    );
+    // SaveState can exclude a queued block. Wait for fresh pass-through audio first.
+    assert!(wait_for_gain_output(&mut host, handle, 0.5, -0.25));
+    assert_eq!(
+        host.execute(HostCommand::SaveState { handle }),
+        Err(HostError::PermissionDenied)
+    );
 
     // CaptureState under the failure surfaces the error — never a
     // CapturedState reply with positive provenance.
