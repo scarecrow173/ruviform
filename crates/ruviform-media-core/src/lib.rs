@@ -74,6 +74,7 @@ pub mod midi1_controller;
 mod midi2;
 mod midi_live;
 mod music;
+mod native_note;
 mod observe;
 mod smf_time;
 mod stream;
@@ -113,6 +114,7 @@ pub use music::{
     BeatPosition, MusicalPosition, MusicalTimeInfo, PPQN, Ppqn, TempoEvent, TempoMap,
     TempoMapBuilder, Tick, TickDuration, TickPosition, TimeSignatureEvent,
 };
+pub use native_note::{NativeNoteEvent, NativeNoteLedger, NativeNoteTarget};
 pub use observe::{
     Discontinuity, IntervalStats, MediaTimestamp, TickTimestamp, TimestampProvenance,
     TimingObservation, observe_timing,
