@@ -26,7 +26,7 @@ use std::{
 /// One usable display region excluding taskbars etc. Obtain the logical
 /// origin from the same coordinate system used for [`WindowSpec`] placement.
 /// Dividing an absolute physical origin by scale is wrong on mixed DPI.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DockWorkArea {
     /// Physical bounds and scale factor of the usable region.
     pub physical: OsWindowGeometry,
@@ -38,7 +38,7 @@ pub struct DockWorkArea {
 /// windows. Do not use for occluded, minimized or unmeasurable clients.
 /// Without reliable work area data leave `floating` unset. No OS-global
 /// pointer hooks or automatic cross-process drop targets are installed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DockDesktop {
     /// Physical client rectangles keyed by the issuing driver.
     pub clients: BTreeMap<WindowId, OsWindowGeometry>,
@@ -307,6 +307,29 @@ fn matches(inner: &Inner, desktop: &DockDesktop) -> bool {
         })
 }
 
+#[cfg(target_os = "linux")]
+fn within_x11_root(rect: OsWindowGeometry, extent: [u32; 2]) -> bool {
+    rect.usable()
+        && rect.scale_factor.to_bits() == 1.0_f64.to_bits()
+        && u32::try_from(rect.origin_x)
+            .ok()
+            .and_then(|x| x.checked_add(rect.width))
+            .is_some_and(|right| right <= extent[0])
+        && u32::try_from(rect.origin_y)
+            .ok()
+            .and_then(|y| y.checked_add(rect.height))
+            .is_some_and(|bottom| bottom <= extent[1])
+}
+
+#[cfg(target_os = "linux")]
+fn separate_x11_clients(first: OsWindowGeometry, second: OsWindowGeometry) -> bool {
+    let ends_before = |a: i32, len: u32, b: i32| i64::from(a) + i64::from(len) <= i64::from(b);
+    ends_before(first.origin_x, first.width, second.origin_x)
+        || ends_before(second.origin_x, second.width, first.origin_x)
+        || ends_before(first.origin_y, first.height, second.origin_y)
+        || ends_before(second.origin_y, second.height, first.origin_y)
+}
+
 impl GpuiDriver {
     /// Enable cross-window pointer routing for freshly measured client
     /// rectangles (see [`Self::window_geometry`]). Every call cancels in-flight
@@ -330,6 +353,90 @@ impl GpuiDriver {
             *inner.dock.desktop.borrow_mut() = Some(Rc::new(desktop));
         }
         Ok(())
+    }
+
+    /// Refresh the opt-in X11 desktop from the actual per-window
+    /// client rectangles and the current EWMH work area. This finite
+    /// measured path supports one root and one scale-1 monitor.
+    /// Call on geometry/Ready changes and before consuming a drop;
+    /// unchanged measurements do not cancel the captured release.
+    ///
+    /// This is still an in-application routing snapshot. It does not
+    /// discover third-party occlusion; use it only for exposed clients,
+    /// as required by [`DockDesktop`]. The caller retains the floating
+    /// window template and close policy.
+    ///
+    /// # Errors
+    /// Missing/malformed EWMH state, unsupported displays, hidden or
+    /// unready clients, overlaps, or failed geometry query disable
+    /// routing rather than substituting guessed geometry.
+    #[cfg(target_os = "linux")]
+    pub fn refresh_x11_dock_desktop(
+        &self,
+        floating: Option<WindowSpec>,
+    ) -> Result<DockDesktop, UiError> {
+        let next = match self.measure_x11_desktop(floating) {
+            Ok(next) => next,
+            Err(error) => {
+                self.set_dock_desktop(None)?;
+                return Err(error);
+            }
+        };
+        let unchanged = {
+            let inner = self.inner.borrow();
+            matches(&inner, &next) && inner.dock.desktop.borrow().as_deref() == Some(&next)
+        };
+        if !unchanged {
+            self.set_dock_desktop(Some(next.clone()))?;
+        }
+        Ok(next)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn measure_x11_desktop(&self, floating: Option<WindowSpec>) -> Result<DockDesktop, UiError> {
+        let (work, extent) = super::capture::x11_work_area()?;
+        let monitors = ruviform_ui::WindowDriver::monitors(self);
+        let [monitor] = monitors.as_slice() else {
+            return Err(UiError::unsupported(
+                "x11_dock_desktop",
+                "requires one monitor",
+            ));
+        };
+        if monitor.x != 0
+            || monitor.y != 0
+            || [monitor.width, monitor.height] != extent
+            || monitor.scale_factor.to_bits() != 1.0_f64.to_bits()
+        {
+            return Err(UiError::unsupported(
+                "x11_dock_desktop",
+                "unsupported monitor origin, extent or scale",
+            ));
+        }
+        let mut clients = BTreeMap::new();
+        for window in ruviform_ui::WindowDriver::windows(self) {
+            let geometry = self.window_geometry(window)?;
+            if !within_x11_root(geometry, extent)
+                || clients
+                    .values()
+                    .any(|&other| !separate_x11_clients(geometry, other))
+            {
+                return Err(UiError::host(
+                    "X11 client rectangles overlap or fall outside the measured root",
+                ));
+            }
+            clients.insert(window, geometry);
+        }
+        if clients.is_empty() {
+            return Err(UiError::host("no measured X11 clients"));
+        }
+        Ok(DockDesktop {
+            clients,
+            work_areas: vec![DockWorkArea {
+                physical: work,
+                logical_origin: LogicalPosition::new(work.origin_x, work.origin_y),
+            }],
+            floating,
+        })
     }
 
     /// Current candidate, not evidence of commitment. The pane highlight

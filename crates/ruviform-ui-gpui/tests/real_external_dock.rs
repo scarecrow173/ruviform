@@ -1,7 +1,7 @@
 //! Ordinary external-authority Dock relocation on two simultaneous real
 //! Linux X11 windows. Xvfb is sufficient; no physical input/Windows claim.
-//! Separate title+PID XID matching avoids the production single-window
-//! capture API's deliberately fail-closed ambiguous same-process lookup.
+//! Independent title+PID XID matching verifies the production's exact
+//! per-window geometry and capture, never its own reported identity.
 #![cfg(all(
     target_os = "linux",
     feature = "real-scenario",
@@ -18,12 +18,18 @@ use ruviform_ui::{
     DriverEvent, LogicalPosition, LogicalSize, MoveReport, UiError, ViewInstanceId, WindowDriver,
     WindowId, WindowSpec,
 };
-use ruviform_ui_gpui::{GpuiDriver, RealOsGuiTest, RealWindowOptions, ViewMount};
+use ruviform_ui_gpui::{
+    DockDesktop, GpuiDriver, OsWindowGeometry, RealOsGuiTest, RealWindowOptions, ViewMount,
+};
+use ruviform_ui_test::scenario::visual::{CaptureOutcome, VisualGuiTest};
 use ruviform_ui_test::{SemanticGuiTest, TargetQuery, settle_until};
 use std::{
     cell::RefCell,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use x11rb::{
@@ -31,9 +37,10 @@ use x11rb::{
     image::{Image, PixelLayout},
     protocol::xproto::{
         AtomEnum, ClientMessageData, ClientMessageEvent, ConfigureWindowAux, ConnectionExt,
-        EventMask, MapState,
+        CreateWindowAux, EventMask, MapState, PropMode, WindowClass,
     },
     rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
 };
 
 const SOURCE: &str = "RF2005 external source";
@@ -421,6 +428,145 @@ fn changed(before: &Frame, after: &Frame) -> usize {
         .count()
 }
 
+fn atom(conn: &RustConnection, name: &[u8]) -> u32 {
+    conn.intern_atom(false, name).unwrap().reply().unwrap().atom
+}
+
+// A normal EWMH Dock reserves the first 32 physical px of the actual
+// current viewport. The WM, not the test or SDK, calculates work area.
+fn window_manager_panel(conn: &RustConnection, root: u32, width: u16) -> u32 {
+    let panel = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        panel,
+        root,
+        0,
+        0,
+        width,
+        32,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new().background_pixel(0),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    let kind = atom(conn, b"_NET_WM_WINDOW_TYPE");
+    let dock = atom(conn, b"_NET_WM_WINDOW_TYPE_DOCK");
+    conn.change_property32(PropMode::REPLACE, panel, kind, AtomEnum::ATOM, &[dock])
+        .unwrap()
+        .check()
+        .unwrap();
+    for (name, words) in [
+        (b"_NET_WM_STRUT".as_slice(), vec![0, 0, 32, 0]),
+        (
+            b"_NET_WM_STRUT_PARTIAL".as_slice(),
+            vec![0, 0, 32, 0, 0, 0, 0, 0, 0, u32::from(width) - 1, 0, 0],
+        ),
+    ] {
+        conn.change_property32(
+            PropMode::REPLACE,
+            panel,
+            atom(conn, name),
+            AtomEnum::CARDINAL,
+            &words,
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+    }
+    conn.map_window(panel).unwrap().check().unwrap();
+    conn.flush().unwrap();
+    panel
+}
+
+fn current_workarea(conn: &RustConnection, root: u32) -> [u32; 4] {
+    let words = |name: &[u8]| {
+        conn.get_property(false, root, atom(conn, name), AtomEnum::CARDINAL, 0, 1024)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .unwrap()
+            .collect::<Vec<_>>()
+    };
+    let current = words(b"_NET_CURRENT_DESKTOP")[0] as usize;
+    words(b"_NET_WORKAREA")[current * 4..current * 4 + 4]
+        .try_into()
+        .unwrap()
+}
+
+fn assert_exact_window(
+    gui: &mut RealOsGuiTest,
+    conn: &RustConnection,
+    screen: usize,
+    window: WindowId,
+    host: u64,
+    xid: u32,
+) -> OsWindowGeometry {
+    let reference = client(conn, conn.setup().roots[screen].root, xid);
+    let measured = gui
+        .window_geometry(window)
+        .expect("exact Xcb client identity");
+    assert_eq!(
+        (
+            measured.origin_x,
+            measured.origin_y,
+            measured.width,
+            measured.height
+        ),
+        (
+            reference.x,
+            reference.y,
+            u32::try_from(reference.w).unwrap(),
+            u32::try_from(reference.h).unwrap()
+        )
+    );
+    let target = gui
+        .resolve_target(&TargetQuery::new(window, id(host)))
+        .unwrap();
+    let CaptureOutcome::Captured(pixels) = gui.capture_frame(&target).unwrap() else {
+        panic!("exact actual X11 capture unavailable for {window}");
+    };
+    let independent = read_pixels(conn, screen, xid);
+    assert_eq!(
+        (pixels.width(), pixels.height()),
+        (u32::from(independent.width), u32::from(independent.height))
+    );
+    let (rgba, remainder) = pixels.pixels().as_chunks::<4>();
+    let empty: &[u8] = &[];
+    assert_eq!(remainder, empty);
+    assert_eq!(rgba.len(), independent.pixels.len());
+    assert!(
+        rgba.iter()
+            .zip(&independent.pixels)
+            .all(|(a, b)| a[..3] == b[..]),
+        "wrong window's X11 RGB readback"
+    );
+    measured
+}
+
+type MeasureResult = Arc<Mutex<Option<Result<DockDesktop, String>>>>;
+
+fn sample_desktop(
+    gui: &mut RealOsGuiTest,
+    request: &AtomicBool,
+    answer: &MeasureResult,
+) -> DockDesktop {
+    assert!(!request.swap(true, Ordering::AcqRel));
+    assert!(settle_until(gui, |_| answer.lock().unwrap().is_some(), 60).unwrap());
+    answer.lock().unwrap().take().unwrap().unwrap()
+}
+
+fn floating_template() -> WindowSpec {
+    WindowSpec {
+        title: "RF2029 measured float".into(),
+        logical_size: LogicalSize::new(420, 240),
+        ..WindowSpec::default()
+    }
+}
+
 #[test]
 fn external_authority_real_x11_two_windows_commit_then_paint() {
     let request: Request = Arc::new(Mutex::new(None));
@@ -492,4 +638,73 @@ fn external_authority_real_x11_two_windows_commit_then_paint() {
         },
     )
     .unwrap();
+}
+
+#[test]
+fn exact_x11_window_identity_and_measured_strut_desktop() {
+    let sample = Arc::new(AtomicBool::new(false));
+    let measured: MeasureResult = Arc::new(Mutex::new(None));
+    let ask = sample.clone();
+    let answer = measured.clone();
+    RealOsGuiTest::run_with_app(
+        RealWindowOptions {
+            startup_settle_ticks: 600,
+            ..RealWindowOptions::default()
+        },
+        move |driver| {
+            let _app = App::setup(driver)?;
+            let driver = driver.clone();
+            Ok(move |event, _: &mut dyn WindowDriver| {
+                if matches!(event, DriverEvent::Tick) && sample.swap(false, Ordering::AcqRel) {
+                    let result = driver.refresh_x11_dock_desktop(Some(floating_template())).map_err(|e| e.to_string());
+                    assert!(measured.lock().unwrap().replace(result).is_none());
+                }
+            })
+        },
+        |gui, reserved| {
+            let [source,target] = reserved else { panic!("two actual WindowIds") };
+            let (conn,screen) = x11rb::connect(None).unwrap();
+            let displayed=&conn.setup().roots[screen];
+            let root=displayed.root;
+            let [a,b] = [xid(&conn,root,SOURCE),xid(&conn,root,TARGET)];
+            assert_ne!(a,b);
+            arrange(gui,&conn,screen,[a,b]);
+            let panel = window_manager_panel(&conn, root, displayed.width_in_pixels);
+            assert!(settle_until(gui, |_| current_workarea(&conn,root)[1] == 32, 60).unwrap(),
+                "WM did not apply the actual panel strut");
+            let geometry = [
+                assert_exact_window(gui,&conn,screen,*source,101,a),
+                assert_exact_window(gui,&conn,screen,*target,102,b),
+            ];
+            assert_ne!(geometry[0],geometry[1]);
+            assert!(changed(&read_pixels(&conn,screen,a),&read_pixels(&conn,screen,b)) > 64);
+            let desktop = sample_desktop(gui,&ask,&answer);
+            assert_eq!(desktop.clients.len(),2);
+            assert_eq!(desktop.clients[source],geometry[0]);
+            assert_eq!(desktop.clients[target],geometry[1]);
+            let independent = current_workarea(&conn,root);
+            let [work] = desktop.work_areas.as_slice() else { panic!("one measured EWMH work area") };
+            assert_eq!(independent,[0,32,u32::from(displayed.width_in_pixels),u32::from(displayed.height_in_pixels)-32]);
+            assert_eq!((work.physical.origin_x,work.physical.origin_y,work.physical.width,work.physical.height),
+                (0,32,independent[2],independent[3]));
+            assert_eq!(work.logical_origin, LogicalPosition::new(0,32));
+            assert_eq!(desktop.floating,Some(floating_template()));
+            assert_eq!(sample_desktop(gui,&ask,&answer),desktop);
+            assert!(gui.window_geometry(WindowId::new(u64::MAX).unwrap()).is_err());
+            println!("per-XID actual geometry/capture and EWMH strut work area: {geometry:?} {independent:?}");
+            let old_target = gui.resolve_target(&TargetQuery::new(*target,id(102))).unwrap();
+            gui.request_close(*target).unwrap();
+            assert!(settle_until(gui, |gui| !gui.windows().contains(target), 60).unwrap());
+            assert!(gui.window_geometry(*target).is_err());
+            assert!(!matches!(gui.capture_frame(&old_target),Ok(CaptureOutcome::Captured(_))));
+            let remaining = sample_desktop(gui,&ask,&answer);
+            assert_eq!(remaining.clients.keys().copied().collect::<Vec<_>>(),[*source]);
+            conn.destroy_window(panel).unwrap().check().unwrap();
+            conn.flush().unwrap();
+            assert!(settle_until(gui, |_| current_workarea(&conn,root)[1] == 0, 60).unwrap());
+            let refreshed = sample_desktop(gui,&ask,&answer);
+            assert_eq!(refreshed.work_areas[0].physical.origin_y, 0);
+            assert_ne!(refreshed.work_areas,remaining.work_areas);
+        },
+    ).unwrap();
 }

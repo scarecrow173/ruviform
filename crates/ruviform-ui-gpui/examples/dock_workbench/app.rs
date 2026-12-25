@@ -106,7 +106,7 @@ impl Project {
 type ClientProbe = dyn Fn(&GpuiDriver, WindowId) -> Option<OsWindowGeometry>;
 
 struct Clients {
-    measure: Box<ClientProbe>,
+    measure: Option<Box<ClientProbe>>,
     published: Option<BTreeMap<WindowId, OsWindowGeometry>>,
 }
 
@@ -122,6 +122,39 @@ impl Clients {
     }
 
     fn sync(&mut self, driver: &GpuiDriver) -> Result<bool, DockRelocationError> {
+        // Linux can now use exact per-window XIDs and the active EWMH
+        // work area. The SDK retains capture when the measurement is
+        // unchanged; missing/ambiguous geometry disables the route.
+        #[cfg(target_os = "linux")]
+        if self.measure.is_none() {
+            match driver.refresh_x11_dock_desktop(Some(WindowSpec {
+                title: "Ruviform / Floating".into(),
+                logical_size: LogicalSize::new(480, 320),
+                ..WindowSpec::default()
+            })) {
+                Ok(desktop) => {
+                    if self.published.as_ref() != Some(&desktop.clients) {
+                        eprintln!("Measured all exposed X11 clients and EWMH work area");
+                    }
+                    self.published = Some(desktop.clients);
+                    return Ok(true);
+                }
+                Err(error) => {
+                    if self.published.take().is_some() {
+                        eprintln!("Cross-window routing disabled: {error}");
+                    }
+                    return Ok(false);
+                }
+            }
+        }
+        let Some(measure) = self.measure.as_ref() else {
+            return Err(DockRelocationError::Driver(
+                ruviform_ui::UiError::unsupported(
+                    "dock_desktop",
+                    "no measured client provider for this platform",
+                ),
+            ));
+        };
         let windows = driver.windows();
         // A successful desktop drop can create a third window. Briefly
         // losing a client or seeing any overlap disables the entire snapshot.
@@ -129,7 +162,7 @@ impl Clients {
             .then(|| {
                 let mut clients = BTreeMap::new();
                 for window in windows {
-                    let measured = (self.measure)(driver, window)?;
+                    let measured = measure(driver, window)?;
                     if !clients
                         .values()
                         .all(|&known| Self::separate(known, measured))
@@ -255,10 +288,10 @@ impl Workbench {
 
     pub fn enable_cross_window(
         &mut self,
-        measure: impl Fn(&GpuiDriver, WindowId) -> Option<OsWindowGeometry> + 'static,
+        measure: Option<impl Fn(&GpuiDriver, WindowId) -> Option<OsWindowGeometry> + 'static>,
     ) {
         self.clients = Some(Clients {
-            measure: Box::new(measure),
+            measure: measure.map(|probe| Box::new(probe) as Box<ClientProbe>),
             published: None,
         });
     }
