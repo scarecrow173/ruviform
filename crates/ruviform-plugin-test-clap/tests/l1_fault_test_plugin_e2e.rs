@@ -616,24 +616,14 @@ fn real_test_fault_l1_permission_denied_roundtrip() {
         panic!("unexpected save reply");
     };
 
-    // normalized 8.5/9 → plain 8.5: the documented `(8.0, 9.0]`
-    // trigger. Process ordering is asynchronous, so poll the
-    // synchronous state verb until the armed block has been applied.
+    // SaveState can exclude queued blocks. Require fresh results beyond the
+    // two-block lookahead before probing either permission transition.
     arm_fault(&mut host, handle, 8.5 / 9.0);
-    let deadline = Instant::now() + NOTIFY_TIMEOUT;
-    loop {
-        match host.execute(HostCommand::SaveState { handle }) {
-            Err(HostError::PermissionDenied) => break,
-            Ok(_) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "permission save denial never arrived"
-                );
-                thread::sleep(Duration::from_millis(5));
-            }
-            other => panic!("unexpected armed save result: {other:?}"),
-        }
-    }
+    assert!(drive_clean_blocks(&mut host, handle, 16) >= 4);
+    assert_eq!(
+        host.execute(HostCommand::SaveState { handle }),
+        Err(HostError::PermissionDenied)
+    );
     assert_eq!(
         host.execute(HostCommand::RestoreState {
             handle,
@@ -651,20 +641,13 @@ fn real_test_fault_l1_permission_denied_roundtrip() {
     // the unarmed state contract again. Malformed input is a generic
     // state rejection and must not be reclassified as permission.
     arm_fault(&mut host, handle, 0.0);
-    let deadline = Instant::now() + NOTIFY_TIMEOUT;
-    loop {
-        match host.execute(HostCommand::SaveState { handle }) {
-            Ok(HostReply::State { bytes }) => {
-                assert_eq!(bytes, initial);
-                break;
-            }
-            Err(HostError::PermissionDenied) => {
-                assert!(Instant::now() < deadline, "state surface never disarmed");
-                thread::sleep(Duration::from_millis(5));
-            }
-            other => panic!("unexpected disarmed save result: {other:?}"),
-        }
-    }
+    assert!(drive_clean_blocks(&mut host, handle, 16) >= 4);
+    assert_eq!(
+        host.execute(HostCommand::SaveState { handle }),
+        Ok(HostReply::State {
+            bytes: initial.clone()
+        })
+    );
     assert_eq!(
         host.execute(HostCommand::RestoreState {
             handle,
