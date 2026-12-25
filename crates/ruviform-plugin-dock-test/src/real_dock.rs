@@ -3298,6 +3298,114 @@ fn wait_real_condition(mut ready: impl FnMut() -> bool, timeout: Duration) -> bo
     ready()
 }
 
+#[cfg(not(windows))]
+fn wait_popup_retired(raw: u64, timeout: Duration) -> bool {
+    wait_real_condition(|| !oschild::is_alive(raw), timeout)
+}
+
+/// GPUI's `DestroyWindow` can synchronously message the editor thread
+/// even after Closed. Service those sends without draining posted input.
+#[cfg(windows)]
+#[expect(unsafe_code)]
+fn wait_popup_retired(raw: u64, timeout: Duration) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MSG, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW,
+    };
+
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if !oschild::is_alive(raw) {
+            return true;
+        }
+        let mut msg = MSG::default();
+        // SAFETY: The buffer is local and no locks or borrows span reentry
+        // into the caller's window procedures.
+        unsafe {
+            PeekMessageW(
+                &raw mut msg,
+                std::ptr::null_mut(),
+                0,
+                0,
+                PM_NOREMOVE | PM_QS_SENDMESSAGE,
+            );
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+    false
+}
+
+#[cfg(windows)]
+#[test]
+#[expect(unsafe_code)]
+fn popup_retirement_services_sent_messages_but_leaves_posts_queued() {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
+        SMTO_BLOCK, SendMessageTimeoutW, WM_APP,
+    };
+
+    fn message_window() -> HWND {
+        // SAFETY: The system class and message-only parent need no user data.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        hwnd
+    }
+
+    let caller = message_window();
+    let target = caller as usize;
+    // SAFETY: This thread owns the window and posts a payload-free sentinel.
+    assert_ne!(unsafe { PostMessageW(caller, WM_APP, 0, 0) }, 0);
+    let (tx, rx) = mpsc::sync_channel(0);
+    let owner = std::thread::spawn(move || {
+        let popup = message_window();
+        tx.send(popup as usize as u64).unwrap();
+        // SAFETY: The caller remains alive until join. Only this thread
+        // destroys the popup, after its synchronous message returns.
+        unsafe {
+            let sent = SendMessageTimeoutW(
+                target as HWND,
+                WM_APP + 1,
+                0,
+                0,
+                SMTO_BLOCK,
+                2000,
+                std::ptr::null_mut(),
+            );
+            assert_ne!(DestroyWindow(popup), 0);
+            sent
+        }
+    });
+    let popup = rx.recv().unwrap();
+    let retired = wait_popup_retired(popup, Duration::from_secs(1));
+    let sent = owner.join().unwrap();
+    let mut msg = MSG::default();
+    // SAFETY: The sender has stopped. Only remove our own sentinel.
+    let posted = unsafe {
+        let posted = PeekMessageW(&raw mut msg, caller, WM_APP, WM_APP, PM_REMOVE);
+        DestroyWindow(caller);
+        posted
+    };
+    assert!(retired);
+    assert_ne!(sent, 0);
+    assert_ne!(posted, 0);
+}
+
 /// Typed host-popup transitions observed for one popup id on its owner.
 fn observed_popup_events(
     gui: &RealOsGuiTest,
@@ -3870,7 +3978,7 @@ fn verify_host_popup_round(
     // A Closed lifecycle event alone is not evidence that the old popup's
     // HWND is gone or that the GPUI app thread responds to the next round.
     // Keep the OS disappearance and driver ledger oracles independent.
-    if !wait_real_condition(|| !oschild::is_alive(raw), Duration::from_millis(2000)) {
+    if !wait_popup_retired(raw, Duration::from_millis(2000)) {
         fail!(format!("closed host popup hwnd {raw} is still alive"));
     }
     match gui.host_popup_raw_handle(popup) {
