@@ -98,13 +98,22 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             candidate.lock_guard(packages, True)
 
-    def test_child_feature_must_reach_the_windows_renderer_only_in_fork_mode(self):
+    def test_windows_fork_requires_the_manifest_owner_and_child_features(self):
         tree = ("gpui v0.3.0|windows-manifest\nwindows-sys v0.61.2|Win32_System_Threading\n"
                 "gpui_platform v0.3.0|native-child-windows\n"
                 "gpui_platform_windows v0.3.0|d3d11,native-child-windows\n"
                 "gpui_renderer_d3d11 v0.3.0|native-child-windows")
         target = candidate.TARGETS[0]
         candidate.feature_guard(tree, target, "real-scenario", True)
+        missing = tree.replace("windows-manifest", "")
+        current = missing.replace("|d3d11,", "|windows-manifest,d3d11,")
+        candidate.feature_guard(current, target, "real-scenario", True, production=True)
+        for production, wrong_owner in ((True, tree), (False, current)):
+            for invalid in (wrong_owner, missing):
+                with self.subTest(production=production, tree=invalid), self.assertRaisesRegex(
+                        ValueError, "missing manifest"):
+                    candidate.feature_guard(invalid, target, "real-scenario", True,
+                                            production=production)
         with self.assertRaises(ValueError):
             candidate.feature_guard(tree, target, "real-scenario")
         for line in (2, 3, 4):

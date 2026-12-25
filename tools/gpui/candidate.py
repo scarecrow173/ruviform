@@ -33,7 +33,7 @@ FORK = "https://github.com/scarecrow173/gpui-standalone"
 # The historical A/B replay retains its measured revision forever.
 FORK_REV = "7a57eae3b0e2ea945b3692907a167c9d1bb492e4"
 # Expected approved dependency for --production, independent of the measured trial.
-PRODUCTION_REV = "a091c70f35f5cdb0a328c60b6df2e48114be515d"
+PRODUCTION_REV = "b212661d65270fd98057520703c29b8463f66abe"
 CHILD = "native-child-windows"
 CHECKSUM = {
     "gpui": "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c",
@@ -107,7 +107,7 @@ def lock_guard(packages, candidate, fork_rev=None):
                     f"mixed GPUI family: {p['name']}")
 
 
-def feature_guard(tree, target, profile, fork=False):
+def feature_guard(tree, target, profile, fork=False, *, production=False):
     features = {}
     threading = False
     for line in tree.splitlines():
@@ -138,7 +138,8 @@ def feature_guard(tree, target, profile, fork=False):
                 require(CHILD in features.get(name, ()), f"missing {name}/{CHILD}")
             require("d3d11" in features["gpui_platform_windows"], "missing Windows D3D11 edge")
         require(threading, "standalone IME path needs windows-sys/Win32_System_Threading")
-        require("windows-manifest" in features["gpui"] and "gpui_renderer_d3d11" in features,
+        manifest_owner = "gpui_platform_windows" if production else "gpui"
+        require("windows-manifest" in features.get(manifest_owner, ()) and "gpui_renderer_d3d11" in features,
                 "missing manifest or D3D11")
     elif target == TARGETS[1]:
         require({"x11", "wayland"} <= features["gpui_platform_linux"], "missing Linux backend")
@@ -157,7 +158,8 @@ def audit_graphs(out, cwd, label, candidate, fork_rev):
                        "--target", target, *args, capture=True)
             (out / f"{label}-{target}-{profile or 'off'}.tree").write_text(tree, "utf-8")
             if candidate or not profile:
-                feature_guard(tree, target, profile, fork_rev is not None)
+                feature_guard(tree, target, profile, fork_rev is not None,
+                              production=fork_rev == PRODUCTION_REV)
     return digest(lock)
 
 
