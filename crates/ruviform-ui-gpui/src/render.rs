@@ -2176,6 +2176,17 @@ impl RvfView {
     }
 }
 
+// Preserve Ruviform's text metrics now that GPUI enables DirectWrite kerning by default.
+#[cfg(windows)]
+fn windows_font_features(features: gpui::FontFeatures) -> gpui::FontFeatures {
+    const KERN: gpui::FontFeatureTag = gpui::FontFeatureTag::expect_valid(*b"kern");
+    let tags = features.tag_value_list();
+    if tags.iter().any(|(tag, _)| *tag == KERN) {
+        return features;
+    }
+    gpui::FontFeatures::new(tags.iter().copied().chain([(KERN, 0)]))
+}
+
 impl Render for RvfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(spacing) = self.spacing {
@@ -2228,6 +2239,8 @@ impl Render for RvfView {
                     }
                 }),
             );
+        #[cfg(windows)]
+        let root = root.font_features(windows_font_features(window.text_style().font_features));
         let root = match &self.body {
             Some(body) => body.apply(root, window),
             None => root,
@@ -2901,6 +2914,25 @@ mod tests {
     };
     use ruviform_ui_theme::{ThemeResolver, TokenDocument};
     use serde_json::json;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_kerning_defaults_off_without_overriding_font_features() {
+        let kern = gpui::FontFeatureTag::expect_valid(*b"kern");
+        let calt = gpui::FontFeatureTag::CALT;
+        assert_eq!(
+            windows_font_features(gpui::FontFeatures::default()),
+            gpui::FontFeatures::new([(kern, 0)])
+        );
+        assert_eq!(
+            windows_font_features(gpui::FontFeatures::new([(calt, 1)])),
+            gpui::FontFeatures::new([(calt, 1), (kern, 0)])
+        );
+        for value in [0, 1] {
+            let explicit = gpui::FontFeatures::new([(kern, value), (calt, 0)]);
+            assert_eq!(windows_font_features(explicit.clone()), explicit);
+        }
+    }
 
     fn fader_spec(key_name: &str) -> ComponentSpec {
         ComponentSpec::Fader(ControlSpec {
