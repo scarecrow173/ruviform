@@ -4932,12 +4932,14 @@ fn real_midi2_raw_delivery_and_reverse_note_attribute() {
 #[test]
 #[ignore = "requires the test_instrument cdylib and l1-runner"]
 fn real_clap_note_dialect_v21_l1() {
-    if !note_dialect_contract::in_probe_process("real_clap_note_dialect_v21_l1", true) {
+    let Some(probe) =
+        note_dialect_contract::in_probe_process("real_clap_note_dialect_v21_l1", true)
+    else {
         return;
-    }
+    };
     assert_fixture_present();
     let (mut host, handle) = instrument_host();
-    note_dialect_contract::check(|events| {
+    note_dialect_contract::check(&probe, |events| {
         let before = host.audio_counters(handle).unwrap().completed_blocks;
         let (result, deltas) = host_block_transport(
             &mut host,
