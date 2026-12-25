@@ -116,16 +116,21 @@ fn clip_local(clip: Option<LogicalRect>, geometry: SlotGeometry) -> Option<PhysR
 /// redemption seam's raw material. Called once at window open while
 /// `&mut Window` is in scope. Only the non-test driver calls it
 /// (see `capture_raw_parent` in `lib.rs`).
-/// Preserve Linux's lazy X11 resolution via `_NET_WM_PID`. The standalone
-/// backend now exposes Xcb handles, but the capture path still uses
-/// [`super::capture::X11_RESOLVE_BY_PID`] rather than a Wayland token.
+/// Linux's X11 backend now exposes the exact Xcb handle for each GPUI
+/// window. Do not turn a Wayland token into an XID or infer a window
+/// from a process-wide PID.
 #[cfg(all(not(feature = "gpui-test"), target_os = "linux"))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the shared `raw_parent_of` signature is Option — the non-Linux backends can genuinely fail to produce a handle; Linux always records the resolve-by-pid sentinel"
-)]
-pub(super) fn raw_parent_of(_window: &gpui::Window) -> Option<usize> {
-    Some(super::capture::X11_RESOLVE_BY_PID)
+pub(super) fn raw_parent_of(window: &gpui::Window) -> Option<usize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get() as usize),
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window)
+            .ok()
+            .filter(|xid| *xid != 0)
+            .map(|xid| xid as usize),
+        _ => None,
+    }
 }
 
 /// Non-Linux capture of `window`'s OS parent handle. Xlib/Xcb
