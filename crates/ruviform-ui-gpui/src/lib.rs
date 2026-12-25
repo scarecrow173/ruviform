@@ -2367,7 +2367,12 @@ mod gpui_driver {
             .get(&id)
             .map_or_default(|s| s.inbox.clone());
         let title = spec.title.clone();
-        let created = cx.open_window(options, move |window, cx| {
+        #[cfg(windows)]
+        let requested = size(
+            px(f32_u(spec.logical_size.width)),
+            px(f32_u(spec.logical_size.height)),
+        );
+        let build_root = move |window: &mut Window, cx: &mut App| {
             let scale = window.scale_factor();
             {
                 let mut guard = inner2.borrow_mut();
@@ -2408,7 +2413,11 @@ mod gpui_driver {
                 }
             }
             entity
-        });
+        };
+        #[cfg(windows)]
+        let created = cx.open_window_with_client_size(options, requested, build_root);
+        #[cfg(not(windows))]
+        let created = cx.open_window(options, build_root);
         // GPUI 0.3 schedules creation on its foreground executor. No
         // RefCell borrow may survive this await or a handle update.
         let inner = inner.clone();
