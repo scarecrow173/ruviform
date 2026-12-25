@@ -555,7 +555,7 @@ mod tests {
     }
 
     /// Manual real-device check: `cargo test -p ruviform-midi-device
-    /// -- --ignored --nocapture`. Reports NotRun with no devices; otherwise it
+    /// -- --ignored --nocapture`. Reports `NotRun` with no devices; otherwise it
     /// opens the first port, sends channel-voice + `SysEx`, and closes.
     #[test]
     #[ignore = "requires a MIDI output device; manual opt-in check"]
