@@ -118,16 +118,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: b73245fdd534040e51eb7f9ec213f762e786f235
+          ref: bf00d30407bdccd754b72a86772c0c03c206b4a5
           fetch-depth: 0
           persist-credentials: false
-      - name: Merge pinned product head and verify the integrated tree
+      - name: Verify the pinned product commit and tree
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = b73245fdd534040e51eb7f9ec213f762e786f235
-          git -c user.name=QA -c user.email=qa@example.invalid merge --no-ff --no-edit 8666e768fc45536e1faea61230e3a2ec6aebba50
-          test "$(git rev-parse HEAD^{tree})" = d271f1b3c61ba27f6c6cd69e755703ffbd69c032
+          test "$(git rev-parse HEAD)" = bf00d30407bdccd754b72a86772c0c03c206b4a5
+          test "$(git rev-parse HEAD^{tree})" = 60395cb15419d90c3592ee61899ed4725b5eb618
       - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust sccache
