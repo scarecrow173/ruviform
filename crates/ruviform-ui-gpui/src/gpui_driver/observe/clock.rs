@@ -61,7 +61,7 @@ impl GpuiObserver {
 
     fn executor(&self, duration: Duration) -> Result<BackgroundExecutor, ObserverClockError> {
         let executor = self.cx.read(|app| app.background_executor().clone());
-        if executor.dispatcher().as_test().is_none() {
+        if !executor.is_test() {
             return Err(ObserverClockError::Unsupported);
         }
         if duration > MAX_INTERVAL || executor.now().checked_add(duration).is_none() {
@@ -100,13 +100,12 @@ impl GpuiObserver {
     pub fn has_pending_work(&self) -> Result<bool, ObserverClockError> {
         let executor = self.executor(Duration::ZERO)?;
         let test = executor
-            .dispatcher()
+            .as_ref()
+            .scheduler()
             .as_test()
             .ok_or(ObserverClockError::Unsupported)?;
         let state = self.driver.inner.borrow();
-        Ok(test.scheduler().has_pending_tasks()
-            || !state.ops.is_empty()
-            || !state.events.is_empty())
+        Ok(test.has_pending_tasks() || !state.ops.is_empty() || !state.events.is_empty())
     }
 
     /// Drain ready tasks, advance this test clock by exactly `by`, then
@@ -155,17 +154,18 @@ impl GpuiObserver {
             .ok_or(ObserverClockError::InvalidBudget)?;
         let executor = self.executor(total)?;
         let test = executor
-            .dispatcher()
+            .as_ref()
+            .scheduler()
             .as_test()
             .ok_or(ObserverClockError::Unsupported)?;
         let mut ticks = MAX_TICKS;
         for index in 0..=steps {
             if index != 0 {
-                // TestDispatcher::advance_clock runs an unbounded drain.
+                // TestScheduler::advance_clock runs an unbounded drain.
                 // Move the same clock directly; tick wakes expired timers.
-                test.scheduler().clock().advance(step);
+                test.clock().advance(step);
             }
-            self.pump(&executor, &mut ticks)?;
+            self.pump(|| test.tick(), &mut ticks)?;
             if probe(self, index).map_err(ObserverClockError::Observation)? {
                 return Ok(index);
             }
@@ -173,18 +173,14 @@ impl GpuiObserver {
         Err(ObserverClockError::TimedOut)
     }
 
-    fn pump(
-        &mut self,
-        executor: &BackgroundExecutor,
-        ticks: &mut u32,
-    ) -> Result<(), ObserverClockError> {
+    fn pump(&mut self, tick: impl Fn() -> bool, ticks: &mut u32) -> Result<(), ObserverClockError> {
         let driver = &self.driver;
         loop {
             *ticks = ticks.checked_sub(1).ok_or(ObserverClockError::QueueLimit)?;
             let state = driver.inner.borrow();
             if state.ops.is_empty() && state.events.is_empty() {
                 drop(state);
-                if !executor.tick() {
+                if !tick() {
                     return Ok(());
                 }
             } else {
@@ -194,7 +190,7 @@ impl GpuiObserver {
                 drop(state);
                 self.cx.update(|app| drain(&driver.inner, driver, app));
                 flush_events(&driver.inner, driver);
-                executor.tick();
+                tick();
             }
         }
     }

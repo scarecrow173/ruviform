@@ -95,7 +95,7 @@ mod tests {
     fn capture_loss_without_focus_loss_cancels_only_old_drag(cx: &mut TestAppContext) {
         let received = Rc::new(RefCell::new(Vec::<CommandIntent>::new()));
         let output = received.clone();
-        let (view, cx) = cx.add_window_view(move |_, _| {
+        let (view, ref mut cx) = cx.add_window_view(move |_, _| {
             RvfView::new(host(), ViewPalette::fallback(), move |intent| {
                 output
                     .borrow_mut()

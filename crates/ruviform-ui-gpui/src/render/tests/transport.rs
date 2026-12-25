@@ -13,7 +13,7 @@ fn measured_button_center_mints_one_action_but_blank_space_mints_none(cx: &mut T
     host.drain_events();
     let commands = Rc::new(RefCell::new(Vec::<Intent>::new()));
     let sink = commands.clone();
-    let (view, cx) = cx.add_window_view(|_, _| {
+    let (view, ref mut cx) = cx.add_window_view(|_, _| {
         RvfView::new(host, ViewPalette::fallback(), move |i| {
             sink.borrow_mut().push(i);
         })

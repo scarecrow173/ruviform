@@ -8,12 +8,12 @@ use crate::gpui_driver::{
     u32_of,
 };
 use crate::{OffscreenError, OffscreenFrame, PaintedComponent};
-use gpui::{AnyWindowHandle, HeadlessAppContext, px, size};
+use gpui::{AnyWindowHandle, AppContext, BgraImage, TestAppContext, px, size};
 use ruviform_ui::view::ComponentKey;
 use ruviform_ui::{LogicalSize, WindowId};
 use ruviform_ui_test::golden::RgbaImage;
 use ruviform_ui_theme::ResolvedTheme;
-use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap};
 
 /// A synchronous readback and the state observed on that same draw.
 /// Logical dimensions and scale describe a GPUI test window, not OS DPI.
@@ -97,14 +97,13 @@ impl GpuiObserver {
             .map_err(error)?
             .ok_or(OffscreenError::Unsupported)?;
         let first = RefCell::new(Some(first));
-        let cx = HeadlessAppContext::with_platform(
-            gpui_platform::current_text_system(),
-            Arc::new(()),
-            move || match first.borrow_mut().take() {
+        let cx = TestAppContext::builder()
+            .with_text_system(gpui_platform::current_text_system())
+            .with_renderer_factory(move || match first.borrow_mut().take() {
                 Some(device) => Ok(Some(device)),
                 None => gpui_platform::current_headless_renderer(),
-            },
-        );
+            })
+            .build();
         let driver = GpuiDriver::new();
         driver.inner.borrow_mut().max_viewport = Some(crate::gpui_driver::offscreen::MAX_VIEWPORT);
         Ok(Self {
@@ -158,7 +157,10 @@ impl GpuiObserver {
         .map_err(error)?;
         // The pinned test platform applies both the new bounds and scale
         // through the resize callback. It never touches an OS display.
-        cx.simulate_window_scale_factor_change(handle, scale);
+        cx.platform()
+            .window(handle)
+            .ok_or(OffscreenError::Unmounted)?
+            .simulate_scale_factor_change(scale);
         cx.update_window(handle, |_, win, app| {
             if dimensions(win)? != (viewport, scale) {
                 return Err(error("test platform did not apply requested viewport"));
@@ -229,11 +231,7 @@ impl GpuiObserver {
                     u32_of((f32_u(viewport.width) * scale).round()),
                     u32_of((f32_u(viewport.height) * scale).round()),
                 );
-                if pixels.dimensions() != expected {
-                    return Err(error("unexpected framebuffer dimensions"));
-                }
-                let image =
-                    RgbaImage::new(expected.0, expected.1, pixels.into_raw()).map_err(error)?;
+                let image = rgba_readback(pixels, expected)?;
                 let frame = OffscreenFrame {
                     image,
                     scale_factor: f64::from(scale),
@@ -262,6 +260,18 @@ impl GpuiObserver {
     }
 }
 
+fn rgba_readback(pixels: BgraImage, expected: (u32, u32)) -> Result<RgbaImage, OffscreenError> {
+    let size = pixels.size();
+    if (u32::from(size.width), u32::from(size.height)) != expected {
+        return Err(error("unexpected framebuffer dimensions"));
+    }
+    let mut bytes = pixels.into_bytes();
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    RgbaImage::new(expected.0, expected.1, bytes).map_err(error)
+}
+
 fn dimensions(window: &gpui::Window) -> Result<(LogicalSize, f32), OffscreenError> {
     let vp = window.viewport_size();
     let (w, h) = (f32::from(vp.width), f32::from(vp.height));
@@ -271,4 +281,27 @@ fn dimensions(window: &gpui::Window) -> Result<(LogicalSize, f32), OffscreenErro
         return Err(OffscreenError::InvalidViewport);
     }
     Ok((size, scale))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readback_converts_bgra_in_pixel_order_and_checks_device_size() {
+        let pixels = BgraImage::from_bgra(2, 1, vec![3, 7, 19, 255, 200, 80, 1, 255]).unwrap();
+        assert!(matches!(
+            rgba_readback(pixels.clone(), (1, 2)),
+            Err(OffscreenError::Backend(_))
+        ));
+        let image = rgba_readback(pixels, (2, 1)).unwrap();
+        assert_eq!(image.pixels(), &[19, 7, 3, 255, 1, 80, 200, 255]);
+    }
+
+    #[test]
+    fn readback_preserves_straight_alpha_and_transparent_color() {
+        let pixels = BgraImage::from_bgra(1, 2, vec![5, 17, 23, 0, 9, 50, 231, 64]).unwrap();
+        let image = rgba_readback(pixels, (1, 2)).unwrap();
+        assert_eq!(image.pixels(), &[23, 17, 5, 0, 231, 50, 9, 64]);
+    }
 }

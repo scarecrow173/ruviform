@@ -95,20 +95,11 @@ fn print_offscreen_environment() {
     } else {
         "CosmicTextSystem"
     };
-    let renderer = gpui_platform::current_headless_renderer()
+    let _renderer = gpui_platform::current_headless_renderer()
         .expect("headless renderer factory")
         .expect("supported headless renderer");
-    let adapter = renderer.gpu_specs().map_or_else(
-        || "unreported".to_string(),
-        |specs| {
-            format!(
-                "{}; driver {} {}; software_emulated={}",
-                specs.device_name, specs.driver_name, specs.driver_info, specs.is_software_emulated
-            )
-        },
-    );
     println!(
-        "GPUI offscreen environment: os={}; backend={backend}; text={text_system}; logical_font=.SystemUIFont; adapter={adapter}",
+        "GPUI offscreen environment: os={}; backend={backend}; text={text_system}; logical_font=.SystemUIFont; adapter=unavailable",
         std::env::consts::OS
     );
 }

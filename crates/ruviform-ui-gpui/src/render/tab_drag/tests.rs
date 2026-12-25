@@ -59,7 +59,7 @@ const FIRST: &str = "dock:3:mix:w1:tabs:0-tab-0";
 const SECOND: &str = "dock:3:mix:w1:tabs:0-tab-1";
 const RIGHT: &str = "dock:3:mix:w1:tabs:1-dock-body";
 
-fn fixture(cx: &mut TestAppContext, native: Option<u64>) -> (Fixture, &mut VisualTestContext) {
+fn fixture(cx: &mut TestAppContext, native: Option<u64>) -> (Fixture, VisualTestContext) {
     let window = WindowId::new(1).unwrap();
     let tree = DockNode::split(
         Axis::Horizontal,
@@ -149,7 +149,7 @@ impl Fixture {
             view.update_spec(self.projection.spec().clone(), cx)
                 .unwrap();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 }
 
@@ -160,7 +160,7 @@ fn up(cx: &mut VisualTestContext, p: Point<Pixels>) {
 
 #[gpui::test]
 fn reorder_once_preserves_selected_view_and_moves_the_actual_header(cx: &mut TestAppContext) {
-    let (mut f, cx) = fixture(cx, None);
+    let (mut f, ref mut cx) = fixture(cx, None);
     let b = cx.debug_bounds(FIRST).unwrap();
     let p = point(b.origin.x + px(2.), b.center().y);
     f.drag(cx, p);
@@ -182,7 +182,7 @@ fn reorder_once_preserves_selected_view_and_moves_the_actual_header(cx: &mut Tes
 
 #[gpui::test]
 fn center_append_activates_moved_body_and_reprojects_strip(cx: &mut TestAppContext) {
-    let (mut f, cx) = fixture(cx, None);
+    let (mut f, ref mut cx) = fixture(cx, None);
     let p = cx.debug_bounds(RIGHT).unwrap().center();
     f.drag(cx, p);
     f.commit(cx, p);
@@ -207,7 +207,7 @@ fn center_append_activates_moved_body_and_reprojects_strip(cx: &mut TestAppConte
 
 #[gpui::test]
 fn edge_drop_renders_two_new_vertical_panes(cx: &mut TestAppContext) {
-    let (mut f, cx) = fixture(cx, None);
+    let (mut f, ref mut cx) = fixture(cx, None);
     let b = cx.debug_bounds(RIGHT).unwrap();
     let p = point(b.center().x, b.origin.y + px(5.));
     f.drag(cx, p);
@@ -220,7 +220,7 @@ fn edge_drop_renders_two_new_vertical_panes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cancel_capture_loss_outside_and_replacement_do_not_select_or_drop(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(cx, None);
+    let (f, ref mut cx) = fixture(cx, None);
     let p = cx.debug_bounds(RIGHT).unwrap().center();
     for case in 0..5 {
         f.drag(cx, p);
@@ -260,7 +260,7 @@ fn cancel_capture_loss_outside_and_replacement_do_not_select_or_drop(cx: &mut Te
 
 #[gpui::test]
 fn native_leaf_has_neither_preview_nor_drop_action(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(cx, Some(3));
+    let (f, ref mut cx) = fixture(cx, Some(3));
     let p = cx.debug_bounds(RIGHT).unwrap().center();
     f.drag(cx, p);
     assert!(f.preview(cx).is_none());
@@ -270,7 +270,7 @@ fn native_leaf_has_neither_preview_nor_drop_action(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn combined_projection_splitter_drag_over_header_is_not_a_tab_drop(cx: &mut TestAppContext) {
-    let (mut f, cx) = fixture(cx, None);
+    let (mut f, ref mut cx) = fixture(cx, None);
     let pane = cx.debug_bounds("dock:3:mix:w1:split-pane-1").unwrap();
     let start = point(pane.origin.x, pane.center().y);
     let dest = cx.debug_bounds(SECOND).unwrap().center();

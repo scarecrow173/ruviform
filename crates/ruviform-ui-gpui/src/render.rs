@@ -1373,26 +1373,9 @@ impl RvfView {
 
     /// Wheel input → `Adjust` (Shift = fine step).
     fn scroll_input(&mut self, key: &ComponentKey, ev: &ScrollEvent, cx: &mut Context<Self>) {
-        let steps = match ev.delta {
-            ScrollDelta::Lines(p) => f64::from(p.y),
-            ScrollDelta::Pixels(p) => f64::from(p.y) / 20.0,
-        };
-        if steps == 0.0 {
-            return;
+        if let Some(input) = control_scroll_input(ev) {
+            self.input(key, input, cx);
         }
-        self.input(
-            key,
-            ControlInput::Adjust {
-                steps,
-                gesture_id: None,
-                source: Some(InputSource::from(InputSource::WHEEL)),
-                modifiers: Some(InputModifiers {
-                    fine: ev.modifiers.shift,
-                }),
-                seq: None,
-            },
-            cx,
-        );
     }
 
     fn end_drag(
@@ -1731,7 +1714,10 @@ impl RvfView {
                 && editor.marked_start.is_none() =>
             {
                 cx.stop_propagation();
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                if let Some(text) = cx
+                    .read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|item| item.text())
+                {
                     editor.replace_suffix(None, &text, false);
                     cx.notify();
                 }
@@ -2190,6 +2176,17 @@ impl RvfView {
     }
 }
 
+// Preserve Ruviform's text metrics now that GPUI enables DirectWrite kerning by default.
+#[cfg(windows)]
+fn windows_font_features(features: gpui::FontFeatures) -> gpui::FontFeatures {
+    const KERN: gpui::FontFeatureTag = gpui::FontFeatureTag::expect_valid(*b"kern");
+    let tags = features.tag_value_list();
+    if tags.iter().any(|(tag, _)| *tag == KERN) {
+        return features;
+    }
+    gpui::FontFeatures::new(tags.iter().copied().chain([(KERN, 0)]))
+}
+
 impl Render for RvfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(spacing) = self.spacing {
@@ -2242,6 +2239,8 @@ impl Render for RvfView {
                     }
                 }),
             );
+        #[cfg(windows)]
+        let root = root.font_features(windows_font_features(window.text_style().font_features));
         let root = match &self.body {
             Some(body) => body.apply(root, window),
             None => root,
@@ -2775,6 +2774,23 @@ fn control_colors(palette: &ViewPalette, spec: &ControlSpec, is_seek: bool) -> (
 /// (Issue #479).
 const PAGE_KEY_STEPS: f64 = 10.0;
 
+fn control_scroll_input(ev: &ScrollEvent) -> Option<ControlInput> {
+    let steps = match ev.delta {
+        ScrollDelta::Lines(p) => f64::from(p.y),
+        ScrollDelta::Pixels(p) => f64::from(p.y) / 20.0,
+        ScrollDelta::Pages(p) => f64::from(p.y) * PAGE_KEY_STEPS,
+    };
+    (steps != 0.0).then(|| ControlInput::Adjust {
+        steps,
+        gesture_id: None,
+        source: Some(InputSource::from(InputSource::WHEEL)),
+        modifiers: Some(InputModifiers {
+            fine: ev.modifiers.shift,
+        }),
+        seq: None,
+    })
+}
+
 /// The atomic [`ControlInput`] a key press on a focused value control
 /// produces (Issue #479). Every `ControlSpec` kind — Fader, Seek, Knob,
 /// Toggle — shares one convention:
@@ -2899,6 +2915,25 @@ mod tests {
     use ruviform_ui_theme::{ThemeResolver, TokenDocument};
     use serde_json::json;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_kerning_defaults_off_without_overriding_font_features() {
+        let kern = gpui::FontFeatureTag::expect_valid(*b"kern");
+        let calt = gpui::FontFeatureTag::CALT;
+        assert_eq!(
+            windows_font_features(gpui::FontFeatures::default()),
+            gpui::FontFeatures::new([(kern, 0)])
+        );
+        assert_eq!(
+            windows_font_features(gpui::FontFeatures::new([(calt, 1)])),
+            gpui::FontFeatures::new([(calt, 1), (kern, 0)])
+        );
+        for value in [0, 1] {
+            let explicit = gpui::FontFeatures::new([(kern, value), (calt, 0)]);
+            assert_eq!(windows_font_features(explicit.clone()), explicit);
+        }
+    }
+
     fn fader_spec(key_name: &str) -> ComponentSpec {
         ComponentSpec::Fader(ControlSpec {
             key: ComponentKey(key_name.to_string()),
@@ -2980,10 +3015,10 @@ mod tests {
             .push(serde_json::from_value(inputs["view"]["root"]["children"][2].clone()).unwrap());
         let mut host = ViewHost::new(ViewInstanceId::new(1).unwrap(), AttachEpoch::new(1));
         host.mount(spec).unwrap();
-        let (_, cx) =
+        let (_, ref mut cx) =
             cx.add_window_view(|_, _| RvfView::new(host, ViewPalette::fallback(), |_| {}));
         cx.simulate_accessibility_activation();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let tree: serde_json::Value = cx.update(|window, _| {
             serde_json::from_str(&window.debug_a11y_tree_json().expect("AccessKit update")).unwrap()
         });
@@ -3207,7 +3242,7 @@ mod tests {
         let bindings = driver.slot_binding_map(window).expect("binding map");
         let sink = driver.intent_sink(window);
         let adapter = driver.surface();
-        let (view, cx) = cx.add_window_view(move |window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(move |window, cx| {
             RvfView::mounted(
                 host_with_fader(),
                 None,
@@ -3355,7 +3390,7 @@ mod tests {
         host.mount(projected.spec().clone()).unwrap();
         let emitted = Rc::new(RefCell::new(Vec::<Intent>::new()));
         let sink = Rc::clone(&emitted);
-        let (view, cx) = cx.add_window_view(move |_, _| {
+        let (view, ref mut cx) = cx.add_window_view(move |_, _| {
             RvfView::new(host, ViewPalette::fallback(), move |intent| {
                 sink.borrow_mut().push(intent);
             })
@@ -3401,7 +3436,7 @@ mod tests {
     /// element's mouse listener, and the displayed tab follows the host.
     #[gpui::test]
     fn tab_header_press_selects_the_tab_through_the_pointer(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(host_with_selectable_tabs(), ViewPalette::fallback(), |_| {})
         });
         cx.run_until_parked();
@@ -3446,7 +3481,7 @@ mod tests {
     fn tab_strip_keys_select_tabs_through_focus(cx: &mut TestAppContext) {
         let intents = Rc::new(RefCell::new(Vec::<Intent>::new()));
         let sink = intents.clone();
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(
                 host_with_selectable_tabs(),
                 ViewPalette::fallback(),
@@ -3542,7 +3577,7 @@ mod tests {
     /// handle: the key stays mounted and may regain selection.
     #[gpui::test]
     fn removed_tab_strip_releases_focus_handle(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(two_strip_host(), ViewPalette::fallback(), |_| {})
         });
         cx.run_until_parked();
@@ -3633,7 +3668,7 @@ mod tests {
     /// the old strip's focus handle.
     #[gpui::test]
     fn kind_swapped_tab_strip_releases_focus_handle(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(two_strip_host(), ViewPalette::fallback(), |_| {})
         });
         cx.run_until_parked();
@@ -3678,7 +3713,7 @@ mod tests {
     /// Issue #480: `Unmounted` ops release every strip's focus handle.
     #[gpui::test]
     fn unmounted_strips_release_focus_handles(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(two_strip_host(), ViewPalette::fallback(), |_| {})
         });
         cx.run_until_parked();
@@ -3691,6 +3726,51 @@ mod tests {
         view.update(cx, |v, _cx| {
             assert!(v.tab_focus.is_empty(), "unmount releases every handle");
         });
+    }
+
+    #[test]
+    fn wheel_pages_match_page_keys_and_keep_fractional_steps() {
+        let wheel = |delta, shift| {
+            control_scroll_input(&ScrollEvent {
+                delta,
+                modifiers: Modifiers {
+                    shift,
+                    ..Modifiers::default()
+                },
+                ..ScrollEvent::default()
+            })
+        };
+        for (key, y) in [("pageup", 1.), ("pagedown", -1.)] {
+            let Some(ControlInput::Adjust { steps, .. }) =
+                control_key_input(key, Modifiers::default())
+            else {
+                panic!("expected page adjustment");
+            };
+            assert_eq!(
+                wheel(ScrollDelta::Pages(point(0., y)), false),
+                Some(ControlInput::Adjust {
+                    steps,
+                    gesture_id: None,
+                    source: Some(InputSource::from(InputSource::WHEEL)),
+                    modifiers: Some(InputModifiers { fine: false }),
+                    seq: None,
+                })
+            );
+        }
+        let half = wheel(ScrollDelta::Pages(point(0., -0.5)), true);
+        assert_eq!(half, wheel(ScrollDelta::Lines(point(0., -5.)), true));
+        assert_eq!(
+            half,
+            wheel(ScrollDelta::Pixels(point(px(0.), px(-100.))), true)
+        );
+        assert!(matches!(
+            half,
+            Some(ControlInput::Adjust {
+                modifiers: Some(InputModifiers { fine: true }),
+                ..
+            })
+        ));
+        assert_eq!(wheel(ScrollDelta::Pages(point(1., 0.)), false), None);
     }
 
     /// Issue #479: the shared key convention maps to atomic keyboard
@@ -3771,7 +3851,7 @@ mod tests {
     /// ignores keys.
     #[gpui::test]
     fn control_keys_adjust_value_through_focus(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(host_with_fader(), ViewPalette::fallback(), |_| {})
         });
         cx.run_until_parked();
@@ -3822,7 +3902,7 @@ mod tests {
     #[gpui::test]
     fn ui_dvr_03_gpui_out_of_order_preview_rejected(cx: &mut TestAppContext) {
         use ruviform_ui::behavior::{ControlInput, InteractionEvent, RejectReason, ValueInput};
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(host_with_fader(), ViewPalette::fallback(), |_| {})
         });
         cx.run_until_parked();
@@ -3872,7 +3952,7 @@ mod tests {
     fn rvf_view_fader_gesture(cx: &mut TestAppContext) {
         let collected = Rc::new(RefCell::new(Vec::<Intent>::new()));
         let sink = collected.clone();
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(host_with_fader(), ViewPalette::fallback(), move |i| {
                 sink.borrow_mut().push(i);
             })
@@ -3972,7 +4052,7 @@ mod tests {
         })
         .expect("mount");
         host.drain_events();
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(host, ViewPalette::fallback(), |_intent| {})
         });
         cx.run_until_parked();
@@ -4050,7 +4130,7 @@ mod tests {
         })
         .expect("mount");
         host.drain_events();
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(host, ViewPalette::fallback(), |_intent| {})
         });
         cx.run_until_parked();
@@ -4064,7 +4144,7 @@ mod tests {
     #[gpui::test]
     fn rvf_view_canvas_bounds_nonzero_for_parity_kinds(cx: &mut TestAppContext) {
         let fx = parity_fixture();
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(parity_host(&fx), ViewPalette::fallback(), |_intent| {})
         });
         cx.run_until_parked();
@@ -4134,7 +4214,7 @@ mod tests {
         })
         .expect("mount");
         host.drain_events();
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(host, ViewPalette::fallback(), |_intent| {})
         });
         cx.run_until_parked();
@@ -4193,7 +4273,7 @@ mod tests {
         })
         .expect("mount");
         host.drain_events();
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(host, ViewPalette::fallback(), |_intent| {})
         });
         cx.run_until_parked();
@@ -4237,7 +4317,7 @@ mod tests {
         })
         .expect("mount");
         host.drain_events();
-        let (view, cx) =
+        let (view, ref mut cx) =
             cx.add_window_view(|_window, _cx| RvfView::new(host, ViewPalette::fallback(), |_| {}));
         cx.run_until_parked();
 
@@ -4602,7 +4682,7 @@ mod tests {
     #[gpui::test]
     fn rvf_view_parity_label_table_renders(cx: &mut TestAppContext) {
         let fx = label_table_fixture();
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(parity_host(&fx), ViewPalette::fallback(), |_| {})
         });
         cx.run_until_parked();
@@ -4714,7 +4794,7 @@ mod tests {
         let fx = parity_fixture();
         let collected = Rc::new(RefCell::new(Vec::<Intent>::new()));
         let sink = collected.clone();
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(parity_host(&fx), ViewPalette::fallback(), move |i| {
                 sink.borrow_mut().push(i);
             })
@@ -4772,7 +4852,7 @@ mod tests {
     #[gpui::test]
     fn rvf_view_parity_new_kinds_mount_reconcile(cx: &mut TestAppContext) {
         let fx = parity_fixture();
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(parity_host(&fx), ViewPalette::fallback(), |_| {})
         });
         cx.run_until_parked();
@@ -4924,7 +5004,7 @@ mod tests {
 
         let inbox = Rc::new(RefCell::new(Vec::new()));
         let mount_adapter = adapter.clone();
-        let (view, cx) = cx.add_window_view(move |window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(move |window, cx| {
             RvfView::mounted(
                 host,
                 None,
@@ -4944,7 +5024,7 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |v, _cx| {
-            assert_canvas_bounds_nonzero(v, &["dock.editor"])
+            assert_canvas_bounds_nonzero(v, &["dock.editor"]);
         });
 
         // Painted + bound → geometry, clip, Visible all projected.
@@ -4973,7 +5053,7 @@ mod tests {
             v.host.update(spec, generation).expect("switch tab");
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         {
             let spec = adapter
                 .spec(slot)
@@ -5116,7 +5196,7 @@ mod tests {
             serde_json::json!({"status": "queued", "revision": 1}),
         ));
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view_phase(&view, cx), CommandPhase::Accepted);
         // An advancing projection proves domain state — but the head
         // still answers "did my command land": only an applied/terminal
@@ -5130,7 +5210,7 @@ mod tests {
             }),
         });
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view_phase(&view, cx), CommandPhase::Accepted);
         let pending = view.update(cx, |v, _cx| {
             v.host
@@ -5153,7 +5233,7 @@ mod tests {
             serde_json::json!({"status": "applied", "revision": 3}),
         ));
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view_phase(&view, cx), CommandPhase::Applied);
         inbox.borrow_mut().push(Event::Notify {
             seq: 2,
@@ -5164,7 +5244,7 @@ mod tests {
             }),
         });
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view_phase(&view, cx), CommandPhase::Observed);
     }
 
@@ -5228,7 +5308,7 @@ mod tests {
             }),
         });
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let after = view.update(cx, |v, _cx| {
             let snap = v
                 .host
@@ -5293,7 +5373,7 @@ mod tests {
             }),
         });
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let during = view.update(cx, |v, _cx| {
             let snap = v
                 .host
@@ -5350,7 +5430,7 @@ mod tests {
             ErrorBody::new("service_error", "domain refused"),
         ));
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view_phase(&view, cx), CommandPhase::Rejected);
 
         let cmd = commit_in_view(&view, cx, "g2");
@@ -5359,7 +5439,7 @@ mod tests {
             serde_json::json!({"status": "bogus"}),
         ));
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view_phase(&view, cx), CommandPhase::Rejected);
         let detail = view.update(cx, |v, _cx| {
             v.host
@@ -5377,7 +5457,7 @@ mod tests {
             .borrow_mut()
             .push(Event::result_ok(cmd, serde_json::json!({"revision": 9})));
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(view_phase(&view, cx), CommandPhase::Accepted);
     }
 
@@ -5420,7 +5500,7 @@ mod tests {
 
         let inbox = Rc::new(RefCell::new(Vec::new()));
         let mount_adapter = adapter.clone();
-        let (view, cx) = cx.add_window_view(move |window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(move |window, cx| {
             RvfView::mounted(
                 host,
                 None,
@@ -5469,6 +5549,19 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "windows")]
+    fn switch_slot_tab(v: &mut RvfView, cx: &mut Context<RvfView>, active: usize) {
+        let generation = v.host.generation();
+        let mut spec = v.host.spec().expect("spec").clone();
+        if let ComponentSpec::Panel(p) = &mut spec.root
+            && let ComponentSpec::Tabs(t) = &mut p.children[0]
+        {
+            t.active = active;
+        }
+        v.host.update(spec, generation).expect("switch tab");
+        cx.notify();
+    }
+
     /// Public-API starvation regression: a consumer holding only a
     /// `SharedSurface` clone (per-call borrows — it cannot hold a
     /// `RefMut`) can never block the renderer's pushes, so every
@@ -5503,7 +5596,7 @@ mod tests {
 
         let inbox = Rc::new(RefCell::new(Vec::new()));
         let mount_adapter = adapter.clone();
-        let (view, cx) = cx.add_window_view(move |window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(move |window, cx| {
             RvfView::mounted(
                 host,
                 None,
@@ -5535,18 +5628,8 @@ mod tests {
 
         // Visible → inactive tab: `Hidden` must land — a starved
         // push would leave the port stuck at `Visible`.
-        view.update(cx, |v, cx| {
-            let generation = v.host.generation();
-            let mut spec = v.host.spec().expect("spec").clone();
-            if let ComponentSpec::Panel(p) = &mut spec.root
-                && let ComponentSpec::Tabs(t) = &mut p.children[0]
-            {
-                t.active = 1;
-            }
-            v.host.update(spec, generation).expect("switch tab");
-            cx.notify();
-        });
-        cx.run_until_parked();
+        view.update(cx, |v, cx| switch_slot_tab(v, cx, 1));
+        cx.run_until_parked_with_frame();
         let spec = adapter
             .spec(slot)
             .expect("surface borrow")
@@ -5558,18 +5641,8 @@ mod tests {
         );
 
         // Back to the slot's tab: geometry + Visible project again.
-        view.update(cx, |v, cx| {
-            let generation = v.host.generation();
-            let mut spec = v.host.spec().expect("spec").clone();
-            if let ComponentSpec::Panel(p) = &mut spec.root
-                && let ComponentSpec::Tabs(t) = &mut p.children[0]
-            {
-                t.active = 0;
-            }
-            v.host.update(spec, generation).expect("switch back");
-            cx.notify();
-        });
-        cx.run_until_parked();
+        view.update(cx, |v, cx| switch_slot_tab(v, cx, 0));
+        cx.run_until_parked_with_frame();
         let spec = adapter
             .spec(slot)
             .expect("surface borrow")
@@ -5585,7 +5658,7 @@ mod tests {
             .unbind_native_slot(window, &key)
             .expect("unbind slot");
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.run_until_parked();
         let spec = adapter
             .spec(slot)
@@ -5596,7 +5669,7 @@ mod tests {
             .bind_native_slot(window, key.clone(), slot)
             .expect("rebind slot");
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let spec = adapter
             .spec(slot)
             .expect("surface borrow")
@@ -5671,7 +5744,7 @@ mod tests {
 
         let inbox = Rc::new(RefCell::new(Vec::new()));
         let mount_adapter = adapter.clone();
-        let (view, cx) = cx.add_window_view(move |window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(move |window, cx| {
             RvfView::mounted(
                 host,
                 None,
@@ -5747,7 +5820,7 @@ mod tests {
 
         let inbox = Rc::new(RefCell::new(Vec::new()));
         let mount_adapter = adapter.clone();
-        let (view, cx) = cx.add_window_view(move |window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(move |window, cx| {
             RvfView::mounted(
                 host,
                 None,
@@ -5799,7 +5872,7 @@ mod tests {
             .unbind_native_slot(window, &key)
             .expect("unbind slot");
         view.update(cx, |_v, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.run_until_parked();
 
         assert_eq!(
@@ -5950,7 +6023,7 @@ mod tests {
     /// it synchronously inside `update`, so the repaint cost lands
     /// inside the timed region.
     fn timed_repaint(cx: &mut TestAppContext, host: ViewHost) -> std::time::Duration {
-        let (view, cx) = cx.add_window_view(|_window, _cx| {
+        let (view, ref mut cx) = cx.add_window_view(|_window, _cx| {
             RvfView::new(host, ViewPalette::fallback(), |_intent| {})
         });
         cx.run_until_parked();

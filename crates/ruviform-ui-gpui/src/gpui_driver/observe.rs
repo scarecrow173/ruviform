@@ -489,8 +489,12 @@ impl GpuiObserver {
 
     /// Sets text on the simulated platform clipboard, not the OS clipboard.
     pub fn set_clipboard_text(&self, text: String) {
-        self.cx
-            .update(|app| app.write_to_clipboard(ClipboardItem::new_string(text)));
+        self.cx.update(|app| {
+            app.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(text),
+            );
+        });
     }
 
     /// Focuses the value control `key` (Fader/Seek/Knob/Toggle) in
@@ -696,8 +700,8 @@ impl GpuiObserver {
 
 impl GpuiDriver {
     /// One harness turn over `cx`: applies queued window ops inside an App
-    /// update, lets deferred work park (the first-frame `Ready`), applies
-    /// follow-up ops, then delivers the emitted events to `on_event`.
+    /// update, drains ready tasks and delivers one tick per scheduled window
+    /// without advancing time, then applies follow-up ops and delivers events.
     pub(crate) fn settle_turn(
         &self,
         cx: &mut TestAppContext,
@@ -706,7 +710,7 @@ impl GpuiDriver {
         let this = self.clone();
         this.inner.borrow_mut().handler = Some(Box::new(on_event));
         cx.update(|app| drain(&this.inner, &this, app));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|app| drain(&this.inner, &this, app));
         flush_events(&this.inner, &this);
     }

@@ -7,7 +7,7 @@ use std::fmt::{Display, Formatter};
 /// It is not a screenshot of a desktop, compositor, native child, or plugin.
 #[derive(Debug)]
 pub struct OffscreenFrame {
-    /// GPUI's unmodified RGBA8 readback, ready for the golden helper.
+    /// Straight-alpha RGBA8 readback, ready for the golden helper.
     pub image: RgbaImage,
     /// Actual device scale of the in-memory window.
     pub scale_factor: f64,

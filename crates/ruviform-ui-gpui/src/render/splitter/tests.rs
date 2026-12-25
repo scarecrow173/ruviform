@@ -41,8 +41,8 @@ fn project(
     .unwrap()
 }
 
-struct Fixture<'a> {
-    cx: &'a mut VisualTestContext,
+struct Fixture {
+    cx: VisualTestContext,
     view: Entity<RvfView>,
     dock: DockWorkspace,
     window: WindowId,
@@ -50,7 +50,7 @@ struct Fixture<'a> {
     emitted: Rc<RefCell<Vec<Intent>>>,
 }
 
-fn fixture(cx: &mut TestAppContext, axis: Axis, minimum: f64) -> Fixture<'_> {
+fn fixture(cx: &mut TestAppContext, axis: Axis, minimum: f64) -> Fixture {
     let mut driver = crate::GpuiDriver::new();
     let window = driver.create_window(&WindowSpec::default()).unwrap();
     let slots = SlotMount {
@@ -74,7 +74,7 @@ fn fixture(cx: &mut TestAppContext, axis: Axis, minimum: f64) -> Fixture<'_> {
     host.drain_events();
     let emitted = Rc::new(RefCell::new(Vec::new()));
     let pipe = Rc::clone(&emitted);
-    let (view, cx) = cx.add_window_view(move |w, cx| {
+    let (view, mut cx) = cx.add_window_view(move |w, cx| {
         let mut v = RvfView::mounted(
             host,
             None,
@@ -91,7 +91,7 @@ fn fixture(cx: &mut TestAppContext, axis: Axis, minimum: f64) -> Fixture<'_> {
         v.intent_handler = Box::new(move |i| pipe.borrow_mut().push(i.into_wire()));
         v
     });
-    view.update_in(cx, |_, w, _| w.activate_window());
+    view.update_in(&mut cx, |_, w, _| w.activate_window());
     cx.run_until_parked();
     Fixture {
         cx,
@@ -103,7 +103,7 @@ fn fixture(cx: &mut TestAppContext, axis: Axis, minimum: f64) -> Fixture<'_> {
     }
 }
 
-impl Fixture<'_> {
+impl Fixture {
     fn begin(&mut self, horizontal: bool) -> (Point<Pixels>, f32) {
         let a = self.cx.debug_bounds("dock:4:test:w1:split-pane-0").unwrap();
         let b = self.cx.debug_bounds("dock:4:test:w1:split-pane-1").unwrap();
@@ -122,7 +122,7 @@ impl Fixture<'_> {
     }
 
     fn active(&mut self) -> bool {
-        self.view.update_in(self.cx, |v, w, _| {
+        self.view.update_in(&mut self.cx, |v, w, _| {
             let state = v.splitter.0.borrow();
             assert_eq!(state.as_ref().map(|d| d.capture), w.captured_hitbox());
             state.is_some()
@@ -152,8 +152,13 @@ fn splitter_horizontal_and_vertical_pointer_commit_reprojects_bounds(cx: &mut Te
         f.cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
         f.cx.run_until_parked();
         assert_eq!(
-            f.view
-                .update(f.cx, |v, _| v.splitter.0.borrow().as_ref().unwrap().preview),
+            f.view.update(&mut f.cx, |v, _| v
+                .splitter
+                .0
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .preview),
             Some(0.25)
         );
         assert!(f.emitted.borrow().is_empty());
@@ -180,9 +185,9 @@ fn splitter_horizontal_and_vertical_pointer_commit_reprojects_bounds(cx: &mut Te
         ));
         let p = project(&f.dock, f.window, 2, 32.);
         f.view
-            .update(f.cx, |v, cx| v.update_spec(p.spec().clone(), cx))
+            .update(&mut f.cx, |v, cx| v.update_spec(p.spec().clone(), cx))
             .unwrap();
-        f.cx.run_until_parked();
+        f.cx.run_until_parked_with_frame();
         let pane = f.cx.debug_bounds("dock:4:test:w1:split-pane-0").unwrap();
         let actual = f32::from(if horizontal {
             pane.size.width
@@ -237,10 +242,10 @@ fn splitter_escape_blur_deactivation_capture_loss_and_replacement_discard_previe
             4 => {
                 let new = project(&f.dock, f.window, 2, 32.);
                 f.view
-                    .update(f.cx, |v, cx| v.update_spec(new.spec().clone(), cx))
+                    .update(&mut f.cx, |v, cx| v.update_spec(new.spec().clone(), cx))
                     .unwrap();
             }
-            5 => f.view.update(f.cx, |v, cx| {
+            5 => f.view.update(&mut f.cx, |v, cx| {
                 v.host.unmount();
                 v.flush_events(cx);
             }),
@@ -271,9 +276,9 @@ fn splitter_nested_origin_and_transfer_of_capture(cx: &mut TestAppContext) {
         .unwrap();
     let mut p = project(&f.dock, f.window, 2, 20.);
     f.view
-        .update(f.cx, |v, cx| v.update_spec(p.spec().clone(), cx))
+        .update(&mut f.cx, |v, cx| v.update_spec(p.spec().clone(), cx))
         .unwrap();
-    f.cx.run_until_parked();
+    f.cx.run_until_parked_with_frame();
     let child = f.cx.debug_bounds("dock:4:test:w1:split:1-pane-1").unwrap();
     let container = f.cx.debug_bounds("dock:4:test:w1:split-pane-1").unwrap();
     let start = point(child.origin.x, child.center().y);
@@ -336,15 +341,15 @@ fn splitter_hidden_by_parent_tab_drops_capture_without_unmount(cx: &mut TestAppC
         }),
     };
     f.view
-        .update(f.cx, |v, cx| v.update_spec(spec, cx))
+        .update(&mut f.cx, |v, cx| v.update_spec(spec, cx))
         .unwrap();
-    f.cx.run_until_parked();
+    f.cx.run_until_parked_with_frame();
     let (mut end, _) = f.begin(true);
     assert!(f.active());
     f.view
-        .update(f.cx, |v, cx| v.try_select_tab(&outer, 1, cx))
+        .update(&mut f.cx, |v, cx| v.try_select_tab(&outer, 1, cx))
         .unwrap();
-    f.cx.run_until_parked();
+    f.cx.run_until_parked_with_frame();
     assert_eq!(f.emitted.borrow().len(), 1);
     assert!(!f.active());
     assert!(f.cx.debug_bounds("dock:4:test:w1:split-pane-0").is_none());
@@ -388,7 +393,7 @@ fn splitter_accesskit_ranges_are_measured_and_unavailable_handle_is_absent(
         (Axis::Vertical, "Horizontal", 32.),
         (Axis::Horizontal, "Vertical", 100_000.),
     ] {
-        let f = fixture(cx, axis, minimum);
+        let mut f = fixture(cx, axis, minimum);
         f.cx.simulate_accessibility_activation();
         f.cx.update(|w, app| {
             w.refresh();
@@ -411,7 +416,7 @@ fn splitter_accesskit_ranges_are_measured_and_unavailable_handle_is_absent(
         }
         let item = handles.next().unwrap();
         assert!(handles.next().is_none());
-        let ranges = f.view.update(f.cx, |v, _| v.splitter_ranges());
+        let ranges = f.view.update(&mut f.cx, |v, _| v.splitter_ranges());
         let range = ranges.values().next().unwrap();
         assert_eq!(item["orientation"], orientation);
         assert_eq!(item["numeric_value"], range.current);

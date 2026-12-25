@@ -211,7 +211,9 @@ mod tests {
 
     use gpui::TestAppContext;
     use ruviform_ui::image::{ImageFit, ImagePixelFormat, ImageSlotSpec};
-    use ruviform_ui::view::{AttachEpochAllocator, ComponentSpec, ViewHost, ViewSpec};
+    use ruviform_ui::view::{
+        A11ySpec, AttachEpochAllocator, ComponentSpec, ComponentVisualState, ViewHost, ViewSpec,
+    };
     use ruviform_ui::{ViewInstanceId, WindowSpec};
 
     use super::*;
@@ -229,8 +231,8 @@ mod tests {
                 key: "picture".into(),
                 size: None,
                 fit: ImageFit::Contain,
-                visual: Default::default(),
-                a11y: Default::default(),
+                visual: ComponentVisualState::default(),
+                a11y: A11ySpec::default(),
             }),
         })
         .unwrap();

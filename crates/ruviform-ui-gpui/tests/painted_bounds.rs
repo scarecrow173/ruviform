@@ -546,6 +546,7 @@ fn hidden_and_removed_transitions_never_serve_stale_bounds() {
         .update_view(window, dyn_tabs_spec(1))
         .expect("hide button tab");
     observer.settle(|_, _| {});
+    assert!(observer.simulate_scheduled_frame(window).unwrap());
     let hidden = status_of(&observer, window, "dyn.button");
     assert_eq!(hidden.status, PaintedComponentStatus::Hidden);
     assert!(hidden.bounds.is_none(), "hidden serves no stale bounds");
@@ -565,6 +566,7 @@ fn hidden_and_removed_transitions_never_serve_stale_bounds() {
         .update_view(window, dyn_tabs_spec(0))
         .expect("show button tab");
     observer.settle(|_, _| {});
+    assert!(observer.simulate_scheduled_frame(window).unwrap());
     let reshown = status_of(&observer, window, "dyn.button");
     assert_eq!(reshown.status, PaintedComponentStatus::Ready);
     assert!(reshown.bounds.is_some());
@@ -575,6 +577,7 @@ fn hidden_and_removed_transitions_never_serve_stale_bounds() {
         .update_view(window, panel(vec![button("other.button")]))
         .expect("remove button");
     observer.settle(|_, _| {});
+    assert!(observer.simulate_scheduled_frame(window).unwrap());
     let removed = status_of(&observer, window, "dyn.button");
     assert_eq!(removed.status, PaintedComponentStatus::NotMounted);
     assert!(removed.bounds.is_none(), "removed serves no stale bounds");
@@ -610,6 +613,7 @@ fn moved_components_report_current_frame_bounds() {
         .update_view(window, panel(vec![button("move.b"), button("move.a")]))
         .expect("swap order");
     observer.settle(|_, _| {});
+    assert!(observer.simulate_scheduled_frame(window).unwrap());
 
     let a_after = status_of(&observer, window, "move.a")
         .bounds
@@ -781,6 +785,30 @@ fn bound_native_slot_bounds_stay_available() {
         .expect("native slot input target");
     assert_eq!(painted.status, PaintedComponentStatus::Ready);
     assert_current_geometry(&painted);
+
+    let visibility = || surface.spec(slot).unwrap().unwrap().visibility;
+    assert_eq!(visibility(), SlotVisibility::Visible);
+
+    observer
+        .driver()
+        .update_view(window, panel(vec![button("other.button")]))
+        .unwrap();
+    observer.settle(|_, _| {});
+    assert_eq!(visibility(), SlotVisibility::Hidden);
+
+    observer
+        .driver()
+        .update_view(window, panel(vec![native_slot("editor.slot")]))
+        .unwrap();
+    observer.settle(|_, _| {});
+    assert_eq!(visibility(), SlotVisibility::Visible);
+
+    observer
+        .driver_mut()
+        .unbind_native_slot(window, &component)
+        .unwrap();
+    observer.settle(|_, _| {});
+    assert_eq!(visibility(), SlotVisibility::Hidden);
 }
 
 #[test]
