@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use ruviform_ui::view::{A11ySpec, ComponentVisualState, PanelSpec, ViewError};
-use ruviform_ui::{CloseDecision, DriverEvent, WindowLifecycle};
+use ruviform_ui::{CloseDecision, DriverEvent, UiError, WindowLifecycle};
 use ruviform_ui_gpui::{DrawnPlan, ViewMountPin, ViewUpdateError};
 
 use super::{
@@ -236,8 +236,15 @@ fn view_update_distinguishes_unknown_bare_and_destroyed_from_live_sibling() {
         button(),
     );
     let driver = gui.observer().driver();
-    assert!(driver.update_view(unknown, button()).is_err());
-    driver.update_view(bare, button()).unwrap();
+    assert!(matches!(
+        driver.update_view(unknown, button()),
+        Err(UiError::Host { .. })
+    ));
+    assert!(matches!(
+        driver.update_view(bare, button()),
+        Err(UiError::Unsupported { capability, message })
+            if capability == "update_mounted_window" && message == "window has no mounted view"
+    ));
     let cancelled = enqueue(&gui, pin(&a), labelled("cancelled"));
     let sibling = enqueue(&gui, pin(&b), labelled("only sibling updated"));
     gui.observer_mut()
@@ -259,6 +266,10 @@ fn view_update_distinguishes_unknown_bare_and_destroyed_from_live_sibling() {
     assert!(gui.observer().driver().destroyed().contains(&a.window));
     assert_eq!(drawn_label(&gui, b.window), "only sibling updated");
 
+    assert!(matches!(
+        gui.observer().driver().update_view(a.window, button()),
+        Err(UiError::Host { .. })
+    ));
     let retired = enqueue(&gui, pin(&a), button());
     gui.settle().unwrap();
     assert_eq!(
