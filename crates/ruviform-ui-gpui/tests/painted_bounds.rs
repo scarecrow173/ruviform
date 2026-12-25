@@ -785,6 +785,30 @@ fn bound_native_slot_bounds_stay_available() {
         .expect("native slot input target");
     assert_eq!(painted.status, PaintedComponentStatus::Ready);
     assert_current_geometry(&painted);
+
+    let visibility = || surface.spec(slot).unwrap().unwrap().visibility;
+    assert_eq!(visibility(), SlotVisibility::Visible);
+
+    observer
+        .driver()
+        .update_view(window, panel(vec![button("other.button")]))
+        .unwrap();
+    observer.settle(|_, _| {});
+    assert_eq!(visibility(), SlotVisibility::Hidden);
+
+    observer
+        .driver()
+        .update_view(window, panel(vec![native_slot("editor.slot")]))
+        .unwrap();
+    observer.settle(|_, _| {});
+    assert_eq!(visibility(), SlotVisibility::Visible);
+
+    observer
+        .driver_mut()
+        .unbind_native_slot(window, &component)
+        .unwrap();
+    observer.settle(|_, _| {});
+    assert_eq!(visibility(), SlotVisibility::Hidden);
 }
 
 #[test]
