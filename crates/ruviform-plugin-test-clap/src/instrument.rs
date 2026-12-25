@@ -319,15 +319,16 @@ fn probe_note_dialect(events: &mut Events<'_>) {
     let Some(CoreEventSpace::Midi(cc)) = first.as_core_event() else {
         return;
     };
-    let [0xB0, 7, marker] = cc.data() else {
+    let [status @ (0xB0 | 0xB2), 7, marker] = cc.data() else {
         return;
     };
     if first.header().time() != 2 || cc.port_index() != 0 {
         return;
     }
+    let channel = status & 0x0f;
     let target = Pckn::new(
         Match::Specific(0),
-        Match::Specific(2),
+        Match::Specific(u16::from(channel)),
         Match::Specific(60),
         Match::All,
     );
@@ -352,7 +353,7 @@ fn probe_note_dialect(events: &mut Events<'_>) {
         if input.next().is_some() {
             return;
         }
-        let ok = emit_note_dialect_report(events.output, target, marker);
+        let ok = emit_note_dialect_report(events.output, target, channel, marker);
         if !ok {
             return;
         }
@@ -365,6 +366,7 @@ fn probe_note_dialect(events: &mut Events<'_>) {
 fn emit_note_dialect_report(
     output: &mut OutputEvents<'_>,
     target: clack_common::events::Pckn,
+    channel: u8,
     marker: u8,
 ) -> bool {
     use clack_common::events::event_types::{
@@ -374,20 +376,24 @@ fn emit_note_dialect_report(
     let addressed = |id| {
         Pckn::new(
             Match::Specific(0),
-            Match::Specific(2),
+            target.channel,
             Match::Specific(60),
             Match::Specific(id),
         )
     };
     match marker {
         53 | 61 => output
-            .try_push(MidiEvent::new(7, 0, [0x92, 60, 127]))
+            .try_push(MidiEvent::new(7, 0, [0x90 | channel, 60, 127]))
             .is_ok(),
-        54 => output.try_push(MidiEvent::new(7, 0, [0x92, 60, 0])).is_ok(),
+        54 => output
+            .try_push(MidiEvent::new(7, 0, [0x90 | channel, 60, 0]))
+            .is_ok(),
         55 => output.try_push(NoteOnEvent::new(7, target, 1.0)).is_ok(),
         56 => output.try_push(NoteOnEvent::new(7, target, 0.0)).is_ok(),
         57 => output.try_push(NoteOffEvent::new(7, target, 0.0)).is_ok(),
-        58 => output.try_push(MidiEvent::new(7, 0, [0x82, 60, 0])).is_ok(),
+        58 => output
+            .try_push(MidiEvent::new(7, 0, [0x80 | channel, 60, 0]))
+            .is_ok(),
         // The identity-bearing reports have no common v21
         // representation. Choke here is an intentionally unsupported
         // plugin-output event; End must never become a key release.
