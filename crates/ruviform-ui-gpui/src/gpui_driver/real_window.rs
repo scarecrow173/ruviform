@@ -75,7 +75,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -352,6 +352,48 @@ impl CommandGate {
                 Ordering::Acquire,
             )
             .is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+fn recv_ui_reply<T>(rx: &Receiver<T>, timeout: Duration) -> Result<T, RecvTimeoutError> {
+    rx.recv_timeout(timeout)
+}
+
+/// The caller can own a child HWND that GPUI's `ShowWindow` synchronously
+/// messages. Service sent messages without consuming posted events or input.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn recv_ui_reply<T>(rx: &Receiver<T>, timeout: Duration) -> Result<T, RecvTimeoutError> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MSG, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW,
+    };
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(RecvTimeoutError::Timeout);
+        }
+        let reply = rx.recv_timeout(remaining.min(Duration::from_millis(5)));
+        if Instant::now() >= deadline {
+            return Err(RecvTimeoutError::Timeout);
+        }
+        if !matches!(reply, Err(RecvTimeoutError::Timeout)) {
+            return reply;
+        }
+        let mut msg = MSG::default();
+        // SAFETY: The output buffer is local. No locks or session borrows
+        // span this call, which may reenter a caller-owned window procedure.
+        unsafe {
+            PeekMessageW(
+                &raw mut msg,
+                std::ptr::null_mut(),
+                0,
+                0,
+                PM_NOREMOVE | PM_QS_SENDMESSAGE,
+            );
+        }
     }
 }
 
@@ -662,7 +704,7 @@ impl RealOsGuiTest {
         let detail = if sent.is_err() {
             format!("scenario session ended — app thread gone (call at {caller})")
         } else {
-            match rx.recv_timeout(Self::COMMAND_TIMEOUT) {
+            match recv_ui_reply(&rx, Self::COMMAND_TIMEOUT) {
                 Ok(result) => return result,
                 Err(RecvTimeoutError::Timeout) => {
                     let phase = if gate.cancel_if_queued() {
@@ -2613,6 +2655,115 @@ fn direct_idle_slot_hwnd() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn ui_reply_services_sent_messages_without_consuming_posted_messages() {
+        use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, MSG, PM_REMOVE,
+            PeekMessageW, PostMessageW, RegisterClassW, SMTO_BLOCK, SendMessageTimeoutW,
+            UnregisterClassW, WM_APP, WNDCLASSW,
+        };
+
+        const PROBE: u32 = WM_APP + 1;
+        const SENTINEL: u32 = WM_APP + 2;
+        unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            // SAFETY: Windows supplied the callback arguments; no pointers escape.
+            unsafe {
+                if msg == PROBE {
+                    return (GetCurrentThreadId() as usize).cast_signed();
+                }
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+        }
+
+        let name = windows_sys::w!("RuviformReplyProbe");
+        // SAFETY: The class and message-only HWND belong to this test thread.
+        // The static procedure and class name outlive the window.
+        let (hwnd, module, owner) = unsafe {
+            let module = GetModuleHandleW(std::ptr::null());
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                hInstance: module,
+                lpszClassName: name,
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&raw const class), 0);
+            let hwnd = CreateWindowExW(
+                0,
+                name,
+                name,
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                module,
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null());
+            assert_ne!(PostMessageW(hwnd, SENTINEL, 0, 0), 0);
+            (hwnd, module, GetCurrentThreadId())
+        };
+        let target = hwnd as usize;
+        let (tx, rx) = channel();
+        let sender = thread::spawn(move || {
+            let mut result = 0;
+            // SAFETY: The owner keeps the HWND live until join; no message payload.
+            let sent = unsafe {
+                SendMessageTimeoutW(
+                    target as HWND,
+                    PROBE,
+                    0,
+                    0,
+                    SMTO_BLOCK,
+                    1000,
+                    &raw mut result,
+                )
+            };
+            tx.send((sent != 0, result)).unwrap();
+        });
+        let reply = recv_ui_reply(&rx, Duration::from_secs(3));
+        sender.join().unwrap();
+        let mut msg = MSG::default();
+        // SAFETY: The sender has finished and this is the HWND's owner thread.
+        let posted = unsafe {
+            let posted = PeekMessageW(&raw mut msg, hwnd, SENTINEL, SENTINEL, PM_REMOVE);
+            DestroyWindow(hwnd);
+            UnregisterClassW(name, module);
+            posted
+        };
+        assert_eq!(reply, Ok((true, owner as usize)));
+        assert_ne!(posted, 0);
+        assert_eq!(msg.message, SENTINEL);
+        let (next, rx) = channel();
+        next.send(42).unwrap();
+        assert_eq!(recv_ui_reply(&rx, Duration::from_secs(1)), Ok(42));
+        drop(next);
+        assert_eq!(
+            recv_ui_reply(&rx, Duration::from_secs(1)),
+            Err(RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn ui_reply_timeout_preserves_queued_cancellation() {
+        let (_tx, rx) = channel::<()>();
+        let gate = CommandGate::default();
+        let timeout = Duration::from_millis(40);
+        let start = Instant::now();
+        assert_eq!(recv_ui_reply(&rx, timeout), Err(RecvTimeoutError::Timeout));
+        assert!(start.elapsed() >= timeout);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(gate.cancel_if_queued());
+        assert!(!gate.start());
+    }
 
     #[test]
     fn command_gate_cancels_queued_work_but_does_not_claim_to_interrupt_running_work() {
