@@ -489,8 +489,12 @@ impl GpuiObserver {
 
     /// Sets text on the simulated platform clipboard, not the OS clipboard.
     pub fn set_clipboard_text(&self, text: String) {
-        self.cx
-            .update(|app| app.write_to_clipboard(ClipboardItem::new_string(text)));
+        self.cx.update(|app| {
+            app.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(text),
+            );
+        });
     }
 
     /// Focuses the value control `key` (Fader/Seek/Knob/Toggle) in

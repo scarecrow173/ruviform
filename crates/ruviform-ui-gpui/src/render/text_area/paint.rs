@@ -179,3 +179,35 @@ fn shape(text: &str, palette: &ViewPalette, w: &Window) -> ShapedLine {
     w.text_system()
         .shape_line(text.to_owned().into(), font_size, &[run], None)
 }
+
+#[test]
+fn page_scroll_uses_the_same_canvas_until_repaint() {
+    use super::{ComponentKey, PaintedBoundsStore, ScrollDelta, area_scroll_delta};
+
+    let key = ComponentKey::from("body");
+    let mut bounds = PaintedBoundsStore::default();
+    let mut viewport = Viewport::default();
+    let pages = ScrollDelta::Pages(point(-0.5, -1.0));
+    assert_eq!(area_scroll_delta(&bounds, &key, pages, px(16.)), None);
+    for (delta, expected) in [
+        (ScrollDelta::Lines(point(1., -2.)), point(px(16.), px(-32.))),
+        (
+            ScrollDelta::Pixels(point(px(3.), px(-5.))),
+            point(px(3.), px(-5.)),
+        ),
+    ] {
+        assert_eq!(
+            area_scroll_delta(&bounds, &key, delta, px(16.)),
+            Some(expected)
+        );
+    }
+    bounds.note_rendered(&key);
+    bounds.record(
+        &key,
+        Bounds::new(point(px(30.), px(40.)), size(px(240.), px(80.))),
+    );
+    for _ in 0..2 {
+        viewport.scroll(area_scroll_delta(&bounds, &key, pages, px(16.)).unwrap());
+    }
+    assert_eq!(viewport.offset, point(px(240.), px(160.)));
+}

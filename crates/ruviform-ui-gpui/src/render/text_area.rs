@@ -6,12 +6,27 @@ use super::{
     MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Range, RvfView, Styled,
     Subscription, UTF16Selection, ViewHost, Window, canvas, div, px,
 };
-use gpui::{ElementInputHandler, IntoElement, MouseDownEvent, ScrollEvent};
+use crate::painted::PaintedBoundsStore;
+use gpui::{ElementInputHandler, IntoElement, MouseDownEvent, ScrollDelta, ScrollEvent};
 use paint::Viewport;
 use ruviform_ui::dock::ViewInstanceId;
 use ruviform_ui::text_edit::{EditOp, TextAreaSpec, TextDraft, TextSelection};
 use ruviform_ui::view::AttachEpoch;
 use std::{borrow::Cow, cell::RefCell, rc::Rc};
+
+fn area_scroll_delta(
+    bounds: &PaintedBoundsStore,
+    key: &ComponentKey,
+    delta: ScrollDelta,
+    line_height: Pixels,
+) -> Option<Point<Pixels>> {
+    // Scrolling clears shaped rows, but the painted canvas still sizes later page events.
+    let viewport_size = match delta {
+        ScrollDelta::Pages(_) => bounds.bounds_of(key)?.size,
+        ScrollDelta::Pixels(_) | ScrollDelta::Lines(_) => gpui::Size::default(),
+    };
+    Some(delta.pixel_delta(line_height, viewport_size))
+}
 
 /// Exactly representable offsets only. Rounding would split a surrogate
 /// or mutate the wrong byte range when an upstream cursor is invalid.
@@ -519,6 +534,23 @@ impl RvfView {
         }
     }
 
+    fn scroll_area(
+        &self,
+        key: &ComponentKey,
+        ev: &ScrollEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(area) = self.areas.get(key)
+            && let Some(delta) =
+                area_scroll_delta(&self.bounds.borrow(), key, ev.delta, window.line_height())
+        {
+            area.viewport.borrow_mut().scroll(delta);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     pub(super) fn area_element(
         &mut self,
         spec: &TextAreaSpec,
@@ -606,13 +638,7 @@ impl RvfView {
                 }),
             )
             .on_scroll(cx.listener(move |v, ev: &ScrollEvent, window, cx| {
-                if let Some(a) = v.areas.get(&wheel) {
-                    a.viewport
-                        .borrow_mut()
-                        .scroll(ev.delta.pixel_delta(window.line_height()));
-                    cx.stop_propagation();
-                    cx.notify();
-                }
+                v.scroll_area(&wheel, ev, window, cx);
             }))
             .on_key_down(
                 cx.listener(move |v, ev, window, cx| v.area_key_down(&key, ev, window, cx)),

@@ -20,7 +20,7 @@ fn spec() -> ViewSpec {
 
 fn frame(pixels: [[u8; 4]; 4]) -> CpuImage {
     let mut bytes = Vec::new();
-    for row in pixels.chunks_exact(2) {
+    for row in pixels.as_chunks::<2>().0 {
         bytes.extend_from_slice(&row[0]);
         bytes.extend_from_slice(&row[1]);
         bytes.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]); // padding must not reach the next row
@@ -54,7 +54,7 @@ pub(super) fn exercise() {
     let out = Rc::clone(&delivered);
     gui.driver()
         .bind_image_slot(pin, "picture".into(), move |result| {
-            *out.borrow_mut() = Some(result)
+            *out.borrow_mut() = Some(result);
         });
     gui.settle(|_, _| {});
     let port = delivered.take().unwrap().unwrap();
@@ -114,7 +114,7 @@ pub(super) fn exercise() {
     let replacement = mount("replacement");
     gui.driver()
         .queue_view_update(pin, replacement.host.spec().unwrap().clone(), |r| {
-            r.unwrap()
+            r.unwrap();
         });
     gui.settle(|_, _| {});
     assert_eq!(port.present(Some(frame(a))), Err(ImagePortError::Retired));

@@ -56,7 +56,7 @@ fn u16_boundaries_and_multi_line_navigation_are_exact() {
 
 #[gpui::test]
 fn mark_is_provisional_until_single_commit_and_undo(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, _| {
+    let (view, ref mut cx) = cx.add_window_view(|_, _| {
         RvfView::new(host(), ViewPalette::fallback(), |_| {
             panic!("unexpected intent")
         })
@@ -124,7 +124,7 @@ fn mark_is_provisional_until_single_commit_and_undo(cx: &mut TestAppContext) {
 fn painted_rows_and_keys_share_one_draft_and_send_only_on_explicit_commit(cx: &mut TestAppContext) {
     let out = Rc::new(RefCell::new(Vec::new()));
     let sink = out.clone();
-    let (view, cx) = cx.add_window_view(|_, _| {
+    let (view, ref mut cx) = cx.add_window_view(|_, _| {
         RvfView::new(host(), ViewPalette::fallback(), move |i| {
             sink.borrow_mut().push(i);
         })
@@ -175,10 +175,10 @@ fn painted_rows_and_keys_share_one_draft_and_send_only_on_explicit_commit(cx: &m
 
 #[gpui::test]
 fn replacement_and_detach_invalidate_composition_without_affecting_twin(cx: &mut TestAppContext) {
-    let (view, left) =
+    let (view, ref mut left) =
         cx.add_window_view(|_, _| RvfView::new(host(), ViewPalette::fallback(), |_| panic!()));
     let mut app_copy = left.cx.clone();
-    let (twin, right) = app_copy
+    let (twin, ref mut right) = app_copy
         .add_window_view(|_, _| RvfView::new(host(), ViewPalette::fallback(), |_| panic!()));
     left.run_until_parked();
     right.run_until_parked();
@@ -192,7 +192,7 @@ fn replacement_and_detach_invalidate_composition_without_affecting_twin(cx: &mut
             assert_eq!(v.host.text_draft(&key()).unwrap().text(), "new");
         });
     });
-    left.run_until_parked();
+    left.run_until_parked_with_frame();
     left.update(|w, app| {
         view.update(app, |v, cx| {
             w.focus(&v.areas[&key()].focus, cx);
@@ -221,7 +221,7 @@ fn replacement_and_detach_invalidate_composition_without_affecting_twin(cx: &mut
 
 #[gpui::test]
 fn explicit_mark_replacement_blur_and_read_only_are_non_destructive(cx: &mut TestAppContext) {
-    let (view, cx) =
+    let (view, ref mut cx) =
         cx.add_window_view(|_, _| RvfView::new(host(), ViewPalette::fallback(), |_| panic!()));
     cx.run_until_parked();
     cx.update(|window, app| {
@@ -240,9 +240,9 @@ fn explicit_mark_replacement_blur_and_read_only_are_non_destructive(cx: &mut Tes
             v.replace_and_mark_text_in_range(Some(1..3), "消", None, window, cx);
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(Window::blur);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|window, app| {
         view.update(app, |v, cx| {
             window.focus(&v.areas[&key()].focus, cx);

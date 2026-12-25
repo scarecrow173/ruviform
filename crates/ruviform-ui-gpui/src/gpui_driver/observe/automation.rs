@@ -139,6 +139,22 @@ impl GpuiObserver {
             .ok_or(ScenarioError::NoSuchWindow { window })
     }
 
+    /// Deliver one already scheduled display tick to this test window.
+    /// Returns false if nothing was scheduled. Does not refresh or advance time.
+    ///
+    /// # Errors
+    /// Window operations are pending or the window is no longer live.
+    pub fn simulate_scheduled_frame(&self, window: WindowId) -> Result<bool, ScenarioError> {
+        let handle = self.idle_window(window)?;
+        let target = self
+            .cx
+            .context()
+            .platform()
+            .window(handle)
+            .ok_or(ScenarioError::NoSuchWindow { window })?;
+        Ok(target.simulate_scheduled_frame())
+    }
+
     /// Draw the current mounted view and collect a whole-view snapshot in
     /// the live session. Does not apply queued driver operations. Settle
     /// after mounting, updating and delivering receipts first.

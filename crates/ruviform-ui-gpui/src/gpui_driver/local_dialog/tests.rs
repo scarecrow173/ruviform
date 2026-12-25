@@ -82,13 +82,13 @@ fn local_dialog_picker_selection_and_dismissal_are_typed() {
     let pin = reserve(&mut driver, 1);
     turn(&mut driver, &mut cx);
     let first = chooser(&driver, pin, PathDialogRequest::Files);
-    assert!(!cx.did_prompt_for_paths());
+    assert!(!cx.platform().did_prompt_for_paths());
     turn(&mut driver, &mut cx);
-    assert!(cx.did_prompt_for_paths());
+    assert!(cx.platform().did_prompt_for_paths());
     assert!(first.borrow().is_empty());
     let root = std::env::current_dir().unwrap();
     let expected = vec![root.join("second"), root.join("first")];
-    cx.simulate_path_prompt_response(|options| {
+    cx.platform().simulate_path_prompt_response(|options| {
         assert!(options.files && !options.directories && options.multiple);
         Some(expected.clone())
     });
@@ -98,8 +98,8 @@ fn local_dialog_picker_selection_and_dismissal_are_typed() {
 
     let second = chooser(&driver, pin, PathDialogRequest::Directory);
     turn(&mut driver, &mut cx);
-    assert!(cx.did_prompt_for_paths());
-    cx.simulate_path_prompt_response(|options| {
+    assert!(cx.platform().did_prompt_for_paths());
+    cx.platform().simulate_path_prompt_response(|options| {
         assert!(!options.files && options.directories && !options.multiple);
         None
     });
@@ -123,7 +123,7 @@ fn local_dialog_confirmation_named_buttons_and_single_owner_slot() {
     );
     turn(&mut driver, &mut cx);
     assert_eq!(
-        cx.pending_prompt(),
+        cx.platform().pending_prompt(),
         Some((
             "Apply fixture choices?".into(),
             "Only these already shown rows.".into()
@@ -134,15 +134,15 @@ fn local_dialog_confirmation_named_buttons_and_single_owner_slot() {
         Err(LocalDialogError::Busy)
     );
     assert!(approve.borrow().is_empty());
-    cx.simulate_prompt_answer("Apply");
+    cx.platform().simulate_prompt_answer("Apply");
     turn(&mut driver, &mut cx);
     assert_eq!(*approve.borrow(), [Ok(ConfirmationDialogAnswer::Confirmed)]);
-    assert!(!cx.has_pending_prompt());
+    assert!(!cx.platform().has_pending_prompt());
 
     let decline = confirmation(&driver, second);
     turn(&mut driver, &mut cx);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Keep previous");
+    assert!(cx.platform().has_pending_prompt());
+    cx.platform().simulate_prompt_answer("Keep previous");
     turn(&mut driver, &mut cx);
     assert_eq!(*decline.borrow(), [Ok(ConfirmationDialogAnswer::Cancelled)]);
 }
@@ -160,7 +160,7 @@ fn local_dialog_wrong_mount_refuses_before_asking_gpui() {
     };
     let result = confirmation(&driver, wrong);
     turn(&mut driver, &mut cx);
-    assert!(!cx.has_pending_prompt());
+    assert!(!cx.platform().has_pending_prompt());
     assert_eq!(*result.borrow(), [Err(LocalDialogError::MountMismatch)]);
 }
 
@@ -172,7 +172,7 @@ fn local_dialog_before_ready_refuses_without_deferral() {
     let _create = driver.inner.borrow_mut().ops.pop_front().unwrap();
     let result = chooser(&driver, pin, PathDialogRequest::File);
     cx.update(|app| drain(&driver.inner, &driver, app));
-    assert!(!cx.did_prompt_for_paths());
+    assert!(!cx.platform().did_prompt_for_paths());
     assert_eq!(*result.borrow(), [Err(LocalDialogError::ViewNotMounted)]);
 }
 
@@ -184,7 +184,7 @@ fn local_dialog_old_affirmative_reply_does_not_follow_remount() {
     turn(&mut driver, &mut cx);
     let reply = confirmation(&driver, original);
     turn(&mut driver, &mut cx);
-    assert!(cx.has_pending_prompt());
+    assert!(cx.platform().has_pending_prompt());
 
     let view = driver.view_for_test(&mut cx, original.window).unwrap();
     let next = cx.update(|app| {
@@ -201,13 +201,13 @@ fn local_dialog_old_affirmative_reply_does_not_follow_remount() {
         })
     });
     assert_ne!(next.generation, original.generation);
-    cx.simulate_prompt_answer("Apply");
+    cx.platform().simulate_prompt_answer("Apply");
     turn(&mut driver, &mut cx);
     assert_eq!(*reply.borrow(), [Err(LocalDialogError::MountMismatch)]);
 
     let fresh = confirmation(&driver, next);
     turn(&mut driver, &mut cx);
-    cx.simulate_prompt_answer("Keep previous");
+    cx.platform().simulate_prompt_answer("Keep previous");
     turn(&mut driver, &mut cx);
     assert_eq!(*fresh.borrow(), [Ok(ConfirmationDialogAnswer::Cancelled)]);
     assert_eq!(reply.borrow().len(), 1);
@@ -232,7 +232,7 @@ fn local_dialog_close_veto_cannot_restore_either_retired_request() {
     for native in [false, true] {
         let reply = confirmation(&driver, pin);
         driver.settle_for_test(&mut cx, veto);
-        assert!(cx.has_pending_prompt());
+        assert!(cx.platform().has_pending_prompt());
         if native {
             assert!(!on_should_close(&driver.inner, &driver, pin.window));
         } else {
@@ -247,7 +247,7 @@ fn local_dialog_close_veto_cannot_restore_either_retired_request() {
             )),
             Err(LocalDialogError::Busy)
         );
-        cx.simulate_prompt_answer("Apply");
+        cx.platform().simulate_prompt_answer("Apply");
         turn(&mut driver, &mut cx);
         assert_eq!(*reply.borrow(), [Err(LocalDialogError::WindowClosing)]);
     }
@@ -262,19 +262,19 @@ fn local_dialog_destroyed_owner_never_gets_late_chosen_paths() {
     turn(&mut driver, &mut cx);
     let reply = chooser(&driver, destroyed, PathDialogRequest::File);
     turn(&mut driver, &mut cx);
-    assert!(cx.did_prompt_for_paths());
+    assert!(cx.platform().did_prompt_for_paths());
     driver.destroy_window(destroyed.window).unwrap();
     turn(&mut driver, &mut cx);
     assert!(!driver.windows().contains(&destroyed.window));
     assert!(driver.windows().contains(&survivor.window));
-    cx.simulate_path_prompt_response(|_| {
+    cx.platform().simulate_path_prompt_response(|_| {
         Some(vec![std::env::current_dir().unwrap().join("chosen")])
     });
     turn(&mut driver, &mut cx);
     assert_eq!(*reply.borrow(), [Err(LocalDialogError::WindowUnavailable)]);
     let fresh = confirmation(&driver, survivor);
     turn(&mut driver, &mut cx);
-    cx.simulate_prompt_answer("Apply");
+    cx.platform().simulate_prompt_answer("Apply");
     turn(&mut driver, &mut cx);
     assert_eq!(*fresh.borrow(), [Ok(ConfirmationDialogAnswer::Confirmed)]);
 }
@@ -296,7 +296,7 @@ fn local_dialog_stale_internal_receipt_cannot_clear_active_lease() {
         )),
         Err(LocalDialogError::MountMismatch),
     );
-    cx.simulate_prompt_answer("Apply");
+    cx.platform().simulate_prompt_answer("Apply");
     turn(&mut driver, &mut cx);
     assert_eq!(*reply.borrow(), [Ok(ConfirmationDialogAnswer::Confirmed)]);
 }
@@ -319,7 +319,7 @@ fn local_dialog_requested_during_close_never_opens_after_veto() {
         }
     });
     assert!(driver.windows().contains(&pin.window));
-    assert!(!cx.has_pending_prompt());
+    assert!(!cx.platform().has_pending_prompt());
     assert_eq!(*reply.borrow(), [Err(LocalDialogError::WindowClosing)]);
 }
 
@@ -334,12 +334,13 @@ fn local_dialog_invalid_chooser_result_does_not_leave_slot_occupied() {
     // The pinned GPUI test platform panics before delivering multiple
     // files to a single-file picker. An empty positive response reaches
     // the real adapter; the neutral tests separately cover excess paths.
-    cx.simulate_path_prompt_response(|_| Some(Vec::new()));
+    cx.platform()
+        .simulate_path_prompt_response(|_| Some(Vec::new()));
     turn(&mut driver, &mut cx);
     assert_eq!(*reply.borrow(), [Err(LocalDialogError::InvalidSelection)]);
     let next = confirmation(&driver, pin);
     turn(&mut driver, &mut cx);
-    cx.simulate_prompt_answer("Keep previous");
+    cx.platform().simulate_prompt_answer("Keep previous");
     turn(&mut driver, &mut cx);
     assert_eq!(*next.borrow(), [Ok(ConfirmationDialogAnswer::Cancelled)]);
 }
@@ -369,10 +370,10 @@ fn local_dialog_drained_callback_can_queue_next_owned_request() {
         })
         .unwrap();
     turn(&mut driver, &mut cx);
-    cx.simulate_path_prompt_response(|_| None);
+    cx.platform().simulate_path_prompt_response(|_| None);
     turn(&mut driver, &mut cx);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Apply");
+    assert!(cx.platform().has_pending_prompt());
+    cx.platform().simulate_prompt_answer("Apply");
     turn(&mut driver, &mut cx);
     assert_eq!(*out.borrow(), [Ok(ConfirmationDialogAnswer::Confirmed)]);
 }

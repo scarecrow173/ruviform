@@ -579,6 +579,10 @@ mod clients {
     }
 
     fn release(s: &mut Session, from: WindowId, view: u64, to: WindowId, anchor: u64) {
+        // Both clients must register their latest layout before capture starts.
+        for window in [from, to] {
+            s.ui.simulate_scheduled_frame(window).unwrap();
+        }
         let (x, y) = center(header(&s.frame(from), view));
         s.send(from, Input::MouseDown { x, y });
         let target = leaf(&s.frame(to), anchor).body();

@@ -151,7 +151,7 @@ fn appearance_changes_only_its_window_and_preserves_pending_edits(cx: &mut TestA
                 cx.notify();
             }
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         v.update(cx, |v, _| {
             assert_eq!(v.palette.accent, expected);
             assert_eq!((v.host.attach_epoch(), v.host.generation()), pin);
@@ -166,7 +166,7 @@ fn appearance_changes_only_its_window_and_preserves_pending_edits(cx: &mut TestA
     driver.post_event(w, &Event::result_ok(command, json!({"status":"applied"})));
     driver.settle_for_test(cx, |_, _| {});
     v.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(view_phase(&v, cx), CommandPhase::Applied);
     driver.destroy_window(w).unwrap();
     driver.settle_for_test(cx, |_, _| {});

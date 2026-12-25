@@ -1,8 +1,11 @@
 use super::*;
 use ruviform_ui::{
     DockExternalAuthority, DockExternalDecision, DockExternalFailure, DockExternalMount,
-    DockExternalRelocator, DockExternalRequest, DockExternalRollback, DockHostStamp, UiError,
+    DockExternalRelocator, DockExternalRequest, DockExternalRollback, DockHostStamp, DropZone,
+    UiError,
 };
+use ruviform_ui_gpui::{DockDesktop, OsWindowGeometry, SimulatedFrame, SimulatedInput as Input};
+use ruviform_ui_test::ScenarioTarget;
 use std::cell::Cell;
 
 type Publication = Rc<RefCell<Option<Result<MoveReport, DockExternalFailure>>>>;
@@ -346,41 +349,35 @@ fn external_expiry_retires_only_empty_provisional_window() {
     assert!(!app.authority.borrow().workspace.is_transferring(id(2)));
 }
 
+fn dock_frame(app: &mut External, window: WindowId) -> SimulatedFrame {
+    let v = app.observer.observe(window).unwrap();
+    app.observer
+        .inspect_frame(&ScenarioTarget {
+            window,
+            view: v.view,
+            attach_epoch: v.attach_epoch,
+            generation: v.generation,
+            component: None,
+        })
+        .unwrap()
+}
+
+fn simulate_dock_input(app: &mut External, window: WindowId, op: Input) {
+    let f = dock_frame(app, window);
+    app.observer.simulate(&f, op).unwrap();
+    app.observer.settle(|_, _| {});
+}
+
 // This is actual GPUI element capture and simulated desktop geometry, not
 // an OS pointer or a physical multi-monitor claim.
 #[test]
 fn captured_release_uses_external_model_and_exact_target_once() {
-    use ruviform_ui::DropZone;
-    use ruviform_ui_gpui::{
-        DockDesktop, OsWindowGeometry, SimulatedFrame, SimulatedInput as Input,
-    };
-    use ruviform_ui_test::ScenarioTarget;
-
-    fn frame(app: &mut External, window: WindowId) -> SimulatedFrame {
-        let v = app.observer.observe(window).unwrap();
-        app.observer
-            .inspect_frame(&ScenarioTarget {
-                window,
-                view: v.view,
-                attach_epoch: v.attach_epoch,
-                generation: v.generation,
-                component: None,
-            })
-            .unwrap()
-    }
-
-    fn input(app: &mut External, window: WindowId, op: Input) {
-        let f = frame(app, window);
-        app.observer.simulate(&f, op).unwrap();
-        app.observer.settle(|_, _| {});
-    }
-
     let mut app = External::new(false, false);
     let (source, destination) = (app.source, app.destination);
     let clients = [(source, 0), (destination, 4096)]
         .into_iter()
         .map(|(window, x)| {
-            let [width, height] = frame(&mut app, window).viewport;
+            let [width, height] = dock_frame(&mut app, window).viewport;
             #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let g = OsWindowGeometry {
                 origin_x: x,
@@ -400,11 +397,11 @@ fn captured_release_uses_external_model_and_exact_target_once() {
             floating: None,
         }))
         .unwrap();
-    let leaf = &frame(&mut app, source).leaves[0];
+    let leaf = &dock_frame(&mut app, source).leaves[0];
     let press = leaf.headers()[leaf.views().iter().position(|v| *v == id(2)).unwrap()];
-    let body = frame(&mut app, destination).leaves[0].body();
+    let body = dock_frame(&mut app, destination).leaves[0].body();
     let (x, y) = (4096. + body.x + body.width / 2., body.y + body.height / 2.);
-    input(
+    simulate_dock_input(
         &mut app,
         source,
         Input::MouseDown {
@@ -412,8 +409,8 @@ fn captured_release_uses_external_model_and_exact_target_once() {
             y: press.y + press.height / 2.,
         },
     );
-    assert!(frame(&mut app, source).captured);
-    input(&mut app, source, Input::CapturedMove { x, y });
+    assert!(dock_frame(&mut app, source).captured);
+    simulate_dock_input(&mut app, source, Input::CapturedMove { x, y });
     let expected = DockTarget::Zone {
         window: destination,
         anchor: id(3),
@@ -423,7 +420,7 @@ fn captured_release_uses_external_model_and_exact_target_once() {
         app.observer.driver().dock_preview(),
         Some(DockDestination::Redock(expected))
     );
-    input(&mut app, source, Input::CapturedUp { x, y });
+    simulate_dock_input(&mut app, source, Input::CapturedUp { x, y });
     let endpoints = [app.stamp(source), app.stamp(destination)];
     let mount = {
         let Authority { workspace, dock } = &mut *app.authority.borrow_mut();

@@ -46,6 +46,8 @@ mod gpui_driver {
     pub mod capture;
     mod dock_commit;
     mod fixed_theme;
+    #[cfg(all(test, windows, any(feature = "gpui-test", feature = "real-scenario")))]
+    mod idle_slot;
     pub use fixed_theme::FixedThemeTarget;
     mod local_dialog;
     mod mounted_action;
@@ -209,6 +211,9 @@ mod gpui_driver {
         UpdateView {
             id: WindowId,
             spec: Box<ViewSpec>,
+        },
+        InvalidateNativeSlots {
+            id: WindowId,
         },
         Focus {
             id: WindowId,
@@ -504,7 +509,7 @@ mod gpui_driver {
         }
 
         /// Binds a mounted view's `NativeSlot` component (`key`) to a
-        /// live [`SurfaceSlotId`] — after this, the view projects its
+        /// live [`SurfaceSlotId`] and schedules a repaint. The view projects its
         /// laid-out bounds, ancestor clip, and painted/suppressed
         /// state onto `slot` each frame.
         ///
@@ -578,10 +583,14 @@ mod gpui_driver {
                 }
             }
             bindings.borrow_mut().insert(key, slot);
+            self.inner
+                .borrow_mut()
+                .ops
+                .push_back(Op::InvalidateNativeSlots { id: window });
             Ok(())
         }
 
-        /// Removes `key`'s slot binding. The next painted frame
+        /// Removes `key`'s slot binding and schedules a repaint. The next frame
         /// suppresses the slot (`Hidden`) — releasing the slot itself
         /// stays the consumer's call on [`Self::surface`].
         ///
@@ -601,6 +610,10 @@ mod gpui_driver {
                     "component key {key} has no surface-slot binding"
                 )));
             }
+            self.inner
+                .borrow_mut()
+                .ops
+                .push_back(Op::InvalidateNativeSlots { id: window });
             Ok(())
         }
 
@@ -1894,7 +1907,9 @@ mod gpui_driver {
     fn next_applicable_op(inner: &RefCell<Inner>, pending: &mut VecDeque<Op>) -> Option<Op> {
         loop {
             let op = inner.borrow_mut().ops.pop_front()?;
-            if let Op::Resize { id, .. } | Op::UpdateView { id, .. } = &op
+            if let Op::Resize { id, .. }
+            | Op::UpdateView { id, .. }
+            | Op::InvalidateNativeSlots { id } = &op
                 && inner
                     .borrow()
                     .windows
@@ -2038,6 +2053,12 @@ mod gpui_driver {
                         // (`ViewHost::update` contract); the next frame
                         // keeps the previous projection.
                         let _ = view.update(cx, |v, cx| v.update_spec(*spec, cx));
+                    }
+                }
+                Op::InvalidateNativeSlots { id } => {
+                    let view = inner.borrow().windows.get(&id).and_then(|s| s.view.clone());
+                    if let Some(view) = view {
+                        view.update(cx, |_, cx| cx.notify());
                     }
                 }
                 Op::Focus { id, focused } => {
@@ -2639,7 +2660,7 @@ mod gpui_driver {
             post_fixture_events(&mut driver, id, 80..120);
             driver.settle_turn(&mut cx, |_, _| {});
             assert!(!driver.inner.borrow().windows.contains_key(&id));
-            assert!(driver.windows().is_empty());
+            assert_eq!(driver.windows(), [] as [WindowId; 0]);
         }
 
         #[test]

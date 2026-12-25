@@ -299,7 +299,7 @@ mod tests {
         host.drain_events();
         let count = Rc::new(std::cell::Cell::new(0));
         let sink = count.clone();
-        let (view, cx) = cx.add_window_view(|_, _| {
+        let (view, ref mut cx) = cx.add_window_view(|_, _| {
             RvfView::new(host, ViewPalette::fallback(), move |_| {
                 sink.set(sink.get() + 1);
             })

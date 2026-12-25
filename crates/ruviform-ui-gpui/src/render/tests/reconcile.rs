@@ -33,7 +33,7 @@ fn full_delta_releases_evicted_removals_and_bounds_the_registry(cx: &mut TestApp
             .any(|e| matches!(e,ViewEvent::Op(ProjectionOp::Removed{key:k}) if k==&key))
     );
 
-    let (view, cx) =
+    let (view, ref mut cx) =
         cx.add_window_view(|_, _| RvfView::new(host_with_fader(), ViewPalette::fallback(), |_| {}));
     cx.run_until_parked();
     view.update(cx, |v, cx| {
@@ -52,7 +52,7 @@ fn full_delta_releases_evicted_removals_and_bounds_the_registry(cx: &mut TestApp
         view.update(cx, |v, cx| {
             v.update_spec(tree(vec![fader_spec(&name)]), cx).unwrap();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |v, _| {
             assert_eq!(v.control_focus.len(), 1);
             assert!(v.control_focus.contains_key(&ComponentKey(name)));
@@ -72,7 +72,7 @@ fn full_delta_releases_evicted_removals_and_bounds_the_registry(cx: &mut TestApp
 fn only_the_live_gesture_survives_spec_updates(cx: &mut TestAppContext) {
     let log = Rc::new(RefCell::new(Vec::<Intent>::new()));
     let sink = log.clone();
-    let (view, cx) = cx.add_window_view(|_, _| {
+    let (view, ref mut cx) = cx.add_window_view(|_, _| {
         RvfView::new(host_with_fader(), ViewPalette::fallback(), move |i| {
             sink.borrow_mut().push(i);
         })
@@ -141,7 +141,7 @@ fn only_the_live_gesture_survives_spec_updates(cx: &mut TestAppContext) {
 /// handle, even though the key and component type are unchanged.
 #[gpui::test]
 fn revoking_tab_selection_drops_focus_without_emitting(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, _| {
+    let (view, ref mut cx) = cx.add_window_view(|_, _| {
         RvfView::new(host_with_selectable_tabs(), ViewPalette::fallback(), |_| {
             panic!("unexpected selection")
         })
@@ -196,7 +196,7 @@ fn input_survives_label_changes_but_not_a_kind_swap(cx: &mut TestAppContext) {
     let mut host = host_with_fader();
     host.update(input("Title"), host.generation()).unwrap();
     host.drain_events();
-    let (view, cx) = cx.add_window_view(|_, _| {
+    let (view, ref mut cx) = cx.add_window_view(|_, _| {
         RvfView::new(host, ViewPalette::fallback(), |_| {
             panic!("unexpected submit")
         })
@@ -221,7 +221,7 @@ fn input_survives_label_changes_but_not_a_kind_swap(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| {
         v.update_spec(input("New"), cx).unwrap();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|window, app| {
         let v = view.read(app);
         assert_eq!(v.focused_input_key(window), None);

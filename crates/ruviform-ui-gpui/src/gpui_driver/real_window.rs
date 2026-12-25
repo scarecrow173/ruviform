@@ -2344,22 +2344,11 @@ impl RealOsGuiTest {
         slot: SurfaceSlotId,
     ) -> Result<(), ScenarioError> {
         self.call(move |reply| {
-            Box::new(move |_inner, driver, cx| {
+            Box::new(move |_inner, driver, _cx| {
                 let mut driver_mut = driver.clone();
                 let result = driver_mut
                     .bind_native_slot(window, key, slot)
                     .map_err(ScenarioError::from);
-                if result.is_ok()
-                    && let Some(view) = driver.view_of(cx, window)
-                {
-                    // The bindings map is read live each frame, but
-                    // GPUI only repaints on invalidation — without
-                    // this notify a static view would never paint the
-                    // newly bound `NativeSlot`, so
-                    // `project_slot_frame` would never run and the
-                    // slot would stay `Hidden` forever.
-                    view.update(cx, |_, cx| cx.notify());
-                }
                 let _ = reply.send(Ok(result));
             })
         })?
@@ -2378,19 +2367,11 @@ impl RealOsGuiTest {
         key: ComponentKey,
     ) -> Result<(), ScenarioError> {
         self.call(move |reply| {
-            Box::new(move |_inner, driver, cx| {
+            Box::new(move |_inner, driver, _cx| {
                 let mut driver_mut = driver.clone();
                 let result = driver_mut
                     .unbind_native_slot(window, &key)
                     .map_err(ScenarioError::from);
-                if result.is_ok()
-                    && let Some(view) = driver.view_of(cx, window)
-                {
-                    // Same invalidation as `bind_native_slot` — the
-                    // next painted frame must run
-                    // `suppress_unpainted_slots` to hide the slot.
-                    view.update(cx, |_, cx| cx.notify());
-                }
                 let _ = reply.send(Ok(result));
             })
         })?
@@ -2551,6 +2532,82 @@ impl RealOsGuiTest {
 /// capture, so no real container exists there even on Windows.
 fn native_dock_backend_available() -> bool {
     surface::BACKEND_AVAILABLE && !cfg!(feature = "gpui-test")
+}
+
+#[cfg(all(test, windows, not(feature = "gpui-test")))]
+#[test]
+#[ignore = "requires an interactive Win32 desktop"]
+fn direct_idle_slot_hwnd() {
+    use super::idle_slot::{key, mount, spec};
+    use ruviform_ui::SlotVisibility;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+
+    #[allow(unsafe_code)]
+    fn observe(token: u64) -> (bool, i32, i32) {
+        let hwnd = token as _;
+        let mut rect = RECT::default();
+        // SAFETY: the slot lease is live and rect is writable.
+        unsafe {
+            assert_ne!(GetWindowRect(hwnd, &raw mut rect), 0);
+            (
+                IsWindowVisible(hwnd) != 0,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            )
+        }
+    }
+
+    let mount = RealWindowMount {
+        window: WindowSpec::default(),
+        view: mount(),
+    };
+    RealOsGuiTest::run(vec![mount], RealWindowOptions::default(), |gui| {
+        let window = gui.windows()[0];
+        let slot = gui.declare_native_slot(spec(window)).unwrap();
+        let lease = gui.lease_native_slot(slot).unwrap();
+        let token = gui.native_container_token(slot).unwrap().unwrap();
+        gui.settle_n(12).unwrap();
+        assert!(!observe(token).0);
+        gui.call(move |reply| {
+            Box::new(move |_, driver, _| {
+                let _ = reply.send(
+                    driver
+                        .clone()
+                        .bind_native_slot(window, key(), slot)
+                        .map_err(Into::into),
+                );
+            })
+        })
+        .unwrap();
+        gui.settle_n(8).unwrap();
+        let projected = gui.native_slot_spec(slot).unwrap().unwrap();
+        assert_eq!(projected.visibility, SlotVisibility::Visible);
+        assert_eq!(gui.native_container_token(slot).unwrap(), Some(token));
+        let (visible, width, height) = observe(token);
+        assert!(visible && width > 2 && height > 2);
+
+        gui.call(move |reply| {
+            Box::new(move |_, driver, _| {
+                let _ = reply.send(
+                    driver
+                        .clone()
+                        .unbind_native_slot(window, &key())
+                        .map_err(Into::into),
+                );
+            })
+        })
+        .unwrap();
+        gui.settle_n(8).unwrap();
+        assert_eq!(
+            gui.native_slot_spec(slot).unwrap().unwrap().visibility,
+            SlotVisibility::Hidden
+        );
+        gui.validate_native_lease(lease).unwrap();
+        assert_eq!(gui.native_container_token(slot).unwrap(), Some(token));
+        assert!(!observe(token).0);
+    })
+    .unwrap();
 }
 
 #[cfg(test)]
