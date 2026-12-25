@@ -307,7 +307,7 @@ impl PluginFormat {
 
     /// The real embedded fixture editor's registered HWND class. The
     /// window class is queryable cross-process; child caption text need
-    /// not be (GetWindowTextW is limited for foreign controls).
+    /// not be (`GetWindowTextW` is limited for foreign controls).
     fn editor_hwnd_class(self) -> &'static str {
         match self {
             Self::Vst3 => "RuviformTestEditor",
@@ -16189,7 +16189,7 @@ fn runner_window_attribution_refuses_preexisting_or_ambiguous_children() {
 }
 
 /// Attribute a real embedded fixture editor by native class, immediate
-/// parent, PID and UI-thread identity. Cross-process GetWindowTextW is
+/// parent, PID and UI-thread identity. Cross-process `GetWindowTextW` is
 /// not a reliable child-control identity oracle; retain it as diagnostics.
 fn fixture_child_matches(
     child: &ChildWindowFacts,
@@ -16799,7 +16799,7 @@ fn wait_attached_pump_delivery(
     }
 }
 
-/// The same untruncated PID/class query proves absence after CloseGui.
+/// The same untruncated PID/class query proves absence after `CloseGui`.
 /// A native observation error cannot produce a successful close verdict.
 fn oos_wait_floating_gone(pid: u32) -> bool {
     let deadline = Instant::now() + OOS_NOTIFY_TIMEOUT;
