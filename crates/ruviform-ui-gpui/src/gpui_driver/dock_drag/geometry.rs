@@ -97,3 +97,58 @@ impl DockDesktop {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn x11_measured_client_and_reserved_work_area_use_existing_routing() {
+        let source = WindowId::new(1).unwrap();
+        let target = WindowId::new(2).unwrap();
+        let rect = |x, y, width, height| OsWindowGeometry {
+            origin_x: x,
+            origin_y: y,
+            width,
+            height,
+            scale_factor: 1.0,
+        };
+        let mut desktop = DockDesktop {
+            clients: BTreeMap::from([
+                (source, rect(64, 80, 420, 240)),
+                (target, rect(960, 80, 420, 240)),
+            ]),
+            work_areas: vec![DockWorkArea {
+                physical: rect(0, 32, 1920, 1048),
+                logical_origin: LogicalPosition::new(0, 32),
+            }],
+            floating: Some(WindowSpec {
+                logical_size: LogicalSize::new(420, 240),
+                ..WindowSpec::default()
+            }),
+        };
+        // Source-local pointer coordinate -> physical desktop -> target local.
+        assert!(
+            matches!(desktop.locate(source,[916.,20.]),Some(Location::Client(w,[20.,20.])) if w==target)
+        );
+        // Reserved top 32px is not an available floating destination.
+        assert!(desktop.locate(source, [500., -60.]).is_none());
+        let Some(Location::Outside { area, spec }) = desktop.locate(source, [700., 420.]) else {
+            panic!("usable measured desktop")
+        };
+        assert_eq!(
+            (area, spec.position, spec.logical_size),
+            (
+                0,
+                Some(LogicalPosition::new(764, 500)),
+                LogicalSize::new(420, 240)
+            )
+        );
+        // An overlap is ambiguous: never reinterpret it as a float.
+        desktop
+            .clients
+            .insert(WindowId::new(3).unwrap(), rect(960, 80, 420, 240));
+        assert!(desktop.locate(source, [916., 20.]).is_none());
+    }
+}

@@ -1379,9 +1379,8 @@ cargo test -p ruviform-ui-gpui --features real-scenario --test real_window
 # _NET_SUPPORTING_WM_CHECK before testing. Linux only; on a host
 # without X the session records environment_blocked exactly like
 # the Windows headless case. `--test-threads=1` is required, not
-# cosmetic: parallel tests would put two same-PID X11 toplevels on
-# the display at once — `_NET_WM_PID` resolution would be ambiguous
-# and the lower window's `GetImage` readback would be occluded.
+# Serialize this actual-display lane: each test owns its window layout,
+# EWMH work-area fixture and independent GetImage pixel observations.
 [tasks.test-ui-offscreen-xvfb]
 description = "Run the Issue #314 real-window story matrix on Linux under Xvfb+openbox (RF-GT-05 offscreen CI lane — X11 GetImage pixel readback; writes evidence/issue-314-offscreen-xvfb/)"
 env = { RUVIFORM_DRIVER_LAB_EVIDENCE = "evidence/issue-314-offscreen-xvfb/driver-lab-evidence.jsonl", RUVIFORM_GOLDEN_EVIDENCE = "evidence/issue-314-offscreen-xvfb/golden-evidence.jsonl", RUVIFORM_REAL_WINDOW_PNG_DIR = "evidence/issue-314-offscreen-xvfb/png" }

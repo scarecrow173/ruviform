@@ -58,14 +58,6 @@ pub struct OsWindowGeometry {
     pub scale_factor: f64,
 }
 
-/// `raw_parent` sentinel recorded on Linux (see
-/// [`super::surface::raw_parent_of`]). Resolve the process's X11 toplevel
-/// lazily via the `_NET_WM_PID` property GPUI sets at open.
-/// `usize::MAX` cannot collide with a real handle (XIDs are 29-bit
-/// resource ids; HWND/NSView never reach it either).
-#[cfg(target_os = "linux")]
-pub(super) const X11_RESOLVE_BY_PID: usize = usize::MAX;
-
 /// One captured frame: RGBA8 pixels, row-major, top-down.
 ///
 /// `pixels.len() == width * height * 4`. This is a plain driver-side
@@ -575,35 +567,20 @@ mod backend {
     }
 }
 
-/// Linux X11 backend — real window pixel readback through the X
-/// protocol (`GetImage` on the window drawable), Issue #314
-/// RF-GT-05 offscreen lane.
-///
-/// For [`X11_RESOLVE_BY_PID`], resolve the window through `_NET_WM_PID`
-/// (see [`own_window`]).
-/// A fresh `x11rb` connection can query and read the window gpui
-/// created on its own connection — X resources are server-global.
-///
-/// Pixels come only from the X server's own rendered window
-/// contents — never semantic state, draw plans, or observer output.
-/// Under `xvfb-run` (the CI offscreen lane) the "screen" is a
-/// virtual framebuffer with no GPU or physical display, so the
-/// readback is deterministic; on a real X display it measures the
-/// displayed window, including border pixels when a WM sets
-/// `border_width` (Xvfb runs no WM, so border is 0 there).
-///
-/// The pixel layout is resolved per capture: `x11rb::image::Image`
-/// normalizes scanline padding, bits-per-pixel, and byte order, and
-/// `PixelLayout::from_visual_type` decodes R/G/B through the
-/// window's own visual masks. Palette/gray-scale visuals cannot be
-/// decoded honestly and return [`UiError::Unsupported`].
+/// Current EWMH work area and root extent for the finite X11 Dock path.
+#[cfg(target_os = "linux")]
+pub(super) fn x11_work_area() -> Result<(OsWindowGeometry, [u32; 2]), UiError> {
+    backend::work_area()
+}
+
 #[cfg(target_os = "linux")]
 mod backend {
     use ruviform_ui::UiError;
     use x11rb::connection::Connection;
     use x11rb::image::{Image, PixelLayout};
     use x11rb::protocol::xproto::{
-        AtomEnum, ConnectionExt, Drawable, GetGeometryReply, Setup, Visualtype, Window,
+        AtomEnum, ConnectionExt, Drawable, GetGeometryReply, GetPropertyReply, MapState, Setup,
+        Visualtype, Window,
     };
     use x11rb::rust_connection::RustConnection;
 
@@ -618,136 +595,192 @@ mod backend {
             .map_err(|e| UiError::host(format!("X11 connect failed — is DISPLAY set? ({e})")))
     }
 
-    /// `raw_parent` → X11 window id. [`X11_RESOLVE_BY_PID`] resolves
-    /// this process's own toplevel through `_NET_WM_PID`; any other
-    /// value is treated as a literal XID (a diagnostic path —
-    /// `raw_parent_of` never produces one on Linux today). Values
-    /// that cannot be a XID are host errors, not silent truncation.
+    // The exact XID came from this slot's live GPUI window handle.
+    // Validate the resource and owner before reading it; a disappeared
+    // or recycled foreign XID must never select another window.
     fn window_xid(
         conn: &RustConnection,
         screen: usize,
         raw_parent: usize,
-    ) -> Result<Window, UiError> {
-        if raw_parent == super::X11_RESOLVE_BY_PID {
-            return own_window(conn, screen);
-        }
-        u32::try_from(raw_parent)
-            .map_err(|_| UiError::host("window handle does not fit an X11 window id"))
-    }
-
-    /// The single X11 toplevel owned by this process. gpui sets
-    /// `_NET_WM_PID` to `std::process::id()` at open
-    /// (`platform/linux/x11/window.rs`), so the property identifies
-    /// our windows. Candidates come from the EWMH `_NET_CLIENT_LIST`
-    /// when a window manager maintains it — client windows are
-    /// reparented into frame windows under a WM, so root children
-    /// alone are not reliable — and fall back to a full `QueryTree`
-    /// walk for WM-less servers such as bare Xvfb. Zero or multiple
-    /// pid matches are host errors: guessing which window to read
-    /// would fabricate evidence.
-    fn own_window(conn: &RustConnection, screen: usize) -> Result<Window, UiError> {
-        let pid_atom = conn
-            .intern_atom(false, b"_NET_WM_PID")
-            .map_err(|e| UiError::host(format!("InternAtom _NET_WM_PID failed: {e}")))?
-            .reply()
-            .map_err(|e| UiError::host(format!("InternAtom _NET_WM_PID reply failed: {e}")))?
-            .atom;
+    ) -> Result<(Window, GetGeometryReply), UiError> {
+        let xid = u32::try_from(raw_parent)
+            .ok()
+            .filter(|xid| *xid != 0)
+            .ok_or_else(|| UiError::host("invalid captured X11 window id"))?;
+        let geo = geometry(conn, xid)?;
         let root = conn
             .setup()
             .roots
             .get(screen)
-            .map(|root| root.root)
             .ok_or_else(|| UiError::host("X11 screen has no root window"))?;
-        let candidates = client_list(conn, root)?.unwrap_or_else(|| tree_windows(conn, root));
-        // x11rb negotiates the connection in host byte order, so a
-        // format-32 property unit compares directly against the
-        // native-endian pid bytes.
-        let pid_bytes = std::process::id().to_ne_bytes();
-        let mut found = Vec::new();
-        for child in candidates {
-            let property = conn
-                .get_property(false, child, pid_atom, AtomEnum::CARDINAL, 0, 1)
-                .map_err(|e| UiError::host(format!("GetProperty _NET_WM_PID failed: {e}")))?
-                .reply()
-                .map_err(|e| UiError::host(format!("GetProperty _NET_WM_PID reply failed: {e}")))?;
-            if property.format == 32
-                && property.value.len() >= 4
-                && property.value[..4] == pid_bytes
-            {
-                found.push(child);
-            }
+        if geo.root != root.root {
+            return Err(UiError::host("X11 window belongs to another root"));
         }
-        match found.as_slice() {
-            [xid] => Ok(*xid),
-            [] => Err(UiError::host(
-                "no X11 toplevel carries this process's _NET_WM_PID",
-            )),
-            _ => Err(UiError::host(format!(
-                "{} X11 toplevels carry this process's _NET_WM_PID — window identity is ambiguous",
-                found.len()
-            ))),
+        let attrs = conn
+            .get_window_attributes(xid)
+            .map_err(|e| UiError::host(format!("GetWindowAttributes failed: {e}")))?
+            .reply()
+            .map_err(|e| UiError::host(format!("GetWindowAttributes reply failed: {e}")))?;
+        if attrs.map_state != MapState::VIEWABLE {
+            return Err(UiError::host("X11 window is not viewable"));
         }
+        let pid = read_words(conn, xid, b"_NET_WM_PID", AtomEnum::CARDINAL, 1)?;
+        if pid.as_slice() != [std::process::id()] {
+            return Err(UiError::host("captured X11 window owner changed"));
+        }
+        Ok((xid, geo))
     }
 
-    /// `_NET_CLIENT_LIST` on the root — the EWMH-managed set of
-    /// client toplevels. `None` when no window manager maintains the
-    /// property (bare Xvfb), which selects the tree-walk fallback.
-    /// A present-but-malformed property is a host error, not a
-    /// silent fallback: the WM claimed to manage the list.
-    fn client_list(conn: &RustConnection, root: Window) -> Result<Option<Vec<Window>>, UiError> {
+    // The bounded, exact format-32 property reader is shared by the
+    // captured-window owner check and EWMH desktop measurement.
+    fn read_words(
+        conn: &RustConnection,
+        window: Window,
+        name: &[u8],
+        kind: AtomEnum,
+        len: u32,
+    ) -> Result<Vec<u32>, UiError> {
+        let title = String::from_utf8_lossy(name);
+        let fail = |detail: &str| UiError::host(format!("X11 {title}: {detail}"));
         let atom = conn
-            .intern_atom(false, b"_NET_CLIENT_LIST")
-            .map_err(|e| UiError::host(format!("InternAtom _NET_CLIENT_LIST failed: {e}")))?
+            .intern_atom(true, name)
+            .map_err(|e| fail(&e.to_string()))?
             .reply()
-            .map_err(|e| UiError::host(format!("InternAtom _NET_CLIENT_LIST reply failed: {e}")))?
+            .map_err(|e| fail(&e.to_string()))?
             .atom;
-        let property = conn
-            .get_property(false, root, atom, AtomEnum::WINDOW, 0, u32::MAX)
-            .map_err(|e| UiError::host(format!("GetProperty _NET_CLIENT_LIST failed: {e}")))?
-            .reply()
-            .map_err(|e| {
-                UiError::host(format!("GetProperty _NET_CLIENT_LIST reply failed: {e}"))
-            })?;
-        if property.type_ == 0 {
-            return Ok(None);
+        if atom == 0 {
+            return Err(fail("property atom unavailable"));
         }
-        if property.format != 32 || property.value.len() % 4 != 0 {
-            return Err(UiError::host(
-                "_NET_CLIENT_LIST has an unexpected format — cannot enumerate client windows",
+        let prop = conn
+            .get_property(false, window, atom, kind, 0, len)
+            .map_err(|e| fail(&e.to_string()))?
+            .reply()
+            .map_err(|e| fail(&e.to_string()))?;
+        decode_words(&prop, kind, len).ok_or_else(|| fail("missing or malformed exact property"))
+    }
+
+    fn decode_words(prop: &GetPropertyReply, kind: AtomEnum, len: u32) -> Option<Vec<u32>> {
+        if prop.type_ != u32::from(kind)
+            || prop.format != 32
+            || prop.value_len != len
+            || prop.bytes_after != 0
+        {
+            return None;
+        }
+        let words: Vec<_> = prop.value32()?.collect();
+        (words.len() == len as usize).then_some(words)
+    }
+
+    // EWMH work areas are relative to the current desktop viewport,
+    // not a replacement for monitor geometry. This initial measured
+    // path supports one root at scale 1 with a zero viewport.
+    pub(super) fn work_area() -> Result<(OsWindowGeometry, [u32; 2]), UiError> {
+        let (conn, screen) = connect()?;
+        let [display] = conn.setup().roots.as_slice() else {
+            return Err(UiError::unsupported(
+                "x11_dock_desktop",
+                "multiple X11 roots",
+            ));
+        };
+        if screen != 0 {
+            return Err(UiError::unsupported(
+                "x11_dock_desktop",
+                "nonprimary X11 root",
             ));
         }
-        // `len % 4 == 0` was checked above, so the remainder is empty.
-        let (units, _) = property.value.as_chunks::<4>();
-        let windows = units.iter().map(|unit| u32::from_ne_bytes(*unit)).collect();
-        Ok(Some(windows))
+        let root = display.root;
+        let extent = [
+            u32::from(display.width_in_pixels),
+            u32::from(display.height_in_pixels),
+        ];
+        let wm = read_words(
+            &conn,
+            root,
+            b"_NET_SUPPORTING_WM_CHECK",
+            AtomEnum::WINDOW,
+            1,
+        )?[0];
+        if wm == 0
+            || wm == root
+            || read_words(&conn, wm, b"_NET_SUPPORTING_WM_CHECK", AtomEnum::WINDOW, 1)? != [wm]
+        {
+            return Err(UiError::host("EWMH window manager identity is not live"));
+        }
+        let count = read_words(
+            &conn,
+            root,
+            b"_NET_NUMBER_OF_DESKTOPS",
+            AtomEnum::CARDINAL,
+            1,
+        )?[0];
+        let current = read_words(&conn, root, b"_NET_CURRENT_DESKTOP", AtomEnum::CARDINAL, 1)?[0];
+        if count == 0 || count > 256 || current >= count {
+            return Err(UiError::host("invalid EWMH desktop count or current index"));
+        }
+        let viewports = read_words(
+            &conn,
+            root,
+            b"_NET_DESKTOP_VIEWPORT",
+            AtomEnum::CARDINAL,
+            count * 2,
+        )?;
+        let areas = read_words(&conn, root, b"_NET_WORKAREA", AtomEnum::CARDINAL, count * 4)?;
+        let index = current as usize;
+        let viewport = viewports[index * 2..index * 2 + 2]
+            .try_into()
+            .expect("validated viewport");
+        let area = areas[index * 4..index * 4 + 4]
+            .try_into()
+            .expect("validated work area");
+        // A desktop change during the multi-property sample invalidates it.
+        if read_words(&conn, root, b"_NET_CURRENT_DESKTOP", AtomEnum::CARDINAL, 1)? != [current]
+            || read_words(
+                &conn,
+                root,
+                b"_NET_SUPPORTING_WM_CHECK",
+                AtomEnum::WINDOW,
+                1,
+            )? != [wm]
+            || read_words(
+                &conn,
+                root,
+                b"_NET_DESKTOP_VIEWPORT",
+                AtomEnum::CARDINAL,
+                count * 2,
+            )? != viewports
+            || read_words(&conn, root, b"_NET_WORKAREA", AtomEnum::CARDINAL, count * 4)? != areas
+        {
+            return Err(UiError::host("EWMH desktop changed during measurement"));
+        }
+        validate_area(extent, viewport, area).map(|area| (area, extent))
     }
 
-    /// Every window in the server's window tree below `root`,
-    /// collected by recursive `QueryTree`. Used only when no window
-    /// manager maintains `_NET_CLIENT_LIST`; the pid filter in
-    /// [`own_window`] keeps frame/helper windows out of the match.
-    fn tree_windows(conn: &RustConnection, root: Window) -> Vec<Window> {
-        fn visit(conn: &RustConnection, window: Window, depth: u32, out: &mut Vec<Window>) {
-            // Bound the walk: X server trees are shallow, and a
-            // pathological server must not turn capture into an
-            // unbounded request loop.
-            if depth > 16 || out.len() > 4096 {
-                return;
-            }
-            let Ok(cookie) = conn.query_tree(window) else {
-                return;
-            };
-            let Ok(reply) = cookie.reply() else {
-                return;
-            };
-            for child in reply.children {
-                out.push(child);
-                visit(conn, child, depth + 1, out);
-            }
+    fn validate_area(
+        extent: [u32; 2],
+        viewport: [u32; 2],
+        [x, y, width, height]: [u32; 4],
+    ) -> Result<OsWindowGeometry, UiError> {
+        if viewport != [0, 0] {
+            return Err(UiError::unsupported(
+                "x11_dock_desktop",
+                "nonzero EWMH viewport",
+            ));
         }
-        let mut out = Vec::new();
-        visit(conn, root, 0, &mut out);
-        out
+        if width == 0
+            || height == 0
+            || x.checked_add(width).is_none_or(|right| right > extent[0])
+            || y.checked_add(height)
+                .is_none_or(|bottom| bottom > extent[1])
+        {
+            return Err(UiError::host("EWMH work area outside the X11 root"));
+        }
+        Ok(OsWindowGeometry {
+            origin_x: i32::try_from(x).map_err(|_| UiError::host("X11 work area x overflow"))?,
+            origin_y: i32::try_from(y).map_err(|_| UiError::host("X11 work area y overflow"))?,
+            width,
+            height,
+            scale_factor: 1.0,
+        })
     }
 
     /// `GetGeometry` on the window drawable — position is
@@ -788,8 +821,7 @@ mod backend {
         scale_factor: f64,
     ) -> Result<OsCapturedFrame, UiError> {
         let (conn, screen) = connect()?;
-        let xid = window_xid(&conn, screen, raw_parent)?;
-        let geo = geometry(&conn, xid)?;
+        let (xid, geo) = window_xid(&conn, screen, raw_parent)?;
         if geo.width == 0 || geo.height == 0 {
             return Err(UiError::host("window has an empty geometry"));
         }
@@ -841,8 +873,7 @@ mod backend {
         scale_factor: f64,
     ) -> Result<OsWindowGeometry, UiError> {
         let (conn, screen) = connect()?;
-        let xid = window_xid(&conn, screen, raw_parent)?;
-        let geo = geometry(&conn, xid)?;
+        let (xid, geo) = window_xid(&conn, screen, raw_parent)?;
         let root = conn
             .setup()
             .roots
@@ -871,6 +902,59 @@ mod backend {
             height: u32::try_from(h).map_err(|_| UiError::host("client height overflows u32"))?,
             scale_factor,
         })
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::{decode_words, validate_area};
+        use x11rb::protocol::xproto::{AtomEnum, GetPropertyReply};
+
+        #[test]
+        fn x11_property_decoder_requires_exact_type_format_and_count() {
+            let values = [0_u32, 32, 1920, 1048];
+            let mut reply = GetPropertyReply {
+                format: 32,
+                sequence: 0,
+                length: 4,
+                type_: u32::from(AtomEnum::CARDINAL),
+                bytes_after: 0,
+                value_len: 4,
+                value: values.into_iter().flat_map(u32::to_ne_bytes).collect(),
+            };
+            assert_eq!(
+                decode_words(&reply, AtomEnum::CARDINAL, 4),
+                Some(values.to_vec())
+            );
+            assert!(decode_words(&reply, AtomEnum::WINDOW, 4).is_none());
+            assert!(decode_words(&reply, AtomEnum::CARDINAL, 3).is_none());
+            reply.bytes_after = 4;
+            assert!(decode_words(&reply, AtomEnum::CARDINAL, 4).is_none());
+            reply.bytes_after = 0;
+            reply.format = 8;
+            assert!(decode_words(&reply, AtomEnum::CARDINAL, 4).is_none());
+            reply.format = 32;
+            reply.value.clear();
+            assert!(decode_words(&reply, AtomEnum::CARDINAL, 4).is_none());
+            reply.type_ = 0;
+            assert!(decode_words(&reply, AtomEnum::CARDINAL, 4).is_none());
+        }
+
+        #[test]
+        fn x11_work_area_refuses_invalid_viewport_and_bounds() {
+            let valid = validate_area([1920, 1080], [0, 0], [0, 32, 1920, 1048]).unwrap();
+            assert_eq!(
+                (valid.origin_y, valid.width, valid.height),
+                (32, 1920, 1048)
+            );
+            for area in [
+                [0, 0, 0, 1080],
+                [0, 0, 1921, 1080],
+                [0, 33, 1920, 1048],
+                [u32::MAX, 0, 2, 1],
+            ] {
+                assert!(validate_area([1920, 1080], [0, 0], area).is_err());
+            }
+            assert!(validate_area([1920, 1080], [1, 0], [0, 32, 1920, 1048]).is_err());
+        }
     }
 }
 
