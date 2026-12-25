@@ -144,7 +144,7 @@
 //! |                         |             | + lane 生存を判定（`OutOfProcessPluginHost` claim    |
 //! |                         |             | 未証明なら capability-gated `Unsupported`）（#886）   |
 //! | `real-session-hang`     | `RealOs`    | `Pass`/`Fail`/`Unsupported` — 同上 + `Fault` `hang`  |
-//! |                         |             | で child wedge → `SaveState` probe `Err(Ipc)` →      |
+//! |                         |             | で child wedge → `SaveState` `Err(CommandTimeout)` → |
 //! |                         |             | watchdog kill `Failed{Timeout}`（#886）              |
 //! | `real-session-rt-samethread` | `RealOs` | `Pass`/`Fail`/`NotRun`/`Unsupported` — `Processing` |
 //! |                         |             | の `test_editor` で `host.process` block を実        |
@@ -189,12 +189,12 @@ use ruviform_plugin_core::{
     ProcessStatus, wire,
 };
 use ruviform_plugin_host::{
-    AttachMode, ChildExit, EditorCapabilities, EditorOpError, EditorSessionError,
-    EditorSessionEvent, EditorSessionState, EditorSize, EndpointBounds, FailureCause,
-    GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind, HostCommand,
-    HostError, HostNotification, HostReply, InProcessEditorOps, InProcessHost, L1EditorOps,
-    MonotonicSessionClock, OpenOutcome, OutOfProcessIsolation, OutOfProcessSpec, ParentLease,
-    ParentSlotLease, PluginEditorSession, PluginEditorSessionId, PluginEditorSessions,
+    AttachMode, AudioCounterSnapshot, ChildExit, EditorCapabilities, EditorOpError,
+    EditorSessionError, EditorSessionEvent, EditorSessionState, EditorSize, EndpointBounds,
+    FailureCause, GuiFocusTarget, GuiKeyDirection, GuiKeyEvent, GuiModifiers, GuiPopupKind,
+    HostCommand, HostError, HostNotification, HostReply, InProcessEditorOps, InProcessHost,
+    L1EditorOps, MonotonicSessionClock, OpenOutcome, OutOfProcessIsolation, OutOfProcessSpec,
+    ParentLease, ParentSlotLease, PluginEditorSession, PluginEditorSessionId, PluginEditorSessions,
     PluginEndpoint, PluginHandle, PluginHost, SessionDeadlinePolicy, SessionFailCause,
 };
 use ruviform_plugin_vst3::host::Vst3Library;
@@ -16604,6 +16604,12 @@ struct RtPumpReport {
     wall_ns: u64,
 }
 
+#[derive(Default)]
+struct PumpProgress {
+    started: AtomicU64,
+    completed: AtomicU64,
+}
+
 /// The detached `RtLeg` drive — owns the checked-out
 /// [`PluginEndpoint`] on a dedicated `std::thread` and calls
 /// `endpoint.process` at the activated block cadence until `stop`
@@ -16621,7 +16627,7 @@ struct RtPumpReport {
 fn oos_rt_pump(
     mut endpoint: PluginEndpoint,
     stop: &AtomicBool,
-    completed: &AtomicU64,
+    progress: &PumpProgress,
 ) -> RtPumpReport {
     let mut report = RtPumpReport::default();
     let wall = Instant::now();
@@ -16648,6 +16654,7 @@ fn oos_rt_pump(
         };
         let inputs = [HostInput(&input_view)];
         let mut outputs = [HostOutput(&mut output_view)];
+        progress.started.fetch_add(1, Ordering::AcqRel);
         let started = Instant::now();
         let result = endpoint.process(
             &inputs,
@@ -16676,7 +16683,7 @@ fn oos_rt_pump(
         }
         // Publish after the measured call and its accounting; the caller
         // may not treat an in-flight call as a real completed block.
-        completed.store(report.calls, Ordering::Release);
+        progress.completed.store(report.calls, Ordering::Release);
         std::thread::sleep(OOS_RT_PUMP_PERIOD);
     }
     report.wall_ns = u64::try_from(wall.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -16698,32 +16705,91 @@ fn short_rt_pump_window_cannot_be_misreported_as_delivery() {
     assert_eq!(pump_matched_lower_bound(5, 2, 2), 1);
 }
 
-/// Wait for a genuine delivered block during the attached interval, not a
-/// blind sleep or a reduced oracle. The start reads counters before calls;
-/// the end reads calls before counters. Any overlap with an in-flight call
-/// therefore only underestimates delivery.
+#[derive(Clone, Copy)]
+struct PumpSample {
+    calls: u64,
+    passthrough: u64,
+    dropped: u64,
+}
+
+impl PumpSample {
+    fn new(calls: u64, counters: AudioCounterSnapshot) -> Self {
+        Self {
+            calls,
+            passthrough: counters.passthrough_submits,
+            dropped: counters.dropped_submits,
+        }
+    }
+
+    fn at_attachment(progress: &PumpProgress, counters: AudioCounterSnapshot) -> Self {
+        // Order the counter read against the pump's pre-call increment. An
+        // already started call must not count as delivery after attachment.
+        let started = progress.started.fetch_add(0, Ordering::AcqRel);
+        Self::new(started, counters)
+    }
+
+    fn matched_since(self, start: Self) -> u64 {
+        pump_matched_lower_bound(
+            self.calls.saturating_sub(start.calls),
+            self.passthrough.saturating_sub(start.passthrough),
+            self.dropped.saturating_sub(start.dropped),
+        )
+    }
+
+    fn delivery(self, pump: Option<Self>, attached: Option<Self>) -> Option<u64> {
+        let matched = self.matched_since(attached?);
+        (matched > 0 && self.matched_since(pump?) > 0).then_some(matched)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rt_pump_stop_requires_both_delivery_windows() {
+    let sample = |calls, passthrough, dropped| PumpSample {
+        calls,
+        passthrough,
+        dropped,
+    };
+    let pump = Some(sample(0, 0, 0));
+    let attached = Some(sample(4, 3, 2));
+    let early = sample(5, 3, 2);
+    assert_eq!(early.delivery(pump, attached), None);
+    let next = sample(6, 3, 2);
+    assert_eq!(next.delivery(pump, attached), Some(2));
+    assert_eq!(next.delivery(pump, Some(next)), None);
+    assert_eq!(next.delivery(None, attached), None);
+    assert_eq!(next.delivery(pump, None), None);
+}
+
+#[cfg(test)]
+#[test]
+fn rt_pump_attachment_excludes_a_call_in_progress() {
+    let progress = PumpProgress::default();
+    let counters = AudioCounterSnapshot::default();
+    let pump = Some(PumpSample::new(0, counters));
+    progress.started.fetch_add(1, Ordering::AcqRel);
+    let attached = Some(PumpSample::at_attachment(&progress, counters));
+    assert_eq!(PumpSample::new(1, counters).delivery(pump, attached), None);
+    assert_eq!(
+        PumpSample::new(2, counters).delivery(pump, attached),
+        Some(1)
+    );
+}
+
+/// Both windows must prove delivery at the same endpoint. Read completed
+/// calls before counters so an in-flight call can only reduce the bound.
 fn wait_attached_pump_delivery(
     host: &PluginHost,
     handle: PluginHandle,
     completed: &AtomicU64,
-    start_calls: u64,
-    start_passthrough: u64,
-    start_dropped: u64,
+    pump: Option<PumpSample>,
+    attached: Option<PumpSample>,
 ) -> Option<u64> {
     let deadline = Instant::now() + OOS_RT_ATTACHED_DELIVERY_BOUND;
     loop {
-        let calls = completed
-            .load(Ordering::Acquire)
-            .saturating_sub(start_calls);
-        let counters = host.audio_counters(handle)?;
-        let matched = pump_matched_lower_bound(
-            calls,
-            counters
-                .passthrough_submits
-                .saturating_sub(start_passthrough),
-            counters.dropped_submits.saturating_sub(start_dropped),
-        );
-        if matched > 0 {
+        let calls = completed.load(Ordering::Acquire);
+        let end = PumpSample::new(calls, host.audio_counters(handle)?);
+        if let Some(matched) = end.delivery(pump, attached) {
             return Some(matched);
         }
         if Instant::now() >= deadline {
@@ -16796,7 +16862,7 @@ fn oos_verb_step(
 /// `notify_terminated(HostLost)` → `[Attached{Floating},
 /// Terminated{HostLost}]` → `Closed`+concluded → notification
 /// drain + `Destroy` + lane-survival pin. `hang` additionally pins
-/// the wedged-leg probe (`SaveState` → `Err(Ipc)` inside
+/// the wedged-leg probe (`SaveState` → `Err(CommandTimeout)` at
 /// `command_timeout`, `cause: Timeout`, substituted passthrough
 /// accrual = the watchdog kill).
 #[expect(clippy::too_many_lines)]
@@ -17050,7 +17116,7 @@ fn oos_session_body(
     }
 
     // --- hang leg probe: wedge-landed wait, then SaveState times
-    // out into Err(Ipc) inside the 500 ms command_timeout --------
+    // out into Err(CommandTimeout) at the command deadline -------
     if matches!(kind, OosFaultKind::Hang) && armed {
         let passthrough_before = host
             .audio_counters(handle)
@@ -17106,7 +17172,7 @@ fn oos_session_body(
             );
         }
         match host.execute(HostCommand::SaveState { handle }) {
-            Err(HostError::Ipc) => {
+            Err(HostError::CommandTimeout) => {
                 steps.push(json!({
                     "step": "save_state_probe_ipc_timeout",
                     "verdict": "pass",
@@ -17117,7 +17183,9 @@ fn oos_session_body(
                     &mut steps,
                     &mut failure,
                     "save_state_probe_ipc_timeout",
-                    format!("expected Err(HostError::Ipc) on the wedged child, got {other:?}"),
+                    format!(
+                        "expected Err(HostError::CommandTimeout) on the wedged child, got {other:?}"
+                    ),
                 );
             }
         }
@@ -17454,7 +17522,7 @@ fn real_session_crash_case(ctx: &mut RealDockContext<'_>, spec: &ScenarioSpec) -
 /// `Fault` `hang` wedges the child's `process()` forever — the
 /// audio leg keeps answering `Ok(CONTINUE)` on substituted output
 /// while the non-session `SaveState` probe hits `command_timeout`
-/// → `Err(HostError::Ipc)`. The watchdog kills the child
+/// → `Err(HostError::CommandTimeout)`. The watchdog kills the child
 /// (`passthrough_submits` accrual is its evidence), the instance
 /// converges `Failed{cause: Timeout}` with exactly one
 /// `InstanceFailed`, and the session observes
@@ -18561,14 +18629,14 @@ fn oos_rt_boundary_body(
         None
     };
     let stop = Arc::new(AtomicBool::new(false));
-    let completed = Arc::new(AtomicU64::new(0));
+    let progress = Arc::new(PumpProgress::default());
     let (report_tx, report_rx) = mpsc::channel::<RtPumpReport>();
     let pump_thread = if failure.is_none() {
         endpoint.map(|endpoint| {
             let stop = Arc::clone(&stop);
-            let completed = Arc::clone(&completed);
+            let progress = Arc::clone(&progress);
             std::thread::spawn(move || {
-                let report = oos_rt_pump(endpoint, &stop, &completed);
+                let report = oos_rt_pump(endpoint, &stop, &progress);
                 // The send is the join signal — a dead receiver
                 // only means the caller already gave up.
                 let _ = report_tx.send(report);
@@ -18642,13 +18710,8 @@ fn oos_rt_boundary_body(
     }
 
     let attached_start = if attached_ok {
-        host.audio_counters(handle).map(|counters| {
-            (
-                completed.load(Ordering::Acquire),
-                counters.passthrough_submits,
-                counters.dropped_submits,
-            )
-        })
+        host.audio_counters(handle)
+            .map(|counters| PumpSample::at_attachment(&progress, counters))
     } else {
         None
     };
@@ -18732,9 +18795,13 @@ fn oos_rt_boundary_body(
     }
 
     if attached_ok && failure.is_none() {
-        let matched = attached_start.and_then(|(calls, passthrough, dropped)| {
-            wait_attached_pump_delivery(&host, handle, &completed, calls, passthrough, dropped)
-        });
+        let matched = wait_attached_pump_delivery(
+            &host,
+            handle,
+            &progress.completed,
+            counters_before.map(|counters| PumpSample::new(0, counters)),
+            attached_start,
+        );
         if let Some(matched) = matched {
             steps.push(json!({
                 "step": "attached_pump_delivery",
@@ -18746,7 +18813,7 @@ fn oos_rt_boundary_body(
                 &mut steps,
                 &mut failure,
                 "attached_pump_delivery",
-                "no proven delivered block during the bounded attached editor interval",
+                "delivery not proven in both the attached interval and the full pump window",
             );
         }
     }
