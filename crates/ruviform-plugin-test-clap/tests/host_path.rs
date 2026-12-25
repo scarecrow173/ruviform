@@ -1019,11 +1019,13 @@ fn note_off(offset: u32) -> Event {
 /// normal instrument conversion would mask a typed zero-attack bug.
 #[test]
 fn real_clap_note_dialect_v21_l0() {
-    if !note_dialect_contract::in_probe_process("real_clap_note_dialect_v21_l0", false) {
+    let Some(probe) =
+        note_dialect_contract::in_probe_process("real_clap_note_dialect_v21_l0", false)
+    else {
         return;
-    }
+    };
     let mut plugin = prepared_instrument_plugin();
-    note_dialect_contract::check(|events| {
+    note_dialect_contract::check(&probe, |events| {
         let (result, _) = drive_block(&mut *plugin, events);
         assert_ne!(result.status, ruviform_plugin_core::ProcessStatus::Error);
         let mut reports = Vec::new();
