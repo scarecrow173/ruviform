@@ -127,16 +127,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// `close`/`input`/`focus`). An accepted floating open proves `float`
 /// (bit 1) + `close` (bit 7) = `0x82`; an accepted docked open proves
 /// `dock` (bit 0) + `close` = `0x81`. Both are runner-mechanism facts
-/// about the surface just opened. `ErasedControlPlugin` carries no
-/// per-plugin capability query hook (`open_gui` returns a bare
-/// `GuiHandle`), and per-plugin `resize`/`hide_show`/`input`/`focus`
-/// support stays unclaimed until the verb executes — the L0
-/// `editor_session.rs` precedent ("accepted open is the caps-discovery
-/// path"). `reparent`/`ime`/`popup` stay `0`. These reply bits are not
+/// about the surface just opened. Only a live docked editor can add
+/// resize (bit 2); no other verbs are inferred. These reply bits are not
 /// the `Hello.capabilities` mechanism bits: `WIRE_CAPABILITY_GUI_DOCKED`
 /// is bit 4 there, while bit 4 here means `reparent`.
 const OPENED_FLOATING_CAPABILITIES: u32 = 0x82;
 const OPENED_DOCKED_CAPABILITIES: u32 = 0x81;
+const OPENED_RESIZE: u32 = 1 << 2;
 
 /// The thread-queue message that wakes the UI thread's pump to drain
 /// the marshal channel — `WM_APP`-range (app-private, never a window
@@ -938,10 +935,14 @@ fn open_docked(
     // decline, the same policy `open_floating` implements.
     let result = crate::guarded(plugin, |plugin| plugin.open_gui(parent)).and_then(|inner| inner);
     result.map(|gui| {
-        surfaces.insert(instance, surface);
+        let surface = surfaces.entry(instance).insert_entry(surface);
+        // The editor is already live. An unavailable or panicking query
+        // must preserve the successful Open and its normal Close path.
+        let resize = surface.get().is_live()
+            && crate::guarded(plugin, ErasedControlPlugin::can_resize_docked_gui).unwrap_or(false);
         WireReply::Opened {
             gui,
-            capabilities: OPENED_DOCKED_CAPABILITIES,
+            capabilities: OPENED_DOCKED_CAPABILITIES | if resize { OPENED_RESIZE } else { 0 },
         }
     })
 }

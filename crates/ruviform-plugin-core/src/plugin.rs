@@ -822,6 +822,13 @@ pub trait ErasedPlugin {
 ///
 /// **RT contract:** every method is non-RT only.
 pub trait ErasedControlPlugin: Send {
+    /// Whether the currently attached docked editor can negotiate a resize.
+    /// Read-only, non-RT query on the control owner after a successful open.
+    /// Recheck at use; neither acceptance nor exact dimensions are guaranteed.
+    fn can_resize_docked_gui(&mut self) -> bool {
+        false
+    }
+
     /// [`Plugin::descriptor`].
     fn descriptor(&self) -> PluginDescriptor;
     /// [`Plugin::params`].
@@ -1664,6 +1671,12 @@ mod tests {
         // `Box<dyn ErasedPlugin>` carries no `Send` bound.
         let plain: Box<dyn ErasedPlugin> = erase(SendGain);
         assert_eq!(plain.descriptor().id, DESC.id);
+    }
+
+    #[test]
+    fn legacy_control_does_not_claim_docked_resize() {
+        let mut control = ControlFaceFromSendErased(erase_sendable(SendGain));
+        assert!(!control.can_resize_docked_gui());
     }
 
     #[test]

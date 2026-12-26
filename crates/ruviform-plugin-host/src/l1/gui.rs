@@ -74,7 +74,8 @@ pub enum L1GuiOp {
 pub enum L1GuiOutcome {
     /// Attached with these actual narrowed capabilities.
     Opened(EditorCapabilities),
-    /// The runner acknowledged the operation.
+    /// The runner acknowledged adapter application. Resize may negotiate
+    /// constraints; this does not attest to the requested pixel extent.
     Applied,
     /// The caller cancelled the operation and cleanup settled.
     Cancelled,
@@ -306,6 +307,14 @@ impl Binding {
             L1GuiOp::OpenDocked(_) => Err(EditorSessionError::InvalidState),
             L1GuiOp::Close => Ok(HostCommand::CloseGui { handle }),
             L1GuiOp::Resize(value) if caps.resize == Support::Supported => {
+                // Both adapters round to pixels. Stay inside the common
+                // signed ViewRect range rather than letting casts saturate.
+                if [value.width, value.height]
+                    .into_iter()
+                    .any(|axis| !(1.0..=f64::from(i32::MAX)).contains(&axis.round()))
+                {
+                    return Err(EditorSessionError::InvalidValue);
+                }
                 Ok(HostCommand::SetGuiSize {
                     handle,
                     size: size(value)?,

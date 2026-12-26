@@ -114,10 +114,33 @@ impl Drop for Audio {
     }
 }
 
+const EXTENTS: [(i32, i32); 2] = [(601, 347), (537, 311)];
+
+fn resize(index: usize) -> L1GuiOp {
+    let (width, height) = EXTENTS[index];
+    L1GuiOp::Resize(EditorSize {
+        width: width.into(),
+        height: height.into(),
+    })
+}
+
 enum Phase {
     Warm,
     Opening(L1GuiTicket, Instant, u64, u64),
-    Attached(u64, u64),
+    Attached {
+        hwnd: u64,
+        pcm: u64,
+        completed: usize,
+        request: u64,
+    },
+    Resizing {
+        ticket: L1GuiTicket,
+        hwnd: u64,
+        index: usize,
+        request: u64,
+        tick: u64,
+        pcm: u64,
+    },
     Closing(L1GuiTicket, u64),
     Closed(u64),
     Shutdown,
@@ -129,6 +152,7 @@ struct Owner {
     handle: PluginHandle,
     sessions: PluginEditorSessions,
     target: L1GuiSession,
+    issuer: Rc<Issuer>,
     runner: u32,
     parent: u64,
     format: PluginFormat,
@@ -210,7 +234,12 @@ impl Owner {
         });
         let mut sessions = PluginEditorSessions::new();
         let target = sessions
-            .begin_l1_session(&mut host, handle, issuer, ParentSlotLease::new(lease.raw()))
+            .begin_l1_session(
+                &mut host,
+                handle,
+                issuer.clone(),
+                ParentSlotLease::new(lease.raw()),
+            )
             .unwrap();
         eprintln!(
             "owner={owner} runner={runner} parent={parent} lease={lease:?} mint={handle:?} session={:?} descriptor={} caps={mask:#x} fixture={}",
@@ -224,6 +253,7 @@ impl Owner {
             handle,
             sessions,
             target,
+            issuer,
             runner,
             parent,
             format,
@@ -234,7 +264,11 @@ impl Owner {
         }
     }
 
-    fn child(&self) -> u64 {
+    fn child(&self, expected: Option<(i32, i32)>) -> u64 {
+        assert_eq!(
+            self.issuer.surface.redeem(self.issuer.lease.raw()).unwrap(),
+            self.parent
+        );
         let obs = oschild::observe(self.parent);
         eprintln!("children={obs:?}");
         let child = obs
@@ -249,6 +283,9 @@ impl Owner {
             })
             .unwrap();
         assert!(child.attach.alive && child.attach.visible && child.width > 0 && child.height > 0);
+        if let Some(extent) = expected {
+            assert_eq!((child.width, child.height), extent);
+        }
         child.hwnd
     }
 
@@ -276,6 +313,90 @@ impl Owner {
             "window-DC diagnostic {matched}/{total} {}",
             rgba_sha256(&pixels.rgba)
         );
+    }
+
+    fn after_layout(&mut self, hwnd: u64, completed: usize, request: u64, pcm: u64) {
+        assert!(matches!(
+            self.sessions.session(self.target.id()).unwrap().state(),
+            EditorSessionState::Attached {
+                mode: AttachMode::Docked
+            }
+        ));
+        let expected = completed.checked_sub(1).map(|i| EXTENTS[i]);
+        assert_eq!(self.child(expected), hwnd);
+        Self::pixels(self.format, hwnd);
+        if completed < EXTENTS.len() {
+            let op = resize(completed);
+            let ticket = self
+                .sessions
+                .submit_l1_gui(&mut self.host, &self.target, op)
+                .expect("live dock resize");
+            assert!(matches!(
+                self.sessions
+                    .submit_l1_gui(&mut self.host, &self.target, op),
+                Err(EditorSessionError::SessionBusy)
+            ));
+            eprintln!(
+                "resize submit index={completed} tick={} pcm={pcm}",
+                self.tick
+            );
+            self.phase = Phase::Resizing {
+                ticket,
+                hwnd,
+                index: completed,
+                request,
+                tick: self.tick,
+                pcm,
+            };
+        } else {
+            for op in [L1GuiOp::Focus(true), L1GuiOp::Visibility(false)] {
+                assert!(matches!(
+                    self.sessions
+                        .submit_l1_gui(&mut self.host, &self.target, op),
+                    Err(EditorSessionError::Ops(EditorOpError::Unsupported))
+                ));
+            }
+            let ticket = self
+                .sessions
+                .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
+                .unwrap();
+            self.phase = Phase::Closing(ticket, hwnd);
+        }
+    }
+
+    fn poll_resize(&mut self, pcm: u64) {
+        let Phase::Resizing {
+            ticket,
+            hwnd,
+            index,
+            request,
+            tick: t0,
+            pcm: p0,
+        } = &mut self.phase
+        else {
+            unreachable!()
+        };
+        let tick = self.tick;
+        let Poll::Ready(receipt) = self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap()
+        else {
+            eprintln!("resize pending index={index} tick={tick} pcm={pcm}");
+            return;
+        };
+        eprintln!("resize ack tick={tick} pcm={pcm} {receipt:?}");
+        assert!(receipt.belongs_to(&self.target));
+        assert_eq!(receipt.session, self.target.id());
+        assert_eq!(receipt.instance, self.handle);
+        assert_eq!(receipt.operation, resize(*index));
+        assert!(receipt.request > *request);
+        assert_eq!(receipt.outcome, L1GuiOutcome::Applied);
+        assert!(self.sessions.poll_l1_gui(&mut self.host, ticket).is_err());
+        assert!(tick > *t0 && pcm > *p0);
+        self.phase = Phase::Attached {
+            hwnd: *hwnd,
+            completed: *index + 1,
+            request: receipt.request,
+            pcm,
+        };
     }
 
     fn advance(&mut self) -> bool {
@@ -319,36 +440,27 @@ impl Owner {
                     assert_eq!(caps.dock, ruviform_plugin_host::Support::Supported);
                     assert!(tick > *t0 && pcm > *p0);
                     assert!(self.sessions.poll_l1_gui(&mut self.host, ticket).is_err());
-                    self.phase = Phase::Attached(self.child(), pcm);
+                    assert_eq!(caps.resize, ruviform_plugin_host::Support::Supported);
+                    self.phase = Phase::Attached {
+                        hwnd: self.child(None),
+                        pcm,
+                        completed: 0,
+                        request: receipt.request,
+                    };
                 } else {
                     eprintln!("pending {state:?} tick={tick} pcm={pcm}");
                 }
             }
-            Phase::Attached(hwnd, opened) if pcm >= *opened + 20 => {
-                assert!(matches!(
-                    state,
-                    EditorSessionState::Attached {
-                        mode: AttachMode::Docked
-                    }
-                ));
-                Self::pixels(self.format, *hwnd);
-                for op in [
-                    L1GuiOp::Resize(editor_size()),
-                    L1GuiOp::Focus(true),
-                    L1GuiOp::Visibility(false),
-                ] {
-                    assert!(matches!(
-                        self.sessions
-                            .submit_l1_gui(&mut self.host, &self.target, op),
-                        Err(EditorSessionError::Ops(EditorOpError::Unsupported))
-                    ));
-                }
-                let ticket = self
-                    .sessions
-                    .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
-                    .unwrap();
-                self.phase = Phase::Closing(ticket, *hwnd);
+            Phase::Attached {
+                hwnd,
+                pcm: opened,
+                completed,
+                request,
+            } if pcm >= *opened + 20 => {
+                let (hwnd, completed, request) = (*hwnd, *completed, *request);
+                self.after_layout(hwnd, completed, request, pcm);
             }
+            Phase::Resizing { .. } => self.poll_resize(pcm),
             Phase::Closing(ticket, hwnd) => {
                 if let Poll::Ready(receipt) =
                     self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap()

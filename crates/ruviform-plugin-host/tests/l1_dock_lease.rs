@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use ruviform_audio_core::SampleRate;
 use ruviform_plugin_core::{ParentLease, ProcessConfig};
 use ruviform_plugin_host::{
-    AttachMode, EditorOpError, EditorSessionEvent, EditorSessionOps, EditorSessionState,
-    EditorSize, EndpointBounds, HostCommand, HostError, HostReply, L1EditorOps, L1GuiIssuer,
-    L1GuiOp, L1GuiOutcome, L1GuiRetirement, L1GuiTicket, OutOfProcessIsolation, OutOfProcessSpec,
-    ParentSlotLease, PluginEditorSessions, PluginHandle, PluginHost, QuiescedCaptureError,
-    SessionFailCause, Support,
+    AttachMode, EditorOpError, EditorSessionError, EditorSessionEvent, EditorSessionOps,
+    EditorSessionState, EditorSize, EndpointBounds, HostCommand, HostError, HostReply, L1EditorOps,
+    L1GuiIssuer, L1GuiOp, L1GuiOutcome, L1GuiRetirement, L1GuiTicket, OutOfProcessIsolation,
+    OutOfProcessSpec, ParentSlotLease, PluginEditorSessions, PluginHandle, PluginHost,
+    QuiescedCaptureError, SessionFailCause, Support,
 };
 
 mod l1_worker;
@@ -51,6 +51,67 @@ fn initialized_worker(spec: OutOfProcessSpec) -> (PluginHost, PluginHandle) {
     };
     host.execute(HostCommand::Initialize { handle }).unwrap();
     (host, handle)
+}
+
+#[test]
+fn delayed_resize_revalidates_lease_and_never_applies_after_loss() {
+    let (mut host, h) = configured(false, &["--probe-delay-ms=100"], Duration::from_secs(5));
+    let mut sessions = PluginEditorSessions::new();
+    let issuer = Rc::new(Issuer::default());
+    let id = sessions
+        .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(8))
+        .unwrap();
+    let mut open = sessions
+        .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+        .unwrap();
+    assert!(matches!(
+        terminal(&mut sessions, &mut host, &mut open),
+        L1GuiOutcome::Opened(_)
+    ));
+    for bad in [
+        f64::NAN,
+        f64::INFINITY,
+        -1.0,
+        0.0,
+        0.49,
+        f64::from(i32::MAX) + 1.0,
+    ] {
+        for invalid in [
+            EditorSize { width: bad, ..SIZE },
+            EditorSize {
+                height: bad,
+                ..SIZE
+            },
+        ] {
+            assert!(matches!(
+                sessions.submit_l1_gui(&mut host, &id, L1GuiOp::Resize(invalid)),
+                Err(EditorSessionError::InvalidValue)
+            ));
+        }
+    }
+    let op = L1GuiOp::Resize(SIZE);
+    let mut resize = sessions.submit_l1_gui(&mut host, &id, op).unwrap();
+    assert!(matches!(
+        sessions.submit_l1_gui(&mut host, &id, op),
+        Err(EditorSessionError::SessionBusy)
+    ));
+    assert!(
+        sessions
+            .poll_l1_gui(&mut host, &mut resize)
+            .unwrap()
+            .is_pending()
+    );
+    issuer.lost.set(true);
+    assert_eq!(
+        terminal(&mut sessions, &mut host, &mut resize),
+        L1GuiOutcome::Failed(EditorOpError::WindowLost)
+    );
+    assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
+    assert_eq!(
+        sessions.session(id.id()).unwrap().state(),
+        EditorSessionState::Closed
+    );
+    host.execute(HostCommand::Destroy { handle: h }).unwrap();
 }
 
 #[test]
@@ -152,7 +213,7 @@ fn recycled_parent_and_close_intent_cannot_publish_a_late_attach() {
         let expected = if close {
             assert!(matches!(
                 sessions.submit_l1_gui(&mut host, &id, L1GuiOp::Close),
-                Err(ruviform_plugin_host::EditorSessionError::SessionBusy)
+                Err(EditorSessionError::SessionBusy)
             ));
             L1GuiOutcome::Cancelled
         } else {

@@ -2717,6 +2717,16 @@ impl ErasedControlPlugin for ClapControlPlugin {
         Ok(())
     }
 
+    fn can_resize_docked_gui(&mut self) -> bool {
+        let (Some(gui), Some(_)) = (self.gui.as_ref(), self.gui_parent) else {
+            return false;
+        };
+        with_instance_mut(self.instance_key, (), |instance| {
+            Ok(gui.can_resize(&instance.plugin_handle()))
+        })
+        .unwrap_or(false)
+    }
+
     /// `set_gui_size` → `can_resize` gate → `set_size`.
     fn set_gui_size(&mut self, size: GuiSize) -> Result<(), HostError> {
         let Some(gui) = self.gui.as_ref() else {
@@ -4838,6 +4848,20 @@ mod tests {
             plugin.restore_state(&[1, 2, 3]),
             Err(HostError::Unsupported)
         );
+    }
+
+    #[test]
+    fn docked_resize_requires_a_created_editor_on_this_instance() {
+        let library = load_fixture();
+        let mut faces = library.factories()[0].create_faces().unwrap();
+        assert!(!faces.control.can_resize_docked_gui());
+        faces.control.init().unwrap();
+        assert!(!faces.control.can_resize_docked_gui());
+        assert_eq!(
+            faces.control.open_gui(ParentLease::new(0, 0)),
+            Err(HostError::Unsupported)
+        );
+        assert!(!faces.control.can_resize_docked_gui());
     }
 
     #[test]

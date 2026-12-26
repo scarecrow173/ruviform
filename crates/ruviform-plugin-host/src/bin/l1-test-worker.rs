@@ -565,6 +565,7 @@ impl WorkerEntry {
                 Err(HostError::PluginFailed)
             }
             wire::Command::CloseGui if gui_surface_probe_enabled(flags) => Ok(wire::Reply::Ok),
+            wire::Command::SetGuiSize { .. } if flags.dock_lease_probe => Ok(wire::Reply::Ok),
             wire::Command::SetGuiVisibility { .. } if flags.gui_capable => Ok(wire::Reply::Ok),
             // `ReenumerateParameters` joins the wildcard deliberately:
             // this fixture is static-only, so explicit refresh is
@@ -1168,7 +1169,11 @@ fn main() -> ExitCode {
                     if flags.probe_delay_ms > 0
                         && (matches!(cmd, wire::Command::QueryProvenance)
                             || (flags.dock_lease_probe
-                                && matches!(cmd, wire::Command::OpenGui { .. }))
+                                && matches!(
+                                    cmd,
+                                    wire::Command::OpenGui { .. }
+                                        | wire::Command::SetGuiSize { .. }
+                                ))
                             || delayed_scan)
                     {
                         std::thread::sleep(std::time::Duration::from_millis(flags.probe_delay_ms));
