@@ -3457,7 +3457,7 @@ pub(crate) struct L1Instance {
     /// control command, avoiding destructive ordinary command timeouts.
     pending_capture_read: Option<PendingWireReply>,
     /// Conservatively refuse while an editor may be independently mutable.
-    capture_editor_open: bool,
+    editor_exposure: EditorExposure,
     gui_owner: std::sync::Weak<AtomicBool>,
     /// The named shm segment — owner-side lifecycle anchor (kept
     /// alive so the child and the I/O threads' `View`s can attach;
@@ -3469,6 +3469,15 @@ pub(crate) struct L1Instance {
     /// `destroy` retires each `Registered` lease once the
     /// owner-side writers are gone and parks the tickets inside.
     source_leases: sources::AudioSourceLeases,
+}
+
+// Capture remains conservative even after a refused hook. Managed editors
+// fence new opens through their reservation until cleanup has settled.
+#[derive(PartialEq, Eq)]
+enum EditorExposure {
+    Closed,
+    Managed,
+    Unmanaged,
 }
 
 impl L1Instance {
@@ -3555,7 +3564,7 @@ impl L1Instance {
             prepared_capture_nonce: None,
             last_capture_nonce: None,
             pending_capture_read: None,
-            capture_editor_open: false,
+            editor_exposure: EditorExposure::Closed,
             gui_owner: std::sync::Weak::new(),
             segment: parts.segment,
             source_leases: parts.source_leases,
@@ -3663,7 +3672,10 @@ impl L1Instance {
 
     pub(crate) fn reserve_gui(&mut self, owner: &Arc<AtomicBool>) -> Result<(), HostError> {
         self.validate_wire_target()?;
-        if self.gui_reserved() || self.capture_editor_open || self.capture_read_pending() {
+        if self.gui_reserved()
+            || self.editor_exposure == EditorExposure::Unmanaged
+            || self.capture_read_pending()
+        {
             return Err(HostError::StateOperationInProgress);
         }
         self.gui_owner = Arc::downgrade(owner);
@@ -3693,7 +3705,11 @@ impl L1Instance {
         // A failed hook can still mutate editor state. Only a confirmed
         // Close re-enables quiesced capture.
         if matches!(cmd, wire::Command::OpenGui { .. }) {
-            self.capture_editor_open = true;
+            self.editor_exposure = if self.gui_reserved() {
+                EditorExposure::Managed
+            } else {
+                EditorExposure::Unmanaged
+            };
         }
         Ok(())
     }
@@ -3711,7 +3727,7 @@ impl L1Instance {
     }
 
     pub(crate) fn acknowledge_close(&mut self) {
-        self.capture_editor_open = false;
+        self.editor_exposure = EditorExposure::Closed;
     }
 
     /// Starts one already-selected probe command without waiting for
@@ -5039,7 +5055,7 @@ impl L1Instance {
             prepared_capture_nonce: None,
             last_capture_nonce: None,
             pending_capture_read: None,
-            capture_editor_open: false,
+            editor_exposure: EditorExposure::Closed,
             gui_owner: std::sync::Weak::new(),
             segment,
             // Fixture instances minted no sources — the registrar

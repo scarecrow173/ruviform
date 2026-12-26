@@ -140,6 +140,7 @@ struct Flags {
     /// Exercise the dock parent lease contract over IPC without an actual window.
     dock_lease_probe: bool,
     refuse_first_close: bool,
+    first_open_error: Option<HostError>,
     /// Independent UI-pump wedge: GUI verbs stop answering while
     /// command IPC and block dispatch continue normally.
     hang_gui: bool,
@@ -225,8 +226,8 @@ fn emit_stderr(mut n: u64) {
     }
 }
 
-fn parse_flags() -> Flags {
-    let mut flags = Flags {
+fn default_flags() -> Flags {
+    Flags {
         crash_after_msgs: None,
         state_size: None,
         restore_delay_ms: 0,
@@ -235,6 +236,7 @@ fn parse_flags() -> Flags {
         gui_capable: false,
         dock_lease_probe: false,
         refuse_first_close: false,
+        first_open_error: None,
         hang_gui: false,
         probe_delay_ms: 0,
         reject_blocks_after_msgs: None,
@@ -256,7 +258,11 @@ fn parse_flags() -> Flags {
         crash_on_second_report_drain: false,
         block_service_ms: 0,
         hang_blocks_after: None,
-    };
+    }
+}
+
+fn parse_flags() -> Flags {
+    let mut flags = default_flags();
     for arg in std::env::args_os().skip(1) {
         let arg = arg.to_string_lossy();
         if arg.starts_with("--ruviform-") {
@@ -285,6 +291,10 @@ fn parse_flags() -> Flags {
             flags.dock_lease_probe = true;
         } else if arg == "--refuse-first-close" {
             flags.refuse_first_close = true;
+        } else if arg == "--refuse-first-open" {
+            flags.first_open_error = Some(HostError::PluginFailed);
+        } else if arg == "--ambiguous-first-open" {
+            flags.first_open_error = Some(HostError::Ipc);
         } else if arg == "--hang-gui" {
             flags.hang_gui = true;
         } else if let Some(value) = arg.strip_prefix("--probe-delay-ms=") {
@@ -340,6 +350,7 @@ fn transition(lifecycle: &mut Lifecycle, event: LifecycleEvent) -> Result<(), Ho
 /// state-blob fixture, the data-plane segment and the activated
 /// `max_frames` bound.
 struct WorkerEntry {
+    first_open_error: Option<HostError>,
     close_refused: bool,
     /// The instance's `Created → …` legality state machine.
     lifecycle: Lifecycle,
@@ -545,11 +556,10 @@ impl WorkerEntry {
                 Ok(wire::Reply::Reports { events })
             }
             wire::Command::RestoreState { bytes } => self.restore_state(bytes, flags),
-            wire::Command::OpenGui { mode, parent, .. }
-                if flags.dock_lease_probe || flags.gui_capable =>
-            {
-                probe_open_gui(*mode, *parent)
-            }
+            wire::Command::OpenGui { mode, parent, .. } if gui_surface_probe_enabled(flags) => self
+                .first_open_error
+                .take()
+                .map_or_else(|| probe_open_gui(*mode, *parent), Err),
             wire::Command::CloseGui if flags.refuse_first_close && !self.close_refused => {
                 self.close_refused = true;
                 Err(HostError::PluginFailed)
@@ -665,6 +675,7 @@ fn dispatch(
             instances.insert(
                 instance,
                 WorkerEntry {
+                    first_open_error: flags.first_open_error,
                     close_refused: false,
                     lifecycle: Lifecycle::new(),
                     state: flags

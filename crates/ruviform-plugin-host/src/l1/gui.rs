@@ -162,6 +162,7 @@ pub(super) struct Binding {
     parent: ParentLease,
     mechanisms: EditorCapabilities,
     opened: Option<EditorCapabilities>,
+    open_uncertain: bool,
     flight: Option<Flight>,
     revoked: bool,
     retirement_due: Option<L1GuiRetirement>,
@@ -224,7 +225,7 @@ impl PluginHost {
                 return self.gui_exit_pending(binding.instance)
                     || binding.retire(L1GuiRetirement::HostLost).is_err();
             }
-            if binding.opened.is_none() {
+            if !binding.needs_close() {
                 return binding.retire(L1GuiRetirement::Unused).is_err();
             }
             let _ = binding.submit(self, session, L1GuiOp::Close, Weak::new());
@@ -259,6 +260,10 @@ fn size(value: EditorSize) -> Result<GuiSize, EditorSessionError> {
 }
 
 impl Binding {
+    fn needs_close(&self) -> bool {
+        self.opened.is_some() || self.open_uncertain
+    }
+
     fn validate(&self) -> Result<(), EditorOpError> {
         if self.revoked
             || self.issuer.owner_generation() != self.owner_generation
@@ -289,14 +294,12 @@ impl Binding {
         let handle = self.instance;
         let caps = self.opened.unwrap_or_default();
         match op {
-            L1GuiOp::OpenDocked(value) if self.opened.is_none() => {
-                Ok(HostCommand::OpenGuiWithMode {
-                    handle,
-                    mode: wire::OpenGuiMode::Docked,
-                    parent: self.parent,
-                    size: size(value)?,
-                })
-            }
+            L1GuiOp::OpenDocked(value) if !self.needs_close() => Ok(HostCommand::OpenGuiWithMode {
+                handle,
+                mode: wire::OpenGuiMode::Docked,
+                parent: self.parent,
+                size: size(value)?,
+            }),
             L1GuiOp::OpenDocked(_) => Err(EditorSessionError::InvalidState),
             L1GuiOp::Close => Ok(HostCommand::CloseGui { handle }),
             L1GuiOp::Resize(value) if caps.resize == Support::Supported => {
@@ -337,7 +340,7 @@ impl Binding {
         }
         let request = match op {
             L1GuiOp::OpenDocked(_) => session.begin_open(AttachMode::Docked)?,
-            L1GuiOp::Close if session.terminated && self.opened.is_some() => session.next_request(),
+            L1GuiOp::Close if session.terminated && self.needs_close() => session.next_request(),
             L1GuiOp::Close => session.begin_close()?,
             _ if matches!(
                 session.state,
@@ -457,9 +460,7 @@ impl Binding {
         } else {
             let outcome = self.apply(session, &mut flight, result);
             if let Some(abort) = flight.abort {
-                if self.opened.is_some()
-                    || matches!(outcome, L1GuiOutcome::Failed(EditorOpError::Io))
-                {
+                if self.needs_close() {
                     match host.submit_gui(
                         &self.busy,
                         HostCommand::CloseGui {
@@ -486,7 +487,10 @@ impl Binding {
                     abort
                 }
             } else {
-                if self.opened.is_none() {
+                if let (L1GuiOp::OpenDocked(_), L1GuiOutcome::Failed(error)) = (flight.op, outcome)
+                    && !self.needs_close()
+                {
+                    session.notify_terminated(fail_cause(error));
                     retirement = Some(self.retire(L1GuiRetirement::Unused));
                 }
                 outcome
@@ -539,6 +543,10 @@ impl Binding {
             other => {
                 let error = other.err().map_or(EditorOpError::Internal, map_host_error);
                 if matches!(error, EditorOpError::WindowLost | EditorOpError::Io) {
+                    // A failed compensating Close must not turn an ambiguous
+                    // Open into an unused lease on the next cleanup tick.
+                    self.open_uncertain =
+                        error == EditorOpError::Io && matches!(flight.op, L1GuiOp::OpenDocked(_));
                     self.revoke();
                     flight.abort = Some(L1GuiOutcome::Failed(error));
                 } else if flight.abort.is_none() && matches!(flight.op, L1GuiOp::OpenDocked(_)) {
@@ -602,6 +610,7 @@ impl PluginEditorSessions {
                 parent,
                 mechanisms,
                 opened: None,
+                open_uncertain: false,
                 flight: None,
                 revoked: false,
                 retirement_due: None,
@@ -632,7 +641,8 @@ impl PluginEditorSessions {
         let key = Rc::new(());
         if let Err(error) = binding.submit(host, session, op, Rc::downgrade(&key)) {
             if binding.flight.is_none()
-                && binding.opened.is_none()
+                && binding.retirement_due.is_none()
+                && !binding.needs_close()
                 && (matches!(session.state, EditorSessionState::Failed { .. })
                     || binding.validate().is_err())
             {
@@ -745,13 +755,13 @@ impl PluginEditorSessions {
                 || session.terminated
                 || (!binding.revoked && binding.validate().is_err())
             {
-                if binding.opened.is_none() {
+                if binding.needs_close() {
+                    let _ = binding.submit(host, session, L1GuiOp::Close, Weak::new());
+                } else {
                     session.notify_terminated(SessionFailCause::WindowLost);
                     if binding.retire(L1GuiRetirement::Unused).is_ok() {
                         self.gui.remove(&id);
                     }
-                } else {
-                    let _ = binding.submit(host, session, L1GuiOp::Close, Weak::new());
                 }
             }
         }

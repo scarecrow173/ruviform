@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use ruviform_plugin_core::ParentLease;
 use ruviform_plugin_host::{
-    AttachMode, EditorOpError, EditorSessionOps, EditorSessionState, EditorSize, HostCommand,
-    HostError, HostReply, L1EditorOps, L1GuiIssuer, L1GuiOp, L1GuiOutcome, L1GuiRetirement,
-    L1GuiTicket, ParentSlotLease, PluginEditorSessions, PluginHandle, PluginHost, Support,
+    AttachMode, EditorOpError, EditorSessionEvent, EditorSessionOps, EditorSessionState,
+    EditorSize, HostCommand, HostError, HostReply, L1EditorOps, L1GuiIssuer, L1GuiOp, L1GuiOutcome,
+    L1GuiRetirement, L1GuiTicket, ParentSlotLease, PluginEditorSessions, PluginHandle, PluginHost,
+    SessionFailCause, Support,
 };
 
 mod l1_worker;
@@ -99,10 +100,7 @@ fn delayed_dock_is_not_applied_on_drop_or_window_loss() {
                 .unwrap()
                 .drain_events()
                 .iter()
-                .any(|event| matches!(
-                    event,
-                    ruviform_plugin_host::EditorSessionEvent::Attached { .. }
-                ))
+                .any(|event| matches!(event, EditorSessionEvent::Attached { .. }))
         );
     }
 }
@@ -176,7 +174,7 @@ fn terminated_manager_retains_mint_until_the_runner_acknowledges_close() {
     let mut ticket = sessions
         .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
         .unwrap();
-    sessions.notify_terminated(h, ruviform_plugin_host::SessionFailCause::WindowLost);
+    sessions.notify_terminated(h, SessionFailCause::WindowLost);
     assert!(sessions.end_session(id.id()).is_err());
     assert!(sessions.begin_session(h).is_err());
     assert!(
@@ -263,8 +261,109 @@ fn late_poll_accepts_on_time_reply_and_close_refusal_keeps_reservation() {
     assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
 }
 
+#[test]
+fn ambiguous_open_with_refused_compensation_still_needs_close_on_drop() {
+    let (mut host, h) = configured(
+        false,
+        &["--ambiguous-first-open", "--refuse-first-close"],
+        Duration::from_secs(5),
+    );
+    let issuer = Rc::new(Issuer::default());
+    let mut sessions = PluginEditorSessions::new();
+    let id = sessions
+        .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(8))
+        .unwrap();
+    let mut ticket = sessions
+        .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+        .unwrap();
+    assert_eq!(
+        terminal(&mut sessions, &mut host, &mut ticket),
+        L1GuiOutcome::Failed(EditorOpError::Plugin)
+    );
+    assert!(issuer.retired.get().is_none());
+    drop(id);
+    let limit = Instant::now() + Duration::from_secs(5);
+    while issuer.retired.get().is_none() {
+        sessions.drive_l1_gui(&mut host);
+        assert!(Instant::now() < limit);
+        std::thread::yield_now();
+    }
+    assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
+}
+
+#[test]
+fn refused_open_concludes_and_reopens_the_same_mint_after_retirement() {
+    let (mut host, h) = configured(false, &["--refuse-first-open"], Duration::from_secs(5));
+    let mut sessions = PluginEditorSessions::new();
+    let issuer = Rc::new(Issuer::default());
+    issuer.fail_retirement.set(true);
+    let old = sessions
+        .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(8))
+        .unwrap();
+    let open = L1GuiOp::OpenDocked(SIZE);
+    let mut ticket = sessions.submit_l1_gui(&mut host, &old, open).unwrap();
+    assert_eq!(
+        terminal(&mut sessions, &mut host, &mut ticket),
+        L1GuiOutcome::Failed(EditorOpError::Plugin)
+    );
+    let session = sessions.session(old.id()).unwrap();
+    assert_eq!(session.state(), EditorSessionState::Closed);
+    assert!(session.concluded());
+    assert!(issuer.revoked.get());
+    assert!(issuer.retired.get().is_none());
+    assert!(sessions.end_session(old.id()).is_err());
+    assert!(sessions.begin_session(h).is_err());
+    assert!(sessions.submit_l1_gui(&mut host, &old, open).is_err());
+    assert!(issuer.retired.get().is_none());
+    assert!(matches!(
+        host.execute(HostCommand::Destroy { handle: h }),
+        Err(HostError::StateOperationInProgress)
+    ));
+    sessions.drive_l1_gui(&mut host);
+    sessions.drive_l1_gui(&mut host);
+    assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Unused));
+    let cause = SessionFailCause::PluginFailed;
+    assert_eq!(
+        sessions.session_mut(old.id()).unwrap().drain_events(),
+        [
+            EditorSessionEvent::Failed { cause },
+            EditorSessionEvent::Terminated { cause }
+        ]
+    );
+    sessions.end_session(old.id()).unwrap();
+
+    let fresh = Rc::new(Issuer {
+        slot: Some(10),
+        ..Issuer::default()
+    });
+    let new = sessions
+        .begin_l1_session(&mut host, h, fresh.clone(), ParentSlotLease::new(10))
+        .unwrap();
+    assert_ne!(old.id(), new.id());
+    assert!(sessions.submit_l1_gui(&mut host, &old, open).is_err());
+    let mut next = sessions.submit_l1_gui(&mut host, &new, open).unwrap();
+    assert!(sessions.poll_l1_gui(&mut host, &mut ticket).is_err());
+    assert!(sessions.cancel_l1_gui(&mut host, &ticket).is_err());
+    assert!(matches!(
+        terminal(&mut sessions, &mut host, &mut next),
+        L1GuiOutcome::Opened(_)
+    ));
+    let mut close = sessions
+        .submit_l1_gui(&mut host, &new, L1GuiOp::Close)
+        .unwrap();
+    assert_eq!(
+        terminal(&mut sessions, &mut host, &mut close),
+        L1GuiOutcome::Applied
+    );
+    assert_eq!(fresh.retired.get(), Some(L1GuiRetirement::Detached));
+    sessions.end_session(new.id()).unwrap();
+    host.execute(HostCommand::Destroy { handle: h }).unwrap();
+}
+
 #[derive(Default)]
 struct Issuer {
+    slot: Option<u64>,
+    fail_retirement: Cell<bool>,
     generation: Cell<u64>,
     lost: Cell<bool>,
     revoked: Cell<bool>,
@@ -276,7 +375,7 @@ impl L1GuiIssuer for Issuer {
         self.generation.get()
     }
     fn redeem(&self, slot: &ParentSlotLease) -> Result<ParentLease, EditorOpError> {
-        if self.lost.get() || self.revoked.get() || slot.raw() != 8 {
+        if self.lost.get() || self.revoked.get() || slot.raw() != self.slot.unwrap_or(8) {
             return Err(EditorOpError::LeaseRejected);
         }
         // IPC worker sentinel only, never passed to a native window.
@@ -294,6 +393,9 @@ impl L1GuiIssuer for Issuer {
     ) -> Result<(), EditorOpError> {
         assert_eq!(generation, 0);
         assert!(self.revoked.get());
+        if self.fail_retirement.replace(false) {
+            return Err(EditorOpError::Io);
+        }
         assert_eq!(self.retired.replace(Some(reason)), None);
         Ok(())
     }
