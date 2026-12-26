@@ -1,7 +1,7 @@
 //! Publish an ordinary Dock move in one UI turn. In particular, a bare
 //! `WindowDriver` reservation has a fixture root: queueing `update_view` on
 //! that root would not mount anything.
-use super::{AppRoot, GpuiDriver, Op, ViewContent, ViewMount, cancelled, mount_view};
+use super::{AppRoot, GpuiDriver, Op, ViewContent, ViewMount, ViewMountPin, cancelled, mount_view};
 use crate::painted::ComponentBounds;
 use crate::render::RvfView;
 use gpui::{App, Entity};
@@ -14,6 +14,30 @@ use ruviform_ui::{
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
+
+/// Source state immediately after an external dock publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DockPublishedSource {
+    /// Other views remain in the source projection.
+    Occupied(ViewMountPin),
+    /// No dock views remain. `Some` identifies the installed empty root;
+    /// `None` means there is no host. GPUI currently retains the empty root.
+    Empty(Option<ViewMountPin>),
+}
+
+/// Identities of both installed hosts, not a paint acknowledgement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DockPublishedPair {
+    /// Operation that staged and published these roots.
+    pub operation: DockOperation,
+    /// Model handoff for the moved view, distinct from the host view IDs.
+    pub report: MoveReport,
+    /// Published source, including any retained empty root.
+    pub source: DockPublishedSource,
+    /// Published destination containing the moved view.
+    pub target: ViewMountPin,
+}
 
 impl GpuiDriver {
     /// Finish a staged ordinary-view relocation in a driver turn, after
@@ -42,7 +66,7 @@ impl GpuiDriver {
                         stage_pair(driver, cx, op, hosts)
                     })
                 });
-            done(result.map(|(report, pair)| publish_pair(driver, cx, op, pair, report)));
+            done(result.map(|(report, pair)| publish_pair(driver, cx, op, pair, report).report));
         });
         self.inner
             .borrow_mut()
@@ -68,6 +92,26 @@ impl GpuiDriver {
         ) -> Result<DockExternalDecision, DockRelocationError>
         + 'static,
         done: impl FnOnce(Result<MoveReport, DockExternalFailure>) + 'static,
+    ) {
+        self.queue_external_dock_commit_with_receipt(mount, now, authority, move |result| {
+            done(result.map(|pair| pair.report));
+        });
+    }
+
+    /// Like [`Self::queue_external_dock_commit`], returning both installed
+    /// identities after the routing and root swaps in the same driver turn.
+    /// `authority` is synchronous and model-only. Use `done` only to record
+    /// the result and retire old pins; neither callback may reenter the driver.
+    /// Success does not imply OS paint or input delivery.
+    pub fn queue_external_dock_commit_with_receipt(
+        &self,
+        mount: DockExternalMount,
+        now: impl FnMut() -> Duration + 'static,
+        authority: impl FnMut(
+            DockExternalAuthority,
+        ) -> Result<DockExternalDecision, DockRelocationError>
+        + 'static,
+        done: impl FnOnce(Result<DockPublishedPair, DockExternalFailure>) + 'static,
     ) {
         let commit: super::ViewCommit = Box::new(move |driver, cx| {
             let op = mount.receipt().operation();
@@ -171,11 +215,9 @@ fn publish_pair(
     op: DockOperation,
     pair: [Staged; 2],
     report: MoveReport,
-) -> MoveReport {
+) -> DockPublishedPair {
     #[cfg(windows)]
     driver.inner.borrow().dock.clear_pinned_display(op.target());
-    #[cfg(not(windows))]
-    let _ = op;
     driver.inner.borrow().dock.cancel();
     {
         let mut inner = driver.inner.borrow_mut();
@@ -197,10 +239,29 @@ fn publish_pair(
         });
     }
     // Both root contents are swapped before either root is notified.
-    for stage in pair {
+    for stage in &pair {
         stage.root.update(cx, |_, cx| cx.notify());
     }
-    report
+    let [source, target] = pair;
+    let pin = |stage: &Staged| {
+        let host = stage.view.read(cx).host();
+        ViewMountPin::new(
+            stage.id,
+            host.view_id(),
+            host.attach_epoch(),
+            host.generation(),
+        )
+    };
+    DockPublishedPair {
+        operation: op,
+        report,
+        source: if source.view.read(cx).host().spec().is_some() {
+            DockPublishedSource::Occupied(pin(&source))
+        } else {
+            DockPublishedSource::Empty(Some(pin(&source)))
+        },
+        target: pin(&target),
+    }
 }
 
 struct Staged {

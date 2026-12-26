@@ -1,6 +1,6 @@
 //! Client origins and desktop work areas are physical. A monitor's
 //! logical origin is independent of its local scale.
-use super::{DockDesktop, DockWorkArea, OsWindowGeometry};
+use super::{DockDesktop, DockWorkArea, OsWindowGeometry, separate_x11_clients, within_x11_root};
 use ruviform_ui::{LogicalPosition, LogicalSize, WindowId, WindowSpec};
 
 pub(super) enum Location {
@@ -66,7 +66,47 @@ impl DockWorkArea {
 }
 
 impl DockDesktop {
-    pub(super) fn locate(&self, origin: WindowId, [x, y]: [f64; 2]) -> Option<Location> {
+    /// Resolve a source-local release against a fresh scale-one X11 snapshot
+    /// from [`super::GpuiDriver::refresh_x11_dock_desktop`]. This pure query
+    /// neither reserves a window nor predicts the WM's actual placement.
+    #[cfg(any(target_os = "linux", test))]
+    #[must_use]
+    pub fn x11_floating_spec(&self, origin: WindowId, at: [f64; 2]) -> Option<WindowSpec> {
+        match self.locate(origin, at, true)? {
+            Location::Outside { spec, .. } => Some(spec),
+            Location::Client(..) => None,
+        }
+    }
+
+    fn clear_x11_footprint(&self, spec: &WindowSpec) -> bool {
+        let ([area], Some(position)) = (self.work_areas.as_slice(), spec.position) else {
+            return false;
+        };
+        // X11 root dimensions are CARD16. In this single-monitor contract
+        // logical and physical origins coincide, even with a panel strut.
+        let extent = [u32::from(u16::MAX); 2];
+        let work = area.physical;
+        let footprint = OsWindowGeometry {
+            origin_x: position.x,
+            origin_y: position.y,
+            width: spec.logical_size.width,
+            height: spec.logical_size.height,
+            scale_factor: 1.,
+        };
+        within_x11_root(work, extent)
+            && area.logical_origin == LogicalPosition::new(work.origin_x, work.origin_y)
+            && within_x11_root(footprint, extent)
+            && self.clients.values().all(|&client| {
+                within_x11_root(client, extent) && separate_x11_clients(footprint, client)
+            })
+    }
+
+    pub(super) fn locate(
+        &self,
+        origin: WindowId,
+        [x, y]: [f64; 2],
+        measured_x11: bool,
+    ) -> Option<Location> {
         let source = self.clients.get(&origin)?;
         let point = [
             f64::from(source.origin_x) + x * source.scale_factor,
@@ -91,10 +131,11 @@ impl DockDesktop {
         if areas.next().is_some() {
             return None;
         }
-        Some(Location::Outside {
-            area: index,
-            spec: area.place(local, spec.clone())?,
-        })
+        let spec = area.place(local, spec.clone())?;
+        if measured_x11 && !self.clear_x11_footprint(&spec) {
+            return None;
+        }
+        Some(Location::Outside { area: index, spec })
     }
 }
 
@@ -102,6 +143,60 @@ impl DockDesktop {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn x11_rejects_post_clamp_intersection_on_either_axis() {
+        let source = WindowId::new(1).unwrap();
+        let other = WindowId::new(2).unwrap();
+        let rect = |x, y, width, height| OsWindowGeometry {
+            origin_x: x,
+            origin_y: y,
+            width,
+            height,
+            scale_factor: 1.0,
+        };
+        let mut desktop = DockDesktop {
+            clients: BTreeMap::from([
+                (source, rect(40, 60, 100, 100)),
+                (other, rect(640, 660, 100, 100)),
+            ]),
+            work_areas: vec![DockWorkArea {
+                physical: rect(40, 60, 800, 800),
+                logical_origin: LogicalPosition::new(40, 60),
+            }],
+            floating: Some(WindowSpec {
+                logical_size: LogicalSize::new(200, 200),
+                ..WindowSpec::default()
+            }),
+        };
+        for point in [[799., 600.], [600., 799.], [401., 600.], [600., 401.]] {
+            assert!(
+                desktop.x11_floating_spec(source, point).is_none(),
+                "{point:?}"
+            );
+            assert!(matches!(
+                desktop.locate(source, point, false),
+                Some(Location::Outside { .. })
+            ));
+        }
+        for point in [[400., 600.], [600., 400.], [799., 200.]] {
+            assert!(desktop.x11_floating_spec(source, point).is_some());
+        }
+        desktop.work_areas.push(desktop.work_areas[0].clone());
+        assert!(desktop.x11_floating_spec(source, [400., 600.]).is_none());
+        desktop.work_areas.pop();
+        desktop.work_areas[0].physical.scale_factor = 1.5;
+        assert!(desktop.x11_floating_spec(source, [400., 600.]).is_none());
+        desktop.work_areas[0].physical.scale_factor = 1.;
+        desktop.work_areas[0].logical_origin.y = 0;
+        assert!(desktop.x11_floating_spec(source, [400., 600.]).is_none());
+        desktop.work_areas[0].logical_origin.y = 60;
+        desktop.clients.get_mut(&other).unwrap().width = u32::MAX;
+        assert!(desktop.x11_floating_spec(source, [400., 600.]).is_none());
+        desktop.clients.get_mut(&other).unwrap().width = 100;
+        desktop.work_areas[0].logical_origin.x = i32::MAX;
+        assert!(desktop.x11_floating_spec(source, [400., 600.]).is_none());
+    }
 
     #[test]
     fn x11_measured_client_and_reserved_work_area_use_existing_routing() {
@@ -130,11 +225,12 @@ mod tests {
         };
         // Source-local pointer coordinate -> physical desktop -> target local.
         assert!(
-            matches!(desktop.locate(source,[916.,20.]),Some(Location::Client(w,[20.,20.])) if w==target)
+            matches!(desktop.locate(source,[916.,20.],true),Some(Location::Client(w,[20.,20.])) if w==target)
         );
         // Reserved top 32px is not an available floating destination.
-        assert!(desktop.locate(source, [500., -60.]).is_none());
-        let Some(Location::Outside { area, spec }) = desktop.locate(source, [700., 420.]) else {
+        assert!(desktop.locate(source, [500., -60.], true).is_none());
+        let Some(Location::Outside { area, spec }) = desktop.locate(source, [700., 420.], true)
+        else {
             panic!("usable measured desktop")
         };
         assert_eq!(
@@ -149,6 +245,6 @@ mod tests {
         desktop
             .clients
             .insert(WindowId::new(3).unwrap(), rect(960, 80, 420, 240));
-        assert!(desktop.locate(source, [916., 20.]).is_none());
+        assert!(desktop.locate(source, [916., 20.], true).is_none());
     }
 }

@@ -17,7 +17,7 @@ use ruviform_ui::{
     dock::{PaintedDockLeaf, TabDrag},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     rc::{Rc, Weak},
     time::Duration,
@@ -58,6 +58,7 @@ struct Frame {
 #[derive(Default)]
 pub(crate) struct Router {
     desktop: RefCell<Option<Rc<DockDesktop>>>,
+    measured_x11: Cell<bool>,
     frames: RefCell<BTreeMap<WindowId, Frame>>,
     active: RefCell<Weak<Capture>>,
     released: RefCell<Option<(WindowId, Candidate)>>,
@@ -90,6 +91,7 @@ impl Router {
     pub(super) fn reset(&self) {
         self.cancel();
         self.desktop.borrow_mut().take();
+        self.measured_x11.set(false);
         #[cfg(windows)]
         self.native.reset_capture();
     }
@@ -227,12 +229,11 @@ impl Capture {
 
     fn resolve(&self, gesture: &TabDrag, at: [f64; 2]) -> Option<Candidate> {
         let source = self.router.frame(self.origin)?;
-        let location = self
-            .router
-            .desktop
-            .borrow()
-            .as_ref()?
-            .locate(self.origin, at)?;
+        let location = self.router.desktop.borrow().as_ref()?.locate(
+            self.origin,
+            at,
+            self.router.measured_x11.get(),
+        )?;
         match location {
             Location::Outside { area, spec } => Some(Candidate {
                 proposal: gesture.preview_detach(self.origin, &source.borrow(), spec)?,
@@ -307,7 +308,6 @@ fn matches(inner: &Inner, desktop: &DockDesktop) -> bool {
         })
 }
 
-#[cfg(target_os = "linux")]
 fn within_x11_root(rect: OsWindowGeometry, extent: [u32; 2]) -> bool {
     rect.usable()
         && rect.scale_factor.to_bits() == 1.0_f64.to_bits()
@@ -321,7 +321,6 @@ fn within_x11_root(rect: OsWindowGeometry, extent: [u32; 2]) -> bool {
             .is_some_and(|bottom| bottom <= extent[1])
 }
 
-#[cfg(target_os = "linux")]
 fn separate_x11_clients(first: OsWindowGeometry, second: OsWindowGeometry) -> bool {
     let ends_before = |a: i32, len: u32, b: i32| i64::from(a) + i64::from(len) <= i64::from(b);
     ends_before(first.origin_x, first.width, second.origin_x)
@@ -358,8 +357,10 @@ impl GpuiDriver {
     /// Refresh the opt-in X11 desktop from the actual per-window
     /// client rectangles and the current EWMH work area. This finite
     /// measured path supports one root and one scale-1 monitor.
-    /// Call on geometry/Ready changes and before consuming a drop;
-    /// unchanged measurements do not cancel the captured release.
+    /// Call on geometry/Ready changes. Consumption remeasures a pending
+    /// release; unchanged measurements do not cancel the capture.
+    /// Floating previews require the entire clamped client to be clear.
+    /// Refresh again after Ready to check the actual WM placement.
     ///
     /// This is still an in-application routing snapshot. It does not
     /// discover third-party occlusion; use it only for exposed clients,
@@ -384,10 +385,13 @@ impl GpuiDriver {
         };
         let unchanged = {
             let inner = self.inner.borrow();
-            matches(&inner, &next) && inner.dock.desktop.borrow().as_deref() == Some(&next)
+            inner.dock.measured_x11.get()
+                && matches(&inner, &next)
+                && inner.dock.desktop.borrow().as_deref() == Some(&next)
         };
         if !unchanged {
             self.set_dock_desktop(Some(next.clone()))?;
+            self.inner.borrow().dock.measured_x11.set(true);
         }
         Ok(next)
     }
@@ -498,6 +502,23 @@ impl GpuiDriver {
         &mut self,
         begin: impl FnOnce(&mut Self, DockDrop) -> Result<(WindowId, T), E>,
     ) -> Result<Option<T>, E> {
+        #[cfg(target_os = "linux")]
+        {
+            let router = self.inner.borrow().dock.clone();
+            if router.measured_x11.get() && router.released.borrow().is_some() {
+                let snapshot = router
+                    .desktop
+                    .borrow()
+                    .clone()
+                    .ok_or(DockRelocationError::LayoutChanged)?;
+                let current = self
+                    .refresh_x11_dock_desktop(snapshot.floating.clone())
+                    .map_err(DockRelocationError::Driver)?;
+                if current != *snapshot {
+                    return Err(DockRelocationError::LayoutChanged.into());
+                }
+            }
+        }
         let candidate = {
             let inner = self.inner.borrow();
             let Some((origin, candidate)) = inner.dock.released.take() else {
