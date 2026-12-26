@@ -77,22 +77,26 @@ use crate::ospix::ScreenRect;
 
 /// `WS_EX_TOPMOST` extended-style bit — same stable Win32 ABI value
 /// `osoccl` declares platform-neutrally.
+#[cfg(windows)]
 const WS_EX_TOPMOST: u64 = 0x0000_0008;
 
 /// `WS_EX_LAYERED` extended-style bit — the layered-surface flag the
 /// band-escape probe ORs into the container's `GWL_EXSTYLE`. Same
 /// stable Win32 ABI value `osoccl` decodes.
+#[cfg(windows)]
 const WS_EX_LAYERED: u64 = 0x0008_0000;
 
 /// Safety cap on the top-level z-order walk — a real desktop has
 /// far fewer top-level windows; hitting it records `truncated`
 /// rather than looping on a corrupted chain.
+#[cfg(windows)]
 const ZWALK_CAP: u32 = 512;
 
 /// Safety cap on the caller-thread paint pump — one `WM_PAINT`
 /// dispatch is normally enough; the cap bounds the pass so a
 /// wndproc that re-invalidates itself cannot turn the drain into
 /// an unbounded message loop.
+#[cfg(windows)]
 const PAINT_PUMP_CAP: u32 = 8;
 
 /// The GPUI root HWND's mutable window state — everything the
@@ -127,7 +131,7 @@ pub(crate) struct RootSnapshot {
     /// unsupported. The owner may be the root itself, another of
     /// our windows, or a foreign-process window.
     pub foreground: Option<u64>,
-    /// `true` when the `GW_HWNDPREV` walk hit [`ZWALK_CAP`] before
+    /// `true` when the `GW_HWNDPREV` walk hit `ZWALK_CAP` before
     /// reaching the top — `above_count` is then a lower bound.
     pub truncated: bool,
 }
@@ -222,7 +226,7 @@ pub(crate) struct ContainerSnapshot {
     pub above_hwnd: Option<u64>,
     /// The sibling directly below the container.
     pub below_hwnd: Option<u64>,
-    /// `true` when the `GW_HWNDPREV` walk hit [`ZWALK_CAP`] before
+    /// `true` when the `GW_HWNDPREV` walk hit `ZWALK_CAP` before
     /// reaching the top — `above_count` is then a lower bound.
     pub truncated: bool,
 }
@@ -348,7 +352,7 @@ pub(crate) fn post_left_click(hwnd: u64, x: i32, y: i32) -> PostedInputOutcome {
 /// `WM_PAINT` synchronously when the region is non-empty; the pump
 /// then dispatches any `WM_PAINT` still queued for `hwnd` —
 /// possible precisely because the child is owned by this thread —
-/// bounded by [`PAINT_PUMP_CAP`]. Nothing here is a restorable
+/// bounded by `PAINT_PUMP_CAP`. Nothing here is a restorable
 /// state mutation; the outcome records what ran and what the
 /// update region reported.
 pub(crate) fn drain_paint(hwnd: u64) -> PaintDrainOutcome {
@@ -1461,7 +1465,7 @@ mod platform {
 mod platform {
     use super::{
         ContainerMutationOutcome, ContainerRestoreOutcome, ContainerSnapshot, MutationOutcome,
-        PaintDrainOutcome, RestoreOutcome, RootSnapshot, ScreenRect,
+        PaintDrainOutcome, PostedInputOutcome, RestoreOutcome, RootSnapshot, ScreenRect,
     };
 
     fn unsupported_snapshot() -> RootSnapshot {

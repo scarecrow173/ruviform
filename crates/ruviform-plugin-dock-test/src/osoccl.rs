@@ -543,7 +543,7 @@ mod platform {
         }
     }
 
-    pub(super) fn probe(_child: u64) -> OcclusionFacts {
+    pub(super) fn probe(child: u64) -> OcclusionFacts {
         OcclusionFacts {
             supported: false,
             root: None,
@@ -555,7 +555,7 @@ mod platform {
             hits: Vec::new(),
             child_rect: None,
             child: WindowRow {
-                hwnd: _child,
+                hwnd: child,
                 z_index: None,
                 class_name: None,
                 rect: None,

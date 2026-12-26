@@ -40,6 +40,7 @@ use crate::ospix::ScreenRect;
 /// has far fewer top-level windows; hitting it records
 /// [`Inventory::truncated`] rather than looping on a corrupted
 /// enumeration.
+#[cfg(windows)]
 const INVENTORY_CAP: usize = 256;
 
 /// One top-level window's identifying facts — plain values only.
@@ -87,7 +88,7 @@ pub(crate) struct TopLevelWindow {
 }
 
 /// The top-level window inventory — every `EnumWindows` entry in
-/// z-order, capped at [`INVENTORY_CAP`].
+/// z-order, capped at `INVENTORY_CAP`.
 #[derive(Debug)]
 pub(crate) struct Inventory {
     /// `false` only on the non-Windows stub — callers gate on the
@@ -102,7 +103,7 @@ pub(crate) struct Inventory {
     pub windows: Vec<TopLevelWindow>,
     /// The lane process's own top-level windows — every
     /// `EnumWindows` entry whose `pid == own_pid`, regardless of the
-    /// [`INVENTORY_CAP`]. `z_index` is the position in the full
+    /// `INVENTORY_CAP`. `z_index` is the position in the full
     /// enumeration, so the own windows' true z-order is observable
     /// even when the capped `windows` prefix truncated them away
     /// (Issue #532 uncovered-baseline bisect — presentation-probe
@@ -111,7 +112,7 @@ pub(crate) struct Inventory {
     /// Total top-level windows `EnumWindows` returned before the
     /// cap — always `>= windows.len()`.
     pub total: usize,
-    /// `true` when the enumeration exceeded [`INVENTORY_CAP`] —
+    /// `true` when the enumeration exceeded `INVENTORY_CAP` —
     /// `windows` is then a prefix, not the whole set.
     pub truncated: bool,
 }
@@ -688,12 +689,11 @@ mod platform {
             assert!(observed.unwrap().contains(&pid));
         }
 
-        #[test]
-        fn hidden_native_window_exists_in_exact_process_class_query() {
-            let name: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
+        fn hidden_popup(class: &str) -> HWND {
+            let name: Vec<u16> = class.encode_utf16().chain([0]).collect();
             // SAFETY: create an unowned hidden predefined window on this test
             // thread; no activation, pixel capture, or desktop input.
-            let hwnd = unsafe {
+            unsafe {
                 CreateWindowExW(
                     0,
                     name.as_ptr(),
@@ -708,21 +708,34 @@ mod platform {
                     std::ptr::null_mut(),
                     std::ptr::null(),
                 )
-            };
-            assert!(!hwnd.is_null());
-            let pid = std::process::id();
-            let class = class_name(hwnd).expect("predefined window class");
-            let observed = windows_for_process_class(pid, &class);
-            // SAFETY: this test is the window owner.
-            unsafe {
-                DestroyWindow(hwnd);
             }
-            assert!(observed.unwrap().contains(&(hwnd as usize as u64)));
-            assert!(
-                !windows_for_process_class(pid, &class)
-                    .unwrap()
-                    .contains(&(hwnd as usize as u64))
-            );
+        }
+
+        #[test]
+        fn hidden_native_window_exists_in_exact_process_class_query() {
+            let pid = std::process::id();
+            let target = hidden_popup("STATIC");
+            // Keep EnumWindows nonempty after destroying the target on an isolated desktop.
+            let control = hidden_popup("BUTTON");
+            let before = windows_for_process_class(pid, "Static");
+            // SAFETY: this thread created both windows and destroys each once.
+            let removed = !target.is_null() && unsafe { DestroyWindow(target) } != 0;
+            let after = windows_for_process_class(pid, "Static");
+            let buttons = windows_for_process_class(pid, "Button");
+            // SAFETY: the control is still owned by this thread.
+            let cleaned = !control.is_null() && unsafe { DestroyWindow(control) } != 0;
+
+            assert!(removed, "failed to create or destroy STATIC");
+            assert!(cleaned, "failed to create or destroy BUTTON");
+            let target = target as usize as u64;
+            let control = control as usize as u64;
+            let before = before.unwrap();
+            let after = after.unwrap();
+            assert!(before.contains(&target));
+            assert!(!before.contains(&control));
+            assert!(!after.contains(&target));
+            assert!(!after.contains(&control));
+            assert!(buttons.unwrap().contains(&control));
         }
     }
 }
