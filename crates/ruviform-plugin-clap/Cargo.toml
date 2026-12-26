@@ -41,6 +41,7 @@ host = [
     "dep:clack-host",
     "dep:ruviform-plugin-export",
     "clack-extensions/clack-host",
+    "clack-extensions/note-ports",
     "clack-extensions/latency",
     "clack-extensions/tail",
     # `gui` — `PluginGui` host calls (`open_gui`/`close_gui`, Issue #389

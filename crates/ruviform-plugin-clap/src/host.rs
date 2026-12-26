@@ -187,6 +187,9 @@
 //!   ports, per-port channels) are clamped to `MAX_SCAN_*` caps before
 //!   they can size an allocation or a scan loop.
 
+mod notes;
+pub use notes::{L0Note, L0NoteDialect, L0NoteSession, TimedNote};
+
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_void};
@@ -1237,16 +1240,10 @@ impl PluginFactory for ClapPluginFactory {
     }
 
     fn create_faces(&self) -> Option<PluginInstanceFaces> {
-        let shared = ClapShared::new(
-            self.descriptor,
-            self.params,
-            self.host_info.clone(),
-            self.entry.clone(),
-            self.plugin_id.clone(),
-        );
+        let (control, audio) = self.faces();
         Some(PluginInstanceFaces {
-            control: Box::new(ClapControlPlugin::dormant(Arc::clone(&shared))),
-            audio: Box::new(ClapAudioPlugin::dormant(shared)),
+            control: Box::new(control),
+            audio: Box::new(audio),
         })
     }
 
@@ -1255,6 +1252,22 @@ impl PluginFactory for ClapPluginFactory {
     // processor whose thread affinity the runner pins to the command
     // thread, so a single `Send` erased plugin is not honestly
     // produced here.
+}
+
+impl ClapPluginFactory {
+    fn faces(&self) -> (ClapControlPlugin, ClapAudioPlugin) {
+        let shared = ClapShared::new(
+            self.descriptor,
+            self.params,
+            self.host_info.clone(),
+            self.entry.clone(),
+            self.plugin_id.clone(),
+        );
+        (
+            ClapControlPlugin::dormant(Arc::clone(&shared)),
+            ClapAudioPlugin::dormant(shared),
+        )
+    }
 }
 
 /// Validates the neutral equal-length contract against the declared
@@ -2980,6 +2993,78 @@ impl ClapAudioPlugin {
         }
     }
 
+    fn valid_block(
+        &self,
+        inputs: &[HostInput<'_>],
+        outputs: &[HostOutput<'_>],
+        frames: usize,
+    ) -> bool {
+        matches!(self.processor, Some(PluginAudioProcessor::Started(_)))
+            && (self.min_frames..=self.max_frames).contains(&frames)
+            && channels_match_declared(inputs, outputs, frames)
+    }
+
+    fn render(
+        &mut self,
+        inputs: &[HostInput<'_>],
+        outputs: &mut [HostOutput<'_>],
+        frames: usize,
+        transport: Option<TransportInfo>,
+    ) -> ProcessResult {
+        let Some(PluginAudioProcessor::Started(started)) = self.processor.as_mut() else {
+            // `process` outside Processing — a defined rejection.
+            return ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE);
+        };
+
+        // Bounce the immutable host input into scratch.
+        bounce_input(&mut self.input_scratch, inputs, frames);
+        let input_buffers = self
+            .input_ports
+            .with_input_buffers(
+                self.input_scratch
+                    .iter_mut()
+                    .map(|scratch| AudioPortBuffer {
+                        latency: 0,
+                        channels: AudioPortBufferType::f32_input_only(scratch.iter_mut().map(
+                            |channel| InputChannel {
+                                buffer: &mut channel[..frames],
+                                is_constant: false,
+                            },
+                        )),
+                    }),
+            );
+        let mut output_buffers =
+            self.output_ports
+                .with_output_buffers(self.output_scratch.iter_mut().map(|scratch| {
+                    AudioPortBuffer {
+                        latency: 0,
+                        channels: AudioPortBufferType::f32_output_only(
+                            scratch.iter_mut().map(|channel| &mut channel[..frames]),
+                        ),
+                    }
+                }));
+
+        let input_events = self.input_events.as_input();
+        self.output_events.clear();
+        let mut output_events = OutputEvents::from_buffer(&mut self.output_events);
+        // `steady_time` stays `None`; `transport` maps the neutral
+        // snapshot to a CLAP `clap_event_transport` when supplied.
+        let clap_transport = transport.map(|info| transport_event(&info));
+
+        let status = started.process(
+            &input_buffers,
+            &mut output_buffers,
+            &input_events,
+            &mut output_events,
+            None,
+            clap_transport.as_ref(),
+        );
+
+        // Bounce processed scratch back to the host-visible output.
+        bounce_output(&self.output_scratch, outputs, frames);
+        block_result(status.ok())
+    }
+
     /// Translates the plugin's buffered output events into canonical
     /// [`Event`] reports appended to `pending_reports`. Gesture edges
     /// are not reports: [`translate_output_notice`] routes them into
@@ -3137,47 +3222,10 @@ impl ErasedAudioPlugin for ClapAudioPlugin {
         transport: Option<TransportInfo>,
         _context: &mut ProcessContext,
     ) -> ProcessResult {
-        let Some(PluginAudioProcessor::Started(started)) = self.processor.as_mut() else {
-            // `process` outside Processing — a defined rejection.
-            return ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE);
-        };
-
         let frames = usize::try_from(events.block_frames()).unwrap_or(usize::MAX);
-        if events.len() > MAX_INPUT_EVENTS || !(self.min_frames..=self.max_frames).contains(&frames)
-        {
+        if events.len() > MAX_INPUT_EVENTS || !self.valid_block(inputs, outputs, frames) {
             return ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE);
         }
-        if !channels_match_declared(inputs, outputs, frames) {
-            return ProcessResult::new(ProcessStatus::Error, ProcessResult::TAIL_NONE);
-        }
-
-        // Bounce the immutable host input into scratch.
-        bounce_input(&mut self.input_scratch, inputs, frames);
-        let input_buffers = self
-            .input_ports
-            .with_input_buffers(
-                self.input_scratch
-                    .iter_mut()
-                    .map(|scratch| AudioPortBuffer {
-                        latency: 0,
-                        channels: AudioPortBufferType::f32_input_only(scratch.iter_mut().map(
-                            |channel| InputChannel {
-                                buffer: &mut channel[..frames],
-                                is_constant: false,
-                            },
-                        )),
-                    }),
-            );
-        let mut output_buffers =
-            self.output_ports
-                .with_output_buffers(self.output_scratch.iter_mut().map(|scratch| {
-                    AudioPortBuffer {
-                        latency: 0,
-                        channels: AudioPortBufferType::f32_output_only(
-                            scratch.iter_mut().map(|channel| &mut channel[..frames]),
-                        ),
-                    }
-                }));
 
         let params = self.routing_params.as_deref().unwrap_or(self.shared.params);
         push_events(
@@ -3187,27 +3235,9 @@ impl ErasedAudioPlugin for ClapAudioPlugin {
             frames,
             &mut self.input_midi_stats,
         );
-        let input_events = self.input_events.as_input();
-        self.output_events.clear();
-        let mut output_events = OutputEvents::from_buffer(&mut self.output_events);
-        // `steady_time` stays `None`; `transport` maps the neutral
-        // snapshot to a CLAP `clap_event_transport` when supplied.
-        let clap_transport = transport.map(|info| transport_event(&info));
-
-        let status = started.process(
-            &input_buffers,
-            &mut output_buffers,
-            &input_events,
-            &mut output_events,
-            None,
-            clap_transport.as_ref(),
-        );
-
-        // Bounce processed scratch back to the host-visible output.
-        bounce_output(&self.output_scratch, outputs, frames);
+        let result = self.render(inputs, outputs, frames, transport);
         self.collect_output_reports();
-
-        block_result(status.ok())
+        result
     }
 
     /// `start_processing` → `Stopped` → `Started` transition.
