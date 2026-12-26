@@ -688,12 +688,11 @@ mod platform {
             assert!(observed.unwrap().contains(&pid));
         }
 
-        #[test]
-        fn hidden_native_window_exists_in_exact_process_class_query() {
-            let name: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
+        fn hidden_popup(class: &str) -> HWND {
+            let name: Vec<u16> = class.encode_utf16().chain([0]).collect();
             // SAFETY: create an unowned hidden predefined window on this test
             // thread; no activation, pixel capture, or desktop input.
-            let hwnd = unsafe {
+            unsafe {
                 CreateWindowExW(
                     0,
                     name.as_ptr(),
@@ -708,21 +707,34 @@ mod platform {
                     std::ptr::null_mut(),
                     std::ptr::null(),
                 )
-            };
-            assert!(!hwnd.is_null());
-            let pid = std::process::id();
-            let class = class_name(hwnd).expect("predefined window class");
-            let observed = windows_for_process_class(pid, &class);
-            // SAFETY: this test is the window owner.
-            unsafe {
-                DestroyWindow(hwnd);
             }
-            assert!(observed.unwrap().contains(&(hwnd as usize as u64)));
-            assert!(
-                !windows_for_process_class(pid, &class)
-                    .unwrap()
-                    .contains(&(hwnd as usize as u64))
-            );
+        }
+
+        #[test]
+        fn hidden_native_window_exists_in_exact_process_class_query() {
+            let pid = std::process::id();
+            let target = hidden_popup("STATIC");
+            // Keep EnumWindows nonempty after destroying the target on an isolated desktop.
+            let control = hidden_popup("BUTTON");
+            let before = windows_for_process_class(pid, "Static");
+            // SAFETY: this thread created both windows and destroys each once.
+            let removed = !target.is_null() && unsafe { DestroyWindow(target) } != 0;
+            let after = windows_for_process_class(pid, "Static");
+            let buttons = windows_for_process_class(pid, "Button");
+            // SAFETY: the control is still owned by this thread.
+            let cleaned = !control.is_null() && unsafe { DestroyWindow(control) } != 0;
+
+            assert!(removed, "failed to create or destroy STATIC");
+            assert!(cleaned, "failed to create or destroy BUTTON");
+            let target = target as usize as u64;
+            let control = control as usize as u64;
+            let before = before.unwrap();
+            let after = after.unwrap();
+            assert!(before.contains(&target));
+            assert!(!before.contains(&control));
+            assert!(!after.contains(&target));
+            assert!(!after.contains(&control));
+            assert!(buttons.unwrap().contains(&control));
         }
     }
 }
