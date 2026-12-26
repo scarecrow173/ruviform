@@ -1,0 +1,442 @@
+//! Opt-in real Windows test. The app, not the orchestrator, owns the host.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::task::Poll;
+
+use ruviform_plugin_core::ParameterEnumerationStatus;
+use ruviform_plugin_host::{
+    L1GuiIssuer, L1GuiOp, L1GuiOutcome, L1GuiRetirement, L1GuiSession, L1GuiTicket,
+    ProcessOutcomeProvenance,
+};
+use ruviform_ui::{DriverEvent, WindowDriver};
+use ruviform_ui_gpui::SharedSurface;
+
+use super::*;
+
+struct Issuer {
+    surface: SharedSurface,
+    lease: SlotLease,
+    retiring: Cell<Option<LeaseRetirement>>,
+}
+
+impl L1GuiIssuer for Issuer {
+    fn owner_generation(&self) -> u64 {
+        self.lease.raw()
+    }
+    fn redeem(&self, slot: &ParentSlotLease) -> Result<ParentLease, EditorOpError> {
+        if slot.raw() != self.lease.raw() {
+            return Err(EditorOpError::LeaseRejected);
+        }
+        self.surface
+            .redeem(slot.raw())
+            .map(|token| ParentLease::new(self.lease.seq(), token))
+            .map_err(|_| EditorOpError::LeaseRejected)
+    }
+
+    fn revoke(&self, generation: u64, slot: &ParentSlotLease) {
+        assert_eq!(generation, self.owner_generation());
+        assert_eq!(slot.raw(), self.lease.raw());
+        let retirement = self.surface.begin_lease_retirement(self.lease).unwrap();
+        assert!(self.retiring.replace(Some(retirement)).is_none());
+        assert!(self.surface.redeem(slot.raw()).is_err());
+    }
+
+    fn retire(
+        &self,
+        generation: u64,
+        slot: &ParentSlotLease,
+        reason: L1GuiRetirement,
+    ) -> Result<(), EditorOpError> {
+        assert_eq!(generation, self.owner_generation());
+        assert_eq!(slot.raw(), self.lease.raw());
+        assert_eq!(reason, L1GuiRetirement::Detached);
+        let retirement = self.retiring.take().unwrap();
+        let actual = self
+            .surface
+            .complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached)
+            .unwrap();
+        eprintln!("retirement={actual:?}");
+        assert_eq!(actual.resource, LeaseResourceResult::Destroyed);
+        Ok(())
+    }
+}
+
+struct Audio {
+    observed: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    stopped: mpsc::Receiver<()>,
+}
+
+impl Audio {
+    fn start(mut endpoint: PluginEndpoint) -> Self {
+        let observed = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done, stopped) = mpsc::channel();
+        let blocks = observed.clone();
+        let halt = stop.clone();
+        std::thread::spawn(move || {
+            let input = [&[0.25f32; 512][..], &[-0.25f32; 512][..]];
+            let view = PlanarBufferView::new(&input).unwrap();
+            while !halt.load(Ordering::Relaxed) {
+                let (mut left, mut right) = ([0f32; 512], [0f32; 512]);
+                let mut channels = [&mut left[..], &mut right[..]];
+                let mut out = PlanarBufferViewMut::new(&mut channels).unwrap();
+                let block = endpoint
+                    .process_with_provenance(
+                        &[HostInput(&view)],
+                        &mut [HostOutput(&mut out)],
+                        EventList::empty(512),
+                        None,
+                    )
+                    .unwrap();
+                if block.provenance == ProcessOutcomeProvenance::Observed {
+                    assert_eq!(left, [0.25; 512]);
+                    assert_eq!(right, [-0.25; 512]);
+                    blocks.fetch_add(1, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(11));
+            }
+            drop(endpoint);
+            let _ = done.send(());
+        });
+        Self {
+            observed,
+            stop,
+            stopped,
+        }
+    }
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+enum Phase {
+    Warm,
+    Opening(L1GuiTicket, Instant, u64, u64),
+    Attached(u64, u64),
+    Closing(L1GuiTicket, u64),
+    Closed(u64),
+    Shutdown,
+}
+
+struct Owner {
+    baseline: (ParameterEnumerationStatus, Option<Vec<u8>>),
+    host: PluginHost,
+    handle: PluginHandle,
+    sessions: PluginEditorSessions,
+    target: L1GuiSession,
+    runner: u32,
+    parent: u64,
+    format: PluginFormat,
+    audio: Audio,
+    phase: Phase,
+    tick: u64,
+    _library: PluginLibrary,
+}
+
+impl Owner {
+    fn snapshot(
+        host: &mut PluginHost,
+        handle: PluginHandle,
+    ) -> (ParameterEnumerationStatus, Option<Vec<u8>>) {
+        let HostReply::ParameterSnapshot { status } = host
+            .execute(HostCommand::GetParameterSnapshot { handle })
+            .unwrap()
+        else {
+            panic!("missing registry")
+        };
+        let state = match host.execute(HostCommand::SaveState { handle }) {
+            Ok(HostReply::State { bytes }) => Some(bytes),
+            Err(HostError::Unsupported) => None,
+            _ => panic!("unexpected state reply"),
+        };
+        eprintln!(
+            "mint={handle:?} registry={status:?} SaveState={:?}",
+            state.as_ref().map(Vec::len).ok_or(HostError::Unsupported)
+        );
+        (status, state)
+    }
+
+    fn new(format: PluginFormat, surface: SharedSurface, lease: SlotLease) -> Self {
+        let program = l1_runner_program(format).expect("build the dedicated stock runner");
+        let fixture = PathBuf::from(&program)
+            .parent()
+            .unwrap()
+            .join(format.fixture_lib_name());
+        let library = PluginLibrary::load(format, &fixture).unwrap();
+        let descriptor = library
+            .descriptors()
+            .iter()
+            .find(|d| d.name == "test_editor")
+            .copied()
+            .unwrap();
+        let mut host = PluginHost::new();
+        let mut spec = OutOfProcessSpec::new(descriptor, program.clone());
+        spec.isolation = OutOfProcessIsolation::Dedicated;
+        host.register_out_of_process(spec).unwrap();
+        let before = ospres::runner_children(&program).unwrap();
+        let handle = oos_instantiate(&mut host, descriptor.id).unwrap();
+        let runner = new_runner_pid(&before, &ospres::runner_children(&program).unwrap()).unwrap();
+        let mut steps = Vec::new();
+        assert!(
+            oos_drive_to_processing(&mut host, handle, &mut steps, &mut None),
+            "{steps:?}"
+        );
+        let mask = host.negotiated_gui_capabilities(handle).unwrap();
+        assert_ne!(mask & wire::WIRE_CAPABILITY_GUI_DOCKED, 0);
+        let baseline = Self::snapshot(&mut host, handle);
+        let endpoint = host
+            .prepare_endpoint(
+                handle,
+                EndpointBounds {
+                    max_frames: 512,
+                    channels: 2,
+                },
+            )
+            .unwrap();
+        let parent = surface.redeem(lease.raw()).unwrap();
+        let observation = oschild::observe(parent);
+        let owner = observation.caller_thread;
+        assert_eq!(owner, observation.container_thread);
+        assert!(observation.children.is_empty());
+        let issuer = Rc::new(Issuer {
+            surface,
+            lease,
+            retiring: Cell::new(None),
+        });
+        let mut sessions = PluginEditorSessions::new();
+        let target = sessions
+            .begin_l1_session(&mut host, handle, issuer, ParentSlotLease::new(lease.raw()))
+            .unwrap();
+        eprintln!(
+            "owner={owner} runner={runner} parent={parent} lease={lease:?} mint={handle:?} session={:?} descriptor={} caps={mask:#x} fixture={}",
+            target.id(),
+            descriptor.id,
+            fixture.display()
+        );
+        Self {
+            baseline,
+            host,
+            handle,
+            sessions,
+            target,
+            runner,
+            parent,
+            format,
+            audio: Audio::start(endpoint),
+            phase: Phase::Warm,
+            tick: 0,
+            _library: library,
+        }
+    }
+
+    fn child(&self) -> u64 {
+        let obs = oschild::observe(self.parent);
+        eprintln!("children={obs:?}");
+        let child = obs
+            .children
+            .iter()
+            .find(|child| {
+                let inv = oschild::inventory(child.hwnd);
+                eprintln!("inventory={inv:?}");
+                inv.process_id == Some(self.runner)
+                    && inv.class_name.as_deref() == Ok(self.format.editor_hwnd_class())
+                    && inv.parent == Some(self.parent)
+            })
+            .unwrap();
+        assert!(child.attach.alive && child.attach.visible && child.width > 0 && child.height > 0);
+        child.hwnd
+    }
+
+    fn finish(&mut self) {
+        let handle = self.handle;
+        assert_eq!(Self::snapshot(&mut self.host, handle), self.baseline);
+        self.sessions.end_session(self.target.id()).unwrap();
+        for command in [
+            HostCommand::StopProcessing { handle },
+            HostCommand::Deactivate { handle },
+            HostCommand::Destroy { handle },
+        ] {
+            assert!(matches!(self.host.execute(command), Ok(HostReply::Ok)));
+        }
+        assert!(self.host.lifecycle_state(handle).is_none());
+        eprintln!("StopProcessing -> Deactivate -> Destroy confirmed");
+    }
+
+    fn pixels(format: PluginFormat, hwnd: u64) {
+        let pixels = ospix::capture_window_dc(hwnd).unwrap();
+        let (matched, total) =
+            editor_color_stats(&pixels.rgba, |r, g, b| format.is_editor_color(r, g, b));
+        assert!(matched > 0);
+        eprintln!(
+            "window-DC diagnostic {matched}/{total} {}",
+            rgba_sha256(&pixels.rgba)
+        );
+    }
+
+    fn advance(&mut self) -> bool {
+        self.tick += 1;
+        let tick = self.tick;
+        let pcm = self.audio.observed.load(Ordering::Relaxed);
+        let handle = self.handle;
+        assert_eq!(
+            self.host.lifecycle_state(handle),
+            Some(LifecycleState::Processing)
+        );
+        let state = self.sessions.session(self.target.id()).unwrap().state();
+        match &mut self.phase {
+            Phase::Warm if pcm >= 10 => {
+                let start = Instant::now();
+                let ticket = self
+                    .sessions
+                    .submit_l1_gui(
+                        &mut self.host,
+                        &self.target,
+                        L1GuiOp::OpenDocked(editor_size()),
+                    )
+                    .unwrap();
+                eprintln!("submit {:?} tick={tick} pcm={pcm}", start.elapsed());
+                self.phase = Phase::Opening(ticket, start, tick, pcm);
+            }
+            Phase::Opening(ticket, start, t0, p0) => {
+                assert!(matches!(state, EditorSessionState::Creating { .. }));
+                let poll = self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap();
+                if let Poll::Ready(receipt) = poll {
+                    eprintln!(
+                        "open {:?} tick={tick} pcm={pcm} {receipt:?}",
+                        start.elapsed()
+                    );
+                    assert_eq!(receipt.instance, handle);
+                    assert!(receipt.belongs_to(&self.target));
+                    assert_eq!(receipt.session, self.target.id());
+                    let L1GuiOutcome::Opened(caps) = receipt.outcome else {
+                        panic!("open failed")
+                    };
+                    assert_eq!(caps.dock, ruviform_plugin_host::Support::Supported);
+                    assert!(tick > *t0 && pcm > *p0);
+                    assert!(self.sessions.poll_l1_gui(&mut self.host, ticket).is_err());
+                    self.phase = Phase::Attached(self.child(), pcm);
+                } else {
+                    eprintln!("pending {state:?} tick={tick} pcm={pcm}");
+                }
+            }
+            Phase::Attached(hwnd, opened) if pcm >= *opened + 20 => {
+                assert!(matches!(
+                    state,
+                    EditorSessionState::Attached {
+                        mode: AttachMode::Docked
+                    }
+                ));
+                Self::pixels(self.format, *hwnd);
+                for op in [
+                    L1GuiOp::Resize(editor_size()),
+                    L1GuiOp::Focus(true),
+                    L1GuiOp::Visibility(false),
+                ] {
+                    assert!(matches!(
+                        self.sessions
+                            .submit_l1_gui(&mut self.host, &self.target, op),
+                        Err(EditorSessionError::Ops(EditorOpError::Unsupported))
+                    ));
+                }
+                let ticket = self
+                    .sessions
+                    .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
+                    .unwrap();
+                self.phase = Phase::Closing(ticket, *hwnd);
+            }
+            Phase::Closing(ticket, hwnd) => {
+                if let Poll::Ready(receipt) =
+                    self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap()
+                {
+                    eprintln!("close tick={tick} pcm={pcm} {receipt:?}");
+                    assert_eq!(receipt.outcome, L1GuiOutcome::Applied);
+                    assert!(receipt.belongs_to(&self.target));
+                    assert_eq!(receipt.retirement, Some(Ok(L1GuiRetirement::Detached)));
+                    assert!(!oschild::inventory(*hwnd).alive);
+                    assert!(!oschild::inventory(self.parent).alive);
+                    self.phase = Phase::Closed(pcm);
+                }
+            }
+            Phase::Closed(closed) if pcm >= *closed + 20 => {
+                assert_eq!(state, EditorSessionState::Closed);
+                self.audio.stop.store(true, Ordering::Relaxed);
+                eprintln!("after close mint={handle:?} tick={tick} pcm={pcm} Processing");
+                self.phase = Phase::Shutdown;
+            }
+            Phase::Shutdown if self.audio.stopped.try_recv().is_ok() => {
+                self.finish();
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+fn run(format: PluginFormat) {
+    let view = ViewInstanceId::new(631).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (done, wait) = mpsc::channel();
+    RealOsGuiTest::run_with_app(
+        RealWindowOptions::default(),
+        move |driver| {
+            let mut vh = ViewHost::new(view, AttachEpochAllocator::new().mint());
+            vh.mount(plugin_dock_view_spec()).unwrap();
+            vh.drain_events();
+            driver.create_view_window(
+                &WindowSpec::default(),
+                ViewMount {
+                    host: vh,
+                    theme: None,
+                },
+            )?;
+            let surface = driver.surface();
+            let mut owner = None;
+            let mut finished = false;
+            Ok(move |ev: DriverEvent, _: &mut dyn WindowDriver| {
+                if finished || !matches!(ev, DriverEvent::Tick) {
+                    return;
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Ok(lease) = rx.try_recv() {
+                        owner = Some(Owner::new(format, surface.clone(), lease));
+                    }
+                    owner.as_mut().is_some_and(Owner::advance)
+                }));
+                if !matches!(result, Ok(false)) {
+                    finished = true;
+                    let _ = done.send(result);
+                }
+            })
+        },
+        |gui, windows| {
+            let (slot, lease) = lease_real_slot(gui, windows[0], view, &mut Vec::new()).unwrap();
+            tx.send(lease).unwrap();
+            if let Err(panic) = wait.recv_timeout(Duration::from_secs(35)).unwrap() {
+                std::panic::resume_unwind(panic);
+            }
+            assert!(gui.redeem_native_lease(lease.raw()).is_err());
+            assert!(gui.native_lease_retirement(lease).unwrap().is_none());
+            gui.unbind_native_slot(windows[0], slot_key()).unwrap();
+            gui.release_native_slot(slot).unwrap();
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop and stock VST3 l1-runner"]
+fn vst3_owner() {
+    run(PluginFormat::Vst3);
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop and stock CLAP l1-runner"]
+fn clap_owner() {
+    run(PluginFormat::Clap);
+}

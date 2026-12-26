@@ -686,8 +686,10 @@ mod tests {
     fn driver_harness() -> (Arc<L1Child>, mpsc::Receiver<DriverCmd>) {
         let (driver_tx, driver_rx) = mpsc::channel();
         let child = Arc::new(L1Child {
+            gui_watch: std::sync::OnceLock::new(),
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner {
+                    retired_gui: std::collections::VecDeque::new(),
                     waiters: HashMap::new(),
                     instances: HashMap::new(),
                     block_in_flight: HashSet::new(),

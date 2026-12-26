@@ -106,13 +106,13 @@ pub(crate) mod sources;
 pub(crate) mod video;
 pub(crate) mod vshm;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::{
     Child, ChildStderr, ChildStdin, ChildStdout, Command as ProcCommand, ExitStatus, Stdio,
 };
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -336,6 +336,7 @@ const WAITER_CONVERGED: u8 = 2;
 /// `instance` stamp is also what per-instance convergence and
 /// reclamation drain by — per-instance granularity on pending commands.
 struct Waiter {
+    gui_deadline: Option<Instant>,
     /// The `instance` the matching `Reply` must echo — the
     /// request's stamped envelope value (`WIRE_INSTANCE_NONE` for
     /// `Scan`, the instance handle for everything else).
@@ -350,6 +351,7 @@ impl Waiter {
     /// A pending waiter with no observed outcome yet.
     fn new(instance: u32, tx: mpsc::Sender<Result<wire::Reply, HostError>>) -> Self {
         Self {
+            gui_deadline: None,
             instance,
             tx,
             outcome: Arc::new(AtomicU8::new(WAITER_PENDING)),
@@ -852,6 +854,7 @@ impl InstShared {
 /// (each instance's RT leg in `l1::data` never takes this mutex;
 /// it reads its `InstShared::rt_state` snapshot instead).
 struct Inner {
+    retired_gui: VecDeque<(u64, u32)>,
     /// In-flight commands by correlation seq — the seq space is
     /// **child-wide** (the mint lives on `Shared.next_cmd_seq`);
     /// only the `Waiter.instance` stamp is per-instance.
@@ -1000,6 +1003,7 @@ fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// the live referrers (facades, and a T3 pool slot later): `1`
 /// inside a `Drop` means the last referrer is tearing down.
 pub(crate) struct L1Child {
+    gui_watch: OnceLock<Option<thread::Thread>>,
     shared: Arc<Shared>,
     /// The driver's command channel — `Option` so teardown can
     /// disconnect it (the driver's `Disconnected` arm is itself a
@@ -1314,6 +1318,7 @@ fn converge_instance(shared: &Shared, instance: u32, cause: FailureCause) {
 /// decides under the `inner` lock; [`demux_execute`] performs the
 /// verdict.
 enum Demux {
+    GuiExpired,
     /// Waiter-correlated `Reply` — deliver `result` to `tx` (an
     /// `Err(HostError)` payload is the defined per-command
     /// rejection, never a convergence).
@@ -1343,6 +1348,37 @@ enum Demux {
     /// Unattributable / child-scope violation —
     /// `converge_child`.
     Child,
+}
+
+fn remember_gui(inner: &mut Inner, seq: u64, instance: u32) {
+    // Only exact recent GUI echoes are benign. Do not mask unrelated
+    // unknown sequences or an echo with the wrong instance stamp.
+    if inner.retired_gui.len() == 256 {
+        inner.retired_gui.pop_front();
+    }
+    inner.retired_gui.push_back((seq, instance));
+}
+
+fn expire_gui(shared: &Shared, now: Instant) -> Option<Instant> {
+    let waiter = {
+        let mut inner = shared.lock();
+        let (seq, at) = inner
+            .waiters
+            .iter()
+            .filter_map(|(&seq, w)| Some((seq, w.gui_deadline?)))
+            .min_by_key(|&(_, at)| at)?;
+        if at > now {
+            return Some(at);
+        }
+        // Removal under the same lock as demux is the terminal claim.
+        let waiter = inner.waiters.remove(&seq)?;
+        remember_gui(&mut inner, seq, waiter.instance);
+        waiter
+    };
+    converge_child(shared, None, FailureCause::Timeout);
+    waiter.outcome.store(WAITER_CONVERGED, Ordering::Release);
+    let _ = waiter.tx.send(Err(HostError::CommandTimeout));
+    None
 }
 
 /// The classification core of the demux table — mutates only the
@@ -1378,6 +1414,15 @@ fn demux(inner: &mut Inner, msg: &wire::Message) -> Demux {
                 // `instance` — the `Scan` reply legitimately echoes
                 // `WIRE_INSTANCE_NONE`, and a `Creating` entry's
                 // `CreateInstance` answer is exactly this row.
+                if inner.retired_gui.contains(&(*seq, *instance)) {
+                    return Demux::Inert;
+                }
+                if let Some(deadline) = inner.waiters.get(seq).and_then(|w| w.gui_deadline) {
+                    if Instant::now() >= deadline {
+                        return Demux::GuiExpired;
+                    }
+                    remember_gui(inner, *seq, *instance);
+                }
                 match inner.waiters.remove(seq) {
                     Some(waiter) => {
                         if waiter.instance == *instance {
@@ -1691,6 +1736,10 @@ fn demux_execute(
         demux(&mut inner, msg)
     };
     match action {
+        Demux::GuiExpired => {
+            expire_gui(shared, Instant::now());
+            Verdict::Child
+        }
         Demux::Deliver { tx, result } => {
             let _ = tx.send(result);
             Verdict::Delivered
@@ -2482,6 +2531,7 @@ impl L1Child {
         let (driver_tx, driver_rx) = mpsc::channel();
         let shared = Arc::new(Shared {
             inner: Mutex::new(Inner {
+                retired_gui: VecDeque::new(),
                 waiters: HashMap::new(),
                 instances: HashMap::new(),
                 block_in_flight: HashSet::new(),
@@ -2591,6 +2641,7 @@ impl L1Child {
         Ok(Arc::new(Self {
             shared,
             driver_tx: Mutex::new(Some(driver_tx)),
+            gui_watch: OnceLock::new(),
             driver_join: Mutex::new(Some(driver_join)),
             reader_join: Mutex::new(Some(reader_join)),
             command_timeout,
@@ -3057,9 +3108,54 @@ impl L1Child {
         instance: u32,
         cmd: wire::Command,
     ) -> Result<PendingWireReply, HostError> {
+        self.enqueue(instance, cmd, None)
+    }
+
+    fn begin_gui_request(
+        &self,
+        instance: u32,
+        cmd: wire::Command,
+    ) -> Result<PendingWireReply, HostError> {
+        // A writer blocked on a full child pipe cannot enforce its own deadline.
+        let watch = self
+            .gui_watch
+            .get_or_init(|| {
+                let shared = Arc::downgrade(&self.shared);
+                thread::Builder::new()
+                    .name("l1-gui-deadline".into())
+                    .spawn(move || {
+                        while let Some(state) = shared.upgrade() {
+                            let deadline = expire_gui(&state, Instant::now());
+                            drop(state);
+                            let idle = Duration::from_secs(1);
+                            thread::park_timeout(deadline.map_or(idle, |at| {
+                                at.saturating_duration_since(Instant::now()).min(idle)
+                            }));
+                        }
+                    })
+                    .ok()
+                    .map(|join| join.thread().clone())
+            })
+            .as_ref()
+            .ok_or(HostError::Ipc)?;
+        let deadline = Instant::now()
+            .checked_add(self.command_timeout)
+            .ok_or(HostError::InvalidValue)?;
+        let pending = self.enqueue(instance, cmd, Some(deadline))?;
+        watch.unpark();
+        Ok(pending)
+    }
+
+    fn enqueue(
+        &self,
+        instance: u32,
+        cmd: wire::Command,
+        gui_deadline: Option<Instant>,
+    ) -> Result<PendingWireReply, HostError> {
         let seq = self.shared.next_cmd_seq.fetch_add(1, Ordering::Relaxed);
         let (tx, reply_rx) = mpsc::channel();
-        let waiter = Waiter::new(instance, tx);
+        let mut waiter = Waiter::new(instance, tx);
+        waiter.gui_deadline = gui_deadline;
         let outcome = Arc::clone(&waiter.outcome);
         {
             let mut inner = self.shared.lock();
@@ -3361,7 +3457,8 @@ pub(crate) struct L1Instance {
     /// control command, avoiding destructive ordinary command timeouts.
     pending_capture_read: Option<PendingWireReply>,
     /// Conservatively refuse while an editor may be independently mutable.
-    capture_editor_open: bool,
+    editor_exposure: EditorExposure,
+    gui_owner: std::sync::Weak<AtomicBool>,
     /// The named shm segment — owner-side lifecycle anchor (kept
     /// alive so the child and the I/O threads' `View`s can attach;
     /// it unlinks when the instance drops). RAII-only — never read.
@@ -3372,6 +3469,15 @@ pub(crate) struct L1Instance {
     /// `destroy` retires each `Registered` lease once the
     /// owner-side writers are gone and parks the tickets inside.
     source_leases: sources::AudioSourceLeases,
+}
+
+// Capture remains conservative even after a refused hook. Managed editors
+// fence new opens through their reservation until cleanup has settled.
+#[derive(PartialEq, Eq)]
+enum EditorExposure {
+    Closed,
+    Managed,
+    Unmanaged,
 }
 
 impl L1Instance {
@@ -3458,7 +3564,8 @@ impl L1Instance {
             prepared_capture_nonce: None,
             last_capture_nonce: None,
             pending_capture_read: None,
-            capture_editor_open: false,
+            editor_exposure: EditorExposure::Closed,
+            gui_owner: std::sync::Weak::new(),
             segment: parts.segment,
             source_leases: parts.source_leases,
         }
@@ -3563,6 +3670,66 @@ impl L1Instance {
         Ok(())
     }
 
+    pub(crate) fn reserve_gui(&mut self, owner: &Arc<AtomicBool>) -> Result<(), HostError> {
+        self.validate_wire_target()?;
+        if self.gui_reserved()
+            || self.editor_exposure == EditorExposure::Unmanaged
+            || self.capture_read_pending()
+        {
+            return Err(HostError::StateOperationInProgress);
+        }
+        self.gui_owner = Arc::downgrade(owner);
+        Ok(())
+    }
+
+    pub(crate) fn gui_reserved(&self) -> bool {
+        self.gui_owner.strong_count() != 0
+    }
+
+    pub(crate) fn gui_exit_pending(&self) -> bool {
+        self.shared
+            .lock()
+            .instances
+            .get(&self.instance)
+            .is_some_and(|inst| inst.notify == Notify::Pending)
+    }
+
+    fn prepare_command(&mut self, cmd: &wire::Command) -> Result<(), HostError> {
+        self.invalidate_quiesced_capture();
+        if self.capture_read_pending() {
+            return Err(HostError::StateOperationInProgress);
+        }
+        self.drain_endpoint_channels();
+        self.validate_wire_target()?;
+        self.validate_wire_mechanism(cmd)?;
+        // A failed hook can still mutate editor state. Only a confirmed
+        // Close re-enables quiesced capture.
+        if matches!(cmd, wire::Command::OpenGui { .. }) {
+            self.editor_exposure = if self.gui_reserved() {
+                EditorExposure::Managed
+            } else {
+                EditorExposure::Unmanaged
+            };
+        }
+        Ok(())
+    }
+
+    pub(crate) fn begin_gui(
+        &mut self,
+        owner: &Arc<AtomicBool>,
+        cmd: wire::Command,
+    ) -> Result<PendingWireReply, HostError> {
+        if !self.gui_owner.ptr_eq(&Arc::downgrade(owner)) || !gui_family(&cmd) {
+            return Err(HostError::InvalidHandle);
+        }
+        self.prepare_command(&cmd)?;
+        self.child.begin_gui_request(self.instance, cmd)
+    }
+
+    pub(crate) fn acknowledge_close(&mut self) {
+        self.editor_exposure = EditorExposure::Closed;
+    }
+
     /// Starts one already-selected probe command without waiting for
     /// its reply. The command is instance-scoped and passes the same
     /// liveness/capability preflight as `execute`; transport timeout
@@ -3573,6 +3740,9 @@ impl L1Instance {
         &self,
         cmd: wire::Command,
     ) -> Result<PendingWireReply, HostError> {
+        if self.gui_reserved() {
+            return Err(HostError::StateOperationInProgress);
+        }
         self.validate_wire_target()?;
         self.validate_wire_mechanism(&cmd)?;
         self.child.begin_request(self.instance, cmd)
@@ -3613,16 +3783,14 @@ impl L1Instance {
     ///
     /// **RT contract:** non-RT only — waits at most `command_timeout`.
     pub(crate) fn execute(&mut self, cmd: wire::Command) -> Result<wire::Reply, HostError> {
-        self.invalidate_quiesced_capture();
-        if self.capture_read_pending() {
+        if self
+            .gui_owner
+            .upgrade()
+            .is_some_and(|busy| busy.load(Ordering::Acquire) || gui_family(&cmd))
+        {
             return Err(HostError::StateOperationInProgress);
         }
-        // The non-RT entry-point drain — collects a returned leg,
-        // re-sends `pending_arm` and drains the arm
-        // `DropCollector` before any command work.
-        self.drain_endpoint_channels();
-        self.validate_wire_target()?;
-        self.validate_wire_mechanism(&cmd)?;
+        self.prepare_command(&cmd)?;
         match &cmd {
             wire::Command::Activate { .. } if self.staging_generation == u64::MAX => {
                 return Err(HostError::Failed);
@@ -3654,14 +3822,9 @@ impl L1Instance {
             _ => None,
         };
         let close_editor = matches!(&cmd, wire::Command::CloseGui);
-        // Even a failed open may have called a plugin hook. Only an
-        // acknowledged close clears this conservative proof boundary.
-        if matches!(&cmd, wire::Command::OpenGui { .. }) {
-            self.capture_editor_open = true;
-        }
         let result = self.request(cmd);
         if close_editor && matches!(&result, Ok(wire::Reply::Ok)) {
-            self.capture_editor_open = false;
+            self.acknowledge_close();
         }
         let committed = match &result {
             Ok(_) => post,
@@ -4693,6 +4856,7 @@ impl L1Child {
         Arc::new(Self {
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner {
+                    retired_gui: VecDeque::new(),
                     waiters: HashMap::new(),
                     instances,
                     block_in_flight: HashSet::new(),
@@ -4706,6 +4870,7 @@ impl L1Child {
                 diag: Arc::new(diag::ActiveDiagnostics::new(diag::SpawnPhase::PreSpawn)),
             }),
             driver_tx: Mutex::new(None),
+            gui_watch: OnceLock::new(),
             driver_join: Mutex::new(None),
             reader_join: Mutex::new(None),
             command_timeout: Duration::from_millis(50),
@@ -4890,7 +5055,8 @@ impl L1Instance {
             prepared_capture_nonce: None,
             last_capture_nonce: None,
             pending_capture_read: None,
-            capture_editor_open: false,
+            editor_exposure: EditorExposure::Closed,
+            gui_owner: std::sync::Weak::new(),
             segment,
             // Fixture instances minted no sources — the registrar
             // path never ran.
@@ -5350,6 +5516,7 @@ mod tests {
         instances.insert(INSTANCE, inst);
         let shared = Shared {
             inner: Mutex::new(Inner {
+                retired_gui: VecDeque::new(),
                 waiters: HashMap::new(),
                 instances,
                 block_in_flight: HashSet::new(),
@@ -5529,6 +5696,7 @@ mod tests {
             Self {
                 shared: Shared {
                     inner: Mutex::new(Inner {
+                        retired_gui: VecDeque::new(),
                         waiters: HashMap::new(),
                         instances,
                         block_in_flight: HashSet::new(),
@@ -5662,6 +5830,95 @@ mod tests {
 
     /// Waiter-correlated `Reply` — delivered to its channel and
     /// attributed by the `instance` echo.
+    #[test]
+    fn gui_reverse_replies_stay_with_their_sequences() {
+        let fixture = DemuxFixture::live(2, LifecycleState::Processing);
+        let mut replies = Vec::new();
+        for (seq, instance) in [(7, 0), (9, 1)] {
+            let (tx, rx) = mpsc::channel();
+            let mut waiter = Waiter::new(instance, tx);
+            waiter.gui_deadline = Some(Instant::now() + Duration::from_secs(5));
+            fixture.shared.lock().waiters.insert(seq, waiter);
+            replies.push(rx);
+        }
+        for (seq, instance, result) in [
+            (9, 1, Err(HostError::PluginFailed)),
+            (7, 0, Ok(wire::Reply::Ok)),
+        ] {
+            let message = wire::Message::Reply {
+                seq,
+                instance,
+                result,
+            };
+            assert_eq!(
+                demux_execute(&fixture.shared, &message, &mut HashMap::new()),
+                Verdict::Delivered
+            );
+            assert!(matches!(
+                demux(&mut fixture.shared.lock(), &message),
+                Demux::Inert
+            ));
+        }
+        assert!(matches!(replies[0].try_recv(), Ok(Ok(wire::Reply::Ok))));
+        assert!(matches!(
+            replies[1].try_recv(),
+            Ok(Err(HostError::PluginFailed))
+        ));
+        assert!(fixture.shared.lock().waiters.is_empty());
+    }
+
+    #[test]
+    fn gui_reply_claim_precedes_delivery_and_duplicate_cannot_change_it() {
+        let fixture = DemuxFixture::live(1, LifecycleState::Processing);
+        let (tx, rx) = mpsc::channel();
+        let mut waiter = Waiter::new(0, tx);
+        waiter.gui_deadline = Some(Instant::now() + Duration::from_secs(10));
+        fixture.shared.lock().waiters.insert(7, waiter);
+        let reply = wire::Message::Reply {
+            seq: 7,
+            instance: 0,
+            result: Ok(wire::Reply::Ok),
+        };
+        let Demux::Deliver { tx, result } = demux(&mut fixture.shared.lock(), &reply) else {
+            panic!("expected an on-time claim");
+        };
+        assert!(rx.try_recv().is_err());
+        expire_gui(&fixture.shared, Instant::now() + Duration::from_secs(20));
+        assert!(matches!(
+            demux(&mut fixture.shared.lock(), &reply),
+            Demux::Inert
+        ));
+        tx.send(result).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Ok(wire::Reply::Ok))));
+        assert!(fixture.shared.lock().terminal.is_none());
+    }
+
+    #[test]
+    fn gui_deadline_wins_even_if_the_owner_has_not_polled() {
+        for reader_first in [false, true] {
+            let fixture = DemuxFixture::live(1, LifecycleState::Processing);
+            let (tx, rx) = mpsc::channel();
+            let mut waiter = Waiter::new(0, tx);
+            waiter.gui_deadline = Some(Instant::now());
+            fixture.shared.lock().waiters.insert(7, waiter);
+            let reply = wire::Message::Reply {
+                seq: 7,
+                instance: 0,
+                result: Ok(wire::Reply::Ok),
+            };
+            if !reader_first {
+                expire_gui(&fixture.shared, Instant::now());
+            }
+            demux_execute(&fixture.shared, &reply, &mut HashMap::new());
+            assert!(matches!(rx.try_recv(), Ok(Err(HostError::CommandTimeout))));
+            assert!(fixture.shared.lock().terminal.is_some());
+            assert!(matches!(
+                demux(&mut fixture.shared.lock(), &reply),
+                Demux::NonEvent
+            ));
+        }
+    }
+
     #[test]
     fn demux_delivers_waiter_correlated_reply() {
         let fixture = DemuxFixture::live(1, LifecycleState::Processing);
@@ -6635,7 +6892,7 @@ mod tests {
     #[derive(Default)]
     struct FrameSink {
         buf: Vec<u8>,
-        frames: std::collections::VecDeque<wire::Message>,
+        frames: VecDeque<wire::Message>,
     }
 
     impl FrameSink {
@@ -7069,6 +7326,7 @@ mod tests {
         let child = Arc::new(L1Child {
             shared: Arc::new(fixture.shared),
             driver_tx: Mutex::new(Some(driver_tx)),
+            gui_watch: OnceLock::new(),
             driver_join: Mutex::new(None),
             reader_join: Mutex::new(None),
             command_timeout: Duration::from_secs(30),
