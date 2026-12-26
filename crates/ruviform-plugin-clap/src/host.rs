@@ -237,6 +237,7 @@ use clack_host::process::{
     PluginAudioConfiguration, PluginAudioProcessor, StoppedPluginAudioProcessor,
 };
 use clack_plugin::extensions::prelude::clap_plugin;
+use clap_sys::ext::gui::clap_plugin_gui;
 
 use ruviform_audio_core::ChannelLayout;
 use ruviform_media_core::{
@@ -2044,6 +2045,38 @@ fn with_instance_mut<R, E>(
     })
 }
 
+/// Keep the exact table used to create this editor: `can_resize` and
+/// `set_size` are independent callbacks, and Clack only queries the former.
+#[derive(Clone, Copy)]
+struct EditorGui {
+    api: PluginGui,
+    table: RawExtension<PluginExtensionSide, clap_plugin_gui>,
+}
+
+// SAFETY: both representations use the standard plugin-side GUI extension.
+#[expect(unsafe_code)]
+unsafe impl Extension for EditorGui {
+    const IDENTIFIERS: &[&CStr] = PluginGui::IDENTIFIERS;
+    type ExtensionSide = PluginExtensionSide;
+
+    unsafe fn from_raw(raw: RawExtension<Self::ExtensionSide>) -> Self {
+        // SAFETY: the GUI identifier guarantees a clap_plugin_gui table.
+        // Both handles retain the same instance identity for use_extension.
+        unsafe {
+            Self {
+                api: PluginGui::from_raw(raw),
+                table: raw.cast(),
+            }
+        }
+    }
+}
+
+impl EditorGui {
+    fn supports_docked_resize(&self, handle: PluginMainThreadHandle<'_>) -> bool {
+        handle.use_extension(&self.table).set_size.is_some() && self.api.can_resize(&handle)
+    }
+}
+
 /// The control/editor face of a split CLAP instance — owns the
 /// `PluginInstance` (the `plugin.*` main-thread entry point), the GUI
 /// surface, the bus projection and every non-audio verb. `Send`: the
@@ -2063,7 +2096,7 @@ struct ClapControlPlugin {
     bus_cache: Option<Vec<BusDescriptor>>,
     /// The plugin's `clap.ext.gui` extension handle — `Some` only
     /// while a GUI created by `open_gui` is alive.
-    gui: Option<PluginGui>,
+    gui: Option<EditorGui>,
     /// The session-redeemed container parent this GUI is attached
     /// under — `Some` while `gui` is `Some`.
     gui_parent: Option<ParentLease>,
@@ -2126,13 +2159,13 @@ impl ClapControlPlugin {
     /// repeats before the instance descent (design D3). `destroy` frees
     /// the plugin's GUI resources and is infallible; a declined
     /// `hide` must not skip it.
-    fn teardown_gui(&mut self, gui: PluginGui) {
+    fn teardown_gui(&mut self, gui: EditorGui) {
         // `gui` is only ever set while the instance is live; a missing
         // instance means `init` never ran on this thread — `gui` drops.
         let _ = with_instance_mut(self.instance_key, HostError::PluginFailed, |instance| {
             let handle = instance.plugin_handle();
-            let _ = gui.hide(&handle);
-            gui.destroy(&handle);
+            let _ = gui.api.hide(&handle);
+            gui.api.destroy(&handle);
             Ok(())
         });
     }
@@ -2676,7 +2709,7 @@ impl ErasedControlPlugin for ClapControlPlugin {
             // Validate lifecycle before answering platform capabilities.
             let api_type = EDITOR_GUI_API.ok_or(HostError::Unsupported)?;
             let handle = instance.plugin_handle();
-            let Some(gui) = handle.get_extension::<PluginGui>() else {
+            let Some(gui) = handle.get_extension::<EditorGui>() else {
                 return Err(HostError::Unsupported);
             };
             // Embedded only — `is_floating = false`.
@@ -2684,20 +2717,21 @@ impl ErasedControlPlugin for ClapControlPlugin {
                 api_type,
                 is_floating: false,
             };
-            if !gui.is_api_supported(&handle, configuration) {
+            if !gui.api.is_api_supported(&handle, configuration) {
                 return Err(HostError::Unsupported);
             }
-            gui.create(&handle, configuration)
+            gui.api
+                .create(&handle, configuration)
                 .map_err(|_| HostError::PluginFailed)?;
             // SAFETY: the payload is the session-redeemed parent HWND the
             // caller keeps alive for the GUI's lifetime.
             let window = unsafe { Window::from_win32_hwnd(parent.payload() as *mut c_void) };
-            if unsafe { gui.set_parent(&handle, window) }.is_err() {
-                gui.destroy(&handle);
+            if unsafe { gui.api.set_parent(&handle, window) }.is_err() {
+                gui.api.destroy(&handle);
                 return Err(HostError::PluginFailed);
             }
-            if gui.show(&handle).is_err() {
-                gui.destroy(&handle);
+            if gui.api.show(&handle).is_err() {
+                gui.api.destroy(&handle);
                 return Err(HostError::PluginFailed);
             }
             Ok(gui)
@@ -2723,7 +2757,7 @@ impl ErasedControlPlugin for ClapControlPlugin {
             return false;
         };
         with_instance_mut(self.instance_key, (), |instance| {
-            Ok(gui.can_resize(&instance.plugin_handle()))
+            Ok(gui.supports_docked_resize(instance.plugin_handle()))
         })
         .unwrap_or(false)
     }
@@ -2735,17 +2769,18 @@ impl ErasedControlPlugin for ClapControlPlugin {
         };
         with_instance_mut(self.instance_key, HostError::Unsupported, |instance| {
             let handle = instance.plugin_handle();
-            if !gui.can_resize(&handle) {
+            if !gui.api.can_resize(&handle) {
                 return Err(HostError::Unsupported);
             }
-            gui.set_size(
-                &handle,
-                ClapGuiSize {
-                    width: gui_size_component(size.width),
-                    height: gui_size_component(size.height),
-                },
-            )
-            .map_err(|_| HostError::PluginFailed)
+            gui.api
+                .set_size(
+                    &handle,
+                    ClapGuiSize {
+                        width: gui_size_component(size.width),
+                        height: gui_size_component(size.height),
+                    },
+                )
+                .map_err(|_| HostError::PluginFailed)
         })
     }
 
@@ -2757,9 +2792,9 @@ impl ErasedControlPlugin for ClapControlPlugin {
         with_instance_mut(self.instance_key, HostError::Unsupported, |instance| {
             let handle = instance.plugin_handle();
             let result = if visible {
-                gui.show(&handle)
+                gui.api.show(&handle)
             } else {
-                gui.hide(&handle)
+                gui.api.hide(&handle)
             };
             result.map_err(|_| HostError::PluginFailed)
         })
@@ -2778,7 +2813,7 @@ impl ErasedControlPlugin for ClapControlPlugin {
             // caller keeps alive for the GUI's lifetime.
             let window = unsafe { Window::from_win32_hwnd(parent.payload() as *mut c_void) };
             // SAFETY: `window` wraps the live redeemed HWND above.
-            unsafe { gui.set_parent(&handle, window) }.map_err(|_| HostError::PluginFailed)?;
+            unsafe { gui.api.set_parent(&handle, window) }.map_err(|_| HostError::PluginFailed)?;
             Ok(())
         })?;
         self.gui_parent = Some(parent);
@@ -3748,6 +3783,8 @@ mod tests {
     use ruviform_audio_core::{PlanarBufferView, PlanarBufferViewMut, SampleRate};
     use ruviform_plugin_core::{Event, HostInput, HostOutput, ParamEvent, ParamValue};
     use std::path::PathBuf;
+    use std::ptr::NonNull;
+    use std::sync::atomic::AtomicUsize;
 
     /// rf#1316: the control face is the object the runner marshals to
     /// the UI thread — it must be `Send`. `create_faces` already
@@ -4849,6 +4886,71 @@ mod tests {
             plugin.restore_state(&[1, 2, 3]),
             Err(HostError::Unsupported)
         );
+    }
+
+    #[test]
+    #[expect(unsafe_code)]
+    fn docked_resize_requires_both_callbacks_without_calling_the_setter() {
+        static SETS: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn resizable(_: *const clap_plugin) -> bool {
+            true
+        }
+        extern "C" fn fixed(_: *const clap_plugin) -> bool {
+            false
+        }
+        extern "C" fn set_size(_: *const clap_plugin, _: u32, _: u32) -> bool {
+            SETS.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        static LIVE: clap_plugin_gui = clap_plugin_gui {
+            is_api_supported: None,
+            get_preferred_api: None,
+            create: None,
+            destroy: None,
+            set_scale: None,
+            get_size: None,
+            can_resize: Some(resizable),
+            get_resize_hints: None,
+            adjust_size: None,
+            set_size: Some(set_size),
+            set_parent: None,
+            set_transient: None,
+            suggest_title: None,
+            show: None,
+            hide: None,
+        };
+        static NO_SETTER: clap_plugin_gui = clap_plugin_gui {
+            set_size: None,
+            ..LIVE
+        };
+        static FIXED: clap_plugin_gui = clap_plugin_gui {
+            can_resize: Some(fixed),
+            ..LIVE
+        };
+
+        let library = load_fixture();
+        let factory = &library.factories()[0];
+        let mut instance = PluginInstance::<BridgeHandlers>::new(
+            |()| BridgeShared::new(),
+            |shared| BridgeMainThread { shared },
+            &factory.entry,
+            &factory.plugin_id,
+            &factory.host_info,
+        )
+        .unwrap();
+        let handle = instance.plugin_handle();
+        for (table, expected) in [(&LIVE, true), (&NO_SETTER, false), (&FIXED, false)] {
+            // SAFETY: these typed static GUI tables outlive the real fixture
+            // instance. Their callbacks never dereference plugin data.
+            let gui = unsafe {
+                EditorGui::from_raw(RawExtension::from_raw_plugin_extension(
+                    NonNull::from(table).cast(),
+                    NonNull::from(handle.as_raw()),
+                ))
+            };
+            assert_eq!(gui.supports_docked_resize(handle), expected);
+        }
+        assert_eq!(SETS.load(Ordering::Relaxed), 0);
     }
 
     #[test]

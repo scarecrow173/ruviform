@@ -6103,6 +6103,7 @@ dependencies = [
  "clack-extensions",
  "clack-host",
  "clack-plugin",
+ "clap-sys",
  "ruviform-audio-core",
  "ruviform-media-core",
  "ruviform-plugin-core",
