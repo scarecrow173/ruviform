@@ -23,7 +23,7 @@ use ruviform_ui_gpui::{
     RealOsGuiTest, RealWindowOptions, ViewMount, ViewMountPin,
 };
 use ruviform_ui_test::scenario::visual::{CaptureOutcome, VisualGuiTest};
-use ruviform_ui_test::{SemanticGuiTest, TargetQuery, settle_until};
+use ruviform_ui_test::{ScenarioError, SemanticGuiTest, TargetQuery, settle_until};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -38,7 +38,8 @@ use x11rb::{
     image::{Image, PixelLayout},
     protocol::xproto::{
         AtomEnum, ClientMessageData, ClientMessageEvent, ConfigureWindowAux, ConnectionExt,
-        CreateWindowAux, EventMask, MapState, PropMode, WindowClass,
+        CreateGCAux, CreateWindowAux, EXPOSE_EVENT, EventMask, ExposeEvent, MapState, PropMode,
+        Rectangle, WindowClass,
     },
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
@@ -239,7 +240,15 @@ fn stamp(gui: &mut RealOsGuiTest, window: WindowId, view: u64) -> DockHostStamp 
 fn assert_mounted(gui: &mut RealOsGuiTest, window: WindowId, host: u64, body: u64, present: bool) {
     let mut query = TargetQuery::new(window, id(host));
     query.component = Some(ComponentKey(format!("body-{}", id(body))));
-    assert_eq!(gui.resolve_target(&query).is_ok(), present);
+    let result = gui.resolve_target(&query);
+    if present {
+        result.unwrap();
+    } else {
+        assert!(matches!(
+            result,
+            Err(ScenarioError::UnknownComponent { .. })
+        ));
+    }
 }
 
 fn xid(conn: &RustConnection, root: u32, title: &str) -> u32 {
@@ -400,6 +409,7 @@ fn arrange(gui: &mut RealOsGuiTest, conn: &RustConnection, screen: usize, [a, b]
     gui.settle().unwrap();
 }
 
+#[derive(PartialEq, Eq)]
 struct Frame {
     width: u16,
     height: u16,
@@ -409,7 +419,17 @@ struct Frame {
 fn read_pixels(conn: &RustConnection, screen: usize, xid: u32) -> Frame {
     let geo = conn.get_geometry(xid).unwrap().reply().unwrap();
     assert!(geo.width > 0 && geo.height > 0);
+    assert_eq!(
+        conn.get_window_attributes(xid)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .map_state,
+        MapState::VIEWABLE,
+        "XID {xid:#x}"
+    );
     let (image, visual) = Image::get(conn, xid, 0, 0, geo.width, geo.height).unwrap();
+    assert_eq!((image.width(), image.height()), (geo.width, geo.height));
     let visual = conn.setup().roots[screen]
         .allowed_depths
         .iter()
@@ -424,15 +444,27 @@ fn read_pixels(conn: &RustConnection, screen: usize, xid: u32) -> Frame {
             [r, g, b].map(|channel| u8::try_from(channel >> 8).unwrap())
         })
         .collect::<Vec<_>>();
-    assert!(
-        pixels.windows(2).any(|pair| pair[0] != pair[1]),
-        "not a blank frame"
-    );
     Frame {
         width: image.width(),
         height: image.height(),
         pixels,
     }
+}
+
+impl Frame {
+    fn nonuniform(&self) -> bool {
+        self.pixels.iter().any(|pixel| *pixel != self.pixels[0])
+    }
+}
+
+fn content_pixels(conn: &RustConnection, screen: usize, xid: u32) -> Frame {
+    let frame = read_pixels(conn, screen, xid);
+    assert!(
+        frame.nonuniform(),
+        "content XID {xid:#x} uniform {:?}",
+        frame.pixels[0]
+    );
+    frame
 }
 
 fn changed(before: &Frame, after: &Frame) -> usize {
@@ -546,7 +578,7 @@ fn assert_exact_window(
     let CaptureOutcome::Captured(pixels) = gui.capture_frame(&target).unwrap() else {
         panic!("exact actual X11 capture unavailable for {window}");
     };
-    let independent = read_pixels(conn, screen, xid);
+    let independent = content_pixels(conn, screen, xid);
     assert_eq!(
         (pixels.width(), pixels.height()),
         (u32::from(independent.width), u32::from(independent.height))
@@ -617,7 +649,10 @@ fn external_authority_real_x11_two_windows_commit_then_paint() {
             let [a, b] = [xid(&conn, root, SOURCE), xid(&conn, root, TARGET)];
             assert_ne!(a, b);
             arrange(gui, &conn, screen, [a, b]);
-            let before = [read_pixels(&conn, screen, a), read_pixels(&conn, screen, b)];
+            let before = [
+                content_pixels(&conn, screen, a),
+                content_pixels(&conn, screen, b),
+            ];
             // Demand genuinely different initial payload pixels, then verify
             // both actual windows change after semantic authority commit.
             assert!(changed(&before[0], &before[1]) > 64);
@@ -644,8 +679,10 @@ fn external_authority_real_x11_two_windows_commit_then_paint() {
             let painted = settle_until(
                 gui,
                 |_| {
-                    changed(&before[0], &read_pixels(&conn, screen, a)) > 64
-                        && changed(&before[1], &read_pixels(&conn, screen, b)) > 64
+                    [a, b].into_iter().zip(&before).all(|(window, old)| {
+                        let frame = read_pixels(&conn, screen, window);
+                        frame.nonuniform() && changed(old, &frame) > 64
+                    })
                 },
                 60,
             )
@@ -655,8 +692,8 @@ fn external_authority_real_x11_two_windows_commit_then_paint() {
             assert_eq!(xid(&conn, root, TARGET), b);
             println!(
                 "two X11 windows {a:#x}/{b:#x}; RGB delta count {}/{}",
-                changed(&before[0], &read_pixels(&conn, screen, a)),
-                changed(&before[1], &read_pixels(&conn, screen, b))
+                changed(&before[0], &content_pixels(&conn, screen, a)),
+                changed(&before[1], &content_pixels(&conn, screen, b))
             );
         },
     )
@@ -720,6 +757,160 @@ fn floating_session(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Fixture,
+    Detached,
+    Returned,
+}
+
+struct PaintPair<'a> {
+    conn: &'a RustConnection,
+    screen: usize,
+    windows: [WindowId; 2],
+    xids: [u32; 2],
+    bounds: [Client; 2],
+}
+
+impl PaintPair<'_> {
+    fn verify_clients(&self, gui: &RealOsGuiTest) {
+        let root = self.conn.setup().roots[self.screen].root;
+        let template = floating_template();
+        let titles = [SOURCE, template.title.as_str()];
+        for (index, title) in titles.into_iter().enumerate() {
+            let actual = xid(self.conn, root, title);
+            assert_eq!(actual, self.xids[index]);
+            let rect = client(self.conn, root, actual);
+            assert_eq!(rect, self.bounds[index]);
+            let live = gui.window_geometry(self.windows[index]).unwrap();
+            assert_eq!((live.origin_x, live.origin_y), (rect.x, rect.y));
+            assert_eq!(
+                (live.width, live.height),
+                (
+                    u32::try_from(rect.w).unwrap(),
+                    u32::try_from(rect.h).unwrap()
+                )
+            );
+        }
+    }
+
+    // Both bare roots have no backdrop. GPUI clears to black and the
+    // fixture's default text is black too. A static black drawable alone
+    // cannot prove presentation: observe damage, then require GPUI to erase it.
+    fn probe_background(&self, phase: Phase) {
+        let window = self.xids[1];
+        let gc = self.conn.generate_id().unwrap();
+        let white = self.conn.setup().roots[self.screen].white_pixel;
+        self.conn
+            .create_gc(gc, window, &CreateGCAux::new().foreground(white))
+            .unwrap()
+            .check()
+            .unwrap();
+        let marker = Rectangle {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        };
+        self.conn
+            .poly_fill_rectangle(window, gc, &[marker])
+            .unwrap();
+        self.conn.free_gc(gc).unwrap();
+        let damaged = read_pixels(self.conn, self.screen, window);
+        assert!(
+            damaged
+                .pixels
+                .chunks_exact(usize::from(damaged.width))
+                .take(4)
+                .all(|row| row[..4] == [[255; 3]; 4]),
+            "{phase:?} XID {window:#x}: damage not observed"
+        );
+        println!("{phase:?} XID {window:#x} observed 4x4 white damage; requesting Expose");
+        self.conn
+            .send_event(
+                false,
+                window,
+                EventMask::EXPOSURE,
+                ExposeEvent {
+                    response_type: EXPOSE_EVENT,
+                    window,
+                    width: 4,
+                    height: 4,
+                    ..ExposeEvent::default()
+                },
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+    }
+
+    fn settle(
+        &self,
+        gui: &mut RealOsGuiTest,
+        phase: Phase,
+        before: Option<&[Frame; 2]>,
+    ) -> [Frame; 2] {
+        println!(
+            "{phase:?} XIDs={:x?} expected clients={:?}",
+            self.xids, self.bounds
+        );
+        self.verify_clients(gui);
+        let mut probe_pending = phase != Phase::Detached;
+        let root = self.conn.setup().roots[self.screen].root;
+        let mut previous = None;
+        let stable = settle_until(gui, |_| {
+            let frames = self.xids.map(|window| read_pixels(self.conn, self.screen, window));
+            let mut valid = true;
+            for (index, frame) in frames.iter().enumerate() {
+                let window = self.xids[index];
+                let rect = client(self.conn, root, window);
+                let delta = before.map(|old| changed(&old[index], frame));
+                let first = frame.pixels[0];
+                let different = frame.pixels.iter().filter(|&&pixel| pixel != first).count();
+                println!("{phase:?} XID {window:#x} {rect:?} RGB={first:?} other_pixels={different} delta={delta:?}");
+                assert_eq!(rect, self.bounds[index]);
+                valid &= if index == 0 || phase == Phase::Detached {
+                    frame.nonuniform()
+                } else {
+                    first == [0; 3] && different == 0
+                };
+                valid &= delta.is_none_or(|pixels| pixels > 64);
+            }
+            let repeated = previous.as_ref() == Some(&frames);
+            if valid && repeated && probe_pending {
+                self.probe_background(phase);
+                probe_pending = false;
+                previous = None;
+                return false;
+            }
+            previous = Some(frames);
+            valid && repeated
+        }, 60).unwrap();
+        assert!(stable, "{phase:?}: both client paints must converge");
+        self.verify_clients(gui);
+        previous.unwrap()
+    }
+}
+
+fn assert_clear_placement(conn: &RustConnection, root: u32, existing: [u32; 2], actual: Client) {
+    let [left, top, width, height] =
+        current_workarea(conn, root).map(|v| i32::try_from(v).unwrap());
+    assert!(
+        actual.x >= left
+            && actual.y >= top
+            && actual.x + actual.w <= left + width
+            && actual.y + actual.h <= top + height
+    );
+    for other in existing.map(|id| client(conn, root, id)) {
+        assert!(
+            actual.x + actual.w <= other.x
+                || other.x + other.w <= actual.x
+                || actual.y + actual.h <= other.y
+                || other.y + other.h <= actual.y
+        );
+    }
+}
+
 #[test]
 fn measured_x11_semantic_detach_and_redock_without_repositioning() {
     let open_float = Arc::new(AtomicBool::new(false));
@@ -740,31 +931,28 @@ fn measured_x11_semantic_detach_and_redock_without_repositioning() {
             };
             let (conn, screen) = x11rb::connect(None).unwrap();
             let root = conn.setup().roots[screen].root;
-            let [a, b] = [xid(&conn, root, SOURCE), xid(&conn, root, TARGET)];
-            arrange(gui, &conn, screen, [a, b]);
-            let before = read_pixels(&conn, screen, a);
+            let existing = [xid(&conn, root, SOURCE), xid(&conn, root, TARGET)];
+            arrange(gui, &conn, screen, existing);
+            let main_bounds = client(&conn, root, existing[0]);
             open.store(true, Ordering::Release);
             assert!(settle_until(gui, |_| opened.lock().unwrap().is_some(), 120).unwrap());
             let float = opened.lock().unwrap().take().unwrap();
-            let c = xid(&conn, root, &floating_template().title);
-            assert!(![a, b].contains(&c));
-            let actual = client(&conn, root, c);
-            let empty = read_pixels(&conn, screen, c);
-            let [x, y, w, h] = current_workarea(&conn, root).map(|v| i32::try_from(v).unwrap());
+            let floating_xid = xid(&conn, root, &floating_template().title);
+            assert!(!existing.contains(&floating_xid));
+            let actual = client(&conn, root, floating_xid);
+            assert_clear_placement(&conn, root, existing, actual);
+            let paint = PaintPair {
+                conn: &conn,
+                screen,
+                windows: [*main, float],
+                xids: [existing[0], floating_xid],
+                bounds: [main_bounds, actual],
+            };
             assert!(
-                actual.x >= x
-                    && actual.y >= y
-                    && actual.x + actual.w <= x + w
-                    && actual.y + actual.h <= y + h
+                matches!(gui.resolve_target(&TargetQuery::new(float, id(103))),
+                Err(ScenarioError::NoSuchView { window, .. }) if window == float)
             );
-            for other in [a, b].map(|id| client(&conn, root, id)) {
-                assert!(
-                    actual.x + actual.w <= other.x
-                        || other.x + other.w <= actual.x
-                        || actual.y + actual.h <= other.y
-                        || other.y + other.h <= actual.y
-                );
-            }
+            let before = paint.settle(gui, Phase::Fixture, None);
             let publish = |gui: &mut RealOsGuiTest, destination, stamps| {
                 *send.lock().unwrap() = Some((destination, stamps));
                 assert!(settle_until(gui, |_| receive.lock().unwrap().is_some(), 120).unwrap());
@@ -772,46 +960,36 @@ fn measured_x11_semantic_detach_and_redock_without_repositioning() {
                 assert_eq!(attempts, 1);
                 assert_eq!(pair.report.view, id(2));
                 assert_eq!(pair.report.to, destination);
-                assert_eq!(client(&conn, root, c), actual);
+                println!("published {pair:?}");
                 pair
             };
             let initial = stamp(gui, *main, 101);
             let detached = publish(gui, float, [Some(initial), None]);
-            assert_eq!(
-                detached.source,
-                DockPublishedSource::Occupied(pin(gui, *main, 101))
-            );
-            assert_eq!(detached.target, pin(gui, float, 103));
+            let main_pin = pin(gui, *main, 101);
+            let float_pin = pin(gui, float, 103);
+            println!("Detached observed main={main_pin:?} floating={float_pin:?}");
+            assert_eq!(detached.source, DockPublishedSource::Occupied(main_pin));
+            assert_eq!(detached.target, float_pin);
+            assert_ne!(main_pin.attach_epoch, initial.epoch);
             assert_mounted(gui, float, 103, 2, true);
-            assert!(
-                settle_until(
-                    gui,
-                    |_| changed(&before, &read_pixels(&conn, screen, a)) > 64
-                        && changed(&empty, &read_pixels(&conn, screen, c)) > 64,
-                    60
-                )
-                .unwrap()
-            );
-            assert_exact_window(gui, &conn, screen, float, 103, c);
-            let moved = read_pixels(&conn, screen, c);
+            assert_mounted(gui, *main, 101, 1, true);
+            assert_mounted(gui, *main, 101, 2, false);
+            let moved = paint.settle(gui, Phase::Detached, Some(&before));
+            assert_exact_window(gui, &conn, screen, float, 103, floating_xid);
             let stamps = [Some(stamp(gui, float, 103)), Some(stamp(gui, *main, 101))];
             let returned = publish(gui, *main, stamps);
-            assert_eq!(
-                returned.source,
-                DockPublishedSource::Empty(Some(pin(gui, float, 103)))
-            );
-            assert_eq!(returned.target, pin(gui, *main, 101));
+            let empty = pin(gui, float, 103);
+            let restored_main = pin(gui, *main, 101);
+            println!("Returned observed main={restored_main:?} floating={empty:?}");
+            assert_eq!(returned.source, DockPublishedSource::Empty(Some(empty)));
+            assert_eq!(returned.target, restored_main);
+            assert_ne!(empty.attach_epoch, float_pin.attach_epoch);
+            assert_ne!(restored_main.attach_epoch, main_pin.attach_epoch);
+            assert_eq!(empty.generation, 0, "fresh host without a mounted spec");
             assert_mounted(gui, *main, 101, 2, true);
-            assert!(
-                settle_until(
-                    gui,
-                    |_| changed(&moved, &read_pixels(&conn, screen, c)) > 64,
-                    60
-                )
-                .unwrap()
-            );
-            assert_eq!(xid(&conn, root, &floating_template().title), c);
-            assert_eq!(client(&conn, root, c), actual);
+            assert_mounted(gui, float, 103, 2, false);
+            let restored = paint.settle(gui, Phase::Returned, Some(&moved));
+            assert_eq!(changed(&before[1], &restored[1]), 0);
         },
     )
     .unwrap();
@@ -854,7 +1032,7 @@ fn exact_x11_window_identity_and_measured_strut_desktop() {
                 assert_exact_window(gui,&conn,screen,*target,102,b),
             ];
             assert_ne!(geometry[0],geometry[1]);
-            assert!(changed(&read_pixels(&conn,screen,a),&read_pixels(&conn,screen,b)) > 64);
+            assert!(changed(&content_pixels(&conn,screen,a),&content_pixels(&conn,screen,b)) > 64);
             let desktop = sample_desktop(gui,&ask,&answer);
             assert_eq!(desktop.clients.len(),2);
             assert_eq!(desktop.clients[source],geometry[0]);
