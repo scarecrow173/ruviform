@@ -15,11 +15,12 @@ use ruviform_ui::view::{
 use ruviform_ui::{
     DockExternalAuthority, DockExternalDecision, DockExternalRelocator, DockExternalRequest,
     DockHostStamp, DockNode, DockRelocationError, DockTarget, DockTree, DockView, DockWorkspace,
-    DriverEvent, LogicalPosition, LogicalSize, MoveReport, UiError, ViewInstanceId, WindowDriver,
-    WindowId, WindowSpec,
+    DriverEvent, LogicalPosition, LogicalSize, UiError, ViewInstanceId, WindowDriver, WindowId,
+    WindowLifecycle, WindowSpec,
 };
 use ruviform_ui_gpui::{
-    DockDesktop, GpuiDriver, OsWindowGeometry, RealOsGuiTest, RealWindowOptions, ViewMount,
+    DockDesktop, DockPublishedPair, DockPublishedSource, GpuiDriver, OsWindowGeometry,
+    RealOsGuiTest, RealWindowOptions, ViewMount, ViewMountPin,
 };
 use ruviform_ui_test::scenario::visual::{CaptureOutcome, VisualGuiTest};
 use ruviform_ui_test::{SemanticGuiTest, TargetQuery, settle_until};
@@ -45,8 +46,8 @@ use x11rb::{
 
 const SOURCE: &str = "RF2005 external source";
 const TARGET: &str = "RF2005 external target";
-type Request = Arc<Mutex<Option<[Option<DockHostStamp>; 2]>>>;
-type Outcome = Arc<Mutex<Option<(MoveReport, usize)>>>;
+type Request = Arc<Mutex<Option<(WindowId, [Option<DockHostStamp>; 2])>>>;
+type Outcome = Arc<Mutex<Option<(DockPublishedPair, usize)>>>;
 
 fn id(n: u64) -> ViewInstanceId {
     ViewInstanceId::new(n).unwrap()
@@ -138,6 +139,7 @@ impl App {
     fn queue(
         app: &Rc<RefCell<Self>>,
         driver: &GpuiDriver,
+        destination: WindowId,
         endpoints: [Option<DockHostStamp>; 2],
         outcome: Outcome,
     ) {
@@ -149,17 +151,28 @@ impl App {
                 windows,
             } = &mut *app.borrow_mut();
             let token = workspace
-                .begin_move(id(2), DockTarget::Window(windows[1]))
+                .begin_move(id(2), DockTarget::Window(destination))
                 .unwrap();
             dock.prepare(
                 workspace,
                 DockExternalRequest {
                     token,
                     deadline: Duration::from_secs(3),
-                    provisional: false,
+                    provisional: endpoints[1].is_none(),
                     endpoints,
                 },
-                |w| ViewHost::new(id(if w == windows[0] { 101 } else { 102 }), epochs.mint()),
+                |w| {
+                    ViewHost::new(
+                        id(if w == windows[0] {
+                            101
+                        } else if w == windows[1] {
+                            102
+                        } else {
+                            103
+                        }),
+                        epochs.mint(),
+                    )
+                },
                 |v| Some(definition(v)),
             )
             .unwrap()
@@ -169,19 +182,17 @@ impl App {
         let count = Rc::new(std::cell::Cell::new(0));
         let done_count = count.clone();
         let start = std::time::Instant::now();
-        driver.queue_external_dock_commit(
+        let operation = mount.receipt().operation();
+        driver.queue_external_dock_commit_with_receipt(
             mount,
             move || start.elapsed(),
             move |permit| {
                 let Self {
-                    workspace,
-                    dock,
-                    windows,
-                    ..
+                    workspace, dock, ..
                 } = &mut *owner.borrow_mut();
                 match permit {
                     DockExternalAuthority::Commit(permit) => {
-                        assert_eq!(workspace.owner_of(id(2)), Some(windows[0]));
+                        assert_eq!(workspace.owner_of(id(2)), Some(operation.source()));
                         count.set(count.get() + 1);
                         dock.commit(workspace, permit)
                             .map(DockExternalDecision::Committed)
@@ -193,20 +204,26 @@ impl App {
                 }
             },
             move |result| {
-                let report = result.unwrap();
+                let pair = result.unwrap();
+                assert_eq!(pair.operation, operation);
                 let app = done_owner.borrow();
-                assert_eq!(app.workspace.owner_of(id(2)), Some(app.windows[1]));
+                assert_eq!(app.workspace.owner_of(id(2)), Some(destination));
                 assert!(!app.workspace.is_transferring(id(2)));
                 assert!(
                     outcome
                         .lock()
                         .unwrap()
-                        .replace((report, done_count.get()))
+                        .replace((pair, done_count.get()))
                         .is_none()
                 );
             },
         );
     }
+}
+
+fn pin(gui: &mut RealOsGuiTest, window: WindowId, host: u64) -> ViewMountPin {
+    let live = stamp(gui, window, host);
+    ViewMountPin::new(window, id(host), live.epoch, live.generation)
 }
 
 fn stamp(gui: &mut RealOsGuiTest, window: WindowId, view: u64) -> DockHostStamp {
@@ -277,7 +294,7 @@ fn xid(conn: &RustConnection, root: u32, title: &str) -> u32 {
     matches[0]
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Client {
     x: i32,
     y: i32,
@@ -583,9 +600,9 @@ fn external_authority_real_x11_two_windows_commit_then_paint() {
             let driver = driver.clone();
             Ok(move |event, _: &mut dyn WindowDriver| {
                 if matches!(event, DriverEvent::Tick)
-                    && let Some(stamps) = request.lock().unwrap().take()
+                    && let Some((destination, stamps)) = request.lock().unwrap().take()
                 {
-                    App::queue(&app, &driver, stamps, outcome.clone());
+                    App::queue(&app, &driver, destination, stamps, outcome.clone());
                 }
             })
         },
@@ -608,9 +625,15 @@ fn external_authority_real_x11_two_windows_commit_then_paint() {
                 Some(stamp(gui, *source, 101)),
                 Some(stamp(gui, *target, 102)),
             ];
-            *send.lock().unwrap() = Some(endpoints);
+            *send.lock().unwrap() = Some((*target, endpoints));
             assert!(settle_until(gui, |_| receive.lock().unwrap().is_some(), 60).unwrap());
-            let (report, attempts) = receive.lock().unwrap().take().unwrap();
+            let (pair, attempts) = receive.lock().unwrap().take().unwrap();
+            assert_eq!(
+                pair.source,
+                DockPublishedSource::Occupied(pin(gui, *source, 101))
+            );
+            assert_eq!(pair.target, pin(gui, *target, 102));
+            let report = pair.report;
             assert_eq!(
                 (report.view, report.from, report.to, attempts),
                 (id(2), Some(*source), *target, 1)
@@ -635,6 +658,160 @@ fn external_authority_real_x11_two_windows_commit_then_paint() {
                 changed(&before[0], &read_pixels(&conn, screen, a)),
                 changed(&before[1], &read_pixels(&conn, screen, b))
             );
+        },
+    )
+    .unwrap();
+}
+
+fn floating_session(
+    driver: &mut GpuiDriver,
+    open_float: Arc<AtomicBool>,
+    ready: Arc<Mutex<Option<WindowId>>>,
+    request: Request,
+    outcome: Outcome,
+) -> Result<impl FnMut(DriverEvent, &mut dyn WindowDriver) + use<>, UiError> {
+    let app = Rc::new(RefCell::new(App::setup(driver)?));
+    let mut driver = driver.clone();
+    let mut floating = None;
+    Ok(move |event, _: &mut dyn WindowDriver| match event {
+        DriverEvent::Tick if open_float.swap(false, Ordering::AcqRel) => {
+            let desktop = driver
+                .refresh_x11_dock_desktop(Some(floating_template()))
+                .unwrap();
+            let source = app.borrow().windows[0];
+            let origin = desktop.clients[&source];
+            let local = |x, y| {
+                [
+                    x - f64::from(origin.origin_x),
+                    y - f64::from(origin.origin_y),
+                ]
+            };
+            let other = desktop.clients[&app.borrow().windows[1]];
+            assert!(
+                desktop
+                    .x11_floating_spec(
+                        source,
+                        local(f64::from(other.origin_x) - 1., f64::from(other.origin_y))
+                    )
+                    .is_none()
+            );
+            let spec = desktop
+                .x11_floating_spec(source, local(800., 640.))
+                .unwrap();
+            let window = driver.create_window(&spec).unwrap();
+            app.borrow_mut().workspace.register_window(window);
+            floating = Some(window);
+        }
+        DriverEvent::Windowed {
+            window,
+            event: WindowLifecycle::Ready,
+        } if Some(window) == floating => {
+            *ready.lock().unwrap() = Some(window);
+        }
+        DriverEvent::Tick => {
+            if let Some((destination, stamps)) = request.lock().unwrap().take() {
+                driver
+                    .refresh_x11_dock_desktop(Some(floating_template()))
+                    .expect("actual WM placement must still be disjoint");
+                App::queue(&app, &driver, destination, stamps, outcome.clone());
+            }
+        }
+        _ => {}
+    })
+}
+
+#[test]
+fn measured_x11_semantic_detach_and_redock_without_repositioning() {
+    let open_float = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(Mutex::new(None));
+    let request: Request = Arc::new(Mutex::new(None));
+    let outcome: Outcome = Arc::new(Mutex::new(None));
+    let (open, opened) = (open_float.clone(), ready.clone());
+    let (send, receive) = (request.clone(), outcome.clone());
+    RealOsGuiTest::run_with_app(
+        RealWindowOptions {
+            startup_settle_ticks: 600,
+            ..RealWindowOptions::default()
+        },
+        move |driver| floating_session(driver, open_float, ready, request, outcome),
+        |gui, reserved| {
+            let [main, _] = reserved else {
+                panic!("two initial clients")
+            };
+            let (conn, screen) = x11rb::connect(None).unwrap();
+            let root = conn.setup().roots[screen].root;
+            let [a, b] = [xid(&conn, root, SOURCE), xid(&conn, root, TARGET)];
+            arrange(gui, &conn, screen, [a, b]);
+            let before = read_pixels(&conn, screen, a);
+            open.store(true, Ordering::Release);
+            assert!(settle_until(gui, |_| opened.lock().unwrap().is_some(), 120).unwrap());
+            let float = opened.lock().unwrap().take().unwrap();
+            let c = xid(&conn, root, &floating_template().title);
+            assert!(![a, b].contains(&c));
+            let actual = client(&conn, root, c);
+            let empty = read_pixels(&conn, screen, c);
+            let [x, y, w, h] = current_workarea(&conn, root).map(|v| i32::try_from(v).unwrap());
+            assert!(
+                actual.x >= x
+                    && actual.y >= y
+                    && actual.x + actual.w <= x + w
+                    && actual.y + actual.h <= y + h
+            );
+            for other in [a, b].map(|id| client(&conn, root, id)) {
+                assert!(
+                    actual.x + actual.w <= other.x
+                        || other.x + other.w <= actual.x
+                        || actual.y + actual.h <= other.y
+                        || other.y + other.h <= actual.y
+                );
+            }
+            let publish = |gui: &mut RealOsGuiTest, destination, stamps| {
+                *send.lock().unwrap() = Some((destination, stamps));
+                assert!(settle_until(gui, |_| receive.lock().unwrap().is_some(), 120).unwrap());
+                let (pair, attempts) = receive.lock().unwrap().take().unwrap();
+                assert_eq!(attempts, 1);
+                assert_eq!(pair.report.view, id(2));
+                assert_eq!(pair.report.to, destination);
+                assert_eq!(client(&conn, root, c), actual);
+                pair
+            };
+            let initial = stamp(gui, *main, 101);
+            let detached = publish(gui, float, [Some(initial), None]);
+            assert_eq!(
+                detached.source,
+                DockPublishedSource::Occupied(pin(gui, *main, 101))
+            );
+            assert_eq!(detached.target, pin(gui, float, 103));
+            assert_mounted(gui, float, 103, 2, true);
+            assert!(
+                settle_until(
+                    gui,
+                    |_| changed(&before, &read_pixels(&conn, screen, a)) > 64
+                        && changed(&empty, &read_pixels(&conn, screen, c)) > 64,
+                    60
+                )
+                .unwrap()
+            );
+            assert_exact_window(gui, &conn, screen, float, 103, c);
+            let moved = read_pixels(&conn, screen, c);
+            let stamps = [Some(stamp(gui, float, 103)), Some(stamp(gui, *main, 101))];
+            let returned = publish(gui, *main, stamps);
+            assert_eq!(
+                returned.source,
+                DockPublishedSource::Empty(Some(pin(gui, float, 103)))
+            );
+            assert_eq!(returned.target, pin(gui, *main, 101));
+            assert_mounted(gui, *main, 101, 2, true);
+            assert!(
+                settle_until(
+                    gui,
+                    |_| changed(&moved, &read_pixels(&conn, screen, c)) > 64,
+                    60
+                )
+                .unwrap()
+            );
+            assert_eq!(xid(&conn, root, &floating_template().title), c);
+            assert_eq!(client(&conn, root, c), actual);
         },
     )
     .unwrap();
