@@ -15,6 +15,17 @@ use ruviform_ui_gpui::{DEFAULT_RETIREMENT_TIMEOUT, SharedSurface};
 
 use super::*;
 
+fn unique_editor_child<'a>(
+    mut matches: impl Iterator<Item = &'a ChildWindowFacts>,
+) -> Option<&'a ChildWindowFacts> {
+    let child = matches.next()?;
+    assert!(
+        matches.next().is_none(),
+        "ambiguous editor child: multiple matches for runner PID, class and parent"
+    );
+    Some(child)
+}
+
 struct Issuer {
     surface: SharedSurface,
     lease: SlotLease,
@@ -355,13 +366,13 @@ impl Owner {
     ) -> Option<u64> {
         let obs = oschild::observe(parent);
         eprintln!("children={obs:?}");
-        let child = obs.children.iter().find(|child| {
+        let child = unique_editor_child(obs.children.iter().filter(|child| {
             let inv = oschild::inventory(child.hwnd);
             eprintln!("inventory={inv:?}");
             inv.process_id == Some(runner)
                 && inv.class_name.as_deref() == Ok(format.editor_hwnd_class())
                 && inv.parent == Some(parent)
-        })?;
+        }))?;
         if let Some(extent) = expected {
             assert_eq!((child.width, child.height), extent);
         }
@@ -695,6 +706,43 @@ fn run(format: PluginFormat, scenario: Scenario) {
         },
     )
     .unwrap();
+}
+
+fn child_record(hwnd: u64, visible: bool) -> ChildWindowFacts {
+    ChildWindowFacts {
+        hwnd,
+        thread_id: 1,
+        width: 601,
+        height: 347,
+        title: String::new(),
+        attach: ChildAttachFacts {
+            parent_matches: true,
+            visible,
+            alive: true,
+        },
+        destroyed: false,
+    }
+}
+
+#[test]
+fn unique_editor_child_no_match() {
+    assert!(unique_editor_child(std::iter::empty()).is_none());
+}
+
+#[test]
+fn unique_editor_child_single_match() {
+    let child = child_record(1, true);
+    let found = unique_editor_child(std::iter::once(&child)).unwrap();
+    assert_eq!(found.hwnd, child.hwnd);
+}
+
+#[test]
+#[should_panic(
+    expected = "ambiguous editor child: multiple matches for runner PID, class and parent"
+)]
+fn unique_editor_child_rejects_hidden_duplicate() {
+    let children = [child_record(1, true), child_record(2, false)];
+    let _ = unique_editor_child(children.iter());
 }
 
 #[test]
