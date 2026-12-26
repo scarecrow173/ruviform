@@ -82,13 +82,20 @@ use crate::instrument_core::TestInstrumentCore;
 // Instance state
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteProbe {
+    Legacy,
+    Native,
+    MidiOnly { input: bool },
+}
+
 /// Plugin-wide, thread-safe state (`[thread-safe]` in the CLAP model):
 /// the shared lifecycle machine and the gain parameter mirror —
 /// the same shape `test_gain` uses.
 pub(crate) struct TestInstrumentShared {
     probe_midi2: bool,
     probe_report_order: bool,
-    probe_note_dialect: bool,
+    note_probe: Option<NoteProbe>,
     /// The neutral lifecycle state machine, shared across threads.
     lifecycle: AtomicLifecycle,
     /// The gain parameter's current plain value, mirrored for the
@@ -111,7 +118,7 @@ impl TestInstrumentShared {
         let shared = Self {
             probe_midi2: false,
             probe_report_order: false,
-            probe_note_dialect: false,
+            note_probe: None,
             lifecycle: AtomicLifecycle::new(),
             gain_mirror: ParamMirror::new(GAIN_PARAM.default_value),
         };
@@ -150,6 +157,7 @@ pub(crate) struct TestInstrumentAudioProcessor<'a> {
     context: ProcessContext,
     config: ProcessConfig,
     scratch: BlockScratch,
+    active_notes: u8,
 }
 
 // ---------------------------------------------------------------------------
@@ -198,7 +206,12 @@ impl clack_plugin::entry::DefaultPluginFactory for TestInstrumentClapPlugin {
         let mut shared = TestInstrumentShared::initialize()?;
         shared.probe_midi2 = std::env::var_os("RUVIFORM_RF1332_PROBE").is_some();
         shared.probe_report_order = std::env::var_os("RUVIFORM_RF1986_REPORT_ORDER").is_some();
-        shared.probe_note_dialect = std::env::var_os("RUVIFORM_RF2052_NOTE_DIALECT").is_some();
+        shared.note_probe = match std::env::var("RUVIFORM_RF2048_NATIVE").as_deref() {
+            Ok("midi-in") => Some(NoteProbe::MidiOnly { input: true }),
+            Ok("midi-out") => Some(NoteProbe::MidiOnly { input: false }),
+            Ok(_) => Some(NoteProbe::Native),
+            Err(_) => std::env::var_os("RUVIFORM_RF2052_NOTE_DIALECT").map(|_| NoteProbe::Legacy),
+        };
         Ok(shared)
     }
 
@@ -421,13 +434,121 @@ fn emit_note_dialect_report(
     }
 }
 
+// Record the wire kind and the post-event voice mask independently of
+// the echoed report. The normal synth cannot distinguish a silent attack.
+fn native_probe(
+    events: &mut Events<'_>,
+    active: &mut u8,
+    receipt: &mut [f32],
+) -> Result<(), PluginError> {
+    use clack_common::events::event_types::{
+        NoteChokeEvent, NoteEndEvent, NoteOffEvent, NoteOnEvent,
+    };
+    use clack_common::events::spaces::CoreEventSpace;
+    use clack_common::events::{Match, Pckn};
+
+    let bad = PluginError::Message("unexpected native probe input");
+    let failed = |_| PluginError::Message("probe output refused");
+    if receipt.len() < 2 {
+        return Err(bad);
+    }
+    receipt.fill(0.0);
+    for (i, event) in events.input.iter().enumerate() {
+        if event.header().time() != 7 || 2 * i + 1 >= receipt.len() {
+            return Err(bad);
+        }
+        let (kind, bit, attack): (u8, u8, bool) = match event.as_core_event() {
+            Some(CoreEventSpace::Midi(note)) if note.port_index() == 0 => match note.data() {
+                [0x90, 60, 127] => (1, 1, true),
+                [0x90, 60, 0] => (2, 1, false),
+                [0x80, 60, 0] => (3, 1, false),
+                _ => return Err(bad),
+            },
+            Some(CoreEventSpace::NoteOn(_) | CoreEventSpace::NoteOff(_)) => {
+                let (raw, on) = match event.as_core_event() {
+                    Some(CoreEventSpace::NoteOn(note)) => (note.as_raw(), true),
+                    Some(CoreEventSpace::NoteOff(note)) => (note.as_raw(), false),
+                    _ => return Err(bad),
+                };
+                if (raw.port_index, raw.channel, raw.key) != (0, 0, 60) {
+                    return Err(bad);
+                }
+                let bit = match raw.note_id {
+                    -1 if on => 1,
+                    7 => 2,
+                    8 => 4,
+                    _ => return Err(bad),
+                };
+                let kind = match (on, raw.velocity.to_bits()) {
+                    (true, 0) => 4,
+                    (true, value) if value == 1.0_f64.to_bits() => 5,
+                    (false, 0) => 6,
+                    _ => return Err(bad),
+                };
+                (kind, bit, on)
+            }
+            _ => return Err(bad),
+        };
+        if attack {
+            *active |= bit;
+        } else {
+            *active &= !bit;
+        }
+        events.output.try_push(event).map_err(failed)?;
+        receipt[2 * i] = f32::from(kind);
+        receipt[2 * i + 1] = f32::from(*active);
+    }
+    if events.input.is_empty() {
+        let target = Pckn::new(
+            Match::Specific(0),
+            Match::Specific(0),
+            Match::Specific(60),
+            Match::Specific(7),
+        );
+        let wildcard = Pckn {
+            note_id: Match::All,
+            ..target
+        };
+        events
+            .output
+            .try_push(NoteEndEvent::new(7, target))
+            .map_err(failed)?;
+        events
+            .output
+            .try_push(NoteChokeEvent::new(7, target))
+            .map_err(failed)?;
+        events
+            .output
+            .try_push(NoteOffEvent::new(7, wildcard, 0.0))
+            .map_err(failed)?;
+        events
+            .output
+            .try_push(NoteOnEvent::new(
+                7,
+                Pckn {
+                    port_index: Match::All,
+                    ..target
+                },
+                1.0,
+            ))
+            .map_err(failed)?;
+        events
+            .output
+            .try_push(NoteOnEvent::new(7, target, f64::NAN))
+            .map_err(failed)?;
+        receipt[0] = 7.0;
+        receipt[1] = f32::from(*active);
+    }
+    Ok(())
+}
+
 impl PluginNotePortsImpl for TestInstrumentMainThread<'_> {
     fn count(&self, is_input: bool) -> u32 {
         u32::from(
             is_input
                 || self.shared.probe_midi2
                 || self.shared.probe_report_order
-                || self.shared.probe_note_dialect,
+                || self.shared.note_probe.is_some(),
         )
     }
     fn get(&self, index: u32, is_input: bool, writer: &mut NotePortInfoWriter) {
@@ -435,14 +556,18 @@ impl PluginNotePortsImpl for TestInstrumentMainThread<'_> {
             || (!is_input
                 && !self.shared.probe_midi2
                 && !self.shared.probe_report_order
-                && !self.shared.probe_note_dialect)
+                && self.shared.note_probe.is_none())
         {
             return;
         }
         writer.set(&NotePortInfo {
             id: ClapId::new(0),
             name: b"Notes",
-            supported_dialects: if self.shared.probe_midi2 || self.shared.probe_report_order {
+            supported_dialects: if self.shared.note_probe
+                == Some(NoteProbe::MidiOnly { input: is_input })
+            {
+                NoteDialects::MIDI
+            } else if self.shared.probe_midi2 || self.shared.probe_report_order {
                 NoteDialects::CLAP | NoteDialects::MIDI | NoteDialects::MIDI2
             } else {
                 NoteDialects::CLAP | NoteDialects::MIDI
@@ -580,6 +705,7 @@ impl<'a> TestInstrumentAudioProcessor<'a> {
             context,
             config,
             scratch: BlockScratch::new(block::MAX_CHANNELS, block::MAX_EVENTS_PER_BLOCK),
+            active_notes: 0,
         })
     }
 }
@@ -622,7 +748,7 @@ impl<'a> PluginAudioProcessor<'a, TestInstrumentShared, TestInstrumentMainThread
         if self.shared.probe_report_order {
             probe_report_order(&mut events);
         }
-        if self.shared.probe_note_dialect {
+        if self.shared.note_probe == Some(NoteProbe::Legacy) {
             probe_note_dialect(&mut events);
         }
         let mut views = match audio.port_pair(0) {
@@ -632,7 +758,14 @@ impl<'a> PluginAudioProcessor<'a, TestInstrumentShared, TestInstrumentMainThread
             None => BlockViews::empty(),
         };
         let mut output_list: [&mut [f32]; block::MAX_CHANNELS] = [&mut [], &mut []];
-        let (input_view, output_view) = block::planar_views(&mut views, &mut output_list)?;
+        let (input_view, mut output_view) = block::planar_views(&mut views, &mut output_list)?;
+        if self.shared.note_probe == Some(NoteProbe::Native) {
+            let receipt = output_view
+                .channel_mut(0)
+                .ok_or(PluginError::Message("missing receipt channel"))?;
+            native_probe(&mut events, &mut self.active_notes, receipt)?;
+            return Ok(ClapProcessStatus::Continue);
+        }
 
         // Mirror sync-in, then sample-accurate event application, then
         // sync-out — the same three-atomic-ops law `test_gain` uses.

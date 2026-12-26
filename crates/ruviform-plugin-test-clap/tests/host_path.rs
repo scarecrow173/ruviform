@@ -14,6 +14,7 @@
 //! `target/<profile>/`; a missing binary is an assertion failure, never a
 //! silent skip.
 
+mod native_notes;
 mod note_dialect_contract;
 
 use std::path::PathBuf;
