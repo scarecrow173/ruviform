@@ -137,8 +137,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ruviform_media_core::MediaTime;
-#[cfg(windows)]
-use ruviform_plugin_core::GuiHandle;
 use ruviform_plugin_core::wire::{self, Command as WireCommand, Message, Reply as WireReply};
 use ruviform_plugin_core::{
     AdapterIdentity, AdapterLoadProvenance, BufferView, BufferViewMut, DirtyNotice,
@@ -649,9 +647,10 @@ enum RetireOutcome {
 pub(crate) enum ControlResult {
     #[cfg(any(windows, target_os = "linux"))]
     Serviced(Option<ControlService>),
-    /// A GUI verb, or an op whose wire reply is already final.
+    /// The UI owner reports admission separately from the wire verdict:
+    /// a rejected replacement can leave the original surface live.
     #[cfg(windows)]
-    Reply(Result<WireReply, HostError>),
+    Gui(Result<WireReply, HostError>, GuiState),
     /// `Initialize` finished: the `init` verdict plus — only when it
     /// succeeded — the complete parameter scan (`Ok(rows)` is the
     /// full table including the static `params()` fallback, `Err` a
@@ -702,13 +701,8 @@ struct PendingControl {
 /// op itself is.
 #[derive(Copy, Clone)]
 enum PendingOp {
-    /// A GUI verb — `closing` records `CloseGui` so the surface folds
-    /// exactly as the synchronous path did.
     #[cfg(windows)]
-    Gui {
-        /// `true` when the marshaled verb was `CloseGui`.
-        closing: bool,
-    },
+    Gui,
     /// `Initialize` — lifecycle commit + parameter scan application.
     Initialize,
     /// `Activate` — phase-2 `prepare_audio` runs command-side on the
@@ -1223,8 +1217,7 @@ struct InstanceEntry {
     /// (async verbs and control ops whose `ControlReply` has not yet
     /// landed). `DestroyInstance`/teardown must not drop `control`
     /// while this is non-zero — the UI thread may still hold its raw
-    /// pointer. Tracked independently of `gui_handle`, which only
-    /// records an *opened* surface.
+    /// pointer. Tracked independently of the GUI admission state.
     #[cfg(any(windows, target_os = "linux"))]
     inflight_control: u32,
     /// State exchange on the owner thread, from marshal admission to
@@ -1292,13 +1285,16 @@ struct InstanceEntry {
     /// this immutable state only; refresh alone runs the non-RT plugin
     /// scan hook. Generation/revision/lineage rules stay in core.
     parameter_tracker: ParameterGenerationTracker,
-    /// Surface bookkeeping (wire v6) — `Some` while an `Opened` reply
-    /// minted a live GUI surface for this instance, `None` before and
-    /// after the surface's fold. `#[cfg(windows)]`: off Windows the
-    /// whole GUI verb family is a defined `Unsupported` and the field
-    /// would never be read.
     #[cfg(windows)]
-    gui_handle: Option<GuiHandle>,
+    gui_state: GuiState,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub(crate) enum GuiState {
+    Closed,
+    Open,
+    LostDocked,
 }
 
 #[cfg(test)]
@@ -1920,7 +1916,7 @@ impl Runner {
     /// serving `BlockIn` doorbells (and any later command) while the
     /// plugin's editor hook runs on the UI thread, so an editor hook
     /// that wedges stalls only this verb's `Reply`, never the audio
-    /// data plane. The `gui_handle` bookkeeping moved to
+    /// data plane. The `gui_state` bookkeeping moved to
     /// [`InstanceEntry::finish_control`] under [`PendingOp::Gui`],
     /// which runs when the deferred `LoopMsg::ControlReply` lands —
     /// still before the `Reply` is written, so the host-visible
@@ -1944,7 +1940,12 @@ impl Runner {
         if entry.destroy_pending {
             return DispatchOutcome::Answer(Err(HostError::InvalidHandle));
         }
-        if entry.gui_handle.is_none() && !matches!(command, WireCommand::OpenGui { .. }) {
+        let allowed = match entry.gui_state {
+            GuiState::Closed => matches!(command, WireCommand::OpenGui { .. }),
+            GuiState::Open => true,
+            GuiState::LostDocked => matches!(command, WireCommand::CloseGui),
+        };
+        if !allowed {
             return DispatchOutcome::Answer(Err(HostError::InvalidValue));
         }
         // Refuse requested ownership before marshal or lazy GUI startup.
@@ -1986,7 +1987,6 @@ impl Runner {
         };
         let reply_id = *next_gui_reply_id;
         *next_gui_reply_id = next_gui_reply_id.wrapping_add(1);
-        let closing = matches!(command, WireCommand::CloseGui);
         entry.inflight_control += 1;
         // The stored `*mut` is only ever copied — the command loop
         // forms no reference to the control face, so it stays free to
@@ -2001,7 +2001,7 @@ impl Runner {
                     reply_id,
                     PendingControl {
                         instance,
-                        command: Some((seq, PendingOp::Gui { closing })),
+                        command: Some((seq, PendingOp::Gui)),
                     },
                 );
                 DispatchOutcome::DeferredControl
@@ -2020,7 +2020,7 @@ impl Runner {
     /// count, finishes the op via [`InstanceEntry::finish_control`]
     /// (lifecycle mirror, parameter tracker, capture issuer, notice
     /// backlogs, the audio half of `Activate`/`Deactivate`, and the
-    /// `gui_handle` set/clear for [`PendingOp::Gui`]), then returns the
+    /// `gui_state` transition for [`PendingOp::Gui`]), then returns the
     /// `Reply` message to write. `None` drops the reply — the marshal
     /// drifted or its instance is already gone.
     #[cfg(any(windows, target_os = "linux"))]
@@ -2253,7 +2253,7 @@ impl Runner {
                 capture_issuer: StateCaptureIssuer::new(),
                 parameter_tracker: ParameterGenerationTracker::new(),
                 #[cfg(windows)]
-                gui_handle: None,
+                gui_state: GuiState::Closed,
             },
         );
         Ok(WireReply::Ok)
@@ -2270,7 +2270,7 @@ impl Runner {
     /// rf#1316 round 2/6/7: when a control op is still marshaled,
     /// retiring now would run teardown against entries whose
     /// `ControlReply` has not landed — the op's completion (a
-    /// lifecycle commit and its paired audio half, a `gui_handle`
+    /// lifecycle commit and its paired audio half, a `gui_state`
     /// update, a tracker/backlog drain) would find no entry and drop.
     /// Instead the destroy is deferred: the entry is marked
     /// `destroy_pending`, its `seq` is parked in
@@ -2326,7 +2326,7 @@ impl Runner {
 
     /// Whether `instance` has *any* control op still in flight — its
     /// `ControlReply` has not landed, so `finish_control`'s bookkeeping
-    /// (lifecycle commit, `gui_handle`, trackers, backlogs) still needs
+    /// (lifecycle commit, `gui_state`, trackers, backlogs) still needs
     /// the entry. Teardown must wait for the instance's ops to drain to
     /// quiescence rather than fire on the first reply that happens to
     /// arrive, which would orphan every op still marshaled (rf#1316
@@ -3228,13 +3228,8 @@ impl InstanceEntry {
         };
         match (op, result) {
             #[cfg(windows)]
-            (PendingOp::Gui { closing }, ControlResult::Reply(result)) => {
-                match result.as_ref().ok() {
-                    Some(WireReply::Opened { gui, .. }) => self.gui_handle = Some(*gui),
-                    Some(WireReply::Ok) if closing => self.gui_handle = None,
-                    _ if matches!(result, Err(HostError::WindowLost)) => self.gui_handle = None,
-                    _ => {}
-                }
+            (PendingOp::Gui, ControlResult::Gui(result, state)) => {
+                self.gui_state = state;
                 result
             }
             (

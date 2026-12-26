@@ -16,7 +16,7 @@
 //! the envelope `instance` alone names the surface (≤1 surface per
 //! instance, so no `GuiHandle` rides a command payload). The command
 //! thread resolves the handle and the surface bookkeeping
-//! (`InstanceEntry::gui_handle`), then marshals the verb here: the UI
+//! (`InstanceEntry::gui_state`), then marshals the verb here: the UI
 //! thread owns every window object and every plugin GUI hook call.
 //! The marshal is **asynchronous** (rf#1316): `Ui::verb` queues the
 //! request and returns, so the command loop keeps serving `BlockIn`
@@ -614,13 +614,16 @@ fn ui_thread_main_with_com(
                     } => {
                         let result =
                             run_verb(&mut surfaces, &mut input_owner, instance, plugin, command);
+                        let state = surfaces
+                            .get(&instance)
+                            .map_or(crate::GuiState::Closed, GuiSurface::admission);
                         // The deferred verdict rides the serve loop's
                         // channel — the command loop (single stdout
                         // writer) emits the `Reply` itself, so a slow or
                         // wedged verb stalls the UI FIFO, not the loop.
                         let _ = reply.send(crate::LoopMsg::ControlReply {
                             reply_id,
-                            result: Ok(crate::ControlResult::Reply(result)),
+                            result: Ok(crate::ControlResult::Gui(result, state)),
                         });
                     }
                     GuiRequest::Control {
@@ -766,13 +769,41 @@ fn run_verb(
     // control face is dereferenced only on this UI thread, so the
     // `&mut` is exclusive for the call's duration and never stored.
     let plugin = unsafe { &mut *plugin.0 };
+    // Commands already queued before the loss reply must obey the same fence.
+    if let Some(SurfaceOwner::LostDock(cleanup)) = surfaces.get(&instance).map(|s| s.owner) {
+        if !matches!(command, WireCommand::CloseGui) {
+            return Err(HostError::InvalidValue);
+        }
+        if matches!(cleanup, LostDock::Owed) {
+            crate::guarded(plugin, ErasedControlPlugin::close_gui)??;
+        }
+        surfaces.remove(&instance);
+        return Ok(WireReply::Ok);
+    }
+    let opened_dock = surfaces
+        .get(&instance)
+        .is_some_and(GuiSurface::attached_dock);
     // HWNDs can disappear despite a live child process. Guard every
     // verb (including direct wire calls) on the UI thread, before a
     // plugin sees a known-dead parent. Check again after the hook to
     // catch losses occurring during synchronous message dispatch.
-    if retire_lost_surface(surfaces, instance, plugin) {
+    if retire_lost_surface(surfaces, instance, plugin, opened_dock) {
         return Err(HostError::WindowLost);
     }
+    // Close itself may synchronously lose the parent. Keep its actual verdict
+    // instead of calling the hook again in the generic post-check.
+    if opened_dock && matches!(command, WireCommand::CloseGui) {
+        let closed = crate::guarded(plugin, ErasedControlPlugin::close_gui).and_then(|r| r);
+        let surface = surfaces.get_mut(&instance).ok_or(HostError::InvalidValue)?;
+        if matches!(closed, Err(HostError::WindowLost)) || !surface.is_live() {
+            surface.record_loss(closed.is_ok());
+            return Err(HostError::WindowLost);
+        }
+        closed?;
+        surfaces.remove(&instance);
+        return Ok(WireReply::Ok);
+    }
+    let opening = matches!(command, WireCommand::OpenGui { .. });
     let result = (|| match command {
         WireCommand::OpenGui {
             mode: wire::OpenGuiMode::Floating,
@@ -897,7 +928,16 @@ fn run_verb(
         // family — kept so `run_verb` is total.
         _ => Err(HostError::Unsupported),
     })();
-    if retire_lost_surface(surfaces, instance, plugin) {
+    // A failed Open can refer to a different parent. Only the original
+    // surface's own identity check below can establish its loss in that case.
+    if opened_dock && !opening && matches!(result, Err(HostError::WindowLost)) {
+        if let Some(surface) = surfaces.get_mut(&instance) {
+            surface.record_loss(false);
+        }
+        return result;
+    }
+    let retain = opened_dock && !matches!(result, Ok(WireReply::Opened { .. }));
+    if retire_lost_surface(surfaces, instance, plugin, retain) {
         Err(HostError::WindowLost)
     } else {
         result
@@ -1056,12 +1096,11 @@ fn retire_control(
     if deactivate_control {
         let _ = crate::guarded(&mut *plugin, ErasedControlPlugin::deactivate_control);
     }
-    if surfaces.contains_key(&instance) {
-        let _ = crate::guarded(&mut *plugin, ErasedControlPlugin::close_gui);
-        if let Some(surface) = surfaces.remove(&instance)
-            && surface.owns_container
-            && surface.is_live()
-        {
+    if let Some(surface) = surfaces.remove(&instance) {
+        if !matches!(surface.owner, SurfaceOwner::LostDock(LostDock::Closed)) {
+            let _ = crate::guarded(&mut *plugin, ErasedControlPlugin::close_gui);
+        }
+        if surface.owns_container && surface.is_live() {
             destroy_container(surface.hwnd);
         }
     }
@@ -1092,7 +1131,20 @@ fn destroy_all(surfaces: &mut HashMap<u32, GuiSurface>) {
 // a concealed (dock-occluded) surface still receive pointer events the
 // OS hit-test would deny a physical cursor.
 
-/// One instance's live GUI surface — the container HWND plus the
+#[derive(Clone, Copy)]
+enum LostDock {
+    Closed,
+    Owed,
+}
+
+#[derive(Clone, Copy)]
+enum SurfaceOwner {
+    Attached((u32, u32)),
+    LostDock(LostDock),
+    Retiring,
+}
+
+/// One instance's GUI surface — the container HWND plus the
 /// synthesized pointer-button state `SendGuiPointer` maintains so
 /// `WM_MOUSEMOVE`/button/wheel `wParam`s carry the same `MK_*`
 /// held-button bits a real OS stream implies.
@@ -1106,7 +1158,7 @@ struct GuiSurface {
     owns_container: bool,
     /// Window thread/process identity observed when the lease was attached.
     /// A recycled handle with a different owner is not the same surface.
-    owner: Option<(u32, u32)>,
+    owner: SurfaceOwner,
     /// Held-button bitmask for `MK_*` wParam synthesis — bit `0x1`
     /// left, `0x2` right, `0x4` middle; set on `ButtonDown`/
     /// `DoubleClick`, cleared on `ButtonUp`. Scoped to this surface:
@@ -1121,13 +1173,33 @@ impl GuiSurface {
         Ok(Self {
             hwnd,
             owns_container,
-            owner: Some(owner),
+            owner: SurfaceOwner::Attached(owner),
             buttons_down: 0,
         })
     }
 
+    fn admission(&self) -> crate::GuiState {
+        match self.owner {
+            SurfaceOwner::Attached(_) => crate::GuiState::Open,
+            SurfaceOwner::LostDock(_) => crate::GuiState::LostDocked,
+            SurfaceOwner::Retiring => crate::GuiState::Closed,
+        }
+    }
+
+    fn attached_dock(&self) -> bool {
+        !self.owns_container && matches!(self.owner, SurfaceOwner::Attached(_))
+    }
+
+    fn record_loss(&mut self, closed: bool) {
+        self.owner = SurfaceOwner::LostDock(if closed {
+            LostDock::Closed
+        } else {
+            LostDock::Owed
+        });
+    }
+
     fn is_live(&self) -> bool {
-        self.owner.is_some() && window_identity(self.hwnd) == self.owner
+        matches!(self.owner, SurfaceOwner::Attached(id) if window_identity(self.hwnd) == Some(id))
     }
 }
 
@@ -1151,6 +1223,7 @@ fn retire_lost_surface(
     surfaces: &mut HashMap<u32, GuiSurface>,
     instance: u32,
     plugin: &mut (dyn ErasedControlPlugin + 'static),
+    opened_dock: bool,
 ) -> bool {
     let Some(surface) = surfaces.get_mut(&instance) else {
         return false;
@@ -1160,11 +1233,13 @@ fn retire_lost_surface(
     }
     // Mark before attempting cleanup; no delayed or recycled HWND can make
     // this surface live again.
-    surface.owner = None;
-    if crate::guarded(plugin, ErasedControlPlugin::close_gui)
+    surface.owner = SurfaceOwner::Retiring;
+    let closed = crate::guarded(plugin, ErasedControlPlugin::close_gui)
         .and_then(|inner| inner)
-        .is_ok()
-    {
+        .is_ok();
+    if opened_dock {
+        surface.record_loss(closed);
+    } else if closed {
         surfaces.remove(&instance);
     }
     true
