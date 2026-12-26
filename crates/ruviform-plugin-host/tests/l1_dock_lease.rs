@@ -537,6 +537,8 @@ fn refused_open_concludes_and_reopens_the_same_mint_after_retirement() {
 
 #[derive(Default)]
 struct Issuer {
+    timeout_generation: Cell<Option<u64>>,
+    attempts: Cell<usize>,
     slot: Option<u64>,
     fail_retirement: Cell<bool>,
     generation: Cell<u64>,
@@ -568,12 +570,132 @@ impl L1GuiIssuer for Issuer {
     ) -> Result<(), EditorOpError> {
         assert_eq!(generation, 0);
         assert!(self.revoked.get());
+        self.attempts.set(self.attempts.get() + 1);
+        if self.timeout_generation.get().is_some() {
+            return Err(EditorOpError::Timeout);
+        }
         if self.fail_retirement.replace(false) {
             return Err(EditorOpError::Io);
         }
         assert_eq!(self.retired.replace(Some(reason)), None);
         Ok(())
     }
+
+    fn retirement_confirmed_after_error(
+        &self,
+        generation: u64,
+        lease: &ParentSlotLease,
+        reason: L1GuiRetirement,
+        error: EditorOpError,
+    ) -> bool {
+        if self.timeout_generation.get().is_none() {
+            return false;
+        }
+        assert_eq!((generation, lease.raw()), (0, 8));
+        assert_eq!(
+            (reason, error),
+            (L1GuiRetirement::Detached, EditorOpError::Timeout)
+        );
+        self.timeout_generation.get() == Some(generation)
+    }
+}
+
+#[test]
+fn forced_retirement_releases_only_with_matching_proof() {
+    for (proof_generation, expected_attempts) in [(0, 1), (1, 2)] {
+        let (mut host, handle) = worker(false);
+        let mut sessions = PluginEditorSessions::new();
+        let issuer = Rc::new(Issuer::default());
+        issuer.timeout_generation.set(Some(proof_generation));
+        let id = sessions
+            .begin_l1_session(&mut host, handle, issuer.clone(), ParentSlotLease::new(8))
+            .unwrap();
+        let mut ticket = sessions
+            .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+            .unwrap();
+        sessions.cancel_l1_gui(&mut host, &ticket).unwrap();
+        let limit = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Poll::Ready(receipt) = sessions.poll_l1_gui(&mut host, &mut ticket).unwrap() {
+                assert_eq!(receipt.outcome, L1GuiOutcome::Cancelled);
+                assert_eq!(receipt.retirement, Some(Err(EditorOpError::Timeout)));
+                break;
+            }
+            assert!(Instant::now() < limit);
+            std::thread::yield_now();
+        }
+        assert!(matches!(
+            sessions.poll_l1_gui(&mut host, &mut ticket),
+            Err(EditorSessionError::StaleRequest)
+        ));
+        assert!(matches!(
+            sessions.cancel_l1_gui(&mut host, &ticket),
+            Err(EditorSessionError::StaleRequest)
+        ));
+        assert_eq!(issuer.attempts.get(), 1);
+        if proof_generation != 0 {
+            assert!(matches!(
+                sessions.end_session(id.id()),
+                Err(EditorSessionError::SessionBusy)
+            ));
+            assert!(matches!(
+                host.execute(HostCommand::Destroy { handle }),
+                Err(HostError::StateOperationInProgress)
+            ));
+            issuer.timeout_generation.set(Some(0));
+            sessions.drive_l1_gui(&mut host);
+        }
+        sessions.end_session(id.id()).unwrap();
+        sessions.drive_l1_gui(&mut host);
+        assert_eq!(issuer.attempts.get(), expected_attempts);
+        let next = sessions
+            .begin_l1_session(
+                &mut host,
+                handle,
+                Rc::new(Issuer::default()),
+                ParentSlotLease::new(8),
+            )
+            .unwrap();
+        for op in [L1GuiOp::OpenDocked(SIZE), L1GuiOp::Close] {
+            let mut ticket = sessions.submit_l1_gui(&mut host, &next, op).unwrap();
+            let outcome = terminal(&mut sessions, &mut host, &mut ticket);
+            assert!(matches!(
+                (op, outcome),
+                (L1GuiOp::OpenDocked(_), L1GuiOutcome::Opened(_))
+                    | (L1GuiOp::Close, L1GuiOutcome::Applied)
+            ));
+        }
+        sessions.end_session(next.id()).unwrap();
+        host.execute(HostCommand::Destroy { handle }).unwrap();
+    }
+}
+
+#[test]
+fn forced_retirement_drains_abandoned_open_once() {
+    let (mut host, handle) = worker(false);
+    let issuer = Rc::new(Issuer::default());
+    issuer.timeout_generation.set(Some(0));
+    let mut sessions = PluginEditorSessions::new();
+    let id = sessions
+        .begin_l1_session(&mut host, handle, issuer.clone(), ParentSlotLease::new(8))
+        .unwrap();
+    let _ticket = sessions
+        .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+        .unwrap();
+    drop(sessions);
+    let limit = Instant::now() + Duration::from_secs(5);
+    while host.drive_abandoned_l1_gui() != 0 {
+        assert_eq!(
+            issuer.attempts.get(),
+            0,
+            "confirmed retirement still reserved"
+        );
+        assert!(Instant::now() < limit);
+        std::thread::yield_now();
+    }
+    assert_eq!(host.drive_abandoned_l1_gui(), 0);
+    assert_eq!(issuer.attempts.get(), 1);
+    host.execute(HostCommand::Destroy { handle }).unwrap();
 }
 
 fn terminal(

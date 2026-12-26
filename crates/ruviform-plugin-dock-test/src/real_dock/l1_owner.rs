@@ -9,8 +9,9 @@ use ruviform_plugin_host::{
     L1GuiIssuer, L1GuiOp, L1GuiOutcome, L1GuiRetirement, L1GuiSession, L1GuiTicket,
     ProcessOutcomeProvenance,
 };
+use ruviform_ui::native_slot::{SlotError, SlotEvent};
 use ruviform_ui::{DriverEvent, WindowDriver};
-use ruviform_ui_gpui::SharedSurface;
+use ruviform_ui_gpui::{DEFAULT_RETIREMENT_TIMEOUT, SharedSurface};
 
 use super::*;
 
@@ -18,6 +19,8 @@ struct Issuer {
     surface: SharedSurface,
     lease: SlotLease,
     retiring: Cell<Option<LeaseRetirement>>,
+    timed_out: Cell<Option<LeaseRetirement>>,
+    attempts: Cell<usize>,
 }
 
 impl L1GuiIssuer for Issuer {
@@ -48,17 +51,66 @@ impl L1GuiIssuer for Issuer {
         slot: &ParentSlotLease,
         reason: L1GuiRetirement,
     ) -> Result<(), EditorOpError> {
-        assert_eq!(generation, self.owner_generation());
-        assert_eq!(slot.raw(), self.lease.raw());
-        assert_eq!(reason, L1GuiRetirement::Detached);
-        let retirement = self.retiring.take().unwrap();
-        let actual = self
+        self.attempts.set(self.attempts.get() + 1);
+        if generation != self.owner_generation()
+            || slot.raw() != self.lease.raw()
+            || reason != L1GuiRetirement::Detached
+        {
+            return Err(EditorOpError::LeaseRejected);
+        }
+        let retirement = self.retiring.get().ok_or(EditorOpError::LeaseRejected)?;
+        if self.timed_out.get() == Some(retirement) {
+            return Err(EditorOpError::Timeout);
+        }
+        match self
             .surface
             .complete_lease_retirement(retirement, LeaseRetirementOutcome::Detached)
-            .unwrap();
-        eprintln!("retirement={actual:?}");
-        assert_eq!(actual.resource, LeaseResourceResult::Destroyed);
-        Ok(())
+        {
+            Ok(actual) => {
+                eprintln!("retirement={actual:?}");
+                assert_eq!(actual.retirement, retirement);
+                assert_eq!(actual.outcome, LeaseRetirementOutcome::Detached);
+                assert_eq!(actual.resource, LeaseResourceResult::Destroyed);
+                self.retiring.set(None);
+                Ok(())
+            }
+            Err(SlotError::StaleRetirement) => {
+                // This test owns the entire single-slot surface event queue.
+                let events = self.surface.drain_events().map_err(|_| EditorOpError::Io)?;
+                let mut finished = events.iter().filter_map(|event| match event {
+                    SlotEvent::LeaseRetirementFinished {
+                        retirement,
+                        outcome,
+                    } => Some((*retirement, *outcome)),
+                    _ => None,
+                });
+                if finished.next() != Some((retirement, LeaseRetirementOutcome::Timeout))
+                    || finished.next().is_some()
+                {
+                    return Err(EditorOpError::LeaseRejected);
+                }
+                eprintln!("StaleRetirement: LeaseRetirementFinished Timeout {retirement:?}");
+                self.timed_out.set(Some(retirement));
+                Err(EditorOpError::Timeout)
+            }
+            Err(_) => Err(EditorOpError::Io),
+        }
+    }
+
+    fn retirement_confirmed_after_error(
+        &self,
+        generation: u64,
+        slot: &ParentSlotLease,
+        reason: L1GuiRetirement,
+        error: EditorOpError,
+    ) -> bool {
+        generation == self.owner_generation()
+            && slot.raw() == self.lease.raw()
+            && reason == L1GuiRetirement::Detached
+            && error == EditorOpError::Timeout
+            && self.timed_out.get().is_some_and(|token| {
+                token.lease() == self.lease && Some(token) == self.retiring.get()
+            })
     }
 }
 
@@ -124,8 +176,15 @@ fn resize(index: usize) -> L1GuiOp {
     })
 }
 
+#[derive(Clone, Copy)]
+enum Scenario {
+    Normal,
+    CancelAfterTimeout,
+}
+
 enum Phase {
     Warm,
+    Cancel(L1GuiTicket, Option<CancelStart>),
     Opening(L1GuiTicket, Instant, u64, u64),
     Attached {
         hwnd: u64,
@@ -146,7 +205,15 @@ enum Phase {
     Shutdown,
 }
 
+struct CancelStart {
+    child: u64,
+    at: Instant,
+    tick: u64,
+    pcm: u64,
+}
+
 struct Owner {
+    scenario: Scenario,
     baseline: (ParameterEnumerationStatus, Option<Vec<u8>>),
     host: PluginHost,
     handle: PluginHandle,
@@ -185,7 +252,12 @@ impl Owner {
         (status, state)
     }
 
-    fn new(format: PluginFormat, surface: SharedSurface, lease: SlotLease) -> Self {
+    fn new(
+        format: PluginFormat,
+        surface: SharedSurface,
+        lease: SlotLease,
+        scenario: Scenario,
+    ) -> Self {
         let program = l1_runner_program(format).expect("build the dedicated stock runner");
         let fixture = PathBuf::from(&program)
             .parent()
@@ -231,6 +303,8 @@ impl Owner {
             surface,
             lease,
             retiring: Cell::new(None),
+            timed_out: Cell::new(None),
+            attempts: Cell::new(0),
         });
         let mut sessions = PluginEditorSessions::new();
         let target = sessions
@@ -248,6 +322,7 @@ impl Owner {
             fixture.display()
         );
         Self {
+            scenario,
             baseline,
             host,
             handle,
@@ -269,24 +344,29 @@ impl Owner {
             self.issuer.surface.redeem(self.issuer.lease.raw()).unwrap(),
             self.parent
         );
-        let obs = oschild::observe(self.parent);
+        Self::visible_child(self.parent, self.runner, self.format, expected).unwrap()
+    }
+
+    fn visible_child(
+        parent: u64,
+        runner: u32,
+        format: PluginFormat,
+        expected: Option<(i32, i32)>,
+    ) -> Option<u64> {
+        let obs = oschild::observe(parent);
         eprintln!("children={obs:?}");
-        let child = obs
-            .children
-            .iter()
-            .find(|child| {
-                let inv = oschild::inventory(child.hwnd);
-                eprintln!("inventory={inv:?}");
-                inv.process_id == Some(self.runner)
-                    && inv.class_name.as_deref() == Ok(self.format.editor_hwnd_class())
-                    && inv.parent == Some(self.parent)
-            })
-            .unwrap();
-        assert!(child.attach.alive && child.attach.visible && child.width > 0 && child.height > 0);
+        let child = obs.children.iter().find(|child| {
+            let inv = oschild::inventory(child.hwnd);
+            eprintln!("inventory={inv:?}");
+            inv.process_id == Some(runner)
+                && inv.class_name.as_deref() == Ok(format.editor_hwnd_class())
+                && inv.parent == Some(parent)
+        })?;
         if let Some(extent) = expected {
             assert_eq!((child.width, child.height), extent);
         }
-        child.hwnd
+        (child.attach.alive && child.attach.visible && child.width > 0 && child.height > 0)
+            .then_some(child.hwnd)
     }
 
     fn finish(&mut self) {
@@ -399,6 +479,93 @@ impl Owner {
         };
     }
 
+    fn submit_open(&mut self, tick: u64, pcm: u64) {
+        let start = Instant::now();
+        let ticket = self
+            .sessions
+            .submit_l1_gui(
+                &mut self.host,
+                &self.target,
+                L1GuiOp::OpenDocked(editor_size()),
+            )
+            .unwrap();
+        eprintln!("submit {:?} tick={tick} pcm={pcm}", start.elapsed());
+        self.phase = match self.scenario {
+            Scenario::Normal => Phase::Opening(ticket, start, tick, pcm),
+            Scenario::CancelAfterTimeout => Phase::Cancel(ticket, None),
+        };
+    }
+
+    fn advance_cancel(&mut self, state: EditorSessionState, pcm: u64) {
+        let tick = self.tick;
+        let Phase::Cancel(ticket, started) = &mut self.phase else {
+            unreachable!()
+        };
+        let Some(cancel) = started else {
+            assert!(matches!(state, EditorSessionState::Creating { .. }));
+            let Some(child) = Self::visible_child(self.parent, self.runner, self.format, None)
+            else {
+                return;
+            };
+            self.sessions.cancel_l1_gui(&mut self.host, ticket).unwrap();
+            *started = Some(CancelStart {
+                child,
+                at: Instant::now(),
+                tick,
+                pcm,
+            });
+            assert!(
+                self.sessions
+                    .poll_l1_gui(&mut self.host, ticket)
+                    .unwrap()
+                    .is_pending()
+            );
+            eprintln!("cancel pending child={child} tick={tick} pcm={pcm}");
+            return;
+        };
+        assert!(!matches!(state, EditorSessionState::Attached { .. }));
+        if cancel.at.elapsed() < DEFAULT_RETIREMENT_TIMEOUT + Duration::from_millis(200) {
+            return;
+        }
+        assert!(tick > cancel.tick && pcm > cancel.pcm);
+        let Poll::Ready(receipt) = self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap()
+        else {
+            return;
+        };
+        eprintln!(
+            "cancel {:?} tick={tick} pcm={pcm} {receipt:?}",
+            cancel.at.elapsed()
+        );
+        assert!(receipt.belongs_to(&self.target));
+        assert_eq!(receipt.instance, self.handle);
+        assert_eq!(receipt.session, self.target.id());
+        assert_eq!(receipt.request, 1);
+        assert_eq!(receipt.operation, L1GuiOp::OpenDocked(editor_size()));
+        assert_eq!(receipt.outcome, L1GuiOutcome::Cancelled);
+        assert_eq!(receipt.retirement, Some(Err(EditorOpError::Timeout)));
+        assert!(matches!(
+            self.sessions.poll_l1_gui(&mut self.host, ticket),
+            Err(EditorSessionError::StaleRequest)
+        ));
+        assert!(matches!(
+            self.sessions.cancel_l1_gui(&mut self.host, ticket),
+            Err(EditorSessionError::StaleRequest)
+        ));
+        let session = self.sessions.session_mut(self.target.id()).unwrap();
+        assert_eq!(session.state(), EditorSessionState::Closed);
+        assert_eq!(
+            session.drain_events(),
+            [EditorSessionEvent::Terminated {
+                cause: SessionFailCause::Cancelled
+            }]
+        );
+        self.sessions.drive_l1_gui(&mut self.host);
+        assert_eq!(self.issuer.attempts.get(), 1);
+        assert!(!oschild::inventory(cancel.child).alive);
+        assert!(!oschild::inventory(self.parent).alive);
+        self.phase = Phase::Closed(pcm);
+    }
+
     fn advance(&mut self) -> bool {
         self.tick += 1;
         let tick = self.tick;
@@ -410,19 +577,8 @@ impl Owner {
         );
         let state = self.sessions.session(self.target.id()).unwrap().state();
         match &mut self.phase {
-            Phase::Warm if pcm >= 10 => {
-                let start = Instant::now();
-                let ticket = self
-                    .sessions
-                    .submit_l1_gui(
-                        &mut self.host,
-                        &self.target,
-                        L1GuiOp::OpenDocked(editor_size()),
-                    )
-                    .unwrap();
-                eprintln!("submit {:?} tick={tick} pcm={pcm}", start.elapsed());
-                self.phase = Phase::Opening(ticket, start, tick, pcm);
-            }
+            Phase::Warm if pcm >= 10 => self.submit_open(tick, pcm),
+            Phase::Cancel(..) => self.advance_cancel(state, pcm),
             Phase::Opening(ticket, start, t0, p0) => {
                 assert!(matches!(state, EditorSessionState::Creating { .. }));
                 let poll = self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap();
@@ -490,7 +646,7 @@ impl Owner {
     }
 }
 
-fn run(format: PluginFormat) {
+fn run(format: PluginFormat, scenario: Scenario) {
     let view = ViewInstanceId::new(631).unwrap();
     let (tx, rx) = mpsc::channel();
     let (done, wait) = mpsc::channel();
@@ -516,7 +672,7 @@ fn run(format: PluginFormat) {
                 }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if let Ok(lease) = rx.try_recv() {
-                        owner = Some(Owner::new(format, surface.clone(), lease));
+                        owner = Some(Owner::new(format, surface.clone(), lease, scenario));
                     }
                     owner.as_mut().is_some_and(Owner::advance)
                 }));
@@ -544,11 +700,23 @@ fn run(format: PluginFormat) {
 #[test]
 #[ignore = "requires an isolated Windows desktop and stock VST3 l1-runner"]
 fn vst3_owner() {
-    run(PluginFormat::Vst3);
+    run(PluginFormat::Vst3, Scenario::Normal);
 }
 
 #[test]
 #[ignore = "requires an isolated Windows desktop and stock CLAP l1-runner"]
 fn clap_owner() {
-    run(PluginFormat::Clap);
+    run(PluginFormat::Clap, Scenario::Normal);
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop and stock VST3 l1-runner"]
+fn vst3_cancel_after_timeout() {
+    run(PluginFormat::Vst3, Scenario::CancelAfterTimeout);
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop and stock CLAP l1-runner"]
+fn clap_cancel_after_timeout() {
+    run(PluginFormat::Clap, Scenario::CancelAfterTimeout);
 }
