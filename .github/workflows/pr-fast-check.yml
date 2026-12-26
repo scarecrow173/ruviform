@@ -115,18 +115,19 @@ jobs:
     env:
       MISE_ENV: ci
       CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 1baa3eb50af7802046dfa0bf67c24163ff363497
+          ref: 054b9eec90ec7993ebbda9afb5f402d28ffabf57
           fetch-depth: 0
           persist-credentials: false
       - name: Verify the pinned product commit and tree
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 1baa3eb50af7802046dfa0bf67c24163ff363497
-          test "$(git rev-parse HEAD^{tree})" = 6273540400853bc633550e8e53ecad526bf39ffb
+          test "$(git rev-parse HEAD)" = 054b9eec90ec7993ebbda9afb5f402d28ffabf57
+          test "$(git rev-parse HEAD^{tree})" = f8cba0b9c15bf14d7bb8939ef10163df9a855d2d
       - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
         with:
           tools: rust sccache
