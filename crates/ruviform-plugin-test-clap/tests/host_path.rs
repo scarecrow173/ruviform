@@ -1516,10 +1516,9 @@ fn editor_gui_verbs_over_real_child_hwnd() {
 /// `rvf-test-editor-popup-{seq}` surfaces (top-level inventory for
 /// `Dialog`, `EnumChildWindows`-equivalent for `ChildWindow`), and
 /// `GetFocus()` for the `HostWindow` leg. A supplementary-plane
-/// `key` answers `InvalidValue` host-side. This is **synthetic
-/// verb delivery** coverage — the values reach the plugin's vtable
-/// and land in the event log; no OS input queue or focus routing
-/// is exercised. `#[ignore]` keeps it out of the default lane — it
+/// `key` answers `InvalidValue` host-side. Key delivery is synthetic;
+/// the focus handoff exercises real Win32 focus without injecting
+/// input. `#[ignore]` keeps it out of the default lane — it
 /// needs an interactive window station; run with
 /// `cargo test -p ruviform-plugin-test-clap --test host_path --
 /// --ignored`.
@@ -1530,11 +1529,21 @@ fn editor_gui_verbs_over_real_child_hwnd() {
 fn editor_verb_surface_over_real_child_hwnd() {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        EnableWindow, GetFocus, IsWindowEnabled,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, FindWindowExW, GW_CHILD, GW_OWNER, GWL_STYLE, GetWindow,
         GetWindowLongW, GetWindowTextW, IsWindow, WS_CHILD, WS_OVERLAPPED, WS_POPUP,
     };
+
+    struct ReenableParent(HWND);
+    impl Drop for ReenableParent {
+        fn drop(&mut self) {
+            // SAFETY: the test owns this parent until after the guard drops.
+            unsafe { EnableWindow(self.0, 1) };
+        }
+    }
 
     let class: Vec<u16> = "STATIC".encode_utf16().chain(std::iter::once(0)).collect();
     let editor_class: Vec<u16> = "RuviformClapTestEditor"
@@ -1612,12 +1621,29 @@ fn editor_verb_surface_over_real_child_hwnd() {
         plugin
             .set_gui_focus_target(GuiFocusTarget::EditorElement { element: 7 })
             .expect("apply_focus accepts");
-        // `HostWindow` — the adapter's `SetFocus(container)` leg
-        // plus the plugin's `f:0` notification.
+        // A live but disabled container cannot take focus. The editor
+        // must not receive a focus-loss notification for a failed handoff.
+        assert_eq!(GetFocus(), child);
+        assert_ne!(IsWindowEnabled(parent), 0);
+        let before = read_title(child);
+        let refused = {
+            EnableWindow(parent, 0);
+            let _restore = ReenableParent(parent);
+            assert_ne!(IsWindow(parent), 0);
+            assert_eq!(IsWindowEnabled(parent), 0);
+            assert_eq!(GetFocus(), child);
+            plugin.set_gui_focus_target(GuiFocusTarget::HostWindow)
+        };
+        assert_ne!(IsWindowEnabled(parent), 0);
+        assert_eq!(refused, Err(HostError::PluginFailed));
+        assert_eq!(GetFocus(), child);
+        assert_eq!(read_title(child), before);
+
         plugin
             .set_gui_focus_target(GuiFocusTarget::HostWindow)
             .expect("host-window focus accepts");
         assert_eq!(GetFocus(), parent, "focus returns to the container");
+        assert_eq!(read_title(child), format!("{before},f:0"));
 
         // `set_gui_popup(Dialog, open)` — a real `WS_POPUP` titled
         // `rvf-test-editor-popup-{seq}` owned by the editor child's
