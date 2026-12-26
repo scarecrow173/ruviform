@@ -26,6 +26,31 @@ fn unique_editor_child<'a>(
     Some(child)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct EditorChild {
+    hwnd: u64,
+    thread_id: u32,
+    generation: u32,
+}
+
+impl EditorChild {
+    fn from_observation(child: &ChildWindowFacts) -> Option<Self> {
+        if child.hwnd == 0 || child.thread_id == 0 {
+            return None;
+        }
+        let stamp = child.title.strip_prefix(EDITOR_TITLE_PREFIX)?;
+        let generation = stamp.split('|').next()?;
+        if generation.is_empty() || !generation.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        Some(Self {
+            hwnd: child.hwnd,
+            thread_id: child.thread_id,
+            generation: generation.parse().ok()?,
+        })
+    }
+}
+
 struct Issuer {
     surface: SharedSurface,
     lease: SlotLease,
@@ -198,14 +223,14 @@ enum Phase {
     Cancel(L1GuiTicket, Option<CancelStart>),
     Opening(L1GuiTicket, Instant, u64, u64),
     Attached {
-        hwnd: u64,
+        child: EditorChild,
         pcm: u64,
         completed: usize,
         request: u64,
     },
     Resizing {
         ticket: L1GuiTicket,
-        hwnd: u64,
+        child: EditorChild,
         index: usize,
         request: u64,
         tick: u64,
@@ -350,12 +375,14 @@ impl Owner {
         }
     }
 
-    fn child(&self, expected: Option<(i32, i32)>) -> u64 {
+    fn child(&self, expected: Option<(i32, i32)>) -> EditorChild {
         assert_eq!(
             self.issuer.surface.redeem(self.issuer.lease.raw()).unwrap(),
             self.parent
         );
-        Self::visible_child(self.parent, self.runner, self.format, expected).unwrap()
+        let child = Self::visible_child(self.parent, self.runner, self.format, expected)
+            .expect("expected a visible stock editor child after Open");
+        EditorChild::from_observation(&child).expect("invalid stock editor identity after Open")
     }
 
     fn visible_child(
@@ -363,7 +390,7 @@ impl Owner {
         runner: u32,
         format: PluginFormat,
         expected: Option<(i32, i32)>,
-    ) -> Option<u64> {
+    ) -> Option<ChildWindowFacts> {
         let obs = oschild::observe(parent);
         eprintln!("children={obs:?}");
         let child = unique_editor_child(obs.children.iter().filter(|child| {
@@ -377,7 +404,7 @@ impl Owner {
             assert_eq!((child.width, child.height), extent);
         }
         (child.attach.alive && child.attach.visible && child.width > 0 && child.height > 0)
-            .then_some(child.hwnd)
+            .then(|| child.clone())
     }
 
     fn finish(&mut self) {
@@ -406,7 +433,7 @@ impl Owner {
         );
     }
 
-    fn after_layout(&mut self, hwnd: u64, completed: usize, request: u64, pcm: u64) {
+    fn after_layout(&mut self, child: EditorChild, completed: usize, request: u64, pcm: u64) {
         assert!(matches!(
             self.sessions.session(self.target.id()).unwrap().state(),
             EditorSessionState::Attached {
@@ -414,8 +441,8 @@ impl Owner {
             }
         ));
         let expected = completed.checked_sub(1).map(|i| EXTENTS[i]);
-        assert_eq!(self.child(expected), hwnd);
-        Self::pixels(self.format, hwnd);
+        assert_eq!(self.child(expected), child);
+        Self::pixels(self.format, child.hwnd);
         if completed < EXTENTS.len() {
             let op = resize(completed);
             let ticket = self
@@ -433,7 +460,7 @@ impl Owner {
             );
             self.phase = Phase::Resizing {
                 ticket,
-                hwnd,
+                child,
                 index: completed,
                 request,
                 tick: self.tick,
@@ -451,14 +478,14 @@ impl Owner {
                 .sessions
                 .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
                 .unwrap();
-            self.phase = Phase::Closing(ticket, hwnd);
+            self.phase = Phase::Closing(ticket, child.hwnd);
         }
     }
 
     fn poll_resize(&mut self, pcm: u64) {
         let Phase::Resizing {
             ticket,
-            hwnd,
+            child,
             index,
             request,
             tick: t0,
@@ -483,7 +510,7 @@ impl Owner {
         assert!(self.sessions.poll_l1_gui(&mut self.host, ticket).is_err());
         assert!(tick > *t0 && pcm > *p0);
         self.phase = Phase::Attached {
-            hwnd: *hwnd,
+            child: *child,
             completed: *index + 1,
             request: receipt.request,
             pcm,
@@ -518,6 +545,7 @@ impl Owner {
             else {
                 return;
             };
+            let child = child.hwnd;
             self.sessions.cancel_l1_gui(&mut self.host, ticket).unwrap();
             *started = Some(CancelStart {
                 child,
@@ -609,7 +637,7 @@ impl Owner {
                     assert!(self.sessions.poll_l1_gui(&mut self.host, ticket).is_err());
                     assert_eq!(caps.resize, ruviform_plugin_host::Support::Supported);
                     self.phase = Phase::Attached {
-                        hwnd: self.child(None),
+                        child: self.child(None),
                         pcm,
                         completed: 0,
                         request: receipt.request,
@@ -619,13 +647,13 @@ impl Owner {
                 }
             }
             Phase::Attached {
-                hwnd,
+                child,
                 pcm: opened,
                 completed,
                 request,
             } if pcm >= *opened + 20 => {
-                let (hwnd, completed, request) = (*hwnd, *completed, *request);
-                self.after_layout(hwnd, completed, request, pcm);
+                let (child, completed, request) = (*child, *completed, *request);
+                self.after_layout(child, completed, request, pcm);
             }
             Phase::Resizing { .. } => self.poll_resize(pcm),
             Phase::Closing(ticket, hwnd) => {
@@ -714,7 +742,7 @@ fn child_record(hwnd: u64, visible: bool) -> ChildWindowFacts {
         thread_id: 1,
         width: 601,
         height: 347,
-        title: String::new(),
+        title: format!("{EDITOR_TITLE_PREFIX}1"),
         attach: ChildAttachFacts {
             parent_matches: true,
             visible,
@@ -722,6 +750,53 @@ fn child_record(hwnd: u64, visible: bool) -> ChildWindowFacts {
         },
         destroyed: false,
     }
+}
+
+#[test]
+fn editor_child_detects_generation_change_with_same_hwnd() {
+    let mut child = child_record(1, true);
+    let original = EditorChild::from_observation(&child).unwrap();
+    child.title = format!("{EDITOR_TITLE_PREFIX}2");
+    assert_ne!(EditorChild::from_observation(&child).unwrap(), original);
+}
+
+#[test]
+fn editor_child_detects_thread_change_with_same_hwnd() {
+    let mut child = child_record(1, true);
+    let original = EditorChild::from_observation(&child).unwrap();
+    child.thread_id = 2;
+    assert_ne!(EditorChild::from_observation(&child).unwrap(), original);
+}
+
+#[test]
+fn editor_child_ignores_verb_log_after_generation_wrap() {
+    let mut child = child_record(1, true);
+    child.title = format!("{EDITOR_TITLE_PREFIX}0");
+    let original = EditorChild::from_observation(&child).unwrap();
+    assert_eq!(original.generation, 0);
+    child.title.push_str("|f:1|f:0");
+    assert_eq!(EditorChild::from_observation(&child), Some(original));
+}
+
+#[test]
+fn editor_child_rejects_invalid_stamp() {
+    let mut child = child_record(1, true);
+    for title in ["", "1", "other-1"] {
+        title.clone_into(&mut child.title);
+        assert_eq!(EditorChild::from_observation(&child), None);
+    }
+    for stamp in ["", "|f:1", "+1", "-1", "1x", "1 ", "4294967296"] {
+        child.title = format!("{EDITOR_TITLE_PREFIX}{stamp}");
+        assert_eq!(EditorChild::from_observation(&child), None, "{stamp:?}");
+    }
+}
+
+#[test]
+fn editor_child_rejects_zero_hwnd_or_thread() {
+    assert_eq!(EditorChild::from_observation(&child_record(0, true)), None);
+    let mut child = child_record(1, true);
+    child.thread_id = 0;
+    assert_eq!(EditorChild::from_observation(&child), None);
 }
 
 #[test]
