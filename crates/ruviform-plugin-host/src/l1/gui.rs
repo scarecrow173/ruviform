@@ -165,6 +165,9 @@ pub(super) struct Binding {
     open_uncertain: bool,
     flight: Option<Flight>,
     revoked: bool,
+    // Unlike a caller's explicit Close, cleanup survives a rejected or
+    // unsent Close even if the session handle itself is still held.
+    owner_cleanup: bool,
     retirement_due: Option<L1GuiRetirement>,
 }
 
@@ -373,8 +376,14 @@ impl Binding {
         Ok(())
     }
 
-    fn abort(&mut self, outcome: L1GuiOutcome) {
+    fn claim_cleanup(&mut self) {
+        self.owner_cleanup = true;
+        self.busy.store(true, Ordering::Release);
         self.revoke();
+    }
+
+    fn abort(&mut self, outcome: L1GuiOutcome) {
+        self.claim_cleanup();
         if let Some(flight) = &mut self.flight {
             flight.abort.get_or_insert(outcome);
         }
@@ -461,6 +470,7 @@ impl Binding {
             let outcome = self.apply(session, &mut flight, result);
             if let Some(abort) = flight.abort {
                 if self.needs_close() {
+                    self.claim_cleanup();
                     match host.submit_gui(
                         &self.busy,
                         HostCommand::CloseGui {
@@ -496,7 +506,9 @@ impl Binding {
                 outcome
             }
         };
-        self.busy.store(false, Ordering::Release);
+        if !self.owner_cleanup {
+            self.busy.store(false, Ordering::Release);
+        }
         Poll::Ready(L1GuiReceipt {
             binding: self.key.clone(),
             mode: AttachMode::Docked,
@@ -613,6 +625,7 @@ impl PluginEditorSessions {
                 open_uncertain: false,
                 flight: None,
                 revoked: false,
+                owner_cleanup: false,
                 retirement_due: None,
             },
         );
@@ -751,11 +764,13 @@ impl PluginEditorSessions {
                 {
                     self.gui.remove(&id);
                 }
-            } else if binding.key.strong_count() == 0
+            } else if binding.owner_cleanup
+                || binding.key.strong_count() == 0
                 || session.terminated
                 || (!binding.revoked && binding.validate().is_err())
             {
                 if binding.needs_close() {
+                    binding.claim_cleanup();
                     let _ = binding.submit(host, session, L1GuiOp::Close, Weak::new());
                 } else {
                     session.notify_terminated(SessionFailCause::WindowLost);
