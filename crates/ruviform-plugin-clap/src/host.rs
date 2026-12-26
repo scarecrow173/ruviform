@@ -153,11 +153,9 @@
 //!   call answers `PluginFailed`; an unrepresentable value
 //!   (supplementary-plane `key`, unknown direction/target/kind)
 //!   answers `InvalidValue` host-side. `GuiFocusTarget::HostWindow`
-//!   is the adapter-side leg — `SetFocus` on the session-redeemed
-//!   container HWND (`gui_parent`), Windows only, then the
-//!   plugin's `apply_focus(false, Editor)` notification. All of it
-//!   is synthetic verb delivery: values reach the plugin's vtable,
-//!   never an OS input queue or focus routing.
+//!   is the adapter-side leg — on Windows, verify the session-redeemed
+//!   container HWND (`gui_parent`) has focus before notifying the
+//!   plugin via `apply_focus(false, Editor)`. Key delivery is synthetic.
 //! - `create_sendable` keeps its `None` default — `PluginInstance` is
 //!   `!Send`/`!Sync` (`PhantomData<*const ()>`), so no `Send` instance
 //!   can be honestly produced.
@@ -2189,12 +2187,12 @@ impl ClapControlPlugin {
 
     /// `GuiFocusTarget::HostWindow` — the adapter-owned leg of the
     /// target verb: `SetFocus` on the session-redeemed container HWND
-    /// (best-effort), then the plugin's `apply_focus(false, Editor)`
+    /// must succeed before the plugin's `apply_focus(false, Editor)`
     /// notification so its `f:0` delivery record stays honest.
     #[cfg(target_os = "windows")]
     #[expect(unsafe_code)]
     fn focus_host_window(this: &mut Self) -> Result<(), HostError> {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
         use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
         // The GUI-open gate and the container read must precede
         // `with_editor_ops` — its handle borrow lasts the whole call.
@@ -2205,20 +2203,23 @@ impl ClapControlPlugin {
             return Err(HostError::PluginFailed);
         };
         this.with_editor_ops(|handle, ops| {
+            let Some(apply_focus) = handle.use_extension(&ops.0).apply_focus else {
+                return Err(HostError::Unsupported);
+            };
             let hwnd = parent.payload() as *mut c_void;
             // SAFETY: `IsWindow` is a pure handle-validity query.
             if unsafe { IsWindow(hwnd) } == 0 {
                 return Err(HostError::PluginFailed);
             }
             // SAFETY: `hwnd` is the session-redeemed container the caller
-            // keeps alive for the GUI's lifetime; this verb runs on that
-            // HWND's pump thread. `SetFocus` is best-effort.
+            // keeps alive for the GUI's lifetime. `SetFocus` returns the
+            // previous focus, so check the calling queue's current focus.
             unsafe {
                 SetFocus(hwnd);
+                if GetFocus() != hwnd {
+                    return Err(HostError::PluginFailed);
+                }
             }
-            let Some(apply_focus) = handle.use_extension(&ops.0).apply_focus else {
-                return Err(HostError::Unsupported);
-            };
             // SAFETY: same contract as `apply_editor_focus`.
             if unsafe { apply_focus(handle.as_raw(), 0, EDITOR_OPS_TARGET_EDITOR, 0) } {
                 Ok(())
