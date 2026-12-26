@@ -40,6 +40,7 @@ use crate::ospix::ScreenRect;
 /// has far fewer top-level windows; hitting it records
 /// [`Inventory::truncated`] rather than looping on a corrupted
 /// enumeration.
+#[cfg(windows)]
 const INVENTORY_CAP: usize = 256;
 
 /// One top-level window's identifying facts — plain values only.
@@ -87,7 +88,7 @@ pub(crate) struct TopLevelWindow {
 }
 
 /// The top-level window inventory — every `EnumWindows` entry in
-/// z-order, capped at [`INVENTORY_CAP`].
+/// z-order, capped at `INVENTORY_CAP`.
 #[derive(Debug)]
 pub(crate) struct Inventory {
     /// `false` only on the non-Windows stub — callers gate on the
@@ -102,7 +103,7 @@ pub(crate) struct Inventory {
     pub windows: Vec<TopLevelWindow>,
     /// The lane process's own top-level windows — every
     /// `EnumWindows` entry whose `pid == own_pid`, regardless of the
-    /// [`INVENTORY_CAP`]. `z_index` is the position in the full
+    /// `INVENTORY_CAP`. `z_index` is the position in the full
     /// enumeration, so the own windows' true z-order is observable
     /// even when the capped `windows` prefix truncated them away
     /// (Issue #532 uncovered-baseline bisect — presentation-probe
@@ -111,7 +112,7 @@ pub(crate) struct Inventory {
     /// Total top-level windows `EnumWindows` returned before the
     /// cap — always `>= windows.len()`.
     pub total: usize,
-    /// `true` when the enumeration exceeded [`INVENTORY_CAP`] —
+    /// `true` when the enumeration exceeded `INVENTORY_CAP` —
     /// `windows` is then a prefix, not the whole set.
     pub truncated: bool,
 }
