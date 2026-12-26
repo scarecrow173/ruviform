@@ -45,6 +45,7 @@ mod gpui_driver {
     /// (Issue #313).
     pub mod capture;
     mod dock_commit;
+    pub use dock_commit::{DockPublishedPair, DockPublishedSource};
     mod fixed_theme;
     #[cfg(all(test, windows, any(feature = "gpui-test", feature = "real-scenario")))]
     mod idle_slot;
@@ -3298,8 +3299,9 @@ pub use gpui_driver::surface::{DEFAULT_RETIREMENT_TIMEOUT, GpuiSurfaceAdapter, S
 pub use gpui_driver::windowed_io::{UiSide, WindowedIo};
 #[cfg(feature = "gpui")]
 pub use gpui_driver::{
-    AppearanceThemes, FixedThemeTarget, GpuiDriver, ImagePortError, IntentSink, MountedAction,
-    MountedImagePort, ViewMount, ViewMountPin, ViewUpdateError,
+    AppearanceThemes, DockPublishedPair, DockPublishedSource, FixedThemeTarget, GpuiDriver,
+    ImagePortError, IntentSink, MountedAction, MountedImagePort, ViewMount, ViewMountPin,
+    ViewUpdateError,
 };
 
 /// Issue #1245 painted-component oracle shared by the renderer and the

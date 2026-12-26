@@ -4,11 +4,14 @@ use ruviform_ui::{
     DockExternalRelocator, DockExternalRequest, DockExternalRollback, DockHostStamp, DropZone,
     UiError,
 };
-use ruviform_ui_gpui::{DockDesktop, OsWindowGeometry, SimulatedFrame, SimulatedInput as Input};
+use ruviform_ui_gpui::{
+    DockDesktop, DockPublishedPair, DockPublishedSource, OsWindowGeometry, SimulatedFrame,
+    SimulatedInput as Input, ViewMountPin,
+};
 use ruviform_ui_test::ScenarioTarget;
 use std::cell::Cell;
 
-type Publication = Rc<RefCell<Option<Result<MoveReport, DockExternalFailure>>>>;
+type Publication = Rc<RefCell<Option<Result<DockPublishedPair, DockExternalFailure>>>>;
 
 const END: Duration = Duration::from_secs(1);
 
@@ -125,8 +128,21 @@ impl External {
         })
     }
 
+    fn pin(&self, window: WindowId) -> ViewMountPin {
+        let live = self.observer.observe(window).unwrap();
+        ViewMountPin::new(window, live.view, live.attach_epoch, live.generation)
+    }
+
     fn prepare(&mut self, provisional: bool) -> DockExternalMount {
         let endpoints = [self.stamp(self.source), self.stamp(self.destination)];
+        self.prepare_with(provisional, endpoints)
+    }
+
+    fn prepare_with(
+        &mut self,
+        provisional: bool,
+        endpoints: [Option<DockHostStamp>; 2],
+    ) -> DockExternalMount {
         let Authority { workspace, dock } = &mut *self.authority.borrow_mut();
         let token = workspace
             .begin_move(id(2), DockTarget::Window(self.destination))
@@ -177,21 +193,23 @@ impl External {
         let attempts = Rc::new(Cell::new(0));
         let count = attempts.clone();
         let source = self.source;
-        self.observer.driver().queue_external_dock_commit(
-            mount,
-            move || now,
-            move |op| {
-                if matches!(op, DockExternalAuthority::Commit(_)) {
-                    count.set(count.get() + 1);
-                    assert_eq!(authority.borrow().workspace.owner_of(id(2)), Some(source));
-                    if reject {
-                        return Err(DockRelocationError::Busy);
+        self.observer
+            .driver()
+            .queue_external_dock_commit_with_receipt(
+                mount,
+                move || now,
+                move |op| {
+                    if matches!(op, DockExternalAuthority::Commit(_)) {
+                        count.set(count.get() + 1);
+                        assert_eq!(authority.borrow().workspace.owner_of(id(2)), Some(source));
+                        if reject {
+                            return Err(DockRelocationError::Busy);
+                        }
                     }
-                }
-                authority.borrow_mut().decide(op)
-            },
-            move |r| assert!(sink.replace(Some(r)).is_none()),
-        );
+                    authority.borrow_mut().decide(op)
+                },
+                move |r| assert!(sink.replace(Some(r)).is_none()),
+            );
         (result, attempts)
     }
 
@@ -200,7 +218,7 @@ impl External {
         mount: DockExternalMount,
         now: Duration,
         reject: bool,
-    ) -> (Result<MoveReport, DockExternalFailure>, usize) {
+    ) -> (Result<DockPublishedPair, DockExternalFailure>, usize) {
         let (result, attempts) = self.queue(mount, now, reject);
         assert!(result.borrow().is_none());
         self.observer.settle(|_, _| {});
@@ -211,6 +229,7 @@ impl External {
 #[test]
 fn external_authority_commit_publishes_two_real_gpui_roots_in_one_turn() {
     let mut app = External::new(false, false);
+    let retired = [app.pin(app.source), app.pin(app.destination)];
     let mount = app.prepare(false);
     let expected = mount.receipt();
     let old_stamps = [app.stamp(app.source), app.stamp(app.destination)];
@@ -223,7 +242,14 @@ fn external_authority_commit_publishes_two_real_gpui_roots_in_one_turn() {
         Some(app.source)
     );
     app.observer.settle(|_, _| {});
-    let report = result.take().unwrap().unwrap();
+    let pair = result.take().unwrap().unwrap();
+    assert_eq!(pair.operation, expected.operation());
+    assert_eq!(
+        pair.source,
+        DockPublishedSource::Occupied(app.pin(app.source))
+    );
+    assert_eq!(pair.target, app.pin(app.destination));
+    let report = pair.report;
     assert_eq!(
         (report.from, report.to),
         (Some(app.source), app.destination)
@@ -252,6 +278,195 @@ fn external_authority_commit_publishes_two_real_gpui_roots_in_one_turn() {
         app.authority.borrow().workspace.owner_of(id(2)),
         Some(app.destination)
     );
+    let rejected = Rc::new(Cell::new(0));
+    for pin in retired {
+        let count = rejected.clone();
+        app.observer.driver().queue_view_update(
+            pin,
+            ViewSpec {
+                root: definition(id(3)).body,
+            },
+            move |result| {
+                assert!(matches!(
+                    result,
+                    Err(ruviform_ui_gpui::ViewUpdateError::MountMismatch)
+                ));
+                count.set(count.get() + 1);
+            },
+        );
+    }
+    app.observer.settle(|_, _| {});
+    assert_eq!(rejected.get(), 2);
+    app.check(app.source, 1);
+    app.check(app.destination, 2);
+}
+
+#[test]
+fn detach_then_redock_publishes_the_empty_host_before_retirement() {
+    let mut app = External::new(false, true);
+    let (main, floating) = (app.source, app.destination);
+    assert!(app.observer.observe(floating).is_none());
+    let mount = app.prepare(true);
+    let (result, attempts) = app.publish(mount, Duration::ZERO, false);
+    let detached = result.unwrap();
+    assert_eq!(attempts, 1);
+    assert_eq!(
+        detached.source,
+        DockPublishedSource::Occupied(app.pin(main))
+    );
+    assert_eq!(detached.target, app.pin(floating));
+    assert_eq!(detached.report.view, id(2));
+    app.check(main, 1);
+    app.check(floating, 2);
+
+    (app.source, app.destination) = (floating, main);
+    let mount = app.prepare(false);
+    let (result, attempts) = app.publish(mount, Duration::ZERO, false);
+    let returned = result.unwrap();
+    assert_eq!(attempts, 1);
+    assert_eq!(
+        returned.source,
+        DockPublishedSource::Empty(Some(app.pin(floating)))
+    );
+    assert_ne!(app.pin(floating).attach_epoch, detached.target.attach_epoch);
+    assert_eq!(returned.target, app.pin(main));
+    assert_eq!(
+        returned.report,
+        MoveReport {
+            view: id(2),
+            from: Some(floating),
+            to: main
+        }
+    );
+    app.check(main, 2);
+    assert!(
+        app.observer
+            .observe(floating)
+            .unwrap()
+            .components
+            .is_empty()
+    );
+    let mut authority = app.authority.borrow_mut();
+    assert_eq!(authority.workspace.owner_of(id(2)), Some(main));
+    assert!(authority.dock.projection(floating).is_none());
+    assert!(
+        authority
+            .workspace
+            .remove_window(
+                floating,
+                ruviform_ui::dock::WindowCloseDisposition::ReleaseViews
+            )
+            .unwrap()
+            .is_empty()
+    );
+    drop(authority);
+    app.observer.driver_mut().destroy_window(floating).unwrap();
+    app.observer.settle(|_, _| {});
+    assert_eq!(app.observer.driver().windows(), [main]);
+    app.check(main, 2);
+}
+
+#[test]
+fn legacy_completion_still_returns_only_the_move_report() {
+    let mut app = External::new(false, false);
+    let mount = app.prepare(false);
+    let model = app.authority.clone();
+    let done = Rc::new(Cell::new(None));
+    let sink = done.clone();
+    app.observer.driver().queue_external_dock_commit(
+        mount,
+        || Duration::ZERO,
+        move |permit| model.borrow_mut().decide(permit),
+        move |result| sink.set(Some(result.unwrap())),
+    );
+    app.observer.settle(|_, _| {});
+    assert_eq!(
+        done.get(),
+        Some(MoveReport {
+            view: id(2),
+            from: Some(app.source),
+            to: app.destination
+        })
+    );
+}
+
+#[test]
+fn lost_source_aborts_without_changing_the_target() {
+    let mut app = External::new(false, false);
+    let mount = app.prepare(false);
+    let target = app.pin(app.destination);
+    app.observer
+        .driver_mut()
+        .destroy_window(app.source)
+        .unwrap();
+    app.observer.settle(|_, _| {});
+    let (result, attempts) = app.publish(mount, Duration::ZERO, false);
+    assert_eq!(attempts, 0);
+    assert!(matches!(
+        result.unwrap_err().rollback,
+        DockExternalRollback::Aborted { cleanup: None }
+    ));
+    assert_eq!(app.pin(app.destination), target);
+    app.check(app.destination, 3);
+    assert_eq!(
+        app.authority.borrow().workspace.owner_of(id(2)),
+        Some(app.source)
+    );
+}
+
+#[test]
+fn stale_epoch_or_generation_at_either_end_never_reaches_commit() {
+    for index in [0, 1] {
+        for stale_epoch in [true, false] {
+            let mut app = External::new(false, false);
+            let before = [app.pin(app.source), app.pin(app.destination)];
+            let mut endpoints = [app.stamp(app.source), app.stamp(app.destination)];
+            let stamp = endpoints[index].as_mut().unwrap();
+            if stale_epoch {
+                stamp.epoch = app.epochs.mint();
+            } else {
+                stamp.generation += 1;
+            }
+            let mount = app.prepare_with(false, endpoints);
+            let (result, attempts) = app.publish(mount, Duration::ZERO, false);
+            assert_eq!(attempts, 0);
+            assert!(matches!(
+                result.unwrap_err().rollback,
+                DockExternalRollback::Aborted { cleanup: None }
+            ));
+            assert_eq!([app.pin(app.source), app.pin(app.destination)], before);
+            assert_eq!(
+                app.authority.borrow().workspace.owner_of(id(2)),
+                Some(app.source)
+            );
+        }
+    }
+}
+
+#[test]
+fn unconfirmed_abort_cannot_retire_a_provisional_window() {
+    let mut app = External::new(false, true);
+    let mount = app.prepare(true);
+    let before = app.pin(app.source);
+    let result = Rc::new(RefCell::new(None));
+    let sink = result.clone();
+    app.observer
+        .driver()
+        .queue_external_dock_commit_with_receipt(
+            mount,
+            || END,
+            |permit| {
+                assert!(matches!(permit, DockExternalAuthority::Abort(_)));
+                Err(DockRelocationError::Busy)
+            },
+            move |outcome| assert!(sink.replace(Some(outcome)).is_none()),
+        );
+    app.observer.settle(|_, _| {});
+    let failure = result.take().unwrap().unwrap_err();
+    assert!(matches!(failure.rollback, DockExternalRollback::Failed(_)));
+    assert_eq!(failure.cleanup_window(), None);
+    assert!(app.observer.driver().windows().contains(&app.destination));
+    assert_eq!(app.pin(app.source), before);
 }
 
 #[test]
@@ -461,7 +676,7 @@ fn captured_release_uses_external_model_and_exact_target_once() {
     );
     let (result, attempts) = app.publish(mount, Duration::ZERO, false);
     assert_eq!(attempts, 1);
-    assert_eq!(result.unwrap().to, destination);
+    assert_eq!(result.unwrap().report.to, destination);
     app.check(source, 1);
     app.check(destination, 2);
 }
