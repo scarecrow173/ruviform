@@ -206,6 +206,9 @@ pub use composite::{
 // `diagnostics_*` methods return these — re-exported here because
 // `mod l1` is `pub(crate)` (public consumers must be able to name
 // the result types).
+pub use editor_session::gui::{
+    L1GuiIssuer, L1GuiOp, L1GuiOutcome, L1GuiReceipt, L1GuiRetirement, L1GuiSession, L1GuiTicket,
+};
 pub use editor_session::{
     AttachMode, DEFAULT_REQUEST_TIMEOUT, EditorCapabilities, EditorOpError, EditorSessionError,
     EditorSessionEvent, EditorSessionOps, EditorSessionState, EditorSize, GuiRequestArbiter,

@@ -139,6 +139,7 @@ struct Flags {
     gui_capable: bool,
     /// Exercise the dock parent lease contract over IPC without an actual window.
     dock_lease_probe: bool,
+    refuse_first_close: bool,
     /// Independent UI-pump wedge: GUI verbs stop answering while
     /// command IPC and block dispatch continue normally.
     hang_gui: bool,
@@ -233,6 +234,7 @@ fn parse_flags() -> Flags {
         hang_after_msgs: None,
         gui_capable: false,
         dock_lease_probe: false,
+        refuse_first_close: false,
         hang_gui: false,
         probe_delay_ms: 0,
         reject_blocks_after_msgs: None,
@@ -281,6 +283,8 @@ fn parse_flags() -> Flags {
             flags.gui_capable = true;
         } else if arg == "--dock-lease-probe" {
             flags.dock_lease_probe = true;
+        } else if arg == "--refuse-first-close" {
+            flags.refuse_first_close = true;
         } else if arg == "--hang-gui" {
             flags.hang_gui = true;
         } else if let Some(value) = arg.strip_prefix("--probe-delay-ms=") {
@@ -336,6 +340,7 @@ fn transition(lifecycle: &mut Lifecycle, event: LifecycleEvent) -> Result<(), Ho
 /// state-blob fixture, the data-plane segment and the activated
 /// `max_frames` bound.
 struct WorkerEntry {
+    close_refused: bool,
     /// The instance's `Created → …` legality state machine.
     lifecycle: Lifecycle,
     /// The `SaveState`/`RestoreState` blob (seeded with a marker so
@@ -545,6 +550,10 @@ impl WorkerEntry {
             {
                 probe_open_gui(*mode, *parent)
             }
+            wire::Command::CloseGui if flags.refuse_first_close && !self.close_refused => {
+                self.close_refused = true;
+                Err(HostError::PluginFailed)
+            }
             wire::Command::CloseGui if gui_surface_probe_enabled(flags) => Ok(wire::Reply::Ok),
             wire::Command::SetGuiVisibility { .. } if flags.gui_capable => Ok(wire::Reply::Ok),
             // `ReenumerateParameters` joins the wildcard deliberately:
@@ -656,6 +665,7 @@ fn dispatch(
             instances.insert(
                 instance,
                 WorkerEntry {
+                    close_refused: false,
                     lifecycle: Lifecycle::new(),
                     state: flags
                         .state_size
@@ -1145,7 +1155,10 @@ fn main() -> ExitCode {
                         false
                     };
                     if flags.probe_delay_ms > 0
-                        && (matches!(cmd, wire::Command::QueryProvenance) || delayed_scan)
+                        && (matches!(cmd, wire::Command::QueryProvenance)
+                            || (flags.dock_lease_probe
+                                && matches!(cmd, wire::Command::OpenGui { .. }))
+                            || delayed_scan)
                     {
                         std::thread::sleep(std::time::Duration::from_millis(flags.probe_delay_ms));
                     }

@@ -245,6 +245,8 @@ use sha2::{Digest, Sha256};
 use crate::LaneEnvironment;
 use crate::artifact;
 mod idle;
+#[cfg(all(test, windows))]
+mod l1_owner;
 use crate::osgpu;
 use crate::osmut;
 use crate::osoccl;

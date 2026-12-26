@@ -1,9 +1,15 @@
 //! Host-side lease/capability agreement over a real IPC connection. The
 //! opt-in worker checks the command payload; it does not create a window.
+use std::cell::Cell;
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
 use ruviform_plugin_core::ParentLease;
 use ruviform_plugin_host::{
-    AttachMode, EditorOpError, EditorSessionOps, EditorSize, HostCommand, HostReply, L1EditorOps,
-    ParentSlotLease, PluginEditorSessions, PluginHandle, PluginHost, Support,
+    AttachMode, EditorOpError, EditorSessionOps, EditorSessionState, EditorSize, HostCommand,
+    HostError, HostReply, L1EditorOps, L1GuiIssuer, L1GuiOp, L1GuiOutcome, L1GuiRetirement,
+    L1GuiTicket, ParentSlotLease, PluginEditorSessions, PluginHandle, PluginHost, Support,
 };
 
 mod l1_worker;
@@ -15,7 +21,13 @@ const SIZE: EditorSize = EditorSize {
 };
 
 fn worker(floating: bool) -> (PluginHost, PluginHandle) {
+    configured(floating, &[], Duration::from_secs(10))
+}
+
+fn configured(floating: bool, args: &[&str], timeout: Duration) -> (PluginHost, PluginHandle) {
     let mut spec = worker_spec();
+    spec.command_timeout = timeout;
+    spec.args.extend(args.iter().map(Into::into));
     spec.args.push("--dock-lease-probe".into());
     if floating {
         spec.args.push("--gui-capable".into());
@@ -32,6 +44,320 @@ fn worker(floating: bool) -> (PluginHost, PluginHandle) {
     };
     host.execute(HostCommand::Initialize { handle }).unwrap();
     (host, handle)
+}
+
+#[test]
+fn delayed_dock_is_not_applied_on_drop_or_window_loss() {
+    for abandon in [true, false] {
+        let (mut host, h) = configured(false, &["--probe-delay-ms=150"], Duration::from_secs(3));
+        let issuer = Rc::new(Issuer::default());
+        let mut sessions = PluginEditorSessions::new();
+        assert!(
+            sessions
+                .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(9))
+                .is_err()
+        );
+        let id = sessions
+            .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(8))
+            .unwrap();
+        let mut ticket = sessions
+            .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+            .unwrap();
+        assert!(
+            sessions
+                .poll_l1_gui(&mut host, &mut ticket)
+                .unwrap()
+                .is_pending()
+        );
+        assert!(matches!(
+            sessions.session(id.id()).unwrap().state(),
+            EditorSessionState::Creating { .. }
+        ));
+        if abandon {
+            drop(ticket);
+            let until = Instant::now() + Duration::from_secs(5);
+            while issuer.retired.get().is_none() {
+                sessions.drive_l1_gui(&mut host);
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        } else {
+            issuer.lost.set(true);
+            assert_eq!(
+                terminal(&mut sessions, &mut host, &mut ticket),
+                L1GuiOutcome::Failed(EditorOpError::WindowLost)
+            );
+        }
+        assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
+        assert_eq!(
+            sessions.session(id.id()).unwrap().state(),
+            EditorSessionState::Closed
+        );
+        assert!(
+            !sessions
+                .session_mut(id.id())
+                .unwrap()
+                .drain_events()
+                .iter()
+                .any(|event| matches!(
+                    event,
+                    ruviform_plugin_host::EditorSessionEvent::Attached { .. }
+                ))
+        );
+    }
+}
+
+#[test]
+fn dropping_registry_transfers_the_waiter_and_keeps_the_mint_fenced() {
+    let (mut host, h) = configured(false, &["--probe-delay-ms=100"], Duration::from_secs(5));
+    let issuer = Rc::new(Issuer::default());
+    let mut sessions = PluginEditorSessions::new();
+    let id = sessions
+        .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(8))
+        .unwrap();
+    let _ticket = sessions
+        .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+        .unwrap();
+    drop(sessions);
+    assert!(issuer.revoked.get());
+    assert!(matches!(
+        host.execute(HostCommand::Destroy { handle: h }),
+        Err(HostError::StateOperationInProgress)
+    ));
+    let until = Instant::now() + Duration::from_secs(5);
+    while host.drive_abandoned_l1_gui() != 0 {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
+    host.execute(HostCommand::Destroy { handle: h }).unwrap();
+}
+
+#[test]
+fn recycled_parent_and_close_intent_cannot_publish_a_late_attach() {
+    for close in [true, false] {
+        let (mut host, h) = configured(false, &["--probe-delay-ms=100"], Duration::from_secs(5));
+        let issuer = Rc::new(Issuer::default());
+        let mut sessions = PluginEditorSessions::new();
+        let id = sessions
+            .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(8))
+            .unwrap();
+        let mut ticket = sessions
+            .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+            .unwrap();
+        let expected = if close {
+            assert!(matches!(
+                sessions.submit_l1_gui(&mut host, &id, L1GuiOp::Close),
+                Err(ruviform_plugin_host::EditorSessionError::SessionBusy)
+            ));
+            L1GuiOutcome::Cancelled
+        } else {
+            issuer.generation.set(2);
+            L1GuiOutcome::Failed(EditorOpError::WindowLost)
+        };
+        assert_eq!(sessions.tick_all(), 0);
+        assert_eq!(terminal(&mut sessions, &mut host, &mut ticket), expected);
+        assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
+        assert_eq!(
+            sessions.session(id.id()).unwrap().state(),
+            EditorSessionState::Closed
+        );
+    }
+}
+
+#[test]
+fn terminated_manager_retains_mint_until_the_runner_acknowledges_close() {
+    let (mut host, h) = configured(false, &["--probe-delay-ms=100"], Duration::from_secs(5));
+    let issuer = Rc::new(Issuer::default());
+    let mut sessions = PluginEditorSessions::new();
+    let id = sessions
+        .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(8))
+        .unwrap();
+    let mut ticket = sessions
+        .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+        .unwrap();
+    sessions.notify_terminated(h, ruviform_plugin_host::SessionFailCause::WindowLost);
+    assert!(sessions.end_session(id.id()).is_err());
+    assert!(sessions.begin_session(h).is_err());
+    assert!(
+        PluginEditorSessions::new()
+            .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(8))
+            .is_err()
+    );
+    assert_eq!(
+        terminal(&mut sessions, &mut host, &mut ticket),
+        L1GuiOutcome::Failed(EditorOpError::WindowLost)
+    );
+    assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
+    sessions.end_session(id.id()).unwrap();
+}
+
+#[test]
+fn actual_expiry_converges_without_ui_poll_and_returns_one_timeout() {
+    let (mut host, h) = configured(
+        false,
+        &["--probe-delay-ms=4000"],
+        Duration::from_millis(500),
+    );
+    let mut sessions = PluginEditorSessions::new();
+    let issuer = Rc::new(Issuer::default());
+    let id = sessions
+        .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(8))
+        .unwrap();
+    let mut ticket = sessions
+        .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while host.lifecycle_state(h) != Some(ruviform_plugin_core::LifecycleState::Failed) {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        terminal(&mut sessions, &mut host, &mut ticket),
+        L1GuiOutcome::Timeout
+    );
+    assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::HostLost));
+    assert!(
+        matches!(host.try_recv_notification(),Some(ruviform_plugin_host::HostNotification::InstanceFailed{handle,cause:ruviform_plugin_host::FailureCause::Timeout,..}) if handle==h)
+    );
+    assert!(host.try_recv_notification().is_none());
+}
+
+#[test]
+fn late_poll_accepts_on_time_reply_and_close_refusal_keeps_reservation() {
+    let (mut host, h) = configured(false, &["--refuse-first-close"], Duration::from_millis(500));
+    let mut sessions = PluginEditorSessions::new();
+    let issuer = Rc::new(Issuer::default());
+    let id = sessions
+        .begin_l1_session(&mut host, h, issuer.clone(), ParentSlotLease::new(8))
+        .unwrap();
+    let mut ticket = sessions
+        .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(650));
+    let L1GuiOutcome::Opened(caps) = terminal(&mut sessions, &mut host, &mut ticket) else {
+        panic!("on-time open lost")
+    };
+    assert_eq!(caps.float, Support::Unsupported);
+    assert!(
+        sessions
+            .submit_l1_gui(&mut host, &id, L1GuiOp::Focus(true))
+            .is_err()
+    );
+    let mut close = sessions
+        .submit_l1_gui(&mut host, &id, L1GuiOp::Close)
+        .unwrap();
+    assert_eq!(
+        terminal(&mut sessions, &mut host, &mut close),
+        L1GuiOutcome::Failed(EditorOpError::Plugin)
+    );
+    assert!(issuer.retired.get().is_none());
+    assert!(host.execute(HostCommand::Destroy { handle: h }).is_err());
+    let mut retry = sessions
+        .submit_l1_gui(&mut host, &id, L1GuiOp::Close)
+        .unwrap();
+    assert_eq!(
+        terminal(&mut sessions, &mut host, &mut retry),
+        L1GuiOutcome::Applied
+    );
+    assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
+}
+
+#[derive(Default)]
+struct Issuer {
+    generation: Cell<u64>,
+    lost: Cell<bool>,
+    revoked: Cell<bool>,
+    retired: Cell<Option<L1GuiRetirement>>,
+}
+
+impl L1GuiIssuer for Issuer {
+    fn owner_generation(&self) -> u64 {
+        self.generation.get()
+    }
+    fn redeem(&self, slot: &ParentSlotLease) -> Result<ParentLease, EditorOpError> {
+        if self.lost.get() || self.revoked.get() || slot.raw() != 8 {
+            return Err(EditorOpError::LeaseRejected);
+        }
+        // IPC worker sentinel only, never passed to a native window.
+        Ok(ParentLease::new(7, 42))
+    }
+    fn revoke(&self, generation: u64, _: &ParentSlotLease) {
+        assert_eq!(generation, 0);
+        assert!(!self.revoked.replace(true));
+    }
+    fn retire(
+        &self,
+        generation: u64,
+        _: &ParentSlotLease,
+        reason: L1GuiRetirement,
+    ) -> Result<(), EditorOpError> {
+        assert_eq!(generation, 0);
+        assert!(self.revoked.get());
+        assert_eq!(self.retired.replace(Some(reason)), None);
+        Ok(())
+    }
+}
+
+fn terminal(
+    sessions: &mut PluginEditorSessions,
+    host: &mut PluginHost,
+    ticket: &mut L1GuiTicket,
+) -> L1GuiOutcome {
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Poll::Ready(receipt) = sessions.poll_l1_gui(host, ticket).unwrap() {
+            assert!(sessions.poll_l1_gui(host, ticket).is_err());
+            return receipt.outcome;
+        }
+        assert!(Instant::now() < limit);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn dock_ticket_binds_host_and_drains_cancelled_open_before_reuse() {
+    let (mut host, handle) = worker(false);
+    let (mut other, same) = worker(false);
+    assert_eq!(same, handle);
+    let mut sessions = PluginEditorSessions::new();
+    let issuer = Rc::new(Issuer::default());
+    let id = sessions
+        .begin_l1_session(&mut host, handle, issuer.clone(), ParentSlotLease::new(8))
+        .unwrap();
+    let open = L1GuiOp::OpenDocked(SIZE);
+    assert!(sessions.submit_l1_gui(&mut other, &id, open).is_err());
+    let mut ticket = sessions.submit_l1_gui(&mut host, &id, open).unwrap();
+    assert!(sessions.poll_l1_gui(&mut other, &mut ticket).is_err());
+    assert!(sessions.submit_l1_gui(&mut host, &id, open).is_err());
+    assert!(matches!(
+        host.execute(HostCommand::CloseGui { handle }),
+        Err(HostError::StateOperationInProgress)
+    ));
+    sessions.cancel_l1_gui(&mut host, &ticket).unwrap();
+    assert!(issuer.revoked.get());
+    assert!(issuer.retired.get().is_none());
+    assert_eq!(
+        terminal(&mut sessions, &mut host, &mut ticket),
+        L1GuiOutcome::Cancelled
+    );
+    assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
+    assert_eq!(
+        sessions.session(id.id()).unwrap().state(),
+        EditorSessionState::Closed
+    );
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+    let HostReply::Instantiated { handle: new } = host
+        .execute(HostCommand::Instantiate {
+            plugin_id: WORKER_DESCRIPTOR.id.into(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(new.slot(), handle.slot());
+    assert_ne!(new.generation(), handle.generation());
+    assert!(sessions.submit_l1_gui(&mut host, &id, open).is_err());
 }
 
 #[test]

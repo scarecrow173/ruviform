@@ -53,6 +53,9 @@ use crate::command::{HostCommand, HostReply};
 use crate::composite::{HostNotification, PluginHost};
 use crate::host::InProcessHost;
 
+#[path = "l1/gui.rs"]
+pub(crate) mod gui;
+
 /// How a plugin editor is attached to the host presentation.
 ///
 /// `Docked` is the real-Dock target (inside the GPUI main window's dock
@@ -167,6 +170,8 @@ pub struct EditorCapabilities {
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SessionFailCause {
+    /// The owner abandoned an operation and the editor was retired.
+    Cancelled,
     /// The adapter/plugin explicitly does not support the operation.
     Unsupported,
     /// The parent lease was rejected (stale, revoked, or unknown).
@@ -1481,11 +1486,16 @@ impl PluginEditorSession {
         };
         let result = ops.set_visibility(self.id, visible);
         self.observe_live_window_result(result)?;
+        self.apply_visibility(mode, visible);
+        Ok(())
+    }
+
+    fn apply_visibility(&mut self, mode: AttachMode, visible: bool) {
         // A no-op transition emits no event — event consumers count
         // real state changes only.
         let unchanged = matches!(self.state, EditorSessionState::Attached { .. }) == visible;
         if unchanged {
-            return Ok(());
+            return;
         }
         if visible {
             self.state = EditorSessionState::Attached { mode };
@@ -1494,7 +1504,6 @@ impl PluginEditorSession {
             self.state = EditorSessionState::Hidden { mode };
             self.push(EditorSessionEvent::Hidden);
         }
-        Ok(())
     }
 
     /// Gives (`focused = true`) or removes keyboard focus on the
@@ -1781,6 +1790,7 @@ impl PluginEditorSession {
 /// **RT contract:** non-RT only — UI-thread only.
 #[derive(Debug, Default)]
 pub struct PluginEditorSessions {
+    gui: HashMap<PluginEditorSessionId, gui::Binding>,
     /// Per-slot generation; index = session slot.
     generations: Vec<u32>,
     /// Live/recent sessions by id.
@@ -1813,6 +1823,13 @@ impl PluginEditorSessions {
         &mut self,
         instance: PluginHandle,
     ) -> Result<PluginEditorSessionId, EditorSessionError> {
+        if self
+            .gui
+            .values()
+            .any(|binding| binding.instance == instance)
+        {
+            return Err(EditorSessionError::SessionBusy);
+        }
         if let Some(&old) = self.by_instance.get(&instance) {
             let old_live = self.sessions.get_mut(&old).is_some_and(|session| {
                 session.observe_instance_lifecycle();
@@ -1863,10 +1880,14 @@ impl PluginEditorSessions {
         self.sessions.get(&id)
     }
 
-    /// Mutable access to the session for `id`.
+    /// Mutable access to the session for `id`. Managed L1 GUI sessions
+    /// are read-only until their correlated cleanup has completed.
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn session_mut(&mut self, id: PluginEditorSessionId) -> Option<&mut PluginEditorSession> {
+        if self.gui.contains_key(&id) {
+            return None;
+        }
         self.sessions.get_mut(&id)
     }
 
@@ -1892,6 +1913,9 @@ impl PluginEditorSessions {
     ///
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn end_session(&mut self, id: PluginEditorSessionId) -> Result<(), EditorSessionError> {
+        if self.gui.contains_key(&id) {
+            return Err(EditorSessionError::SessionBusy);
+        }
         let session = self
             .sessions
             .get(&id)
@@ -1921,6 +1945,9 @@ impl PluginEditorSessions {
     /// **RT contract:** non-RT only — UI-thread only.
     pub fn notify_terminated(&mut self, instance: PluginHandle, cause: SessionFailCause) {
         if let Some(&id) = self.by_instance.get(&instance) {
+            if let Some(binding) = self.gui.get_mut(&id) {
+                binding.terminate(cause);
+            }
             if let Some(session) = self.sessions.get_mut(&id) {
                 session.notify_terminated(cause);
             }
@@ -2460,7 +2487,11 @@ impl<'a> L1EditorOps<'a> {
             .host
             .negotiated_gui_capabilities(self.instance)
             .map_err(map_host_error)?;
-        let docked = mask & wire::WIRE_CAPABILITY_GUI_DOCKED != 0 && self.redeemer.is_some();
+        Self::mechanisms(mask, self.redeemer.is_some())
+    }
+
+    fn mechanisms(mask: u32, has_redeemer: bool) -> Result<EditorCapabilities, EditorOpError> {
+        let docked = mask & wire::WIRE_CAPABILITY_GUI_DOCKED != 0 && has_redeemer;
         let floating = mask & wire::WIRE_CAPABILITY_GUI_FLOATING != 0;
         // Shared post-open verbs also work on an already attached editor:
         // a fresh ops without a redeemer can still close a Docked-only child.
@@ -2481,6 +2512,17 @@ impl<'a> L1EditorOps<'a> {
             close: Support::Supported,
             ..EditorCapabilities::default()
         })
+    }
+
+    fn narrowed(bits: u32, mechanisms: EditorCapabilities) -> EditorCapabilities {
+        let mut capabilities = capabilities_from_bits(bits);
+        if mechanisms.dock == Support::Unsupported {
+            capabilities.dock = Support::Unsupported;
+        }
+        if mechanisms.float == Support::Unsupported {
+            capabilities.float = Support::Unsupported;
+        }
+        capabilities
     }
 }
 
@@ -2538,15 +2580,7 @@ impl EditorSessionOps for L1EditorOps<'_> {
             },
         }) {
             Ok(HostReply::Opened { capabilities, .. }) => {
-                let mut capabilities = capabilities_from_bits(capabilities);
-                // A per-editor reply can narrow its attach modes, never add
-                // a route missing from the handshake or this adapter.
-                if mechanisms.dock == Support::Unsupported {
-                    capabilities.dock = Support::Unsupported;
-                }
-                if mechanisms.float == Support::Unsupported {
-                    capabilities.float = Support::Unsupported;
-                }
+                let capabilities = Self::narrowed(capabilities, mechanisms);
                 self.opened_capabilities = Some(capabilities);
                 Ok(capabilities)
             }
@@ -2741,8 +2775,19 @@ pub fn pump_notifications(host: &mut PluginHost, sessions: &mut PluginEditorSess
         // `InstanceFailed` is the only variant today — the
         // irrefutable `let` keeps a future variant a compile-time
         // follow-up rather than a silently dropped notification.
-        let HostNotification::InstanceFailed { handle, .. } = notification;
-        sessions.notify_terminated(handle, SessionFailCause::HostLost);
+        let HostNotification::InstanceFailed { handle, cause, .. } = notification;
+        let managed = sessions
+            .gui
+            .values()
+            .find(|binding| binding.instance == handle);
+        if managed.is_none_or(|binding| binding.run == host.gui_run()) {
+            let reason = if managed.is_some() && cause == crate::FailureCause::Timeout {
+                SessionFailCause::Timeout
+            } else {
+                SessionFailCause::HostLost
+            };
+            sessions.notify_terminated(handle, reason);
+        }
         delivered += 1;
     }
     delivered

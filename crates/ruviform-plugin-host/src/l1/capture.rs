@@ -404,7 +404,8 @@ impl L1Instance {
         {
             return Err(QuiescedCaptureError::InvalidTicket);
         }
-        if self.capture_editor_open
+        if self.gui_reserved()
+            || self.capture_editor_open
             || self.negotiated_capabilities() & wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT == 0
         {
             return Err(QuiescedCaptureError::Unsupported);

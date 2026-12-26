@@ -44,7 +44,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use ruviform_audio_core::SampleRate;
@@ -732,8 +732,7 @@ pub struct PluginHost {
     /// their leases. Passed to the mint paths as `&dyn` — it never
     /// reaches an RT leg.
     observation_registrar: Option<Arc<dyn ObservationRegistrar>>,
-    /// Process-unique host-run discriminator used only to namespace
-    /// the opaque public instance identity token.
+    /// Process-unique discriminator for instance, endpoint and GUI identities.
     run_id: u64,
     /// Bounded FIFO retention for L1 endpoint detach observations.
     detach_receipts: EndpointDetachReceipts,
@@ -741,6 +740,9 @@ pub struct PluginHost {
     /// instance generation so two attaches inside the same generation can
     /// never share a receipt target.
     next_endpoint_attach_sequence: u64,
+    // Drop after the instance table: an orphan's native parent must
+    // outlive its runner even if the UI owner shuts down without a tick.
+    pub(crate) gui_cleanup: crate::editor_session::gui::Cleanup,
 }
 
 impl Default for PluginHost {
@@ -767,6 +769,7 @@ impl PluginHost {
             run_id: COMPOSITE_RUN_COUNTER.fetch_add(1, Ordering::Relaxed),
             detach_receipts: EndpointDetachReceipts::new(),
             next_endpoint_attach_sequence: 1,
+            gui_cleanup: crate::editor_session::gui::Cleanup::default(),
         }
     }
 
@@ -1274,7 +1277,7 @@ impl PluginHost {
         handle: PluginHandle,
         ticket: QuiescedCaptureTicket,
         timeout: Duration,
-        cancel: &std::sync::atomic::AtomicBool,
+        cancel: &AtomicBool,
     ) -> Result<QuiescedStateCapture, QuiescedCaptureError> {
         self.check_quiesced_capture_scope(handle, ticket.endpoint)?;
         let Slot::OutOfProcess(instance) =
@@ -2704,6 +2707,9 @@ impl PluginHost {
                 self.l0.execute(HostCommand::Destroy { handle: inner })?;
             }
             Slot::OutOfProcess(instance) => {
+                if instance.gui_reserved() {
+                    return Err(HostError::StateOperationInProgress);
+                }
                 active_detach_token = instance.active_detach_token();
                 // The L0 legality check, mirrored: `Destroy` is legal
                 // only from `Created`/`Initialized`/`Failed` —
@@ -2891,6 +2897,43 @@ impl PluginHost {
             // vocabulary is not).
             Slot::OutOfProcessVideo(_) => Err(HostError::Unsupported),
         }
+    }
+
+    pub(crate) fn gui_run(&self) -> u64 {
+        self.run_id
+    }
+
+    pub(crate) fn gui_exit_pending(&self, handle: PluginHandle) -> bool {
+        matches!(self.slot(handle),Ok(Slot::OutOfProcess(instance)) if instance.gui_exit_pending())
+    }
+
+    pub(crate) fn reserve_gui(
+        &mut self,
+        handle: PluginHandle,
+        owner: &Arc<AtomicBool>,
+    ) -> Result<(), HostError> {
+        let Slot::OutOfProcess(instance) = self.slot_mut(handle)? else {
+            return Err(HostError::Unsupported);
+        };
+        instance.reserve_gui(owner)
+    }
+
+    pub(crate) fn submit_gui(
+        &mut self,
+        owner: &Arc<AtomicBool>,
+        command: HostCommand,
+    ) -> Result<GuiWire, HostError> {
+        let handle = command_handle(&command);
+        let Slot::OutOfProcess(instance) = self.slot_mut(handle)? else {
+            return Err(HostError::Unsupported);
+        };
+        let command = to_wire(command);
+        Ok(GuiWire {
+            expected: expected_reply_kind(&command),
+            close: matches!(command, wire::Command::CloseGui),
+            pending: instance.begin_gui(owner, command)?,
+            handle,
+        })
     }
 
     /// The live slot a handle names — the immutable half of
@@ -3207,6 +3250,29 @@ fn to_wire(command: HostCommand) -> wire::Command {
                 "Scan/Instantiate/Destroy and the L0-only GUI verb are not wire verbs here"
             )
         }
+    }
+}
+
+pub(crate) struct GuiWire {
+    expected: ReplyKind,
+    close: bool,
+    handle: PluginHandle,
+    pending: crate::l1::PendingWireReply,
+}
+
+impl GuiWire {
+    pub(crate) fn poll(&self, host: &mut PluginHost) -> Option<Result<HostReply, HostError>> {
+        let result = self
+            .pending
+            .try_recv_reply_once()?
+            .and_then(|reply| host_reply(self.expected, reply));
+        if self.close
+            && matches!(result, Ok(HostReply::Ok))
+            && let Ok(Slot::OutOfProcess(instance)) = host.slot_mut(self.handle)
+        {
+            instance.acknowledge_close();
+        }
+        Some(result)
     }
 }
 
