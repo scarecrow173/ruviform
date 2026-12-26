@@ -441,11 +441,7 @@ fn native_probe(
     active: &mut u8,
     receipt: &mut [f32],
 ) -> Result<(), PluginError> {
-    use clack_common::events::event_types::{
-        NoteChokeEvent, NoteEndEvent, NoteOffEvent, NoteOnEvent,
-    };
     use clack_common::events::spaces::CoreEventSpace;
-    use clack_common::events::{Match, Pckn};
 
     let bad = PluginError::Message("unexpected native probe input");
     let failed = |_| PluginError::Message("probe output refused");
@@ -475,6 +471,8 @@ fn native_probe(
                 }
                 let bit = match raw.note_id {
                     -1 if on => 1,
+                    // All probe voices share port, channel and key.
+                    -1 => u8::MAX,
                     7 => 2,
                     8 => 4,
                     _ => return Err(bad),
@@ -499,47 +497,46 @@ fn native_probe(
         receipt[2 * i + 1] = f32::from(*active);
     }
     if events.input.is_empty() {
-        let target = Pckn::new(
-            Match::Specific(0),
-            Match::Specific(0),
-            Match::Specific(60),
-            Match::Specific(7),
-        );
-        let wildcard = Pckn {
-            note_id: Match::All,
-            ..target
-        };
-        events
-            .output
-            .try_push(NoteEndEvent::new(7, target))
-            .map_err(failed)?;
-        events
-            .output
-            .try_push(NoteChokeEvent::new(7, target))
-            .map_err(failed)?;
-        events
-            .output
-            .try_push(NoteOffEvent::new(7, wildcard, 0.0))
-            .map_err(failed)?;
-        events
-            .output
-            .try_push(NoteOnEvent::new(
-                7,
-                Pckn {
-                    port_index: Match::All,
-                    ..target
-                },
-                1.0,
-            ))
-            .map_err(failed)?;
-        events
-            .output
-            .try_push(NoteOnEvent::new(7, target, f64::NAN))
-            .map_err(failed)?;
+        rejected_reports(events.output, *active == 1).map_err(failed)?;
         receipt[0] = 7.0;
         receipt[1] = f32::from(*active);
     }
     Ok(())
+}
+
+fn rejected_reports(
+    output: &mut OutputEvents<'_>,
+    unidentified: bool,
+) -> Result<(), clack_common::events::io::TryPushError> {
+    use clack_common::events::event_types::{
+        NoteChokeEvent, NoteEndEvent, NoteOffEvent, NoteOnEvent,
+    };
+    use clack_common::events::{Match, Pckn};
+
+    let id = Match::Specific(7);
+    let target = Pckn::new(
+        Match::Specific(0),
+        Match::Specific(0),
+        Match::Specific(60),
+        if unidentified { Match::All } else { id },
+    );
+    let mixed = Pckn {
+        note_id: if unidentified { id } else { Match::All },
+        ..target
+    };
+    output.try_push(NoteEndEvent::new(7, target))?;
+    output.try_push(NoteChokeEvent::new(7, target))?;
+    output.try_push(NoteOnEvent::new(7, mixed, 0.0))?;
+    output.try_push(NoteOffEvent::new(7, mixed, 0.0))?;
+    output.try_push(NoteOnEvent::new(
+        7,
+        Pckn {
+            port_index: Match::All,
+            ..target
+        },
+        1.0,
+    ))?;
+    output.try_push(NoteOnEvent::new(7, target, f64::NAN))
 }
 
 impl PluginNotePortsImpl for TestInstrumentMainThread<'_> {

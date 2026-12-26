@@ -20,18 +20,31 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum L0NoteDialect {
-    /// Explicit attacks and addressed releases.
+    /// Every attack and release must carry a concrete supplier ID.
     Native,
+    /// Only attacks and releases without an ID. CLAP encodes the release
+    /// with `note_id = -1`: it releases **all** voices matching the concrete
+    /// port, channel and key. Identified notes cannot share this activation.
+    NativeUnidentified,
     /// Raw MIDI 1.0 note messages, including zero-velocity releases.
     Midi1,
+}
+
+impl L0NoteDialect {
+    fn accepts_id(self, id: Option<NoteId>) -> bool {
+        match (self, id) {
+            (Self::Native, Some(NoteId(id))) => i32::try_from(id).is_ok(),
+            (Self::NativeUnidentified, None) => true,
+            _ => false,
+        }
+    }
 }
 
 /// Port-zero note payload on the direct, note-only L0 path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum L0Note {
-    /// An unidentified attack is allowed; an unidentified release
-    /// would be a wildcard on CLAP and is refused.
+    /// Both directions must use the activation's ID policy.
     Native(NativeNoteEvent),
     /// Status, key and velocity bytes. Only 8n and 9n are admitted.
     Midi1([u8; 3]),
@@ -75,7 +88,7 @@ impl ClapPluginFactory {
                 .get_extension::<PluginNotePorts>()
                 .ok_or(HostError::Unsupported)?;
             let required = match dialect {
-                L0NoteDialect::Native => NoteDialects::CLAP,
+                L0NoteDialect::Native | L0NoteDialect::NativeUnidentified => NoteDialects::CLAP,
                 L0NoteDialect::Midi1 => NoteDialects::MIDI,
             };
             for input in [true, false] {
@@ -191,7 +204,7 @@ impl L0NoteSession {
     /// No state is claimed after a processing failure or for raw MIDI.
     #[must_use]
     pub fn native_state(&self) -> Option<(&NativeNoteLedger, &NativeNoteLedger)> {
-        (!self.failed && self.dialect == L0NoteDialect::Native)
+        (!self.failed && self.dialect != L0NoteDialect::Midi1)
             .then_some((&self.sent, &self.received))
     }
 }
@@ -221,20 +234,21 @@ impl TimedNote {
             (L0NoteDialect::Midi1, L0Note::Midi1(bytes)) if raw_note(bytes) => {
                 buffer.push(&ClapMidiEvent::new(time, 0, bytes));
             }
-            (L0NoteDialect::Native, L0Note::Native(event)) => {
+            (_, L0Note::Native(event)) => {
                 let (target, velocity, on) = match event {
                     NativeNoteEvent::On { target, velocity } => (target, velocity, true),
                     NativeNoteEvent::Off { target, velocity } => (target, velocity, false),
                     _ => return false,
                 };
-                let mut pckn = note_pckn(target.channel.get(), target.key.get());
-                pckn.note_id = match target.note_id {
-                    Some(NoteId(id)) if i32::try_from(id).is_ok() => Match::Specific(id),
-                    None if on => Match::All,
-                    _ => return false,
-                };
-                if target.port != 0 || !ledger.can_accept(&event) {
+                if target.port != 0
+                    || !dialect.accepts_id(target.note_id)
+                    || !ledger.can_accept(&event)
+                {
                     return false;
+                }
+                let mut pckn = note_pckn(target.channel.get(), target.key.get());
+                if let Some(NoteId(id)) = target.note_id {
+                    pckn.note_id = Match::Specific(id);
                 }
                 if on {
                     buffer.push(&NoteOnEvent::new(time, pckn, unit_f64(velocity)));
@@ -256,8 +270,8 @@ fn decode(event: &UnknownEvent, dialect: L0NoteDialect) -> Option<L0Note> {
         {
             return Some(L0Note::Midi1(note.data()));
         }
-        (L0NoteDialect::Native, CoreEventSpace::NoteOn(note)) => (note.as_raw(), true),
-        (L0NoteDialect::Native, CoreEventSpace::NoteOff(note)) => (note.as_raw(), false),
+        (_, CoreEventSpace::NoteOn(note)) => (note.as_raw(), true),
+        (_, CoreEventSpace::NoteOff(note)) => (note.as_raw(), false),
         _ => return None,
     };
     if raw.port_index != 0 || !(0.0..=1.0).contains(&raw.velocity) {
@@ -268,10 +282,13 @@ fn decode(event: &UnknownEvent, dialect: L0NoteDialect) -> Option<L0Note> {
         channel: MidiChannel::new(u8::try_from(raw.channel).ok()?).ok()?,
         key: NoteKey::new(u8::try_from(raw.key).ok()?).ok()?,
         note_id: match raw.note_id {
-            -1 if on => None,
+            -1 => None,
             id => Some(NoteId(u32::try_from(id).ok()?)),
         },
     };
+    if !dialect.accepts_id(target.note_id) {
+        return None;
+    }
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let velocity = (raw.velocity * f64::from(u32::MAX)).round() as u32;
     Some(L0Note::Native(if on {

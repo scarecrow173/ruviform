@@ -164,6 +164,37 @@ fn reject_blocks(session: &mut L0NoteSession, losses: &mut EventLossStats) {
     }
 }
 
+fn reject_mixed(
+    session: &mut L0NoteSession,
+    losses: &mut EventLossStats,
+    mask: u8,
+    foreign_id: Option<u32>,
+) {
+    let mixed = [on(foreign_id, 0), off(foreign_id)];
+    // With both inputs rejected, the fixture emits the opposite ID mode
+    // and four unsupported reports, then acknowledges its unchanged mask.
+    block(session, &mixed, &[7, mask], &[]);
+    native_state(session, mask);
+    losses.input_skipped += 2;
+    losses.output_skipped += 6;
+    assert_eq!(session.event_loss_stats(), *losses);
+}
+
+fn typed_zero(session: &mut L0NoteSession, mut losses: EventLossStats) {
+    let input = [on(None, 0)];
+    block(session, &input, &[4, 1], &input);
+    native_state(session, 1);
+    assert_eq!(session.event_loss_stats(), losses);
+    reject_mixed(session, &mut losses, 1, Some(7));
+    let release = [off(None)];
+    block(session, &release, &[6, 0], &release);
+    native_state(session, 0);
+    assert_eq!(session.event_loss_stats(), losses);
+    block(session, &input, &[4, 1], &input);
+    native_state(session, 1);
+    assert_eq!(session.event_loss_stats(), losses);
+}
+
 #[test]
 fn l0_roundtrip() {
     let Ok(case) = std::env::var(FLAG) else {
@@ -184,10 +215,12 @@ fn l0_roundtrip() {
     let config = ProcessConfig::new(SampleRate::new(48_000).unwrap(), 1, FRAMES_U32).unwrap();
     let factories = load_library().factories();
     if matches!(case.as_str(), "midi-in" | "midi-out") {
-        assert!(matches!(
-            factories[3].start_note_session(&config, L0NoteDialect::Native),
-            Err(HostError::Unsupported)
-        ));
+        for dialect in [L0NoteDialect::Native, L0NoteDialect::NativeUnidentified] {
+            assert!(matches!(
+                factories[3].start_note_session(&config, dialect),
+                Err(HostError::Unsupported)
+            ));
+        }
         factories[3]
             .start_note_session(&config, L0NoteDialect::Midi1)
             .unwrap();
@@ -196,6 +229,8 @@ fn l0_roundtrip() {
     }
     let dialect = if case.starts_with("raw") {
         L0NoteDialect::Midi1
+    } else if case == "typed-zero" {
+        L0NoteDialect::NativeUnidentified
     } else {
         L0NoteDialect::Native
     };
@@ -210,10 +245,7 @@ fn l0_roundtrip() {
         "raw-zero" => raw(&mut session, 0x90),
         "raw-off" => raw(&mut session, 0x80),
         "typed-zero" => {
-            let input = [on(None, 0)];
-            block(&mut session, &input, &[4, 1], &input);
-            native_state(&session, 1);
-            assert_eq!(session.event_loss_stats(), losses);
+            typed_zero(&mut session, losses);
             drop(session);
             session = start();
             native_state(&session, 0);
@@ -223,6 +255,8 @@ fn l0_roundtrip() {
             let input = [on(Some(7), 0), on(Some(8), u32::MAX)];
             block(&mut session, &input, &[4, 2, 5, 6], &input);
             native_state(&session, 6);
+            assert_eq!(session.event_loss_stats(), losses);
+            reject_mixed(&mut session, &mut losses, 6, None);
             for (id, mask) in [(first, remaining), (second, 0)] {
                 let release = [off(Some(id))];
                 block(&mut session, &release, &[6, mask], &release);
@@ -256,7 +290,7 @@ fn l0_roundtrip() {
             assert_eq!(session.event_loss_stats(), losses);
             block(&mut session, &[], &[7, 2], &[]);
             native_state(&session, 2);
-            losses.output_skipped = 5;
+            losses.output_skipped = 6;
         }
         _ => panic!("unknown probe {case}"),
     }
