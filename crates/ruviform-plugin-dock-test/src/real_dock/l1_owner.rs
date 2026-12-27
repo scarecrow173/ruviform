@@ -244,6 +244,7 @@ fn resize(index: usize) -> L1GuiOp {
 enum Scenario {
     Normal,
     CancelAfterTimeout,
+    ContainerLossBeforeClosePoll,
 }
 
 enum Phase {
@@ -265,6 +266,20 @@ enum Phase {
         pcm: u64,
     },
     Closing(L1GuiTicket, u64),
+    CloseLossAwait {
+        ticket: L1GuiTicket,
+        child: u64,
+        owner: u64,
+        retirement: LeaseRetirement,
+        request: u64,
+        at: Instant,
+    },
+    CloseLossPoll {
+        ticket: L1GuiTicket,
+        child: u64,
+        retirement: LeaseRetirement,
+        request: u64,
+    },
     Closed(u64),
     Shutdown,
 }
@@ -461,6 +476,42 @@ impl Owner {
         );
     }
 
+    /// Identity evidence required before the Close of a container-loss
+    /// scenario: the leased container and its owner window with their
+    /// HWNDs, test-process PID and shared UI thread, container class,
+    /// the exact live lease ledger, and the unique expected stock
+    /// editor child. Returns the owner HWND and exact slot the caller
+    /// must pin across the loss.
+    fn verify_pre_close(&self, child: &EditorChild) -> (u64, SurfaceSlotId) {
+        let container = self.parent;
+        assert_ne!(container, 0);
+        let facts = oschild::inventory(container);
+        let owner = facts.parent.expect("container has no owner before close");
+        assert_ne!(owner, 0);
+        assert_ne!(owner, container);
+        let owner_facts = oschild::inventory(owner);
+        assert!(facts.alive && owner_facts.alive);
+        assert_eq!(
+            facts.class_name.as_deref().unwrap(),
+            "RuviformSlotContainer"
+        );
+        let observation = oschild::observe(container);
+        assert_ne!(observation.caller_thread, 0);
+        assert_eq!(observation.caller_thread, observation.container_thread);
+        for item in [&facts, &owner_facts] {
+            assert_eq!(item.process_id, Some(std::process::id()));
+            assert_eq!(item.thread_id, Some(observation.caller_thread));
+        }
+        let info = self
+            .issuer
+            .surface
+            .validate_lease(self.issuer.lease)
+            .unwrap();
+        assert_eq!(info.seq, self.issuer.lease.seq());
+        assert_eq!(self.child(None), *child);
+        (owner, info.slot)
+    }
+
     fn after_layout(&mut self, child: EditorChild, completed: usize, request: u64, pcm: u64) {
         assert!(matches!(
             self.sessions.session(self.target.id()).unwrap().state(),
@@ -502,11 +553,35 @@ impl Owner {
                     Err(EditorSessionError::Ops(EditorOpError::Unsupported))
                 ));
             }
-            let ticket = self
-                .sessions
-                .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
-                .unwrap();
-            self.phase = Phase::Closing(ticket, child.hwnd);
+            if matches!(self.scenario, Scenario::ContainerLossBeforeClosePoll) {
+                let (owner, slot) = self.verify_pre_close(&child);
+                let at = Instant::now();
+                let ticket = self
+                    .sessions
+                    .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
+                    .unwrap();
+                let retirement = self
+                    .issuer
+                    .retiring
+                    .get()
+                    .expect("the Close send must begin the exact retirement");
+                assert_eq!(retirement.slot(), slot);
+                assert_eq!(retirement.lease(), self.issuer.lease);
+                self.phase = Phase::CloseLossAwait {
+                    ticket,
+                    child: child.hwnd,
+                    owner,
+                    retirement,
+                    request,
+                    at,
+                };
+            } else {
+                let ticket = self
+                    .sessions
+                    .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
+                    .unwrap();
+                self.phase = Phase::Closing(ticket, child.hwnd);
+            }
         }
     }
 
@@ -557,7 +632,9 @@ impl Owner {
             .unwrap();
         eprintln!("submit {:?} tick={tick} pcm={pcm}", start.elapsed());
         self.phase = match self.scenario {
-            Scenario::Normal => Phase::Opening(ticket, start, tick, pcm),
+            Scenario::Normal | Scenario::ContainerLossBeforeClosePoll => {
+                Phase::Opening(ticket, start, tick, pcm)
+            }
             Scenario::CancelAfterTimeout => Phase::Cancel(ticket, None),
         };
     }
@@ -633,6 +710,141 @@ impl Owner {
         self.phase = Phase::Closed(pcm);
     }
 
+    /// Holds the owner-side Close poll while the runner retires its
+    /// editor on its own: every tick only observes until the original
+    /// plugin child is naturally gone and the test-owned container is
+    /// empty, then re-verifies the pinned owner/retirement and every
+    /// safety condition before the one deliberate destruction — any
+    /// mismatch, reuse suspicion, or timeout fails without destroying.
+    fn advance_close_loss_await(&mut self, pcm: u64) {
+        let tick = self.tick;
+        let waiting = {
+            let Phase::CloseLossAwait { child, at, .. } = &self.phase else {
+                unreachable!()
+            };
+            let observation = oschild::observe(self.parent);
+            let waiting = oschild::inventory(*child).alive || !observation.children.is_empty();
+            if waiting {
+                assert!(
+                    at.elapsed() < DEFAULT_RETIREMENT_TIMEOUT,
+                    "plugin child did not exit naturally inside the existing retirement budget;                      no destruction performed"
+                );
+                eprintln!("close-loss awaiting child exit tick={tick} pcm={pcm}");
+            }
+            waiting
+        };
+        if waiting {
+            return;
+        }
+        let Phase::CloseLossAwait {
+            ticket,
+            child,
+            owner,
+            retirement,
+            request,
+            at,
+        } = std::mem::replace(&mut self.phase, Phase::Shutdown)
+        else {
+            unreachable!()
+        };
+        assert!(
+            at.elapsed() < DEFAULT_RETIREMENT_TIMEOUT,
+            "close-loss evidence gathering exceeded the existing retirement budget;              no destruction performed"
+        );
+        let container = self.parent;
+        let observation = oschild::observe(container);
+        assert!(observation.supported && observation.children.is_empty());
+        assert_eq!(
+            self.issuer.retiring.get(),
+            Some(retirement),
+            "issuer ledger no longer holds the pinned retirement; not destroying"
+        );
+        assert_eq!(
+            self.issuer
+                .surface
+                .lease_retirement(self.issuer.lease)
+                .unwrap(),
+            Some(retirement),
+            "surface ledger no longer holds the pinned retirement; not destroying"
+        );
+        let facts = oschild::inventory(container);
+        assert_eq!(
+            facts.parent,
+            Some(owner),
+            "container owner changed since the pre-close evidence; not destroying"
+        );
+        let owner_facts = oschild::inventory(owner);
+        assert!(facts.alive && owner_facts.alive);
+        assert_eq!(
+            facts.class_name.as_deref().unwrap(),
+            "RuviformSlotContainer"
+        );
+        assert_ne!(observation.caller_thread, 0);
+        assert_eq!(observation.caller_thread, observation.container_thread);
+        for item in [&facts, &owner_facts] {
+            assert_eq!(item.process_id, Some(std::process::id()));
+            assert_eq!(item.thread_id, Some(observation.caller_thread));
+        }
+        eprintln!(
+            "close-loss destroying empty container tick={tick} pcm={pcm} token={retirement:?}"
+        );
+        destroy_test_container(owner, container);
+        self.phase = Phase::CloseLossPoll {
+            ticket,
+            child,
+            retirement,
+            request,
+        };
+    }
+
+    /// After the one deliberate destruction the owner-side poll proceeds
+    /// normally — the events are never drained ahead of it.
+    fn advance_close_loss_poll(&mut self, pcm: u64) {
+        let tick = self.tick;
+        let Phase::CloseLossPoll {
+            ticket,
+            child,
+            retirement,
+            request,
+        } = &mut self.phase
+        else {
+            unreachable!()
+        };
+        let (child, retirement, prior) = (*child, *retirement, *request);
+        let Poll::Ready(receipt) = self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap()
+        else {
+            eprintln!("close-loss poll pending tick={tick} pcm={pcm}");
+            return;
+        };
+        eprintln!("close-loss tick={tick} pcm={pcm} {receipt:?}");
+        assert!(receipt.belongs_to(&self.target));
+        assert_eq!(receipt.instance, self.handle);
+        assert_eq!(receipt.session, self.target.id());
+        assert_eq!(receipt.operation, L1GuiOp::Close);
+        assert!(receipt.request > prior);
+        assert_eq!(receipt.outcome, L1GuiOutcome::Applied);
+        assert_eq!(
+            receipt.retirement,
+            Some(Err(EditorOpError::WindowLost)),
+            "the pre-collection container loss must surface as WindowLost, never as Detached"
+        );
+        assert_eq!(
+            self.issuer.confirmed_failure.get(),
+            Some((retirement, EditorOpError::WindowLost)),
+            "the confirmed failure must name the pinned retirement exactly"
+        );
+        assert_eq!(self.issuer.attempts.get(), 1);
+        self.sessions.drive_l1_gui(&mut self.host);
+        assert_eq!(
+            self.issuer.attempts.get(),
+            1,
+            "a released reservation must not retry"
+        );
+        assert!(!oschild::inventory(child).alive);
+        assert!(!oschild::inventory(self.parent).alive);
+        self.phase = Phase::Closed(pcm);
+    }
+
     fn advance(&mut self) -> bool {
         self.tick += 1;
         let tick = self.tick;
@@ -684,6 +896,8 @@ impl Owner {
                 self.after_layout(child, completed, request, pcm);
             }
             Phase::Resizing { .. } => self.poll_resize(pcm),
+            Phase::CloseLossAwait { .. } => self.advance_close_loss_await(pcm),
+            Phase::CloseLossPoll { .. } => self.advance_close_loss_poll(pcm),
             Phase::Closing(ticket, hwnd) => {
                 if let Poll::Ready(receipt) =
                     self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap()
@@ -870,6 +1084,18 @@ fn vst3_cancel_after_timeout() {
 #[ignore = "requires an isolated Windows desktop and stock CLAP l1-runner"]
 fn clap_cancel_after_timeout() {
     run(PluginFormat::Clap, Scenario::CancelAfterTimeout);
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop and stock VST3 l1-runner"]
+fn vst3_container_loss_before_close_poll() {
+    run(PluginFormat::Vst3, Scenario::ContainerLossBeforeClosePoll);
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop and stock CLAP l1-runner"]
+fn clap_container_loss_before_close_poll() {
+    run(PluginFormat::Clap, Scenario::ContainerLossBeforeClosePoll);
 }
 
 /// Shared harness for the single-slot real-window owner cases: creates
