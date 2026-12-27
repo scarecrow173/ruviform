@@ -4919,6 +4919,15 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
             })
     }
 
+    fn can_focus_docked_gui(&mut self) -> bool {
+        // onFocus is part of IPlugView itself, independent of canResize.
+        self.gui_attached && self.view.is_some()
+    }
+
+    fn can_toggle_docked_gui(&mut self) -> bool {
+        self.gui_attached && self.view.is_some() && self.gui_parent.is_some()
+    }
+
     /// `set_gui_size` → `canResize` gate → `checkSizeConstraint` →
     /// `onSize` — the plugin is asked whether it can resize, its
     /// constraint hook may adjust the rect, and `onSize` carries the
@@ -6191,8 +6200,11 @@ mod tests {
         let mut a = plugin_with_view(&view);
         let mut b = plugin_with_view(&other);
         assert!(!a.control.can_resize_docked_gui());
+        assert!(!a.control.can_focus_docked_gui());
+        assert!(!a.control.can_toggle_docked_gui());
         a.control.gui_attached = true;
         b.control.gui_attached = true;
+        assert!(b.control.can_focus_docked_gui());
         assert!(a.control.can_resize_docked_gui());
         assert!(!b.control.can_resize_docked_gui());
         assert!(view.events.borrow().is_empty() && other.events.borrow().is_empty());

@@ -3713,17 +3713,7 @@ impl L1Instance {
         }
         self.drain_endpoint_channels();
         self.validate_wire_target()?;
-        self.validate_wire_mechanism(cmd)?;
-        // A failed hook can still mutate editor state. Only a confirmed
-        // Close re-enables quiesced capture.
-        if matches!(cmd, wire::Command::OpenGui { .. }) {
-            self.editor_exposure = if self.gui_reserved() {
-                EditorExposure::Managed
-            } else {
-                EditorExposure::Unmanaged
-            };
-        }
-        Ok(())
+        self.validate_wire_mechanism(cmd)
     }
 
     pub(crate) fn begin_gui(
@@ -3735,7 +3725,14 @@ impl L1Instance {
             return Err(HostError::InvalidHandle);
         }
         self.prepare_command(&cmd)?;
-        self.child.begin_gui_request(self.instance, cmd)
+        let opening = matches!(cmd, wire::Command::OpenGui { .. });
+        let pending = self.child.begin_gui_request(self.instance, cmd)?;
+        // Only an enqueued Open can reach a hook. Even a refusal after
+        // that point may mutate state, so keep the fence until Close.
+        if opening {
+            self.editor_exposure = EditorExposure::Managed;
+        }
+        Ok(pending)
     }
 
     pub(crate) fn acknowledge_close(&mut self) {
@@ -3834,6 +3831,9 @@ impl L1Instance {
             _ => None,
         };
         let close_editor = matches!(&cmd, wire::Command::CloseGui);
+        if matches!(cmd, wire::Command::OpenGui { .. }) {
+            self.editor_exposure = EditorExposure::Unmanaged;
+        }
         let result = self.request(cmd);
         if close_editor && matches!(&result, Ok(wire::Reply::Ok)) {
             self.acknowledge_close();
@@ -5115,6 +5115,39 @@ mod tests {
 
     fn detach_token_for_test() -> data::EndpointDetachToken {
         data::EndpointDetachToken::new(1, 0, 0, 1)
+    }
+
+    #[test]
+    fn unsent_open_invalidates_old_capture_but_allows_fresh_capture() {
+        let mut instance = L1Instance::test_fixture(LifecycleState::Processing, Some(512));
+        instance.child().test_set_hello_capabilities(
+            wire::WIRE_CAPABILITY_GUI_DOCKED | wire::WIRE_CAPABILITY_PARAMETER_SNAPSHOT,
+        );
+        // Driverless fixtures have separate leg and demux counters.
+        instance.shared.lock().instances[&0]
+            .capture_tracker()
+            .unwrap()
+            .arm(1);
+        let token = detach_token_for_test();
+        let _parts = instance.prepare_endpoint(512, 2, token).unwrap();
+        instance.prepare_quiesced_capture(token).unwrap();
+        let owner = Arc::new(AtomicBool::new(false));
+        instance.reserve_gui(&owner).unwrap();
+        let open = wire::Command::OpenGui {
+            mode: wire::OpenGuiMode::Docked,
+            parent: ruviform_plugin_core::ParentLease::new(1, 42),
+            size: ruviform_plugin_core::GuiSize {
+                width: 320.0,
+                height: 240.0,
+            },
+        };
+        assert!(matches!(
+            instance.begin_gui(&owner, open),
+            Err(HostError::Ipc)
+        ));
+        drop(owner);
+        assert!(instance.prepared_capture_nonce.is_none());
+        instance.prepare_quiesced_capture(token).unwrap();
     }
 
     /// One `L1Instance::process` block over mono planar views — the

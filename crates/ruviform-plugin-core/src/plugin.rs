@@ -829,6 +829,18 @@ pub trait ErasedControlPlugin: Send {
         false
     }
 
+    /// Whether this attachment has a focus notification hook. Delivery
+    /// can still be refused and does not prove OS keyboard focus.
+    fn can_focus_docked_gui(&mut self) -> bool {
+        false
+    }
+
+    /// Whether this attachment supports both hiding and showing the editor.
+    /// The adapter may recreate the native child when showing it again.
+    fn can_toggle_docked_gui(&mut self) -> bool {
+        false
+    }
+
     /// [`Plugin::descriptor`].
     fn descriptor(&self) -> PluginDescriptor;
     /// [`Plugin::params`].
@@ -1677,6 +1689,8 @@ mod tests {
     fn legacy_control_does_not_claim_docked_resize() {
         let mut control = ControlFaceFromSendErased(erase_sendable(SendGain));
         assert!(!control.can_resize_docked_gui());
+        assert!(!control.can_focus_docked_gui());
+        assert!(!control.can_toggle_docked_gui());
     }
 
     #[test]
