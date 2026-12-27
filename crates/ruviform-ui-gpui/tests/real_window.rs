@@ -34,9 +34,9 @@
 //! driver-lab evidence JSONL and panics with an
 //! `environment_blocked:` tag, a distinct classification from a
 //! GUI/test failure (the same verdict split the Issue #552
-//! `os_input::preflight` lanes use — this lane injects no OS input,
-//! so the preflight itself does not apply). This target is gated on
-//! `real-scenario`, which `gpui-test` deliberately does not enable
+//! `os_input::preflight` lanes use). The stories use semantic input,
+//! while the Windows `real_os_input_*` tests inject OS input. This target
+//! is gated on `real-scenario`, which `gpui-test` deliberately does not enable
 //! (the test platform stubs OS capture), so it runs as an
 //! auxiliary lane: `mise run test-ui-real-scenario` (manual, never
 //! CI — Windows interactive desktop) or
@@ -52,10 +52,10 @@ mod application;
 mod receipts;
 #[path = "real_window/semantic_tree.rs"]
 mod semantic_tree;
+#[path = "real_window/session.rs"]
+mod session;
 
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use std::sync::{Mutex, MutexGuard};
 
 use ruviform_ui::behavior::{
     CommandIntent, CommandPhase, CommandReceipt, DetachPolicy, ValueDescriptor,
@@ -136,11 +136,7 @@ fn run_story_session(
     scale_factor: f64,
     body: impl FnOnce(&mut RealOsGuiTest, WindowId, ScenarioTarget) -> Result<(), ScenarioError>,
 ) {
-    // Surface gpui/wgpu platform logs when RUST_LOG is set — the
-    // real-window lane depends on the host GPU/X11 stack, so CI
-    // failures need the renderer's own diagnostics, not just the
-    // capture verdict.
-    let _ = env_logger::builder().is_test(false).try_init();
+    let _session = session::begin();
     let base = resolve_theme(theme_name);
     let themed = base.with_scale(ScaleContext {
         scale_factor,
@@ -875,9 +871,7 @@ fn begin_rows(intents: &[ruviform_ui_test::MintedIntent]) -> Vec<(String, f64, b
 /// honestly unclaimed.
 #[test]
 fn real_os_input_scenario() {
-    #[cfg(windows)]
-    let _real_os_input_guard = real_os_input_lock();
-    let _ = env_logger::builder().is_test(false).try_init();
+    let _session = session::begin();
     let view = ViewInstanceId::new(313).expect("nonzero");
     let mut epochs = AttachEpochAllocator::new();
     let mut host = ViewHost::new(view, epochs.mint());
@@ -920,24 +914,11 @@ fn real_os_input_scenario() {
     }
 }
 
-/// Same-process exclusion for real OS input tests on Windows. Cargo's
-/// default parallel test threads otherwise let two foreground-targeted
-/// windows race each other; the canonical lane also passes
-/// `--test-threads=1` so the serialization is visible at the command
-/// line, not only implicit in this guard. Non-Windows builds do not
-/// inject input, so they do not acquire this guard.
-#[cfg(windows)]
-fn real_os_input_lock() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 #[cfg(windows)]
 #[test]
 #[expect(clippy::too_many_lines)]
 fn real_os_input_widget() {
-    let _real_os_input_guard = real_os_input_lock();
+    let _session = session::begin();
     let fixture: Value = serde_json::from_str(include_str!(
         "../../ruviform-ui-test/fixtures/driver-lab/parity/input-command.json"
     ))
@@ -1126,7 +1107,7 @@ const OS_AIM_TOLERANCE_PX: i32 = 2;
 #[cfg(windows)]
 #[test]
 fn real_os_input_button_table() {
-    let _real_os_input_guard = real_os_input_lock();
+    let _session = session::begin();
     let fixture: Value = serde_json::from_str(include_str!(
         "../../ruviform-ui-test/fixtures/driver-lab/parity/selection-command.json"
     ))
@@ -2415,7 +2396,7 @@ fn os_input_receipt_leg(
 #[cfg(windows)]
 #[test]
 fn real_os_input_button_table_keyboard() {
-    let _guard = real_os_input_lock();
+    let _session = session::begin();
     let fx: Value = serde_json::from_str(include_str!(
         "../../ruviform-ui-test/fixtures/driver-lab/parity/selection-command.json"
     ))
@@ -2511,7 +2492,7 @@ fn real_os_input_button_table_keyboard() {
 #[cfg(windows)]
 #[test]
 fn real_os_input_text_area() {
-    let _guard = real_os_input_lock();
+    let _session = session::begin();
     let view = ViewInstanceId::new(1352).unwrap();
     let mut epochs = AttachEpochAllocator::new();
     let mounts = (0..2)
@@ -2730,7 +2711,7 @@ fn drive_text_area(
 #[cfg(windows)]
 #[test]
 fn real_os_input_reconcile_drag() {
-    let _guard = real_os_input_lock();
+    let _session = session::begin();
     let view = ViewInstanceId::new(1399).unwrap();
     let mut host = ViewHost::new(view, AttachEpochAllocator::new().mint());
     host.mount(os_input_spec()).unwrap();
