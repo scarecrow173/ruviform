@@ -16,11 +16,8 @@
 //! burst cap) end in [`SupervisionEvent::GaveUp`], a separate
 //! vocabulary from [`HostError::Failed`].
 //!
-//! **Only the public `PluginHost` API is used** — `execute`,
-//! `try_recv_notification` and `lifecycle_state`. No `pub(crate)` L1
-//! machinery (`l1::`, `Route`/`Slot`/pool internals) is touched: that
-//! boundary is a design contract, not a compiler-enforced one, so this
-//! module's imports and its tests stay on the public surface.
+//! The supervisor accesses runners through `PluginHost`, including its
+//! crate-private exit check. Only poll drains failure notifications.
 //!
 //! **Drive contract:** the supervisor owns no host, thread, timer or
 //! async runtime — `poll(&mut host, now)` does all work synchronously
@@ -1256,6 +1253,9 @@ fn continue_monitor_termination(
     else {
         return;
     };
+    if host.observe_runner_exit(handle) {
+        return;
+    }
     let graceful = match Supervisor::cleanup_instance_monitored(host, handle, graceful_timeout) {
         Ok(()) | Err(HostError::InvalidHandle) => true,
         Err(_) => false,
@@ -1281,6 +1281,9 @@ fn continue_monitor_termination(
             process_death_confirmed: !co_residents_alive
                 && !matches!(impact, RunnerSharing::InProcess),
         });
+        return;
+    }
+    if host.observe_runner_exit(handle) {
         return;
     }
     if let Ok(kill_impact) = host.force_kill_runner(handle) {
@@ -2148,6 +2151,9 @@ impl Supervisor {
             };
             let evidence = gather_monitor_evidence(host, monitor, handle, now, host_ui_heartbeat);
             let evaluation = classify_monitor_evidence(monitor, &evidence, now);
+            if evaluation.terminal.is_some() && host.observe_runner_exit(handle) {
+                return;
+            }
             let key = health_key(evaluation.status);
             let changed = key != monitor.status_key;
             monitor.status = evaluation.status;
@@ -2623,6 +2629,9 @@ impl Supervisor {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{ChildStdin, Command, ExitStatus, Stdio};
+
     use ruviform_audio_core::SampleRate;
     use ruviform_plugin_core::{
         BufferView, BufferViewMut, EventList, FailureCause, ParamInfo, PluginDescriptor,
@@ -4077,6 +4086,200 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    const PROBE_CHILD: &str = "RUVIFORM_RF1906_PROBE_CHILD";
+
+    #[test]
+    fn probe_stdin_child() {
+        if std::env::var(PROBE_CHILD).as_deref() != Ok("1") {
+            return;
+        }
+        writeln!(std::io::stdout(), "\nRF1906_READY").unwrap();
+        std::io::stdout().flush().unwrap();
+        std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ProbeExit {
+        BeforeExpiry,
+        DuringDetach,
+        Live,
+    }
+
+    struct Reap(std::sync::Arc<L1Child>);
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            self.0.test_reap_child();
+        }
+    }
+
+    fn spawn_probe_child() -> (
+        std::sync::Arc<L1Child>,
+        Reap,
+        ChildStdin,
+        std::thread::JoinHandle<()>,
+        std::sync::mpsc::Receiver<crate::l1::DriverCmd>,
+    ) {
+        let child = L1Child::test_fixture(0);
+        let sink = child.test_install_sink_driver();
+        let mut process = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "supervisor::tests::probe_stdin_child",
+                "--nocapture",
+            ])
+            .env(PROBE_CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = process.stdin.take().unwrap();
+        let stdout = process.stdout.take().unwrap();
+        child.test_install_child(process);
+        let cleanup = Reap(child.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stdout_thread = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if line == "RF1906_READY" {
+                    let _ = tx.send(());
+                }
+            }
+        });
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("child ready marker");
+        assert_eq!(child.test_try_wait_child(), Ok(None));
+        (child, cleanup, stdin, stdout_thread, sink)
+    }
+
+    fn monitored_probe_fixture(
+        child: &std::sync::Arc<L1Child>,
+    ) -> (PluginHost, PluginHandle, Supervisor, SupervisedId, Instant) {
+        let instance = L1Instance::test_fixture_on(child, 0, LifecycleState::Processing, Some(512));
+        let mut host = PluginHost::new();
+        let handle = host.mint_l1_fixture_for_test(instance);
+        let mut sup = supervisor();
+        let mut entry = live_entry(handle);
+        entry.monitor = Some(MonitorState::new(
+            ResponsivenessPolicy {
+                probe_interval: Duration::from_millis(5),
+                probe_timeout: Duration::from_millis(10),
+                audio_timeout: None,
+                ..ResponsivenessPolicy::default()
+            },
+            Duration::from_secs(1),
+        ));
+        let id = SupervisedId(0);
+        sup.entries.insert(id, entry);
+        (host, handle, sup, id, Instant::now())
+    }
+
+    fn probe_at_expiry(exit_mode: ProbeExit) -> Vec<FaultAttribution> {
+        let (child, cleanup, stdin, stdout_thread, _sink) = spawn_probe_child();
+        let mut stdin = Some(stdin);
+        let wait_eof_exit = |stdin: ChildStdin| -> ExitStatus {
+            drop(stdin);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(status) = child.test_try_wait_child().unwrap() {
+                    assert!(status.success(), "exit: {status:?}");
+                    return status;
+                }
+                assert!(Instant::now() < deadline, "child did not exit on EOF");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        let (mut host, handle, mut sup, id, start) = monitored_probe_fixture(&child);
+        let _ = sup.poll(&mut host, start);
+        assert!(
+            sup.entries[&id]
+                .monitor
+                .as_ref()
+                .is_some_and(|monitor| monitor.command_probe.is_some())
+        );
+        assert_eq!(child.test_waiter_count(), 1);
+
+        let exit_status = if exit_mode == ProbeExit::BeforeExpiry {
+            Some(wait_eof_exit(stdin.take().expect("probe child stdin")))
+        } else {
+            assert_eq!(child.test_try_wait_child(), Ok(None));
+            None
+        };
+        let events = sup.poll(&mut host, start + Duration::from_millis(20));
+        let termination_faults = events
+            .iter()
+            .filter_map(|event| match event {
+                SupervisionEvent::TerminationRequested { fault, .. } => Some(*fault),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        if exit_mode == ProbeExit::BeforeExpiry {
+            assert!(events.is_empty(), "+20ms events: {events:?}");
+            assert_eq!(child.test_waiter_count(), 0);
+            assert!(child.observe_process_exit());
+            assert_eq!(sup.unwatch(id), Some(handle));
+            let events = sup.poll(&mut host, start + Duration::from_millis(21));
+            let status = exit_status.expect("before-expiry exit status");
+            assert!(matches!(
+                events.as_slice(),
+                [SupervisionEvent::Unsupervised {
+                    notification: HostNotification::InstanceFailed {
+                        handle: actual,
+                        exit,
+                        cause: FailureCause::ExitObserved,
+                    },
+                }] if *actual == handle && exit.code == status.code() && exit.signal.is_none()
+            ));
+            assert!(
+                sup.poll(&mut host, start + Duration::from_millis(22))
+                    .is_empty()
+            );
+        } else {
+            assert!(
+                sup.poll(&mut host, start + Duration::from_millis(21))
+                    .is_empty()
+            );
+            wait_eof_exit(stdin.take().expect("probe child stdin"));
+            if exit_mode == ProbeExit::DuringDetach {
+                let events = sup.poll(&mut host, start + Duration::from_millis(1021));
+                assert!(events.is_empty(), "+1021ms events: {events:?}");
+                let events = sup.poll(&mut host, start + Duration::from_millis(1022));
+                assert!(matches!(
+                    events.as_slice(),
+                    [SupervisionEvent::AttemptFailed { id: actual, .. }] if *actual == id
+                ));
+            }
+        }
+
+        drop(cleanup);
+        let reaped = child.test_try_wait_child().unwrap().unwrap();
+        assert!(reaped.success());
+        stdout_thread.join().unwrap();
+        termination_faults
+    }
+
+    #[test]
+    fn monitor_probe_os_exit_before_driver_observation() {
+        assert_eq!(probe_at_expiry(ProbeExit::BeforeExpiry), vec![]);
+    }
+
+    #[test]
+    fn monitor_probe_os_exit_during_detach() {
+        assert_eq!(
+            probe_at_expiry(ProbeExit::DuringDetach),
+            vec![FaultAttribution::CommandIpc]
+        );
+    }
+
+    #[test]
+    fn monitor_probe_os_exit_live_control() {
+        assert_eq!(
+            probe_at_expiry(ProbeExit::Live),
+            vec![FaultAttribution::CommandIpc]
+        );
     }
 
     /// The in-flight probe half of transport-loss evidence: a probe

@@ -1951,7 +1951,8 @@ fn editor_state_round_trips_twice_over_dedicated_l1() {
     let a = [0.5_f32; FRAMES];
     let inputs = [&a[..], &a[..]];
     let input = PlanarBufferView::new(&inputs).unwrap();
-    for _ in 0..2 {
+    for round in 1..=2 {
+        let before = host.audio_counters(handle).unwrap();
         let events = [fault_arm(0.5 / 9.0)];
         let mut left = [0.0; FRAMES];
         let mut right = [0.0; FRAMES];
@@ -1966,14 +1967,29 @@ fn editor_state_round_trips_twice_over_dedicated_l1() {
         )
         .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let changed = loop {
-            let current = snapshot(&mut host);
-            if current != original || std::time::Instant::now() >= deadline {
-                break current;
+        // SaveState can exclude a queued block. Wait for the child's reply first.
+        loop {
+            let current = host.audio_counters(handle).unwrap();
+            if current.completed_blocks > before.completed_blocks {
+                break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
-        assert_ne!(changed, original);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "round {round}: block timed out, before={before:?}, current={current:?}"
+            );
+            std::thread::yield_now();
+        }
+        let changed = snapshot(&mut host);
+        let after = host.audio_counters(handle).unwrap();
+        assert!(
+            after.submitted_blocks == before.submitted_blocks + 1
+                && after.completed_blocks == before.completed_blocks + 1
+                && after.child_rejected_completions == 0
+                && after.dropped_submits == 0
+                && after.terminal_inflight_abandoned == 0,
+            "round {round}: before={before:?}, after={after:?}"
+        );
+        assert_ne!(changed, original, "round {round}: {after:?}");
         host.execute(HostCommand::RestoreState {
             handle,
             bytes: original.clone(),
