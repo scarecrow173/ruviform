@@ -2503,6 +2503,10 @@ impl PluginHost {
         }
     }
 
+    pub(crate) fn observe_runner_exit(&self, handle: PluginHandle) -> bool {
+        matches!(self.slot(handle), Ok(Slot::OutOfProcess(instance)) if instance.child().observe_process_exit())
+    }
+
     /// Reports whether the handle currently shares its runner with
     /// other instances. The bundled co-resident count is a snapshot
     /// of registered instances, used for explicit impact reporting
