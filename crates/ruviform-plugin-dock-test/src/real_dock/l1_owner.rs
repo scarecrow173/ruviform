@@ -1,4 +1,11 @@
-//! Opt-in real Windows test. The app, not the orchestrator, owns the host.
+//! Opt-in real Windows tests. The GPUI app owns the host.
+//!
+//! Build the matching test plugin with `l1-runner`, then run each ignored
+//! `real_dock::l1_owner` case by exact name in a separate process with
+//! `--features real-dock --lib`. Set `RVF_TEST_EDITOR_HOLD_OPEN=1` only
+//! for `*_held_open`. For `*_stateful_owner`, run the test executable in
+//! the matching profile directory built by `mise run test-l1-c3-c5-fixtures`
+//! so it resolves that runner and its sibling fixture.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -185,7 +192,7 @@ struct Audio {
 }
 
 impl Audio {
-    fn start(mut endpoint: PluginEndpoint) -> Self {
+    fn start(mut endpoint: PluginEndpoint, mark_vst3: bool) -> Self {
         let observed = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let (done, stopped) = mpsc::channel();
@@ -194,6 +201,19 @@ impl Audio {
         std::thread::spawn(move || {
             let input = [&[0.25f32; 512][..], &[-0.25f32; 512][..]];
             let view = PlanarBufferView::new(&input).unwrap();
+            // C3 stores the plain Fault value. 0.5 is in its inert range.
+            let marker = [PluginEvent::new(
+                0,
+                EventKind::ParamValue(ParamEvent {
+                    param_id: ParamId(0),
+                    value: ParamValue::new(0.5 / 9.0).unwrap(),
+                }),
+            )];
+            let events = if mark_vst3 {
+                EventList::new(&marker, 512).unwrap()
+            } else {
+                EventList::empty(512)
+            };
             while !halt.load(Ordering::Relaxed) {
                 let (mut left, mut right) = ([0f32; 512], [0f32; 512]);
                 let mut channels = [&mut left[..], &mut right[..]];
@@ -202,7 +222,7 @@ impl Audio {
                     .process_with_provenance(
                         &[HostInput(&view)],
                         &mut [HostOutput(&mut out)],
-                        EventList::empty(512),
+                        events,
                         None,
                     )
                     .unwrap();
@@ -232,17 +252,27 @@ impl Drop for Audio {
 
 const EXTENTS: [(i32, i32); 2] = [(601, 347), (537, 311)];
 
-fn resize(index: usize) -> L1GuiOp {
-    let (width, height) = EXTENTS[index];
-    L1GuiOp::Resize(EditorSize {
-        width: width.into(),
-        height: height.into(),
-    })
+fn operation(index: usize) -> Option<L1GuiOp> {
+    const PRESENTATION: [L1GuiOp; 4] = [
+        L1GuiOp::Focus(true),
+        L1GuiOp::Focus(false),
+        L1GuiOp::Visibility(false),
+        L1GuiOp::Visibility(true),
+    ];
+    if let Some(&(width, height)) = EXTENTS.get(index) {
+        return Some(L1GuiOp::Resize(EditorSize {
+            width: width.into(),
+            height: height.into(),
+        }));
+    }
+    PRESENTATION.get(index - EXTENTS.len()).copied()
 }
 
 #[derive(Clone, Copy)]
 enum Scenario {
     Normal,
+    HeldOpen,
+    Stateful,
     CancelAfterTimeout,
     ContainerLossBeforeClosePoll,
 }
@@ -251,13 +281,13 @@ enum Phase {
     Warm,
     Cancel(L1GuiTicket, Option<CancelStart>),
     Opening(L1GuiTicket, Instant, u64, u64),
-    Attached {
+    Settling {
         child: EditorChild,
         pcm: u64,
         completed: usize,
         request: u64,
     },
-    Resizing {
+    Operating {
         ticket: L1GuiTicket,
         child: EditorChild,
         index: usize,
@@ -291,6 +321,12 @@ struct CancelStart {
     pcm: u64,
 }
 
+struct PendingSample {
+    ui: u64,
+    pcm: u64,
+    progressed: bool,
+}
+
 struct Owner {
     scenario: Scenario,
     baseline: (ParameterEnumerationStatus, Option<Vec<u8>>),
@@ -305,6 +341,7 @@ struct Owner {
     audio: Audio,
     phase: Phase,
     tick: u64,
+    pending_sample: Option<PendingSample>,
     _library: PluginLibrary,
 }
 
@@ -364,6 +401,12 @@ impl Owner {
         let mask = host.negotiated_gui_capabilities(handle).unwrap();
         assert_ne!(mask & wire::WIRE_CAPABILITY_GUI_DOCKED, 0);
         let baseline = Self::snapshot(&mut host, handle);
+        if matches!(scenario, Scenario::Stateful) {
+            assert!(baseline.1.is_some(), "build c3-fixture / c5-fixture");
+            if format == PluginFormat::Clap {
+                Self::restore(&mut host, handle, BOOKMARK);
+            }
+        }
         let endpoint = host
             .prepare_endpoint(
                 handle,
@@ -411,9 +454,13 @@ impl Owner {
             runner,
             parent,
             format,
-            audio: Audio::start(endpoint),
+            audio: Audio::start(
+                endpoint,
+                matches!(scenario, Scenario::Stateful) && format == PluginFormat::Vst3,
+            ),
             phase: Phase::Warm,
             tick: 0,
+            pending_sample: None,
             _library: library,
         }
     }
@@ -450,8 +497,33 @@ impl Owner {
             .then(|| child.clone())
     }
 
+    fn restore(host: &mut PluginHost, handle: PluginHandle, bytes: &[u8]) {
+        assert!(matches!(
+            host.execute(HostCommand::RestoreState {
+                handle,
+                bytes: bytes.to_vec(),
+            }),
+            Ok(HostReply::Ok)
+        ));
+    }
+
     fn finish(&mut self) {
         let handle = self.handle;
+        if matches!(self.scenario, Scenario::Stateful) {
+            let (registry, saved) = Self::snapshot(&mut self.host, handle);
+            assert_eq!(registry, self.baseline.0);
+            let saved = saved.unwrap();
+            let original = self.baseline.1.as_ref().unwrap();
+            assert_ne!(&saved, original);
+            match self.format {
+                PluginFormat::Clap => assert_eq!(saved, BOOKMARK),
+                PluginFormat::Vst3 => {
+                    assert_eq!(saved.len(), 48);
+                    assert_eq!(&saved[12..20], &0.5f64.to_le_bytes());
+                }
+            }
+            Self::restore(&mut self.host, handle, original);
+        }
         assert_eq!(Self::snapshot(&mut self.host, handle), self.baseline);
         self.sessions.end_session(self.target.id()).unwrap();
         for command in [
@@ -513,31 +585,32 @@ impl Owner {
     }
 
     fn after_layout(&mut self, child: EditorChild, completed: usize, request: u64, pcm: u64) {
-        assert!(matches!(
-            self.sessions.session(self.target.id()).unwrap().state(),
-            EditorSessionState::Attached {
-                mode: AttachMode::Docked
-            }
-        ));
-        let expected = completed.checked_sub(1).map(|i| EXTENTS[i]);
-        assert_eq!(self.child(expected), child);
-        Self::pixels(self.format, child.hwnd);
-        if completed < EXTENTS.len() {
-            let op = resize(completed);
+        if operation(completed) != Some(L1GuiOp::Visibility(true)) {
+            assert!(matches!(
+                self.sessions.session(self.target.id()).unwrap().state(),
+                EditorSessionState::Attached {
+                    mode: AttachMode::Docked
+                }
+            ));
+            let expected = completed
+                .checked_sub(1)
+                .and_then(|i| EXTENTS.get(i))
+                .copied();
+            assert_eq!(self.child(expected), child);
+            Self::pixels(self.format, child.hwnd);
+        }
+        if let Some(op) = operation(completed) {
             let ticket = self
                 .sessions
                 .submit_l1_gui(&mut self.host, &self.target, op)
-                .expect("live dock resize");
+                .expect("live dock operation");
             assert!(matches!(
                 self.sessions
                     .submit_l1_gui(&mut self.host, &self.target, op),
                 Err(EditorSessionError::SessionBusy)
             ));
-            eprintln!(
-                "resize submit index={completed} tick={} pcm={pcm}",
-                self.tick
-            );
-            self.phase = Phase::Resizing {
+            eprintln!("submit {op:?} tick={} pcm={pcm}", self.tick);
+            self.phase = Phase::Operating {
                 ticket,
                 child,
                 index: completed,
@@ -545,48 +618,39 @@ impl Owner {
                 tick: self.tick,
                 pcm,
             };
+        } else if matches!(self.scenario, Scenario::ContainerLossBeforeClosePoll) {
+            let (owner, slot) = self.verify_pre_close(&child);
+            let at = Instant::now();
+            let ticket = self
+                .sessions
+                .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
+                .unwrap();
+            let retirement = self
+                .issuer
+                .retiring
+                .get()
+                .expect("the Close send must begin the exact retirement");
+            assert_eq!(retirement.slot(), slot);
+            assert_eq!(retirement.lease(), self.issuer.lease);
+            self.phase = Phase::CloseLossAwait {
+                ticket,
+                child: child.hwnd,
+                owner,
+                retirement,
+                request,
+                at,
+            };
         } else {
-            for op in [L1GuiOp::Focus(true), L1GuiOp::Visibility(false)] {
-                assert!(matches!(
-                    self.sessions
-                        .submit_l1_gui(&mut self.host, &self.target, op),
-                    Err(EditorSessionError::Ops(EditorOpError::Unsupported))
-                ));
-            }
-            if matches!(self.scenario, Scenario::ContainerLossBeforeClosePoll) {
-                let (owner, slot) = self.verify_pre_close(&child);
-                let at = Instant::now();
-                let ticket = self
-                    .sessions
-                    .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
-                    .unwrap();
-                let retirement = self
-                    .issuer
-                    .retiring
-                    .get()
-                    .expect("the Close send must begin the exact retirement");
-                assert_eq!(retirement.slot(), slot);
-                assert_eq!(retirement.lease(), self.issuer.lease);
-                self.phase = Phase::CloseLossAwait {
-                    ticket,
-                    child: child.hwnd,
-                    owner,
-                    retirement,
-                    request,
-                    at,
-                };
-            } else {
-                let ticket = self
-                    .sessions
-                    .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
-                    .unwrap();
-                self.phase = Phase::Closing(ticket, child.hwnd);
-            }
+            let ticket = self
+                .sessions
+                .submit_l1_gui(&mut self.host, &self.target, L1GuiOp::Close)
+                .unwrap();
+            self.phase = Phase::Closing(ticket, child.hwnd);
         }
     }
 
-    fn poll_resize(&mut self, pcm: u64) {
-        let Phase::Resizing {
+    fn poll_operation(&mut self, pcm: u64) {
+        let Phase::Operating {
             ticket,
             child,
             index,
@@ -600,24 +664,81 @@ impl Owner {
         let tick = self.tick;
         let Poll::Ready(receipt) = self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap()
         else {
-            eprintln!("resize pending index={index} tick={tick} pcm={pcm}");
+            eprintln!("pending index={index} tick={tick} pcm={pcm}");
             return;
         };
-        eprintln!("resize ack tick={tick} pcm={pcm} {receipt:?}");
+        eprintln!("ack tick={tick} pcm={pcm} {receipt:?}");
+        assert!(receipt.completes(ticket));
         assert!(receipt.belongs_to(&self.target));
         assert_eq!(receipt.session, self.target.id());
         assert_eq!(receipt.instance, self.handle);
-        assert_eq!(receipt.operation, resize(*index));
+        assert_eq!(Some(receipt.operation), operation(*index));
         assert!(receipt.request > *request);
         assert_eq!(receipt.outcome, L1GuiOutcome::Applied);
         assert!(self.sessions.poll_l1_gui(&mut self.host, ticket).is_err());
         assert!(tick > *t0 && pcm > *p0);
-        self.phase = Phase::Attached {
-            child: *child,
-            completed: *index + 1,
+        let child = *child;
+        let completed = *index + 1;
+        let child = self.observe_operation(child, receipt.operation);
+        self.phase = Phase::Settling {
+            child,
+            completed,
             request: receipt.request,
             pcm,
         };
+    }
+
+    fn observe_operation(&self, child: EditorChild, op: L1GuiOp) -> EditorChild {
+        match op {
+            L1GuiOp::Focus(focused) => {
+                let facts =
+                    Self::visible_child(self.parent, self.runner, self.format, None).unwrap();
+                assert_eq!(EditorChild::from_observation(&facts), Some(child));
+                assert!(facts.title.ends_with(if focused { "f:1" } else { "f:0" }));
+                if focused {
+                    let focus = osoccl::gui_thread_input_state(child.hwnd).focus;
+                    eprintln!("OS focus={focus:?} editor={}", child.hwnd);
+                    assert_eq!(focus, Some(child.hwnd));
+                }
+            }
+            L1GuiOp::Visibility(false) => {
+                assert_eq!(
+                    self.sessions.session(self.target.id()).unwrap().state(),
+                    EditorSessionState::Hidden {
+                        mode: AttachMode::Docked
+                    }
+                );
+                let obs = oschild::observe(self.parent);
+                match self.format {
+                    PluginFormat::Vst3 => {
+                        assert!(obs.children.is_empty());
+                        assert!(!oschild::inventory(child.hwnd).alive);
+                    }
+                    PluginFormat::Clap => {
+                        let hidden = unique_editor_child(
+                            obs.children.iter().filter(|c| c.hwnd == child.hwnd),
+                        )
+                        .unwrap();
+                        assert_eq!(EditorChild::from_observation(hidden), Some(child));
+                        assert!(hidden.attach.alive && !hidden.attach.visible);
+                    }
+                }
+            }
+            L1GuiOp::Visibility(true) => {
+                let shown = self.child(None);
+                match self.format {
+                    PluginFormat::Vst3 => {
+                        assert_eq!(shown.thread_id, child.thread_id);
+                        assert_eq!(shown.generation, child.generation + 1);
+                    }
+                    PluginFormat::Clap => assert_eq!(shown, child),
+                }
+                return shown;
+            }
+            L1GuiOp::Resize(_) => {}
+            _ => unreachable!(),
+        }
+        child
     }
 
     fn submit_open(&mut self, tick: u64, pcm: u64) {
@@ -632,10 +753,80 @@ impl Owner {
             .unwrap();
         eprintln!("submit {:?} tick={tick} pcm={pcm}", start.elapsed());
         self.phase = match self.scenario {
-            Scenario::Normal | Scenario::ContainerLossBeforeClosePoll => {
-                Phase::Opening(ticket, start, tick, pcm)
-            }
+            Scenario::Normal
+            | Scenario::HeldOpen
+            | Scenario::Stateful
+            | Scenario::ContainerLossBeforeClosePoll => Phase::Opening(ticket, start, tick, pcm),
             Scenario::CancelAfterTimeout => Phase::Cancel(ticket, None),
+        };
+    }
+
+    fn poll_open(&mut self, state: EditorSessionState, pcm: u64, heartbeats: u64) {
+        let Phase::Opening(ticket, start, t0, p0) = &mut self.phase else {
+            unreachable!()
+        };
+        let EditorSessionState::Creating { request } = state else {
+            panic!("unexpected state before Open completion: {state:?}")
+        };
+        let tick = self.tick;
+        let Poll::Ready(receipt) = self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap()
+        else {
+            assert_eq!(
+                self.sessions.session(self.target.id()).unwrap().state(),
+                state
+            );
+            if matches!(self.scenario, Scenario::HeldOpen) {
+                let first = self.pending_sample.get_or_insert(PendingSample {
+                    ui: heartbeats,
+                    pcm,
+                    progressed: false,
+                });
+                first.progressed |= heartbeats > first.ui && pcm > first.pcm;
+            }
+            eprintln!("pending {state:?} tick={tick} pcm={pcm} ui={heartbeats}");
+            return;
+        };
+        if matches!(self.scenario, Scenario::HeldOpen) {
+            assert!(start.elapsed() >= Duration::from_millis(1500));
+            let observed =
+                Self::visible_child(self.parent, self.runner, self.format, None).unwrap();
+            assert!(
+                observed.title.ends_with("|held"),
+                "missing fixture hold marker"
+            );
+            assert!(
+                self.pending_sample
+                    .as_ref()
+                    .is_some_and(|sample| sample.progressed),
+                "no UI command and PCM progress between Pending polls"
+            );
+        }
+        eprintln!(
+            "open {:?} tick={tick} pcm={pcm} {receipt:?}",
+            start.elapsed()
+        );
+        assert!(receipt.completes(ticket));
+        assert!(receipt.belongs_to(&self.target));
+        assert_eq!(receipt.instance, self.handle);
+        assert_eq!(receipt.session, self.target.id());
+        assert_eq!(receipt.request, request);
+        assert_eq!(receipt.operation, L1GuiOp::OpenDocked(editor_size()));
+        assert_eq!(receipt.mode, AttachMode::Docked);
+        let L1GuiOutcome::Opened(caps) = receipt.outcome else {
+            panic!("open failed")
+        };
+        assert_eq!(receipt.capabilities, Some(caps));
+        assert_eq!(caps.dock, ruviform_plugin_host::Support::Supported);
+        assert_eq!(caps.resize, ruviform_plugin_host::Support::Supported);
+        assert_eq!(caps.focus, ruviform_plugin_host::Support::Supported);
+        assert_eq!(caps.hide_show, ruviform_plugin_host::Support::Supported);
+        assert!(tick > *t0 && pcm > *p0);
+        assert!(self.sessions.poll_l1_gui(&mut self.host, ticket).is_err());
+        self.phase = Phase::Settling {
+            child: self.child(None),
+            pcm,
+            completed: 0,
+            request,
         };
     }
 
@@ -680,6 +871,7 @@ impl Owner {
             "cancel {:?} tick={tick} pcm={pcm} {receipt:?}",
             cancel.at.elapsed()
         );
+        assert!(receipt.completes(ticket));
         assert!(receipt.belongs_to(&self.target));
         assert_eq!(receipt.instance, self.handle);
         assert_eq!(receipt.session, self.target.id());
@@ -817,6 +1009,7 @@ impl Owner {
             return;
         };
         eprintln!("close-loss tick={tick} pcm={pcm} {receipt:?}");
+        assert!(receipt.completes(ticket));
         assert!(receipt.belongs_to(&self.target));
         assert_eq!(receipt.instance, self.handle);
         assert_eq!(receipt.session, self.target.id());
@@ -845,7 +1038,7 @@ impl Owner {
         self.phase = Phase::Closed(pcm);
     }
 
-    fn advance(&mut self) -> bool {
+    fn advance(&mut self, heartbeats: u64) -> bool {
         self.tick += 1;
         let tick = self.tick;
         let pcm = self.audio.observed.load(Ordering::Relaxed);
@@ -858,35 +1051,8 @@ impl Owner {
         match &mut self.phase {
             Phase::Warm if pcm >= 10 => self.submit_open(tick, pcm),
             Phase::Cancel(..) => self.advance_cancel(state, pcm),
-            Phase::Opening(ticket, start, t0, p0) => {
-                assert!(matches!(state, EditorSessionState::Creating { .. }));
-                let poll = self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap();
-                if let Poll::Ready(receipt) = poll {
-                    eprintln!(
-                        "open {:?} tick={tick} pcm={pcm} {receipt:?}",
-                        start.elapsed()
-                    );
-                    assert_eq!(receipt.instance, handle);
-                    assert!(receipt.belongs_to(&self.target));
-                    assert_eq!(receipt.session, self.target.id());
-                    let L1GuiOutcome::Opened(caps) = receipt.outcome else {
-                        panic!("open failed")
-                    };
-                    assert_eq!(caps.dock, ruviform_plugin_host::Support::Supported);
-                    assert!(tick > *t0 && pcm > *p0);
-                    assert!(self.sessions.poll_l1_gui(&mut self.host, ticket).is_err());
-                    assert_eq!(caps.resize, ruviform_plugin_host::Support::Supported);
-                    self.phase = Phase::Attached {
-                        child: self.child(None),
-                        pcm,
-                        completed: 0,
-                        request: receipt.request,
-                    };
-                } else {
-                    eprintln!("pending {state:?} tick={tick} pcm={pcm}");
-                }
-            }
-            Phase::Attached {
+            Phase::Opening(..) => self.poll_open(state, pcm, heartbeats),
+            Phase::Settling {
                 child,
                 pcm: opened,
                 completed,
@@ -895,7 +1061,7 @@ impl Owner {
                 let (child, completed, request) = (*child, *completed, *request);
                 self.after_layout(child, completed, request, pcm);
             }
-            Phase::Resizing { .. } => self.poll_resize(pcm),
+            Phase::Operating { .. } => self.poll_operation(pcm),
             Phase::CloseLossAwait { .. } => self.advance_close_loss_await(pcm),
             Phase::CloseLossPoll { .. } => self.advance_close_loss_poll(pcm),
             Phase::Closing(ticket, hwnd) => {
@@ -903,6 +1069,7 @@ impl Owner {
                     self.sessions.poll_l1_gui(&mut self.host, ticket).unwrap()
                 {
                     eprintln!("close tick={tick} pcm={pcm} {receipt:?}");
+                    assert!(receipt.completes(ticket));
                     assert_eq!(receipt.outcome, L1GuiOutcome::Applied);
                     assert!(receipt.belongs_to(&self.target));
                     assert_eq!(receipt.retirement, Some(Ok(L1GuiRetirement::Detached)));
@@ -927,10 +1094,14 @@ impl Owner {
     }
 }
 
+const BOOKMARK: &[u8] = b"RCE1\x10\x32\x54\x76\xef\xcd\xab\x89";
+
 fn run(format: PluginFormat, scenario: Scenario) {
     let view = ViewInstanceId::new(631).unwrap();
     let (tx, rx) = mpsc::channel();
     let (done, wait) = mpsc::channel();
+    let responses = Arc::new(AtomicU64::new(0));
+    let heartbeats = responses.clone();
     RealOsGuiTest::run_with_app(
         RealWindowOptions::default(),
         move |driver| {
@@ -955,7 +1126,9 @@ fn run(format: PluginFormat, scenario: Scenario) {
                     if let Ok(lease) = rx.try_recv() {
                         owner = Some(Owner::new(format, surface.clone(), lease, scenario));
                     }
-                    owner.as_mut().is_some_and(Owner::advance)
+                    owner
+                        .as_mut()
+                        .is_some_and(|owner| owner.advance(heartbeats.load(Ordering::Acquire)))
                 }));
                 if !matches!(result, Ok(false)) {
                     finished = true;
@@ -966,7 +1139,22 @@ fn run(format: PluginFormat, scenario: Scenario) {
         |gui, windows| {
             let (slot, lease) = lease_real_slot(gui, windows[0], view, &mut Vec::new()).unwrap();
             tx.send(lease).unwrap();
-            if let Err(panic) = wait.recv_timeout(Duration::from_secs(35)).unwrap() {
+            let start = Instant::now();
+            let result = loop {
+                match wait.recv_timeout(Duration::from_millis(50)) {
+                    Ok(result) => break result,
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                        if start.elapsed() < Duration::from_secs(35) =>
+                    {
+                        if matches!(scenario, Scenario::HeldOpen) {
+                            gui.window_geometry(windows[0]).unwrap();
+                            responses.fetch_add(1, Ordering::Release);
+                        }
+                    }
+                    Err(error) => panic!("owner did not finish: {error}"),
+                }
+            };
+            if let Err(panic) = result {
                 std::panic::resume_unwind(panic);
             }
             assert!(gui.redeem_native_lease(lease.raw()).is_err());
@@ -1072,6 +1260,30 @@ fn vst3_owner() {
 #[ignore = "requires an isolated Windows desktop and stock CLAP l1-runner"]
 fn clap_owner() {
     run(PluginFormat::Clap, Scenario::Normal);
+}
+
+#[test]
+#[ignore = "requires RVF_TEST_EDITOR_HOLD_OPEN=1, isolated Windows desktop and VST3 l1-runner"]
+fn vst3_held_open() {
+    run(PluginFormat::Vst3, Scenario::HeldOpen);
+}
+
+#[test]
+#[ignore = "requires RVF_TEST_EDITOR_HOLD_OPEN=1, isolated Windows desktop and CLAP l1-runner"]
+fn clap_held_open() {
+    run(PluginFormat::Clap, Scenario::HeldOpen);
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop and VST3 c3-fixture"]
+fn vst3_stateful_owner() {
+    run(PluginFormat::Vst3, Scenario::Stateful);
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop and CLAP c5-fixture"]
+fn clap_stateful_owner() {
+    run(PluginFormat::Clap, Scenario::Stateful);
 }
 
 #[test]
