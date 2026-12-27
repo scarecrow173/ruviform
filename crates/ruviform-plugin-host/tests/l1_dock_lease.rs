@@ -10,9 +10,9 @@ use ruviform_plugin_core::{ParentLease, ProcessConfig};
 use ruviform_plugin_host::{
     AttachMode, EditorOpError, EditorSessionError, EditorSessionEvent, EditorSessionOps,
     EditorSessionState, EditorSize, EndpointBounds, HostCommand, HostError, HostReply, L1EditorOps,
-    L1GuiIssuer, L1GuiOp, L1GuiOutcome, L1GuiRetirement, L1GuiTicket, OutOfProcessIsolation,
-    OutOfProcessSpec, ParentSlotLease, PluginEditorSessions, PluginHandle, PluginHost,
-    QuiescedCaptureError, SessionFailCause, Support,
+    L1GuiIssuer, L1GuiOp, L1GuiOutcome, L1GuiReceipt, L1GuiRetirement, L1GuiTicket,
+    OutOfProcessIsolation, OutOfProcessSpec, ParentSlotLease, PluginEditorSessions, PluginHandle,
+    PluginHost, QuiescedCaptureError, SessionFailCause, Support,
 };
 
 mod l1_worker;
@@ -467,6 +467,79 @@ fn ambiguous_open_with_refused_compensation_still_needs_close_on_drop() {
 }
 
 #[test]
+fn wire_resize_window_loss_requires_compensating_close() {
+    // The wire reply alone originates the loss: the issuer never reports
+    // one, and no explicit Close or cancel is ever sent.
+    for refuse_close in [false, true] {
+        let mut args = vec!["--window-lost-first-resize"];
+        if refuse_close {
+            args.push("--refuse-first-close");
+        }
+        let (mut host, handle) = configured(false, &args, Duration::from_secs(5));
+        let issuer = Rc::new(Issuer::default());
+        let mut sessions = PluginEditorSessions::new();
+        let id = sessions
+            .begin_l1_session(&mut host, handle, issuer.clone(), ParentSlotLease::new(8))
+            .unwrap();
+        let mut open = sessions
+            .submit_l1_gui(&mut host, &id, L1GuiOp::OpenDocked(SIZE))
+            .unwrap();
+        assert!(matches!(
+            terminal(&mut sessions, &mut host, &mut open),
+            L1GuiOutcome::Opened(_)
+        ));
+        let mut resize = sessions
+            .submit_l1_gui(&mut host, &id, L1GuiOp::Resize(SIZE))
+            .unwrap();
+        let receipt = poll_receipt(&mut sessions, &mut host, &mut resize);
+        assert!(receipt.belongs_to(&id));
+        assert_eq!(receipt.instance, handle);
+        assert_eq!(receipt.session, id.id());
+        assert_eq!(receipt.request, 2);
+        assert_eq!(receipt.operation, L1GuiOp::Resize(SIZE));
+        assert!(!issuer.lost.get());
+        assert!(issuer.revoked.get());
+        assert!(matches!(
+            sessions.poll_l1_gui(&mut host, &mut resize),
+            Err(EditorSessionError::StaleRequest)
+        ));
+        if refuse_close {
+            assert_eq!(receipt.outcome, L1GuiOutcome::Failed(EditorOpError::Plugin));
+            assert_eq!(receipt.retirement, None);
+            assert_eq!(issuer.attempts.get(), 0);
+            assert!(matches!(
+                host.execute(HostCommand::Destroy { handle }),
+                Err(HostError::StateOperationInProgress)
+            ));
+            let limit = Instant::now() + Duration::from_secs(5);
+            while issuer.retired.get().is_none() {
+                sessions.drive_l1_gui(&mut host);
+                assert!(
+                    Instant::now() < limit,
+                    "compensation retry never retired the reservation"
+                );
+                std::thread::yield_now();
+            }
+        } else {
+            assert_eq!(
+                receipt.outcome,
+                L1GuiOutcome::Failed(EditorOpError::WindowLost)
+            );
+            assert_eq!(receipt.retirement, Some(Ok(L1GuiRetirement::Detached)));
+        }
+        assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
+        assert_eq!(
+            sessions.session(id.id()).unwrap().state(),
+            EditorSessionState::Closed
+        );
+        assert_eq!(issuer.attempts.get(), 1);
+        sessions.drive_l1_gui(&mut host);
+        assert_eq!(issuer.attempts.get(), 1);
+        host.execute(HostCommand::Destroy { handle }).unwrap();
+    }
+}
+
+#[test]
 fn refused_open_concludes_and_reopens_the_same_mint_after_retirement() {
     let (mut host, h) = configured(false, &["--refuse-first-open"], Duration::from_secs(5));
     let mut sessions = PluginEditorSessions::new();
@@ -761,20 +834,29 @@ fn rejected_retirement_keeps_original_reservation() {
     assert_eq!(issuer.attempts.get(), before + 1);
 }
 
+fn poll_receipt(
+    sessions: &mut PluginEditorSessions,
+    host: &mut PluginHost,
+    ticket: &mut L1GuiTicket,
+) -> L1GuiReceipt {
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Poll::Ready(receipt) = sessions.poll_l1_gui(host, ticket).unwrap() {
+            return receipt;
+        }
+        assert!(Instant::now() < limit);
+        std::thread::yield_now();
+    }
+}
+
 fn terminal(
     sessions: &mut PluginEditorSessions,
     host: &mut PluginHost,
     ticket: &mut L1GuiTicket,
 ) -> L1GuiOutcome {
-    let limit = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Poll::Ready(receipt) = sessions.poll_l1_gui(host, ticket).unwrap() {
-            assert!(sessions.poll_l1_gui(host, ticket).is_err());
-            return receipt.outcome;
-        }
-        assert!(Instant::now() < limit);
-        std::thread::yield_now();
-    }
+    let receipt = poll_receipt(sessions, host, ticket);
+    assert!(sessions.poll_l1_gui(host, ticket).is_err());
+    receipt.outcome
 }
 
 #[test]
