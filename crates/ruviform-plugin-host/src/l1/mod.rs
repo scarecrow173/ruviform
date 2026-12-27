@@ -3323,6 +3323,18 @@ impl L1Child {
         self.shared.lock().terminal.is_some()
     }
 
+    pub(crate) fn observe_process_exit(&self) -> bool {
+        let Ok(Some(status)) = try_wait_child(&self.shared) else {
+            return false;
+        };
+        converge_child(
+            &self.shared,
+            Some(ChildExit::from_status(status)),
+            FailureCause::ExitObserved,
+        );
+        true
+    }
+
     /// Fresh-spawn abort: kill + disconnect + join — no
     /// notification owed, no `Shutdown` grace (the spawn never
     /// answered as a live child).
@@ -4907,6 +4919,18 @@ impl L1Child {
     /// skip-but-not-evict predicate input.
     pub(crate) fn test_set_shutdown_initiated(&self) {
         self.shared.lock().shutdown_initiated = true;
+    }
+
+    pub(crate) fn test_install_child(&self, child: Child) {
+        self.shared.child.set(Mutex::new(child)).unwrap();
+    }
+
+    pub(crate) fn test_try_wait_child(&self) -> Result<Option<ExitStatus>, ()> {
+        try_wait_child(&self.shared)
+    }
+
+    pub(crate) fn test_reap_child(&self) {
+        let _ = reap(&self.shared, Some(Instant::now() + Duration::from_secs(5)));
     }
 
     /// Installs a driver channel whose commands go nowhere — the

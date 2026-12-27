@@ -2433,8 +2433,9 @@ mod composite_e2e {
     };
     use ruviform_plugin_host::{
         AudioCounterSnapshot, ChildExit, DiagnosticQuery, DiagnosticRecord, EndpointBounds,
-        HostCommand, HostNotification, HostReply, OutOfProcessIsolation, OutOfProcessSpec, Plugin,
-        PluginFactory, PluginHandle, PluginHost, SpawnPhase,
+        HostCommand, HostNotification, HostReply, LivenessProbeKind, LivenessProbePoll,
+        OutOfProcessIsolation, OutOfProcessSpec, Plugin, PluginFactory, PluginHandle, PluginHost,
+        SpawnPhase,
     };
     use ruviform_rt::RtContext;
 
@@ -3517,6 +3518,28 @@ mod composite_e2e {
         );
     }
 
+    // The first wire Scan can overtake a submit. The driver drains submits
+    // before the second Scan, whose reply follows their results. Unlike
+    // SaveState, neither Scan excludes audio processing on the gain runner.
+    fn gain_runner_barrier(host: &mut PluginHost, handle: PluginHandle) {
+        let deadline = Instant::now() + NOTIFY_TIMEOUT;
+        for _ in 0..2 {
+            let probe = host
+                .begin_liveness_probe(handle, LivenessProbeKind::CommandIpc)
+                .unwrap();
+            loop {
+                match probe.poll() {
+                    LivenessProbePoll::Answered => break,
+                    LivenessProbePoll::Pending if Instant::now() < deadline => thread::yield_now(),
+                    outcome => panic!(
+                        "gain runner barrier failed: {outcome:?}, counters {:?}",
+                        host.audio_counters(handle)
+                    ),
+                }
+            }
+        }
+    }
+
     /// The real `ruviform-plugin-l1-runner` bin behind
     /// `OutOfProcessSpec.program` — the export-side conjunction:
     /// spawn → handshake (descriptor match against the runner's
@@ -3539,9 +3562,7 @@ mod composite_e2e {
         let handle = instantiate(&mut host, RUNNER_GAIN_DESCRIPTOR.id);
         drive_to_processing(&mut host, handle);
 
-        // ParamValue 0.25 → denormalized over [0, 2.0] → gain 0.5:
-        // delivered blocks carry `0.5 ×` an earlier input exactly;
-        // underruns are defined pass-through.
+        // ParamValue 0.25 maps to gain 0.5 with two blocks of lookahead.
         let event = Event::new(
             0,
             EventKind::ParamValue(ParamEvent {
@@ -3551,36 +3572,37 @@ mod composite_e2e {
         );
         let events = [event];
         let event_list = EventList::new(&events, 512).unwrap();
-        let mut inputs: Vec<f32> = Vec::new();
-        let mut delivered = false;
-        for call in 0..32_u32 {
-            let value = 0.2 + 0.01 * f32::from(u8::try_from(call % 16).unwrap() + 1);
+        let inputs: Vec<_> = (1..=32_u8).map(|n| f32::from(n) / 32.0).collect();
+        for (call, &value) in inputs.iter().enumerate() {
             let input = vec![value; 512];
             let mut output = vec![0.0_f32; 512];
-            // Barrier, not pacing (Issue #238) — the runner child is
-            // a serial stdin→stdout loop like the fixture worker.
-            pipeline_barrier(&mut host, handle);
+            gain_runner_barrier(&mut host, handle);
             assert_eq!(
                 host_block_with_events(&mut host, handle, &input, &mut output, event_list),
                 Ok(ProcessResult::CONTINUE)
             );
-            if output.iter().all(|&s| sample_eq(s, 0.0)) {
-                // Defined underrun silence.
+            let expected = if call < 2 {
+                0.0
             } else {
-                // A delivered block is exactly `0.5 ×` some earlier
-                // input (the runner applies the param gain).
-                assert!(
-                    output
-                        .iter()
-                        .all(|&s| inputs.iter().any(|&v| sample_eq(s, 0.5 * v))),
-                    "call {call}: undefined output sample {}",
-                    output[0]
-                );
-                delivered = true;
-            }
-            inputs.push(value);
+                0.5 * inputs[call - 2]
+            };
+            assert!(
+                output.iter().all(|&s| sample_eq(s, expected)),
+                "call {call}: expected {expected}, first sample {}, counters {:?}",
+                output[0],
+                host.audio_counters(handle)
+            );
         }
-        assert!(delivered, "the runner pipeline never delivered");
+        gain_runner_barrier(&mut host, handle);
+        let counters = host.audio_counters(handle).unwrap();
+        assert_eq!(counters.submitted_blocks, 32);
+        assert_eq!(counters.completed_blocks, 32);
+        assert_eq!(counters.child_rejected_completions, 0);
+        assert_eq!(counters.dropped_submits, 0);
+        assert_eq!(counters.results_dropped, 0);
+        assert_eq!(counters.results_failed_observed, 0);
+        assert_eq!(counters.terminal_inflight_abandoned, 0);
+        assert_eq!(counters.passthrough_submits, 2);
 
         // State round-trip through the wire: `RFG1` + f32 gain.
         let HostReply::State { bytes } = host.execute(HostCommand::SaveState { handle }).unwrap()
@@ -4123,7 +4145,7 @@ mod composite_e2e {
             // Barrier on `a` covers both queues — the bundled
             // runner drains every instance's submits on the shared
             // stdin (Issue #238).
-            pipeline_barrier(&mut host, a);
+            gain_runner_barrier(&mut host, a);
             assert_eq!(
                 host_block_with_events(&mut host, a, &input_a, &mut out_a, events_a),
                 Ok(ProcessResult::CONTINUE)
@@ -4151,7 +4173,7 @@ mod composite_e2e {
         let mut persisted_b = false;
         for call in 0..16_u32 {
             // Same barrier coverage as the delivery loop above.
-            pipeline_barrier(&mut host, a);
+            gain_runner_barrier(&mut host, a);
             assert_eq!(
                 host_block(&mut host, a, &input_a, &mut out_a),
                 Ok(ProcessResult::CONTINUE)
@@ -4168,6 +4190,11 @@ mod composite_e2e {
             // every call.
             persisted_a |= out_block_delivered(&out_a, &[0.0, 0.5], 0.5, "a") && call >= 2;
             persisted_b |= out_block_delivered(&out_b, &[0.0, 1.5], 1.5, "b") && call >= 2;
+        }
+        gain_runner_barrier(&mut host, a);
+        for handle in [a, b] {
+            let counters = host.audio_counters(handle).unwrap();
+            assert_eq!(counters.child_rejected_completions, 0, "{handle:?}");
         }
         assert!(persisted_a, "a's gain did not persist without an event");
         assert!(persisted_b, "b's gain did not persist without an event");
