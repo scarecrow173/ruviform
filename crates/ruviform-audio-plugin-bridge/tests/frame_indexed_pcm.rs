@@ -33,8 +33,8 @@ use ruviform_plugin_core::{
     StateCaptureAgreementCapability,
 };
 use ruviform_plugin_host::{
-    EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply, PluginHandle,
-    PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
+    DiagnosticQuery, EndpointAttachOptions, EndpointBounds, HostCommand, HostError, HostReply,
+    PluginHandle, PluginHost, ProcessOutcomeProvenance, ProcessOutcomeSubstitution,
     ProcessOutcomeUnobservability,
 };
 use ruviform_rt::RtContext;
@@ -100,6 +100,27 @@ fn processing_host_with_config(
     let HostReply::Instantiated { handle } = host
         .execute(HostCommand::Instantiate {
             plugin_id: WORKER_DESCRIPTOR.id.to_owned(),
+        })
+        .inspect_err(|error| {
+            if let HostError::SpawnFailed { diagnostics_id, .. } = error {
+                match host.diagnostics_query(*diagnostics_id) {
+                    DiagnosticQuery::Found(record) => {
+                        let stderr = &record.stderr;
+                        eprintln!(
+                            "L1 instantiate id={diagnostics_id} phase={:?} cause={:?} cleanup_error={} stderr_bytes={} dropped={} eof={} drain_timeout={} unread={}",
+                            record.phase,
+                            record.cause,
+                            record.cleanup_error.is_some(),
+                            stderr.total_read_bytes,
+                            stderr.dropped_bytes,
+                            stderr.eof,
+                            stderr.drain_deadline_exceeded,
+                            stderr.unread_bytes_observed
+                        );
+                    }
+                    other => eprintln!("L1 instantiate id={diagnostics_id} {other:?}"),
+                }
+            }
         })
         .unwrap()
     else {
