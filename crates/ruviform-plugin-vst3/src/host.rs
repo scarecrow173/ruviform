@@ -4910,6 +4910,15 @@ impl ErasedControlPlugin for Vst3ControlPlugin {
         Ok(())
     }
 
+    #[expect(unsafe_code)]
+    fn can_resize_docked_gui(&mut self) -> bool {
+        self.gui_attached
+            && self.view.as_ref().is_some_and(|view| {
+                // SAFETY: the retained view is attached on this control thread.
+                unsafe { view.canResize() == kResultTrue }
+            })
+    }
+
     /// `set_gui_size` → `canResize` gate → `checkSizeConstraint` →
     /// `onSize` — the plugin is asked whether it can resize, its
     /// constraint hook may adjust the rect, and `onSize` carries the
@@ -6057,19 +6066,7 @@ mod tests {
                 kResultOk
             }
             #[expect(unsafe_code)]
-            unsafe fn onSize(&self, _new_size: *mut ViewRect) -> tresult {
-                kResultOk
-            }
-            #[expect(unsafe_code)]
             unsafe fn setFrame(&self, _frame: *mut IPlugFrame) -> tresult {
-                kResultOk
-            }
-            #[expect(unsafe_code)]
-            unsafe fn canResize(&self) -> tresult {
-                kResultTrue
-            }
-            #[expect(unsafe_code)]
-            unsafe fn checkSizeConstraint(&self, _rect: *mut ViewRect) -> tresult {
                 kResultOk
             }
         };
@@ -6077,6 +6074,29 @@ mod tests {
 
     impl IPlugViewTrait for SeamView {
         view_stubs!();
+        #[expect(unsafe_code)]
+        unsafe fn canResize(&self) -> tresult {
+            if self.decline.get() {
+                kResultFalse
+            } else {
+                kResultTrue
+            }
+        }
+        #[expect(unsafe_code)]
+        unsafe fn checkSizeConstraint(&self, rect: *mut ViewRect) -> tresult {
+            // SAFETY: the adapter supplies a writable local ViewRect.
+            unsafe { (*rect).right = (*rect).right.min(500) };
+            kResultOk
+        }
+        #[expect(unsafe_code)]
+        unsafe fn onSize(&self, rect: *mut ViewRect) -> tresult {
+            // SAFETY: this is the live constrained rectangle from the adapter.
+            let rect = unsafe { &*rect };
+            self.events
+                .borrow_mut()
+                .push(format!("{}x{}", rect.right, rect.bottom));
+            kResultOk
+        }
         #[expect(unsafe_code)]
         unsafe fn onFocus(&self, state: TBool) -> tresult {
             self.events.borrow_mut().push(format!("f:{state}"));
@@ -6121,6 +6141,18 @@ mod tests {
     impl IPlugViewTrait for PlainView {
         view_stubs!();
         #[expect(unsafe_code)]
+        unsafe fn onSize(&self, _new_size: *mut ViewRect) -> tresult {
+            kResultOk
+        }
+        #[expect(unsafe_code)]
+        unsafe fn canResize(&self) -> tresult {
+            kResultTrue
+        }
+        #[expect(unsafe_code)]
+        unsafe fn checkSizeConstraint(&self, _rect: *mut ViewRect) -> tresult {
+            kResultOk
+        }
+        #[expect(unsafe_code)]
         unsafe fn onFocus(&self, state: TBool) -> tresult {
             self.events.borrow_mut().push(format!("f:{state}"));
             kResultOk
@@ -6144,6 +6176,37 @@ mod tests {
         );
         plugin.control.view = wrapper.to_com_ptr::<IPlugView>();
         plugin
+    }
+
+    #[test]
+    fn docked_resize_is_per_attachment_and_rechecked_before_negotiation() {
+        let view = ComWrapper::new(SeamView {
+            events: RefCell::default(),
+            decline: Cell::new(false),
+        });
+        let other = ComWrapper::new(SeamView {
+            events: RefCell::default(),
+            decline: Cell::new(true),
+        });
+        let mut a = plugin_with_view(&view);
+        let mut b = plugin_with_view(&other);
+        assert!(!a.control.can_resize_docked_gui());
+        a.control.gui_attached = true;
+        b.control.gui_attached = true;
+        assert!(a.control.can_resize_docked_gui());
+        assert!(!b.control.can_resize_docked_gui());
+        assert!(view.events.borrow().is_empty() && other.events.borrow().is_empty());
+        let requested = GuiSize {
+            width: 601.0,
+            height: 347.0,
+        };
+        a.control.set_gui_size(requested).unwrap();
+        view.decline.set(true);
+        assert_eq!(
+            a.control.set_gui_size(requested),
+            Err(HostError::Unsupported)
+        );
+        assert_eq!(view.events.borrow().as_slice(), ["500x347"]);
     }
 
     /// `set_gui_focus_target(Editor)` reaches `onFocus(1)` — the same

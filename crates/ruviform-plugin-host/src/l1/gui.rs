@@ -31,13 +31,27 @@ pub trait L1GuiIssuer {
     fn revoke(&self, generation: u64, lease: &ParentSlotLease);
     /// Finish retirement through the issuer, never by destroying a raw handle.
     /// Report forced cleanup or loss as an error, not a successful detach.
-    /// An error retains the reservation for retry on the next owner tick.
+    /// Errors retain the reservation for retry unless completion is confirmed.
     fn retire(
         &self,
         generation: u64,
         lease: &ParentSlotLease,
         reason: L1GuiRetirement,
     ) -> Result<(), EditorOpError>;
+
+    /// Called immediately after `retire` returns an error. Without side effects,
+    /// confirm only authoritative completion of this exact original retirement.
+    /// Neither the error kind, a stale ACK, elapsed time, a vanished window nor
+    /// a recycled slot proves completion. Confirmation preserves the error.
+    fn retirement_confirmed_after_error(
+        &self,
+        _generation: u64,
+        _lease: &ParentSlotLease,
+        _reason: L1GuiRetirement,
+        _error: EditorOpError,
+    ) -> bool {
+        false
+    }
 }
 
 /// Evidence available to the issuer when releasing its resource.
@@ -74,9 +88,11 @@ pub enum L1GuiOp {
 pub enum L1GuiOutcome {
     /// Attached with these actual narrowed capabilities.
     Opened(EditorCapabilities),
-    /// The runner acknowledged the operation.
+    /// The runner acknowledged adapter application. Resize may negotiate
+    /// constraints; this does not attest to the requested pixel extent.
     Applied,
-    /// The caller cancelled the operation and cleanup settled.
+    /// The caller cancelled the operation. See `L1GuiReceipt::retirement`
+    /// for the issuer's separate cleanup result.
     Cancelled,
     /// The initiating wire command exceeded its deadline.
     Timeout,
@@ -103,7 +119,8 @@ pub struct L1GuiReceipt {
     pub operation: L1GuiOp,
     /// Terminal operation result.
     pub outcome: L1GuiOutcome,
-    /// Actual issuer result, absent while the lease is retained.
+    /// Actual issuer result, absent if retirement was not attempted.
+    /// A confirmed forced retirement still reports the original error.
     pub retirement: Option<Result<L1GuiRetirement, EditorOpError>>,
 }
 
@@ -210,26 +227,21 @@ impl PluginHost {
         let mut pending = self.gui_cleanup.0.take();
         pending.retain_mut(|(binding, session)| {
             if let Some(reason) = binding.retirement_due {
-                return binding.retire(reason).is_err();
+                return !binding.retire_for_cleanup(reason);
             }
             if binding.flight.is_some() {
-                return !matches!(
-                    binding.step(self, session),
-                    Poll::Ready(L1GuiReceipt {
-                        retirement: Some(Ok(_)),
-                        ..
-                    })
-                );
+                let result = binding.step(self, session);
+                return !binding.finished_retirement(&result);
             }
             if self
                 .lifecycle_state(binding.instance)
                 .is_none_or(|s| matches!(s, LifecycleState::Destroyed | LifecycleState::Failed))
             {
                 return self.gui_exit_pending(binding.instance)
-                    || binding.retire(L1GuiRetirement::HostLost).is_err();
+                    || !binding.retire_for_cleanup(L1GuiRetirement::HostLost);
             }
             if !binding.needs_close() {
-                return binding.retire(L1GuiRetirement::Unused).is_err();
+                return !binding.retire_for_cleanup(L1GuiRetirement::Unused);
             }
             let _ = binding.submit(self, session, L1GuiOp::Close, Weak::new());
             true
@@ -287,10 +299,31 @@ impl Binding {
     fn retire(&mut self, reason: L1GuiRetirement) -> Result<L1GuiRetirement, EditorOpError> {
         self.revoke();
         self.retirement_due = Some(reason);
-        self.issuer
-            .retire(self.owner_generation, &self.lease, reason)?;
-        self.retirement_due = None;
-        Ok(reason)
+        let result = self
+            .issuer
+            .retire(self.owner_generation, &self.lease, reason);
+        if result.is_ok()
+            || result.is_err_and(|error| {
+                self.issuer.retirement_confirmed_after_error(
+                    self.owner_generation,
+                    &self.lease,
+                    reason,
+                    error,
+                )
+            })
+        {
+            self.retirement_due = None;
+        }
+        result.map(|()| reason)
+    }
+
+    fn finished_retirement(&self, result: &Poll<L1GuiReceipt>) -> bool {
+        self.retirement_due.is_none() && matches!(result, Poll::Ready(r) if r.retirement.is_some())
+    }
+
+    fn retire_for_cleanup(&mut self, reason: L1GuiRetirement) -> bool {
+        let _ = self.retire(reason);
+        self.retirement_due.is_none()
     }
 
     fn command(&self, op: L1GuiOp) -> Result<HostCommand, EditorSessionError> {
@@ -306,6 +339,14 @@ impl Binding {
             L1GuiOp::OpenDocked(_) => Err(EditorSessionError::InvalidState),
             L1GuiOp::Close => Ok(HostCommand::CloseGui { handle }),
             L1GuiOp::Resize(value) if caps.resize == Support::Supported => {
+                // Both adapters round to pixels. Stay inside the common
+                // signed ViewRect range rather than letting casts saturate.
+                if [value.width, value.height]
+                    .into_iter()
+                    .any(|axis| !(1.0..=f64::from(i32::MAX)).contains(&axis.round()))
+                {
+                    return Err(EditorSessionError::InvalidValue);
+                }
                 Ok(HostCommand::SetGuiSize {
                     handle,
                     size: size(value)?,
@@ -661,8 +702,10 @@ impl PluginEditorSessions {
             {
                 session.notify_terminated(SessionFailCause::LeaseInvalid);
                 let retired = binding.retire(L1GuiRetirement::Unused);
+                if binding.retirement_due.is_none() {
+                    self.gui.remove(&id);
+                }
                 retired.map_err(EditorSessionError::Ops)?;
-                self.gui.remove(&id);
             }
             return Err(error);
         }
@@ -717,9 +760,7 @@ impl PluginEditorSessions {
         let binding = self.gui.get_mut(&id).expect("reserved GUI binding");
         let session = self.sessions.get_mut(&id).expect("reserved GUI session");
         let result = binding.step(host, session);
-        if let Poll::Ready(receipt) = &result
-            && matches!(receipt.retirement, Some(Ok(_)))
-        {
+        if binding.finished_retirement(&result) {
             self.gui.remove(&id);
         }
         result
@@ -742,7 +783,7 @@ impl PluginEditorSessions {
                 continue;
             };
             if let Some(reason) = binding.retirement_due {
-                if binding.retire(reason).is_ok() {
+                if binding.retire_for_cleanup(reason) {
                     self.gui.remove(&id);
                 }
                 continue;
@@ -760,7 +801,7 @@ impl PluginEditorSessions {
                 session.notify_terminated(SessionFailCause::HostLost);
                 binding.revoke();
                 if !host.gui_exit_pending(binding.instance)
-                    && binding.retire(L1GuiRetirement::HostLost).is_ok()
+                    && binding.retire_for_cleanup(L1GuiRetirement::HostLost)
                 {
                     self.gui.remove(&id);
                 }
@@ -774,7 +815,7 @@ impl PluginEditorSessions {
                     let _ = binding.submit(host, session, L1GuiOp::Close, Weak::new());
                 } else {
                     session.notify_terminated(SessionFailCause::WindowLost);
-                    if binding.retire(L1GuiRetirement::Unused).is_ok() {
+                    if binding.retire_for_cleanup(L1GuiRetirement::Unused) {
                         self.gui.remove(&id);
                     }
                 }

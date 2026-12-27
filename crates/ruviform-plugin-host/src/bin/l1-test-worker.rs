@@ -141,6 +141,7 @@ struct Flags {
     dock_lease_probe: bool,
     refuse_first_close: bool,
     first_open_error: Option<HostError>,
+    first_resize_error: Option<HostError>,
     /// Independent UI-pump wedge: GUI verbs stop answering while
     /// command IPC and block dispatch continue normally.
     hang_gui: bool,
@@ -237,6 +238,7 @@ fn default_flags() -> Flags {
         dock_lease_probe: false,
         refuse_first_close: false,
         first_open_error: None,
+        first_resize_error: None,
         hang_gui: false,
         probe_delay_ms: 0,
         reject_blocks_after_msgs: None,
@@ -295,6 +297,8 @@ fn parse_flags() -> Flags {
             flags.first_open_error = Some(HostError::PluginFailed);
         } else if arg == "--ambiguous-first-open" {
             flags.first_open_error = Some(HostError::Ipc);
+        } else if arg == "--window-lost-first-resize" {
+            flags.first_resize_error = Some(HostError::WindowLost);
         } else if arg == "--hang-gui" {
             flags.hang_gui = true;
         } else if let Some(value) = arg.strip_prefix("--probe-delay-ms=") {
@@ -351,6 +355,7 @@ fn transition(lifecycle: &mut Lifecycle, event: LifecycleEvent) -> Result<(), Ho
 /// `max_frames` bound.
 struct WorkerEntry {
     first_open_error: Option<HostError>,
+    first_resize_error: Option<HostError>,
     close_refused: bool,
     /// The instance's `Created → …` legality state machine.
     lifecycle: Lifecycle,
@@ -565,6 +570,7 @@ impl WorkerEntry {
                 Err(HostError::PluginFailed)
             }
             wire::Command::CloseGui if gui_surface_probe_enabled(flags) => Ok(wire::Reply::Ok),
+            wire::Command::SetGuiSize { .. } if flags.dock_lease_probe => self.resize_reply(),
             wire::Command::SetGuiVisibility { .. } if flags.gui_capable => Ok(wire::Reply::Ok),
             // `ReenumerateParameters` joins the wildcard deliberately:
             // this fixture is static-only, so explicit refresh is
@@ -574,6 +580,12 @@ impl WorkerEntry {
             // violated the contract.
             _ => Err(HostError::Unsupported),
         }
+    }
+
+    fn resize_reply(&mut self) -> Result<wire::Reply, HostError> {
+        self.first_resize_error
+            .take()
+            .map_or(Ok(wire::Reply::Ok), Err)
     }
 
     fn restore_state(&mut self, bytes: &[u8], flags: &Flags) -> Result<wire::Reply, HostError> {
@@ -676,6 +688,7 @@ fn dispatch(
                 instance,
                 WorkerEntry {
                     first_open_error: flags.first_open_error,
+                    first_resize_error: flags.first_resize_error,
                     close_refused: false,
                     lifecycle: Lifecycle::new(),
                     state: flags
@@ -1168,7 +1181,11 @@ fn main() -> ExitCode {
                     if flags.probe_delay_ms > 0
                         && (matches!(cmd, wire::Command::QueryProvenance)
                             || (flags.dock_lease_probe
-                                && matches!(cmd, wire::Command::OpenGui { .. }))
+                                && matches!(
+                                    cmd,
+                                    wire::Command::OpenGui { .. }
+                                        | wire::Command::SetGuiSize { .. }
+                                ))
                             || delayed_scan)
                     {
                         std::thread::sleep(std::time::Duration::from_millis(flags.probe_delay_ms));

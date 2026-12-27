@@ -3324,12 +3324,18 @@ mod rf1727_owner_probe {
     /// the UI thread, so process death is the defined convergence.
     struct MiniHostReaper(MiniHost);
 
-    impl Drop for MiniHostReaper {
-        fn drop(&mut self) {
+    impl MiniHostReaper {
+        fn reap(&mut self) {
             if matches!(self.0.child.try_wait(), Ok(None)) {
                 let _ = self.0.child.kill();
                 let _ = self.0.child.wait();
             }
+        }
+    }
+
+    impl Drop for MiniHostReaper {
+        fn drop(&mut self) {
+            self.reap();
         }
     }
 
@@ -3512,6 +3518,221 @@ mod rf1727_owner_probe {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.log);
         }
+    }
+
+    struct DockFixture {
+        host: MiniHostReaper,
+        _segment: Shmem,
+        parent: Option<ProbeWindow>,
+        gate: std::path::PathBuf,
+    }
+
+    impl Drop for DockFixture {
+        fn drop(&mut self) {
+            // Release the hook even when an assertion failed before `go`.
+            let _ = std::fs::write(self.gate.join("go"), b"");
+            self.host.reap();
+            let _ = std::fs::remove_dir_all(&self.gate);
+        }
+    }
+
+    impl DockFixture {
+        fn new(tag: &str, mode: u8, attempts: u8) -> Self {
+            let key = unique_key(tag);
+            let segment = create_segment(&key);
+            let gate = gate_dir(tag);
+            let log = gate.join("close.log");
+            std::fs::File::create_new(&log).unwrap();
+            let host = MiniHostReaper(MiniHost::spawn_with_env(
+                &[],
+                &[
+                    ("RUVIFORM_GUI_CLOSE_LOG", log.to_str().unwrap()),
+                    ("RUVIFORM_GUI_RESIZE_GATE_DIR", gate.to_str().unwrap()),
+                ],
+            ));
+            let mut fixture = Self {
+                host,
+                _segment: segment,
+                parent: None,
+                gate,
+            };
+            let host = &mut fixture.host.0;
+            host.expect_hello();
+            assert_eq!(host.create_instance(0, GUI_ID, &key), Ok(WireReply::Ok));
+            assert_eq!(host.command(0, WireCommand::Initialize), Ok(WireReply::Ok));
+            assert_eq!(
+                host.command(
+                    0,
+                    WireCommand::RestoreState {
+                        bytes: vec![b'R', b'F', b'C', mode, attempts],
+                    }
+                ),
+                Ok(WireReply::Ok)
+            );
+            assert_eq!(
+                host.command(0, WireCommand::CloseGui),
+                Err(HostError::InvalidValue)
+            );
+            let parent = ProbeWindow::spawn(tag).unwrap();
+            Self::check_parent(&parent);
+            assert!(matches!(
+                host.command(0, Self::open(parent.hwnd)),
+                Ok(WireReply::Opened { .. })
+            ));
+            fixture.parent = Some(parent);
+            fixture.check_hooks(0);
+            fixture
+        }
+
+        fn open(hwnd: u64) -> WireCommand {
+            WireCommand::OpenGui {
+                mode: wire::OpenGuiMode::Docked,
+                parent: ParentLease::new(7, hwnd),
+                size: GuiSize {
+                    width: 320.0,
+                    height: 240.0,
+                },
+            }
+        }
+
+        fn resize(width: f64) -> WireCommand {
+            WireCommand::SetGuiSize {
+                size: GuiSize {
+                    width,
+                    height: 240.0,
+                },
+            }
+        }
+
+        fn check_parent(parent: &ProbeWindow) {
+            let facts = window_facts(parent.hwnd);
+            assert!(facts.alive);
+            assert_eq!(
+                (facts.pid, facts.tid, facts.parent),
+                (std::process::id(), parent.tid, 0)
+            );
+        }
+
+        fn lose_parent(&mut self) {
+            let parent = self.parent.take().unwrap();
+            Self::check_parent(&parent);
+            let hwnd = parent.hwnd;
+            drop(parent);
+            assert!(!window_facts(hwnd).alive);
+        }
+
+        fn check_hooks(&self, expected: usize) {
+            let rows = lifecycle_log(&self.gate.join("close.log"));
+            assert_eq!(rows, vec!["close"; expected]);
+        }
+
+        fn finish(mut self, expected: usize) {
+            assert_eq!(
+                self.host.0.command(0, WireCommand::DestroyInstance),
+                Ok(WireReply::Ok)
+            );
+            self.check_hooks(expected);
+            self.host.0.send(&Message::Shutdown);
+            assert_eq!(self.host.0.wait_exit().code(), Some(0));
+            assert!(matches!(
+                self.host.0.inbound.recv_timeout(TIMEOUT),
+                Ok(Err(_))
+            ));
+            self.check_hooks(expected);
+        }
+
+        fn queued_close(&mut self) -> Result<WireReply, HostError> {
+            let start = Instant::now();
+            let slow = self.host.0.send_command(0, Self::resize(321.0));
+            wait_armed(&self.gate, "gui.resize");
+            let queued = self.host.0.send_command(0, Self::resize(320.0));
+            let close = self.host.0.send_command(0, WireCommand::CloseGui);
+            // Scan passes the blocked UI queue only after both commands were read.
+            assert_eq!(expect_scanned(self.host.0.scan()).len(), 5);
+            assert!(matches!(
+                self.host.0.inbound.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            self.check_hooks(0);
+            self.lose_parent();
+            gate_open(&self.gate);
+            assert!(start.elapsed() < TIMEOUT);
+            let mut replies = recv_replies(&mut self.host.0, 0, &[slow, queued, close]);
+            assert_eq!(replies[&slow], Err(HostError::WindowLost));
+            assert_eq!(replies[&queued], Err(HostError::InvalidValue));
+            replies.remove(&close).unwrap()
+        }
+
+        fn serial_close(&mut self) -> Result<WireReply, HostError> {
+            self.lose_parent();
+            assert_eq!(
+                self.host.0.command(0, Self::resize(320.0)),
+                Err(HostError::WindowLost)
+            );
+            self.check_hooks(1);
+            let replacement = ProbeWindow::spawn("replacement").unwrap();
+            assert_eq!(
+                self.host.0.command(0, Self::open(replacement.hwnd)),
+                Err(HostError::InvalidValue)
+            );
+            self.check_hooks(1);
+            self.host.0.command(0, WireCommand::CloseGui)
+        }
+    }
+
+    fn check_compensation(tag: &str, first: fn(&mut DockFixture) -> Result<WireReply, HostError>) {
+        for (mode, attempts, hooks) in [(1, 1, 1), (1, 0, 2), (2, 0, 2)] {
+            let mut fixture = DockFixture::new(tag, mode, attempts);
+            let close = first(&mut fixture);
+            fixture.check_hooks(hooks);
+            let again = fixture.host.0.command(0, WireCommand::CloseGui);
+            if mode == 2 {
+                assert_eq!(close, Err(HostError::PluginFailed));
+                assert_eq!(again, Err(HostError::PluginFailed));
+                fixture.check_hooks(3);
+                fixture.finish(4);
+            } else {
+                assert_eq!(close, Ok(WireReply::Ok));
+                assert_eq!(again, Err(HostError::InvalidValue));
+                fixture.check_hooks(hooks);
+                fixture.finish(hooks);
+            }
+        }
+    }
+
+    #[test]
+    fn inflight_dock_loss_fences_queued_resize() {
+        check_compensation("dock-queued", DockFixture::queued_close);
+    }
+
+    #[test]
+    fn lost_docked_parent_compensation() {
+        check_compensation("dock-serial", DockFixture::serial_close);
+    }
+
+    #[test]
+    fn failed_dock_replacement_preserves_original() {
+        let mut fixture = DockFixture::new("dock-live", 1, 1);
+        let replacement = ProbeWindow::spawn("stale").unwrap();
+        let stale = replacement.hwnd;
+        drop(replacement);
+        assert!(!window_facts(stale).alive);
+        assert_eq!(
+            fixture.host.0.command(0, DockFixture::open(stale)),
+            Err(HostError::WindowLost)
+        );
+        DockFixture::check_parent(fixture.parent.as_ref().unwrap());
+        assert_eq!(
+            fixture.host.0.command(0, DockFixture::resize(320.0)),
+            Ok(WireReply::Ok)
+        );
+        fixture.check_hooks(0);
+        assert_eq!(
+            fixture.host.0.command(0, WireCommand::CloseGui),
+            Ok(WireReply::Ok)
+        );
+        fixture.check_hooks(1);
+        fixture.finish(1);
     }
 
     #[test]
