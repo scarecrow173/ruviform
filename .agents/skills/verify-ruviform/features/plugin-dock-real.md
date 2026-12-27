@@ -56,6 +56,23 @@ Preconditions:
   `plugin-dock-real-scenario`/AUT processes remain and the JSONL
   output file survived.
 
+### Verify host popup reopening on Windows
+
+Give the lane exclusive use of the interactive desktop. From the repo
+root, run [`./tools/dock/verify-host-popup.ps1`](../../../../tools/dock/verify-host-popup.ps1)
+in PowerShell. It runs `mise run test-ui-plugin-dock-real` three times
+in separate processes and saves each JSONL before the next run.
+The focused `mise run test-ui-plugin-dock-real-host-popup` also runs
+both rounds but omits earlier cases such as `real-os-input` (`SendInput`).
+
+The script checks the first round's screen pixel change in
+`real-host-popup`. After `Escape` and then `OutsideClick`, it checks
+that the hit-tested HWND disappeared and the owner still responded.
+A focus restoration `note` means that observation was `NotRun`.
+If the owner stops responding, keep the first failing call and dispatch
+phase from the report. A timeout on the next open can start during
+the previous popup's `DestroyWindow`.
+
 ## Gotchas
 
 - A pixel failure is a failure (#532), not `not_run`. Do not gate it out.
