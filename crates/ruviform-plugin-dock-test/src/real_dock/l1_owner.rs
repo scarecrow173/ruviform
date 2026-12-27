@@ -55,7 +55,7 @@ struct Issuer {
     surface: SharedSurface,
     lease: SlotLease,
     retiring: Cell<Option<LeaseRetirement>>,
-    timed_out: Cell<Option<LeaseRetirement>>,
+    confirmed_failure: Cell<Option<(LeaseRetirement, EditorOpError)>>,
     attempts: Cell<usize>,
 }
 
@@ -83,7 +83,7 @@ impl L1GuiIssuer for Issuer {
             }
             Err(SlotError::LeaseRevoked) => {
                 assert!(self.retiring.get().is_none());
-                assert!(self.timed_out.get().is_none());
+                assert!(self.confirmed_failure.get().is_none());
                 assert!(self.surface.lease_retirement(self.lease).unwrap().is_none());
                 assert_eq!(
                     self.surface.redeem(slot.raw()).unwrap_err(),
@@ -108,8 +108,10 @@ impl L1GuiIssuer for Issuer {
             return Err(EditorOpError::LeaseRejected);
         }
         let retirement = self.retiring.get().ok_or(EditorOpError::LeaseRejected)?;
-        if self.timed_out.get() == Some(retirement) {
-            return Err(EditorOpError::Timeout);
+        if let Some((token, error)) = self.confirmed_failure.get()
+            && token == retirement
+        {
+            return Err(error);
         }
         match self
             .surface
@@ -126,21 +128,14 @@ impl L1GuiIssuer for Issuer {
             Err(SlotError::StaleRetirement) => {
                 // This test owns the entire single-slot surface event queue.
                 let events = self.surface.drain_events().map_err(|_| EditorOpError::Io)?;
-                let mut finished = events.iter().filter_map(|event| match event {
-                    SlotEvent::LeaseRetirementFinished {
-                        retirement,
-                        outcome,
-                    } => Some((*retirement, *outcome)),
-                    _ => None,
-                });
-                if finished.next() != Some((retirement, LeaseRetirementOutcome::Timeout))
-                    || finished.next().is_some()
-                {
-                    return Err(EditorOpError::LeaseRejected);
-                }
-                eprintln!("StaleRetirement: LeaseRetirementFinished Timeout {retirement:?}");
-                self.timed_out.set(Some(retirement));
-                Err(EditorOpError::Timeout)
+                let error = match finished_outcome_for(&events, retirement) {
+                    Some(LeaseRetirementOutcome::Timeout) => EditorOpError::Timeout,
+                    Some(LeaseRetirementOutcome::ResourceLost) => EditorOpError::WindowLost,
+                    _ => return Err(EditorOpError::LeaseRejected),
+                };
+                eprintln!("StaleRetirement: finished {retirement:?} as {error:?}");
+                self.confirmed_failure.set(Some((retirement, error)));
+                Err(error)
             }
             Err(_) => Err(EditorOpError::Io),
         }
@@ -156,10 +151,30 @@ impl L1GuiIssuer for Issuer {
         generation == self.owner_generation()
             && slot.raw() == self.lease.raw()
             && reason == L1GuiRetirement::Detached
-            && error == EditorOpError::Timeout
-            && self.timed_out.get().is_some_and(|token| {
-                token.lease() == self.lease && Some(token) == self.retiring.get()
+            && self.confirmed_failure.get().is_some_and(|(token, saved)| {
+                token.lease() == self.lease && Some(token) == self.retiring.get() && saved == error
             })
+    }
+}
+
+/// The outcome of a stale retirement ACK's drain, only when the queue
+/// holds exactly one `LeaseRetirementFinished` in total and it names
+/// exactly this retirement — a duplicate, a missing completion, or a
+/// completion for a different retirement is no evidence at all.
+fn finished_outcome_for(
+    events: &[SlotEvent],
+    retirement: LeaseRetirement,
+) -> Option<LeaseRetirementOutcome> {
+    let mut finished = events.iter().filter_map(|event| match event {
+        SlotEvent::LeaseRetirementFinished {
+            retirement: completed,
+            outcome,
+        } => Some((*completed, *outcome)),
+        _ => None,
+    });
+    match (finished.next(), finished.next()) {
+        (Some((completed, outcome)), None) if completed == retirement => Some(outcome),
+        _ => None,
     }
 }
 
@@ -352,7 +367,7 @@ impl Owner {
             surface,
             lease,
             retiring: Cell::new(None),
-            timed_out: Cell::new(None),
+            confirmed_failure: Cell::new(None),
             attempts: Cell::new(0),
         });
         let mut sessions = PluginEditorSessions::new();
@@ -857,17 +872,18 @@ fn clap_cancel_after_timeout() {
     run(PluginFormat::Clap, Scenario::CancelAfterTimeout);
 }
 
-#[test]
-#[ignore = "requires an isolated Windows desktop with a real GPUI slot"]
-#[expect(unsafe_code)]
-fn preswept_container_revoke() {
+/// Shared harness for the single-slot real-window owner cases: creates
+/// one real GPUI window, leases its slot, runs the owner/container
+/// identity verification on the UI thread, then hands the verified
+/// state to the case-specific scenario. Harness-side cleanup (lease
+/// check, unbind, release) runs however the scenario ends, and a
+/// scenario panic is resumed on the harness thread only after cleanup.
+fn real_slot_scenario(
+    view: ViewInstanceId,
+    scenario: impl FnOnce(&SharedSurface, &Issuer, SurfaceSlotId, u64, u64) + Send + 'static,
+) {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DestroyWindow, GW_CHILD, GetWindow, IsChild,
-    };
 
-    let view = ViewInstanceId::new(631).unwrap();
     let (tx, rx) = mpsc::channel::<(WindowId, SurfaceSlotId, SlotLease, u64)>();
     let (done, wait) = mpsc::channel();
     let panic = RealOsGuiTest::run_with_app(
@@ -884,6 +900,7 @@ fn preswept_container_revoke() {
                 },
             )?;
             let surface = driver.surface();
+            let mut scenario = Some(scenario);
             Ok(move |ev: DriverEvent, _: &mut dyn WindowDriver| {
                 if !matches!(ev, DriverEvent::Tick) {
                     return;
@@ -896,86 +913,13 @@ fn preswept_container_revoke() {
                         surface: surface.clone(),
                         lease,
                         retiring: Cell::new(None),
-                        timed_out: Cell::new(None),
+                        confirmed_failure: Cell::new(None),
                         attempts: Cell::new(0),
                     };
-                    let key = ParentSlotLease::new(lease.raw());
-                    let generation = issuer.owner_generation();
-                    let info = surface.validate_lease(lease).unwrap();
-                    assert_eq!((info.slot, info.seq), (slot, lease.seq()));
-                    let spec = surface.spec(slot).unwrap().unwrap();
-                    assert_eq!((spec.window, spec.view), (window, view));
-                    assert_eq!(generation, lease.raw());
-                    assert_ne!(token, 0);
-                    assert_eq!(surface.container_token(slot).unwrap(), Some(token));
-                    assert_eq!(
-                        issuer.redeem(&key).unwrap(),
-                        ParentLease::new(lease.seq(), token)
+                    let parent = verify_owner_and_container(
+                        &surface, &issuer, window, slot, lease, token, view,
                     );
-                    assert!(surface.lease_retirement(lease).unwrap().is_none());
-                    surface.drain_events().unwrap();
-                    let facts = oschild::inventory(token);
-                    let parent = facts.parent.unwrap();
-                    let owner = oschild::inventory(parent);
-                    let seen = oschild::observe(token);
-                    assert!(facts.supported && facts.alive && owner.supported && owner.alive);
-                    assert_ne!(token, parent);
-                    assert_eq!(
-                        facts.class_name.as_deref().unwrap(),
-                        "RuviformSlotContainer"
-                    );
-                    assert!(seen.supported && seen.children.is_empty());
-                    assert_ne!(seen.caller_thread, 0);
-                    assert_eq!(seen.container_thread, seen.caller_thread);
-                    for item in [&facts, &owner] {
-                        assert_eq!(item.process_id, Some(std::process::id()));
-                        assert_eq!(item.thread_id, Some(seen.caller_thread));
-                    }
-                    assert_eq!(surface.redeem(lease.raw()).unwrap(), token);
-                    // SAFETY: this UI thread owns the newly leased, childless container.
-                    unsafe {
-                        assert_ne!(IsChild(parent as HWND, token as HWND), 0);
-                        assert!(GetWindow(token as HWND, GW_CHILD).is_null());
-                        assert_ne!(DestroyWindow(token as HWND), 0);
-                    }
-                    assert!(!oschild::inventory(token).alive);
-                    assert!(oschild::inventory(parent).alive);
-                    let events = surface.drain_events().unwrap();
-                    assert_eq!(events, vec![SlotEvent::LeaseRevoked { slot }]);
-                    assert_eq!(
-                        surface.redeem(lease.raw()).unwrap_err(),
-                        SlotError::LeaseRevoked
-                    );
-                    assert!(matches!(
-                        issuer.redeem(&key),
-                        Err(EditorOpError::LeaseRejected)
-                    ));
-                    assert!(surface.lease_retirement(lease).unwrap().is_none());
-                    assert!(issuer.retiring.get().is_none());
-                    assert!(surface.container_token(slot).unwrap().is_none());
-                    issuer.revoke(generation, &key);
-                    assert!(surface.drain_events().unwrap().is_empty());
-                    assert!(surface.lease_retirement(lease).unwrap().is_none());
-                    assert!(issuer.retiring.get().is_none() && issuer.timed_out.get().is_none());
-                    assert_eq!(issuer.attempts.get(), 0);
-                    assert!(oschild::inventory(parent).alive);
-                    let error = issuer
-                        .retire(generation, &key, L1GuiRetirement::Detached)
-                        .unwrap_err();
-                    assert_eq!(error, EditorOpError::LeaseRejected);
-                    assert!(!issuer.retirement_confirmed_after_error(
-                        generation,
-                        &key,
-                        L1GuiRetirement::Detached,
-                        error,
-                    ));
-                    assert!(!issuer.retirement_confirmed_after_error(
-                        generation,
-                        &key,
-                        L1GuiRetirement::Detached,
-                        EditorOpError::Timeout,
-                    ));
-                    assert_eq!(issuer.attempts.get(), 1);
+                    (scenario.take().unwrap())(&surface, &issuer, slot, token, parent);
                 }));
                 let _ = done.send(result);
             })
@@ -999,4 +943,259 @@ fn preswept_container_revoke() {
     )
     .unwrap();
     panic.unwrap_or_else(|p| std::panic::resume_unwind(p));
+}
+
+/// Identity verification for the freshly leased, childless test
+/// container and its owner window — the facts every real-window owner
+/// case relies on before touching the container. Returns the owner
+/// (parent) window token.
+fn verify_owner_and_container(
+    surface: &SharedSurface,
+    issuer: &Issuer,
+    window: WindowId,
+    slot: SurfaceSlotId,
+    lease: SlotLease,
+    token: u64,
+    view: ViewInstanceId,
+) -> u64 {
+    let key = ParentSlotLease::new(lease.raw());
+    let generation = issuer.owner_generation();
+    let info = surface.validate_lease(lease).unwrap();
+    assert_eq!((info.slot, info.seq), (slot, lease.seq()));
+    let spec = surface.spec(slot).unwrap().unwrap();
+    assert_eq!((spec.window, spec.view), (window, view));
+    assert_eq!(generation, lease.raw());
+    assert_ne!(token, 0);
+    assert_eq!(surface.container_token(slot).unwrap(), Some(token));
+    assert_eq!(
+        issuer.redeem(&key).unwrap(),
+        ParentLease::new(lease.seq(), token)
+    );
+    assert!(surface.lease_retirement(lease).unwrap().is_none());
+    surface.drain_events().unwrap();
+    let facts = oschild::inventory(token);
+    let parent = facts.parent.unwrap();
+    let owner = oschild::inventory(parent);
+    let seen = oschild::observe(token);
+    assert!(facts.supported && facts.alive && owner.supported && owner.alive);
+    assert_ne!(token, parent);
+    assert_eq!(
+        facts.class_name.as_deref().unwrap(),
+        "RuviformSlotContainer"
+    );
+    assert!(seen.supported && seen.children.is_empty());
+    assert_ne!(seen.caller_thread, 0);
+    assert_eq!(seen.container_thread, seen.caller_thread);
+    for item in [&facts, &owner] {
+        assert_eq!(item.process_id, Some(std::process::id()));
+        assert_eq!(item.thread_id, Some(seen.caller_thread));
+    }
+    assert_eq!(surface.redeem(lease.raw()).unwrap(), token);
+    parent
+}
+
+/// Destroys only the verified test container — never the owner — and
+/// confirms the container is gone while the owner survives.
+#[expect(unsafe_code)]
+fn destroy_test_container(parent: u64, token: u64) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyWindow, GW_CHILD, GetWindow, IsChild,
+    };
+    // SAFETY: this UI thread owns the newly leased, childless container.
+    unsafe {
+        assert_ne!(IsChild(parent as HWND, token as HWND), 0);
+        assert!(GetWindow(token as HWND, GW_CHILD).is_null());
+        assert_ne!(DestroyWindow(token as HWND), 0);
+    }
+    assert!(!oschild::inventory(token).alive);
+    assert!(oschild::inventory(parent).alive);
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop with a real GPUI slot"]
+fn preswept_container_revoke() {
+    real_slot_scenario(
+        ViewInstanceId::new(631).unwrap(),
+        |surface, issuer, slot, token, parent| {
+            let key = ParentSlotLease::new(issuer.lease.raw());
+            let generation = issuer.owner_generation();
+            destroy_test_container(parent, token);
+            let events = surface.drain_events().unwrap();
+            assert_eq!(events, vec![SlotEvent::LeaseRevoked { slot }]);
+            assert_eq!(
+                surface.redeem(issuer.lease.raw()).unwrap_err(),
+                SlotError::LeaseRevoked
+            );
+            assert!(matches!(
+                issuer.redeem(&key),
+                Err(EditorOpError::LeaseRejected)
+            ));
+            assert!(surface.lease_retirement(issuer.lease).unwrap().is_none());
+            assert!(issuer.retiring.get().is_none());
+            assert!(surface.container_token(slot).unwrap().is_none());
+            issuer.revoke(generation, &key);
+            assert_eq!(surface.drain_events().unwrap(), [] as [SlotEvent; 0]);
+            assert!(surface.lease_retirement(issuer.lease).unwrap().is_none());
+            assert!(issuer.retiring.get().is_none() && issuer.confirmed_failure.get().is_none());
+            assert_eq!(issuer.attempts.get(), 0);
+            assert!(oschild::inventory(parent).alive);
+            let error = issuer
+                .retire(generation, &key, L1GuiRetirement::Detached)
+                .unwrap_err();
+            assert_eq!(error, EditorOpError::LeaseRejected);
+            for error in [error, EditorOpError::Timeout, EditorOpError::WindowLost] {
+                assert!(!issuer.retirement_confirmed_after_error(
+                    generation,
+                    &key,
+                    L1GuiRetirement::Detached,
+                    error,
+                ));
+            }
+            assert_eq!(issuer.attempts.get(), 1);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop with a real GPUI slot"]
+fn retiring_container_loss() {
+    real_slot_scenario(
+        ViewInstanceId::new(641).unwrap(),
+        |surface, issuer, slot, token, parent| {
+            let key = ParentSlotLease::new(issuer.lease.raw());
+            let generation = issuer.owner_generation();
+            issuer.revoke(generation, &key);
+            assert_eq!(issuer.attempts.get(), 0);
+            let retiring = issuer.retiring.get().unwrap();
+            assert_eq!(
+                surface.lease_retirement(issuer.lease).unwrap(),
+                Some(retiring)
+            );
+            assert_eq!(retiring.slot(), slot);
+            assert_eq!(retiring.lease(), issuer.lease);
+            assert!(oschild::inventory(token).alive);
+            assert!(oschild::inventory(parent).alive);
+            let begin_events = surface.drain_events().unwrap();
+            assert_eq!(
+                begin_events,
+                vec![
+                    SlotEvent::LeaseRevoked { slot },
+                    SlotEvent::LeaseRetirementStarted {
+                        retirement: retiring
+                    },
+                ]
+            );
+            assert!(surface.lease_retirement(issuer.lease).unwrap().is_some());
+            destroy_test_container(parent, token);
+            let error = issuer
+                .retire(generation, &key, L1GuiRetirement::Detached)
+                .unwrap_err();
+            assert_eq!(error, EditorOpError::WindowLost);
+            assert_eq!(issuer.attempts.get(), 1);
+            assert!(issuer.retirement_confirmed_after_error(
+                generation,
+                &key,
+                L1GuiRetirement::Detached,
+                error,
+            ));
+            assert!(!issuer.retirement_confirmed_after_error(
+                generation,
+                &key,
+                L1GuiRetirement::Detached,
+                EditorOpError::Timeout,
+            ));
+            assert!(!issuer.retirement_confirmed_after_error(
+                generation.wrapping_add(1),
+                &key,
+                L1GuiRetirement::Detached,
+                error,
+            ));
+            assert!(!issuer.retirement_confirmed_after_error(
+                generation,
+                &key,
+                L1GuiRetirement::HostLost,
+                error,
+            ));
+            let retry = issuer
+                .retire(generation, &key, L1GuiRetirement::Detached)
+                .unwrap_err();
+            assert_eq!(retry, error);
+            assert_eq!(issuer.attempts.get(), 2);
+            let after = surface.drain_events().unwrap();
+            assert!(
+                after
+                    .iter()
+                    .all(|event| !matches!(event, SlotEvent::LeaseRetirementFinished { .. }))
+            );
+            assert!(surface.lease_retirement(issuer.lease).unwrap().is_none());
+            assert!(oschild::inventory(parent).alive);
+        },
+    );
+}
+
+fn synthetic_retirement(request: u64) -> LeaseRetirement {
+    LeaseRetirement::new(SurfaceSlotId::new(0, 0), SlotLease::new(1), request)
+}
+
+#[test]
+fn finished_outcome_for_matches_exactly_one_exact_completion() {
+    let target = synthetic_retirement(7);
+    for outcome in [
+        LeaseRetirementOutcome::Timeout,
+        LeaseRetirementOutcome::ResourceLost,
+    ] {
+        let events = vec![
+            SlotEvent::LeaseRevoked {
+                slot: SurfaceSlotId::new(0, 0),
+            },
+            SlotEvent::LeaseRetirementStarted { retirement: target },
+            SlotEvent::LeaseRetirementFinished {
+                retirement: target,
+                outcome,
+            },
+        ];
+        assert_eq!(finished_outcome_for(&events, target), Some(outcome));
+    }
+}
+
+#[test]
+fn finished_outcome_for_rejects_inexact_evidence() {
+    let target = synthetic_retirement(7);
+    let other = synthetic_retirement(8);
+    assert_eq!(finished_outcome_for(&[], target), None);
+    let unrelated = vec![
+        SlotEvent::LeaseRevoked {
+            slot: SurfaceSlotId::new(0, 0),
+        },
+        SlotEvent::LeaseRetirementStarted { retirement: target },
+    ];
+    assert_eq!(finished_outcome_for(&unrelated, target), None);
+    let wrong_token = vec![SlotEvent::LeaseRetirementFinished {
+        retirement: other,
+        outcome: LeaseRetirementOutcome::ResourceLost,
+    }];
+    assert_eq!(finished_outcome_for(&wrong_token, target), None);
+    let duplicate = vec![
+        SlotEvent::LeaseRetirementFinished {
+            retirement: target,
+            outcome: LeaseRetirementOutcome::ResourceLost,
+        },
+        SlotEvent::LeaseRetirementFinished {
+            retirement: target,
+            outcome: LeaseRetirementOutcome::ResourceLost,
+        },
+    ];
+    assert_eq!(finished_outcome_for(&duplicate, target), None);
+    let mixed = vec![
+        SlotEvent::LeaseRetirementFinished {
+            retirement: target,
+            outcome: LeaseRetirementOutcome::ResourceLost,
+        },
+        SlotEvent::LeaseRetirementFinished {
+            retirement: other,
+            outcome: LeaseRetirementOutcome::Timeout,
+        },
+    ];
+    assert_eq!(finished_outcome_for(&mixed, target), None);
 }

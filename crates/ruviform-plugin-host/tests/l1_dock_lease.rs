@@ -537,7 +537,7 @@ fn refused_open_concludes_and_reopens_the_same_mint_after_retirement() {
 
 #[derive(Default)]
 struct Issuer {
-    timeout_generation: Cell<Option<u64>>,
+    forced_failure: Cell<Option<(u64, EditorOpError)>>,
     attempts: Cell<usize>,
     slot: Option<u64>,
     fail_retirement: Cell<bool>,
@@ -575,8 +575,8 @@ impl L1GuiIssuer for Issuer {
         if self.reject_retirement.get() {
             return Err(EditorOpError::LeaseRejected);
         }
-        if self.timeout_generation.get().is_some() {
-            return Err(EditorOpError::Timeout);
+        if let Some((_, error)) = self.forced_failure.get() {
+            return Err(error);
         }
         if self.fail_retirement.replace(false) {
             return Err(EditorOpError::Io);
@@ -599,25 +599,28 @@ impl L1GuiIssuer for Issuer {
             assert_eq!(error, EditorOpError::LeaseRejected);
             return false;
         }
-        if self.timeout_generation.get().is_none() {
+        let Some((saved_generation, saved_error)) = self.forced_failure.get() else {
             return false;
-        }
+        };
         assert_eq!((generation, lease.raw()), (0, 8));
-        assert_eq!(
-            (reason, error),
-            (L1GuiRetirement::Detached, EditorOpError::Timeout)
-        );
-        self.timeout_generation.get() == Some(generation)
+        assert_eq!(reason, L1GuiRetirement::Detached);
+        assert_eq!(error, saved_error);
+        saved_generation == generation
     }
 }
 
 #[test]
 fn forced_retirement_releases_only_with_matching_proof() {
-    for (proof_generation, expected_attempts) in [(0, 1), (1, 2)] {
+    for (error, proof_generation, expected_attempts) in [
+        (EditorOpError::Timeout, 0, 1),
+        (EditorOpError::Timeout, 1, 2),
+        (EditorOpError::WindowLost, 0, 1),
+        (EditorOpError::WindowLost, 1, 2),
+    ] {
         let (mut host, handle) = worker(false);
         let mut sessions = PluginEditorSessions::new();
         let issuer = Rc::new(Issuer::default());
-        issuer.timeout_generation.set(Some(proof_generation));
+        issuer.forced_failure.set(Some((proof_generation, error)));
         let id = sessions
             .begin_l1_session(&mut host, handle, issuer.clone(), ParentSlotLease::new(8))
             .unwrap();
@@ -629,7 +632,7 @@ fn forced_retirement_releases_only_with_matching_proof() {
         loop {
             if let Poll::Ready(receipt) = sessions.poll_l1_gui(&mut host, &mut ticket).unwrap() {
                 assert_eq!(receipt.outcome, L1GuiOutcome::Cancelled);
-                assert_eq!(receipt.retirement, Some(Err(EditorOpError::Timeout)));
+                assert_eq!(receipt.retirement, Some(Err(error)));
                 break;
             }
             assert!(Instant::now() < limit);
@@ -653,7 +656,7 @@ fn forced_retirement_releases_only_with_matching_proof() {
                 host.execute(HostCommand::Destroy { handle }),
                 Err(HostError::StateOperationInProgress)
             ));
-            issuer.timeout_generation.set(Some(0));
+            issuer.forced_failure.set(Some((0, error)));
             sessions.drive_l1_gui(&mut host);
         }
         sessions.end_session(id.id()).unwrap();
@@ -685,7 +688,7 @@ fn forced_retirement_releases_only_with_matching_proof() {
 fn forced_retirement_drains_abandoned_open_once() {
     let (mut host, handle) = worker(false);
     let issuer = Rc::new(Issuer::default());
-    issuer.timeout_generation.set(Some(0));
+    issuer.forced_failure.set(Some((0, EditorOpError::Timeout)));
     let mut sessions = PluginEditorSessions::new();
     let id = sessions
         .begin_l1_session(&mut host, handle, issuer.clone(), ParentSlotLease::new(8))
