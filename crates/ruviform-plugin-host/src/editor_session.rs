@@ -2144,7 +2144,9 @@ fn map_host_error(error: HostError) -> EditorOpError {
         HostError::WindowLost => EditorOpError::WindowLost,
         HostError::Ipc => EditorOpError::Io,
         HostError::InvalidValue => EditorOpError::InvalidValue,
-        HostError::EndpointUnavailable => EditorOpError::InvalidState,
+        HostError::EndpointUnavailable | HostError::StateOperationInProgress => {
+            EditorOpError::InvalidState
+        }
         // `HostError` is `#[non_exhaustive]` — unmapped variants (spawn
         // failures, lifecycle/prepare, registry limits, ...) are not a
         // GUI concept and map conservatively.
@@ -2524,6 +2526,22 @@ impl<'a> L1EditorOps<'a> {
         }
         capabilities
     }
+
+    fn post_open(&mut self, command: HostCommand) -> Result<(), EditorOpError> {
+        match self.host.execute(command) {
+            Ok(HostReply::Ok) => Ok(()),
+            Ok(_) => Err(EditorOpError::Plugin),
+            Err(HostError::WindowLost) => {
+                // Loss ends the synchronous session. Acknowledge the runner's
+                // pending close without hiding the loss or assuming cleanup succeeded.
+                let _ = self.host.execute(HostCommand::CloseGui {
+                    handle: self.instance,
+                });
+                Err(EditorOpError::WindowLost)
+            }
+            Err(error) => Err(map_host_error(error)),
+        }
+    }
 }
 
 impl EditorSessionOps for L1EditorOps<'_> {
@@ -2592,16 +2610,9 @@ impl EditorSessionOps for L1EditorOps<'_> {
     }
 
     fn close(&mut self, _session: PluginEditorSessionId) -> Result<(), EditorOpError> {
-        match self
-            .host
-            .execute(HostCommand::CloseGui {
-                handle: self.instance,
-            })
-            .map_err(map_host_error)?
-        {
-            HostReply::Ok => Ok(()),
-            _ => Err(EditorOpError::Plugin),
-        }
+        self.post_open(HostCommand::CloseGui {
+            handle: self.instance,
+        })
     }
 
     fn set_size(
@@ -2609,20 +2620,13 @@ impl EditorSessionOps for L1EditorOps<'_> {
         _session: PluginEditorSessionId,
         size: EditorSize,
     ) -> Result<(), EditorOpError> {
-        match self
-            .host
-            .execute(HostCommand::SetGuiSize {
-                handle: self.instance,
-                size: GuiSize {
-                    width: size.width,
-                    height: size.height,
-                },
-            })
-            .map_err(map_host_error)?
-        {
-            HostReply::Ok => Ok(()),
-            _ => Err(EditorOpError::Plugin),
-        }
+        self.post_open(HostCommand::SetGuiSize {
+            handle: self.instance,
+            size: GuiSize {
+                width: size.width,
+                height: size.height,
+            },
+        })
     }
 
     fn set_visibility(
@@ -2630,17 +2634,10 @@ impl EditorSessionOps for L1EditorOps<'_> {
         _session: PluginEditorSessionId,
         visible: bool,
     ) -> Result<(), EditorOpError> {
-        match self
-            .host
-            .execute(HostCommand::SetGuiVisibility {
-                handle: self.instance,
-                visible,
-            })
-            .map_err(map_host_error)?
-        {
-            HostReply::Ok => Ok(()),
-            _ => Err(EditorOpError::Plugin),
-        }
+        self.post_open(HostCommand::SetGuiVisibility {
+            handle: self.instance,
+            visible,
+        })
     }
 
     fn reattach(
@@ -2659,17 +2656,10 @@ impl EditorSessionOps for L1EditorOps<'_> {
         _session: PluginEditorSessionId,
         focused: bool,
     ) -> Result<(), EditorOpError> {
-        match self
-            .host
-            .execute(HostCommand::SetGuiFocus {
-                handle: self.instance,
-                focused,
-            })
-            .map_err(map_host_error)?
-        {
-            HostReply::Ok => Ok(()),
-            _ => Err(EditorOpError::Plugin),
-        }
+        self.post_open(HostCommand::SetGuiFocus {
+            handle: self.instance,
+            focused,
+        })
     }
 
     fn send_key(
@@ -2677,17 +2667,10 @@ impl EditorSessionOps for L1EditorOps<'_> {
         _session: PluginEditorSessionId,
         event: GuiKeyEvent,
     ) -> Result<(), EditorOpError> {
-        match self
-            .host
-            .execute(HostCommand::SendGuiKey {
-                handle: self.instance,
-                event,
-            })
-            .map_err(map_host_error)?
-        {
-            HostReply::Ok => Ok(()),
-            _ => Err(EditorOpError::Plugin),
-        }
+        self.post_open(HostCommand::SendGuiKey {
+            handle: self.instance,
+            event,
+        })
     }
 
     fn set_focus_target(
@@ -2698,17 +2681,10 @@ impl EditorSessionOps for L1EditorOps<'_> {
         // Wire v8 carries the target verbatim —
         // `GuiFocusTarget::HostWindow` is realised child-side, not
         // in this ops (the same gate covers it as the v6 family).
-        match self
-            .host
-            .execute(HostCommand::SetGuiFocusTarget {
-                handle: self.instance,
-                target,
-            })
-            .map_err(map_host_error)?
-        {
-            HostReply::Ok => Ok(()),
-            _ => Err(EditorOpError::Plugin),
-        }
+        self.post_open(HostCommand::SetGuiFocusTarget {
+            handle: self.instance,
+            target,
+        })
     }
 
     fn set_popup(
@@ -2717,18 +2693,11 @@ impl EditorSessionOps for L1EditorOps<'_> {
         kind: GuiPopupKind,
         open: bool,
     ) -> Result<(), EditorOpError> {
-        match self
-            .host
-            .execute(HostCommand::SetGuiPopup {
-                handle: self.instance,
-                kind,
-                open,
-            })
-            .map_err(map_host_error)?
-        {
-            HostReply::Ok => Ok(()),
-            _ => Err(EditorOpError::Plugin),
-        }
+        self.post_open(HostCommand::SetGuiPopup {
+            handle: self.instance,
+            kind,
+            open,
+        })
     }
 
     fn drain_gui_requests(

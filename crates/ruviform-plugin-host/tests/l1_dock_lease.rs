@@ -467,6 +467,43 @@ fn ambiguous_open_with_refused_compensation_still_needs_close_on_drop() {
 }
 
 #[test]
+fn synchronous_window_loss_keeps_the_mint_fenced_after_close_refusal() {
+    let (mut host, handle) = configured(
+        false,
+        &["--window-lost-first-resize", "--refuse-first-close"],
+        Duration::from_secs(5),
+    );
+    let mut sessions = PluginEditorSessions::new();
+    let id = sessions.begin_session(handle).unwrap();
+    let lease = ParentSlotLease::new(8);
+    let issuer = Rc::new(Issuer::default());
+    {
+        let mut ops =
+            L1EditorOps::with_redeemer(&mut host, handle, Box::new(|slot| issuer.redeem(slot)));
+        let session = sessions.session_mut(id).unwrap();
+        session
+            .open(&mut ops, &lease, SIZE, AttachMode::Docked)
+            .unwrap();
+        assert_eq!(
+            session.set_size(&mut ops, SIZE),
+            Err(EditorSessionError::Ops(EditorOpError::WindowLost))
+        );
+        assert!(session.concluded());
+    }
+    sessions.end_session(id).unwrap();
+    assert!(matches!(
+        sessions.begin_l1_session(&mut host, handle, issuer, lease),
+        Err(EditorSessionError::Ops(EditorOpError::InvalidState))
+    ));
+    // The worker refuses only the first Close. This explicit retry must succeed.
+    assert!(matches!(
+        host.execute(HostCommand::CloseGui { handle }),
+        Ok(HostReply::Ok)
+    ));
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
+#[test]
 fn wire_resize_window_loss_requires_compensating_close() {
     // The wire reply alone originates the loss: the issuer never reports
     // one, and no explicit Close or cancel is ever sent.
