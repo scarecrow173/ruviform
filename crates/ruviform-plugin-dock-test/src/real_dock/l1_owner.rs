@@ -76,9 +76,22 @@ impl L1GuiIssuer for Issuer {
     fn revoke(&self, generation: u64, slot: &ParentSlotLease) {
         assert_eq!(generation, self.owner_generation());
         assert_eq!(slot.raw(), self.lease.raw());
-        let retirement = self.surface.begin_lease_retirement(self.lease).unwrap();
-        assert!(self.retiring.replace(Some(retirement)).is_none());
-        assert!(self.surface.redeem(slot.raw()).is_err());
+        match self.surface.begin_lease_retirement(self.lease) {
+            Ok(retirement) => {
+                assert!(self.retiring.replace(Some(retirement)).is_none());
+                assert!(self.surface.redeem(slot.raw()).is_err());
+            }
+            Err(SlotError::LeaseRevoked) => {
+                assert!(self.retiring.get().is_none());
+                assert!(self.timed_out.get().is_none());
+                assert!(self.surface.lease_retirement(self.lease).unwrap().is_none());
+                assert_eq!(
+                    self.surface.redeem(slot.raw()).unwrap_err(),
+                    SlotError::LeaseRevoked
+                );
+            }
+            Err(error) => panic!("begin_lease_retirement failed unexpectedly: {error:?}"),
+        }
     }
 
     fn retire(
@@ -842,4 +855,148 @@ fn vst3_cancel_after_timeout() {
 #[ignore = "requires an isolated Windows desktop and stock CLAP l1-runner"]
 fn clap_cancel_after_timeout() {
     run(PluginFormat::Clap, Scenario::CancelAfterTimeout);
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop with a real GPUI slot"]
+#[expect(unsafe_code)]
+fn preswept_container_revoke() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyWindow, GW_CHILD, GetWindow, IsChild,
+    };
+
+    let view = ViewInstanceId::new(631).unwrap();
+    let (tx, rx) = mpsc::channel::<(WindowId, SurfaceSlotId, SlotLease, u64)>();
+    let (done, wait) = mpsc::channel();
+    let panic = RealOsGuiTest::run_with_app(
+        RealWindowOptions::default(),
+        move |driver| {
+            let mut vh = ViewHost::new(view, AttachEpochAllocator::new().mint());
+            vh.mount(plugin_dock_view_spec()).unwrap();
+            vh.drain_events();
+            driver.create_view_window(
+                &WindowSpec::default(),
+                ViewMount {
+                    host: vh,
+                    theme: None,
+                },
+            )?;
+            let surface = driver.surface();
+            Ok(move |ev: DriverEvent, _: &mut dyn WindowDriver| {
+                if !matches!(ev, DriverEvent::Tick) {
+                    return;
+                }
+                let Ok((window, slot, lease, token)) = rx.try_recv() else {
+                    return;
+                };
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    let issuer = Issuer {
+                        surface: surface.clone(),
+                        lease,
+                        retiring: Cell::new(None),
+                        timed_out: Cell::new(None),
+                        attempts: Cell::new(0),
+                    };
+                    let key = ParentSlotLease::new(lease.raw());
+                    let generation = issuer.owner_generation();
+                    let info = surface.validate_lease(lease).unwrap();
+                    assert_eq!((info.slot, info.seq), (slot, lease.seq()));
+                    let spec = surface.spec(slot).unwrap().unwrap();
+                    assert_eq!((spec.window, spec.view), (window, view));
+                    assert_eq!(generation, lease.raw());
+                    assert_ne!(token, 0);
+                    assert_eq!(surface.container_token(slot).unwrap(), Some(token));
+                    assert_eq!(
+                        issuer.redeem(&key).unwrap(),
+                        ParentLease::new(lease.seq(), token)
+                    );
+                    assert!(surface.lease_retirement(lease).unwrap().is_none());
+                    surface.drain_events().unwrap();
+                    let facts = oschild::inventory(token);
+                    let parent = facts.parent.unwrap();
+                    let owner = oschild::inventory(parent);
+                    let seen = oschild::observe(token);
+                    assert!(facts.supported && facts.alive && owner.supported && owner.alive);
+                    assert_ne!(token, parent);
+                    assert_eq!(
+                        facts.class_name.as_deref().unwrap(),
+                        "RuviformSlotContainer"
+                    );
+                    assert!(seen.supported && seen.children.is_empty());
+                    assert_ne!(seen.caller_thread, 0);
+                    assert_eq!(seen.container_thread, seen.caller_thread);
+                    for item in [&facts, &owner] {
+                        assert_eq!(item.process_id, Some(std::process::id()));
+                        assert_eq!(item.thread_id, Some(seen.caller_thread));
+                    }
+                    assert_eq!(surface.redeem(lease.raw()).unwrap(), token);
+                    // SAFETY: this UI thread owns the newly leased, childless container.
+                    unsafe {
+                        assert_ne!(IsChild(parent as HWND, token as HWND), 0);
+                        assert!(GetWindow(token as HWND, GW_CHILD).is_null());
+                        assert_ne!(DestroyWindow(token as HWND), 0);
+                    }
+                    assert!(!oschild::inventory(token).alive);
+                    assert!(oschild::inventory(parent).alive);
+                    let events = surface.drain_events().unwrap();
+                    assert_eq!(events, vec![SlotEvent::LeaseRevoked { slot }]);
+                    assert_eq!(
+                        surface.redeem(lease.raw()).unwrap_err(),
+                        SlotError::LeaseRevoked
+                    );
+                    assert!(matches!(
+                        issuer.redeem(&key),
+                        Err(EditorOpError::LeaseRejected)
+                    ));
+                    assert!(surface.lease_retirement(lease).unwrap().is_none());
+                    assert!(issuer.retiring.get().is_none());
+                    assert!(surface.container_token(slot).unwrap().is_none());
+                    issuer.revoke(generation, &key);
+                    assert!(surface.drain_events().unwrap().is_empty());
+                    assert!(surface.lease_retirement(lease).unwrap().is_none());
+                    assert!(issuer.retiring.get().is_none() && issuer.timed_out.get().is_none());
+                    assert_eq!(issuer.attempts.get(), 0);
+                    assert!(oschild::inventory(parent).alive);
+                    let error = issuer
+                        .retire(generation, &key, L1GuiRetirement::Detached)
+                        .unwrap_err();
+                    assert_eq!(error, EditorOpError::LeaseRejected);
+                    assert!(!issuer.retirement_confirmed_after_error(
+                        generation,
+                        &key,
+                        L1GuiRetirement::Detached,
+                        error,
+                    ));
+                    assert!(!issuer.retirement_confirmed_after_error(
+                        generation,
+                        &key,
+                        L1GuiRetirement::Detached,
+                        EditorOpError::Timeout,
+                    ));
+                    assert_eq!(issuer.attempts.get(), 1);
+                }));
+                let _ = done.send(result);
+            })
+        },
+        |gui, windows| {
+            let window = windows[0];
+            let (slot, lease) = lease_real_slot(gui, window, view, &mut Vec::new()).unwrap();
+            let token = gui.native_container_token(slot).unwrap().unwrap();
+            assert_eq!(gui.redeem_native_lease(lease.raw()).unwrap(), token);
+            tx.send((window, slot, lease, token)).unwrap();
+            let result = wait.recv_timeout(Duration::from_secs(35)).unwrap();
+            if gui.validate_native_lease(lease).is_ok() {
+                gui.release_native_lease(lease).unwrap();
+            }
+            assert!(gui.redeem_native_lease(lease.raw()).is_err());
+            assert!(gui.native_lease_retirement(lease).unwrap().is_none());
+            gui.unbind_native_slot(window, slot_key()).unwrap();
+            gui.release_native_slot(slot).unwrap();
+            result
+        },
+    )
+    .unwrap();
+    panic.unwrap_or_else(|p| std::panic::resume_unwind(p));
 }
