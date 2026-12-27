@@ -156,7 +156,7 @@ mod probe {
             ..Default::default()
         };
         let opening = cx.open_window(options, move |window, cx| {
-            if let Ok(handle) = window.window_handle()
+            if let Ok(handle) = HasWindowHandle::window_handle(window)
                 && let RawWindowHandle::Win32(raw) = handle.as_raw()
             {
                 hwnd.set(raw.hwnd.get() as HWND);
