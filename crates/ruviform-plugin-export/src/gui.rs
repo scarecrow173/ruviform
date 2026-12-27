@@ -128,12 +128,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// (bit 1) + `close` (bit 7) = `0x82`; an accepted docked open proves
 /// `dock` (bit 0) + `close` = `0x81`. Both are runner-mechanism facts
 /// about the surface just opened. Only a live docked editor can add
-/// resize (bit 2); no other verbs are inferred. These reply bits are not
+/// resize, hide/show and focus through adapter queries. These bits are not
 /// the `Hello.capabilities` mechanism bits: `WIRE_CAPABILITY_GUI_DOCKED`
 /// is bit 4 there, while bit 4 here means `reparent`.
 const OPENED_FLOATING_CAPABILITIES: u32 = 0x82;
 const OPENED_DOCKED_CAPABILITIES: u32 = 0x81;
 const OPENED_RESIZE: u32 = 1 << 2;
+const OPENED_HIDE_SHOW: u32 = 1 << 3;
+const OPENED_FOCUS: u32 = 1 << 9;
 
 /// The thread-queue message that wakes the UI thread's pump to drain
 /// the marshal channel — `WM_APP`-range (app-private, never a window
@@ -978,12 +980,19 @@ fn open_docked(
         let surface = surfaces.entry(instance).insert_entry(surface);
         // The editor is already live. An unavailable or panicking query
         // must preserve the successful Open and its normal Close path.
-        let resize = surface.get().is_live()
-            && crate::guarded(plugin, ErasedControlPlugin::can_resize_docked_gui).unwrap_or(false);
-        WireReply::Opened {
-            gui,
-            capabilities: OPENED_DOCKED_CAPABILITIES | if resize { OPENED_RESIZE } else { 0 },
+        let mut capabilities = OPENED_DOCKED_CAPABILITIES;
+        if surface.get().is_live() {
+            if crate::guarded(plugin, ErasedControlPlugin::can_resize_docked_gui).unwrap_or(false) {
+                capabilities |= OPENED_RESIZE;
+            }
+            if crate::guarded(plugin, ErasedControlPlugin::can_toggle_docked_gui).unwrap_or(false) {
+                capabilities |= OPENED_HIDE_SHOW;
+            }
+            if crate::guarded(plugin, ErasedControlPlugin::can_focus_docked_gui).unwrap_or(false) {
+                capabilities |= OPENED_FOCUS;
+            }
         }
+        WireReply::Opened { gui, capabilities }
     })
 }
 

@@ -89,7 +89,8 @@ pub enum L1GuiOutcome {
     /// Attached with these actual narrowed capabilities.
     Opened(EditorCapabilities),
     /// The runner acknowledged adapter application. Resize may negotiate
-    /// constraints; this does not attest to the requested pixel extent.
+    /// constraints. Focus confirms hook delivery. Observe actual pixel
+    /// extent and OS focus separately. Showing may recreate a native child.
     Applied,
     /// The caller cancelled the operation. See `L1GuiReceipt::retirement`
     /// for the issuer's separate cleanup result.
@@ -105,6 +106,7 @@ pub enum L1GuiOutcome {
 #[non_exhaustive]
 pub struct L1GuiReceipt {
     binding: Weak<()>,
+    ticket: Weak<()>,
     /// Actual selected route. Floating fallback is never implicit.
     pub mode: AttachMode,
     /// Capabilities proved by the corresponding open, when available.
@@ -129,6 +131,13 @@ impl L1GuiReceipt {
     #[must_use]
     pub fn belongs_to(&self, target: &L1GuiSession) -> bool {
         self.binding.ptr_eq(&Rc::downgrade(&target.key))
+    }
+
+    /// Match the original submission, including when a compensating Close
+    /// settled it. A retry of the same operation has a distinct ticket.
+    #[must_use]
+    pub fn completes(&self, ticket: &L1GuiTicket) -> bool {
+        self.ticket.ptr_eq(&Rc::downgrade(&ticket.key))
     }
 }
 
@@ -552,6 +561,7 @@ impl Binding {
         }
         Poll::Ready(L1GuiReceipt {
             binding: self.key.clone(),
+            ticket: flight.ticket,
             mode: AttachMode::Docked,
             capabilities: self.opened,
             instance: self.instance,
@@ -622,6 +632,14 @@ fn abort_cause(abort: Option<L1GuiOutcome>) -> SessionFailCause {
 impl PluginEditorSessions {
     /// Reserve the exact audio mint and a live, issuer-owned dock lease.
     /// Keep the owner, issuer and host alive until close or loss is drained.
+    ///
+    /// On the non-RT UI owner, submit [`L1GuiOp::OpenDocked`] with
+    /// [`Self::submit_l1_gui`]. Return to the event loop after each
+    /// [`Poll::Pending`] from [`Self::poll_l1_gui`]. Only
+    /// [`L1GuiOutcome::Opened`] supplies the editor's supported operations.
+    /// Keep calling [`Self::drive_l1_gui`] each turn, including during
+    /// shutdown. After Close, check [`L1GuiReceipt::retirement`] separately
+    /// and use [`Self::end_session`] once cleanup finishes.
     pub fn begin_l1_session(
         &mut self,
         host: &mut PluginHost,
@@ -700,7 +718,11 @@ impl PluginEditorSessions {
                 && (matches!(session.state, EditorSessionState::Failed { .. })
                     || binding.validate().is_err())
             {
-                session.notify_terminated(SessionFailCause::LeaseInvalid);
+                let cause = match session.state {
+                    EditorSessionState::Failed { cause } => cause,
+                    _ => SessionFailCause::LeaseInvalid,
+                };
+                session.notify_terminated(cause);
                 let retired = binding.retire(L1GuiRetirement::Unused);
                 if binding.retirement_due.is_none() {
                     self.gui.remove(&id);
@@ -821,5 +843,70 @@ impl PluginEditorSessions {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod gui_submission_tests {
+    use super::*;
+    use crate::{EditorSessionEvent, l1::L1Instance};
+
+    struct Unsent;
+
+    impl L1GuiIssuer for Unsent {
+        fn owner_generation(&self) -> u64 {
+            1
+        }
+
+        fn redeem(&self, _: &ParentSlotLease) -> Result<ParentLease, EditorOpError> {
+            Ok(ParentLease::new(1, 42))
+        }
+
+        fn revoke(&self, _: u64, _: &ParentSlotLease) {}
+
+        fn retire(
+            &self,
+            _: u64,
+            _: &ParentSlotLease,
+            reason: L1GuiRetirement,
+        ) -> Result<(), EditorOpError> {
+            assert_eq!(reason, L1GuiRetirement::Unused);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn unsent_open_terminates_with_the_transport_failure() {
+        // The fixture has a live mirror but no IPC driver. Enqueue fails
+        // after admission, before any command can reach an editor.
+        let instance = L1Instance::test_fixture(LifecycleState::Initialized, None);
+        instance
+            .child()
+            .test_set_hello_capabilities(wire::WIRE_CAPABILITY_GUI_DOCKED);
+        let mut host = PluginHost::new();
+        let handle = host.mint_l1_fixture_for_test(instance);
+        let mut sessions = PluginEditorSessions::new();
+        let target = sessions
+            .begin_l1_session(&mut host, handle, Rc::new(Unsent), ParentSlotLease::new(1))
+            .unwrap();
+        let open = L1GuiOp::OpenDocked(EditorSize {
+            width: 320.0,
+            height: 240.0,
+        });
+        assert!(matches!(
+            sessions.submit_l1_gui(&mut host, &target, open),
+            Err(EditorSessionError::Ops(EditorOpError::Io))
+        ));
+        let session = sessions.session_mut(target.id()).unwrap();
+        assert_eq!(session.state(), EditorSessionState::Closed);
+        let cause = SessionFailCause::Transport;
+        assert_eq!(
+            session.drain_events(),
+            [
+                EditorSessionEvent::Failed { cause },
+                EditorSessionEvent::Terminated { cause },
+            ]
+        );
+        sessions.end_session(target.id()).unwrap();
     }
 }

@@ -428,10 +428,19 @@ impl IPlugViewTrait for TestEditorView {
             return kResultFalse;
         }
         state.attach_seq = state.attach_seq.wrapping_add(1);
+        let hold = state.attach_seq == 1
+            && std::env::var("RVF_TEST_EDITOR_HOLD_OPEN").as_deref() == Ok("1");
+        if hold {
+            state.events.push("held".into());
+        }
         let title = state.window_title();
         match win32::attach(parent, &title) {
             Some(hwnd) => {
                 state.hwnd = Some(hwnd);
+                // Keep the real Open outstanding after creating the first child.
+                if hold {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                }
                 kResultOk
             }
             None => kResultFalse,

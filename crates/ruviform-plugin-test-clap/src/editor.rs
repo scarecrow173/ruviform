@@ -899,6 +899,11 @@ impl PluginGuiImpl for TestEditorMainThread<'_> {
         // (the per-generation reset the title grammar implies).
         state.attach_seq = state.attach_seq.wrapping_add(1);
         state.events.clear();
+        let hold = state.attach_seq == 1
+            && std::env::var("RVF_TEST_EDITOR_HOLD_OPEN").as_deref() == Ok("1");
+        if hold {
+            state.events.push("held".into());
+        }
         let title = state.window_title();
         let child = win32::attach(parent, &title).ok_or(PluginError::Message(
             "set_parent: child window creation failed",
@@ -914,6 +919,10 @@ impl PluginGuiImpl for TestEditorMainThread<'_> {
             }
         }
         state.hwnd = Some(child);
+        // Keep the real Open outstanding after creating the first child.
+        if hold {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
         Ok(())
     }
 

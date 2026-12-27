@@ -68,6 +68,12 @@ fn delayed_resize_revalidates_lease_and_never_applies_after_loss() {
         terminal(&mut sessions, &mut host, &mut open),
         L1GuiOutcome::Opened(_)
     ));
+    for op in [L1GuiOp::Focus(true), L1GuiOp::Visibility(false)] {
+        assert!(matches!(
+            sessions.submit_l1_gui(&mut host, &id, op),
+            Err(EditorSessionError::Ops(EditorOpError::Unsupported))
+        ));
+    }
     for bad in [
         f64::NAN,
         f64::INFINITY,
@@ -258,6 +264,72 @@ fn terminated_manager_retains_mint_until_the_runner_acknowledges_close() {
 }
 
 #[test]
+fn floating_only_and_destroyed_mints_cannot_reserve_a_dock() {
+    let mut spec = worker_spec();
+    spec.args.push("--gui-capable".into());
+    let (mut host, handle) = initialized_worker(spec);
+    let mut sessions = PluginEditorSessions::new();
+    let issuer = Rc::new(Issuer::default());
+    let slot = ParentSlotLease::new(8);
+    assert!(matches!(
+        sessions.begin_l1_session(&mut host, handle, issuer.clone(), slot),
+        Err(EditorSessionError::Ops(EditorOpError::Unsupported))
+    ));
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+    assert!(matches!(
+        sessions.begin_l1_session(&mut host, handle, issuer.clone(), slot),
+        Err(EditorSessionError::Ops(EditorOpError::HostLost))
+    ));
+    assert!(!issuer.revoked.get());
+    assert_eq!(issuer.attempts.get(), 0);
+}
+
+#[test]
+fn child_exit_during_open_delivers_one_host_loss_for_the_original_ticket() {
+    // Scan, CreateInstance, Initialize, then exit before dispatching Open.
+    let (mut host, handle) = configured(false, &["--crash-after-msgs=4"], Duration::from_secs(5));
+    let issuer = Rc::new(Issuer::default());
+    let mut sessions = PluginEditorSessions::new();
+    let target = sessions
+        .begin_l1_session(&mut host, handle, issuer.clone(), ParentSlotLease::new(8))
+        .unwrap();
+    let mut ticket = sessions
+        .submit_l1_gui(&mut host, &target, L1GuiOp::OpenDocked(SIZE))
+        .unwrap();
+    let receipt = poll_receipt(&mut sessions, &mut host, &mut ticket);
+    assert!(receipt.belongs_to(&target));
+    assert_eq!(receipt.instance, handle);
+    assert_eq!(receipt.operation, L1GuiOp::OpenDocked(SIZE));
+    assert_eq!(
+        receipt.outcome,
+        L1GuiOutcome::Failed(EditorOpError::HostLost)
+    );
+    assert_eq!(receipt.retirement, Some(Ok(L1GuiRetirement::HostLost)));
+    assert!(matches!(
+        sessions.poll_l1_gui(&mut host, &mut ticket),
+        Err(EditorSessionError::StaleRequest)
+    ));
+    assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::HostLost));
+    assert_eq!(issuer.attempts.get(), 1);
+    assert_eq!(
+        sessions.session(target.id()).unwrap().state(),
+        EditorSessionState::Closed
+    );
+    assert_eq!(
+        host.lifecycle_state(handle),
+        Some(ruviform_plugin_core::LifecycleState::Failed)
+    );
+    assert!(matches!(
+        host.try_recv_notification(),
+        Some(ruviform_plugin_host::HostNotification::InstanceFailed { handle: failed, exit, .. })
+            if failed == handle && exit.code == Some(3)
+    ));
+    assert!(host.try_recv_notification().is_none());
+    sessions.end_session(target.id()).unwrap();
+    host.execute(HostCommand::Destroy { handle }).unwrap();
+}
+
+#[test]
 fn actual_expiry_converges_without_ui_poll_and_returns_one_timeout() {
     let (mut host, h) = configured(
         false,
@@ -312,20 +384,21 @@ fn late_poll_accepts_on_time_reply_and_close_refusal_keeps_reservation() {
     let mut close = sessions
         .submit_l1_gui(&mut host, &id, L1GuiOp::Close)
         .unwrap();
-    assert_eq!(
-        terminal(&mut sessions, &mut host, &mut close),
-        L1GuiOutcome::Failed(EditorOpError::Plugin)
-    );
+    let refused = poll_receipt(&mut sessions, &mut host, &mut close);
+    assert_eq!(refused.outcome, L1GuiOutcome::Failed(EditorOpError::Plugin));
+    assert!(sessions.poll_l1_gui(&mut host, &mut close).is_err());
     assert!(issuer.retired.get().is_none());
     assert!(host.execute(HostCommand::Destroy { handle: h }).is_err());
     sessions.drive_l1_gui(&mut host);
     let mut retry = sessions
         .submit_l1_gui(&mut host, &id, L1GuiOp::Close)
         .unwrap();
-    assert_eq!(
-        terminal(&mut sessions, &mut host, &mut retry),
-        L1GuiOutcome::Applied
-    );
+    let applied = poll_receipt(&mut sessions, &mut host, &mut retry);
+    assert_eq!(applied.outcome, L1GuiOutcome::Applied);
+    assert!(sessions.poll_l1_gui(&mut host, &mut retry).is_err());
+    assert!(refused.belongs_to(&id) && applied.belongs_to(&id));
+    assert!(!refused.completes(&retry) && !applied.completes(&close));
+    assert!(applied.request > refused.request);
     assert_eq!(issuer.retired.get(), Some(L1GuiRetirement::Detached));
 }
 
@@ -879,6 +952,7 @@ fn poll_receipt(
     let limit = Instant::now() + Duration::from_secs(5);
     loop {
         if let Poll::Ready(receipt) = sessions.poll_l1_gui(host, ticket).unwrap() {
+            assert!(receipt.completes(ticket));
             return receipt;
         }
         assert!(Instant::now() < limit);
@@ -907,10 +981,19 @@ fn dock_ticket_binds_host_and_drains_cancelled_open_before_reuse() {
         .begin_l1_session(&mut host, handle, issuer.clone(), ParentSlotLease::new(8))
         .unwrap();
     let open = L1GuiOp::OpenDocked(SIZE);
-    assert!(sessions.submit_l1_gui(&mut other, &id, open).is_err());
+    assert!(matches!(
+        sessions.submit_l1_gui(&mut other, &id, open),
+        Err(EditorSessionError::StaleRequest)
+    ));
     let mut ticket = sessions.submit_l1_gui(&mut host, &id, open).unwrap();
-    assert!(sessions.poll_l1_gui(&mut other, &mut ticket).is_err());
-    assert!(sessions.submit_l1_gui(&mut host, &id, open).is_err());
+    assert!(matches!(
+        sessions.poll_l1_gui(&mut other, &mut ticket),
+        Err(EditorSessionError::StaleRequest)
+    ));
+    assert!(matches!(
+        sessions.submit_l1_gui(&mut host, &id, open),
+        Err(EditorSessionError::SessionBusy)
+    ));
     assert!(matches!(
         host.execute(HostCommand::CloseGui { handle }),
         Err(HostError::StateOperationInProgress)

@@ -2762,6 +2762,27 @@ impl ErasedControlPlugin for ClapControlPlugin {
         .unwrap_or(false)
     }
 
+    fn can_focus_docked_gui(&mut self) -> bool {
+        self.gui_parent.is_some()
+            && self
+                .with_editor_ops(|handle, ops| {
+                    Ok(handle.use_extension(&ops.0).apply_focus.is_some())
+                })
+                .unwrap_or(false)
+    }
+
+    fn can_toggle_docked_gui(&mut self) -> bool {
+        let (Some(gui), Some(_)) = (self.gui.as_ref(), self.gui_parent) else {
+            return false;
+        };
+        with_instance_mut(self.instance_key, (), |instance| {
+            let handle = instance.plugin_handle();
+            let table = handle.use_extension(&gui.table);
+            Ok(table.hide.is_some() && table.show.is_some())
+        })
+        .unwrap_or(false)
+    }
+
     /// `set_gui_size` → `can_resize` gate → `set_size`.
     fn set_gui_size(&mut self, size: GuiSize) -> Result<(), HostError> {
         let Some(gui) = self.gui.as_ref() else {
@@ -4960,6 +4981,8 @@ mod tests {
         assert!(!faces.control.can_resize_docked_gui());
         faces.control.init().unwrap();
         assert!(!faces.control.can_resize_docked_gui());
+        assert!(!faces.control.can_focus_docked_gui());
+        assert!(!faces.control.can_toggle_docked_gui());
         assert_eq!(
             faces.control.open_gui(ParentLease::new(0, 0)),
             Err(HostError::Unsupported)
