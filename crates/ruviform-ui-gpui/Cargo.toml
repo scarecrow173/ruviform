@@ -124,6 +124,10 @@ windows-sys = { version = "0.61", optional = true, features = [
 #   macOS keeps its unsupported placeholder.
 x11rb = { version = "0.13.1", optional = true, features = ["image"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# Observe the GPUI HWND without replacing its window procedure.
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
+
 [dev-dependencies]
 ruviform-test-support = { path = "../ruviform-test-support" }
 # - ruviform-ui-test: the shared Window/Dock lifecycle fixture
@@ -135,6 +139,10 @@ ruviform-ui-test = { path = "../ruviform-ui-test" }
 #   lane when RUST_LOG is set — required to diagnose host GPU/X11
 #   stack failures that the capture verdict alone cannot explain.
 env_logger = "0.11"
+
+[[example]]
+name = "real_os_mouse_chord"
+required-features = ["gpui"]
 
 [[example]]
 name = "minimal_window"
