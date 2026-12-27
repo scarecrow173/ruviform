@@ -191,6 +191,82 @@ fn every_zone_including_corner_ties_matches_its_preview_and_result() {
 }
 
 #[test]
+fn either_tab_can_split_its_own_pane_at_each_edge() {
+    for (at, preview, axis, before) in [
+        (
+            [210., 70.],
+            rect(200., 20., 100., 100.),
+            Axis::Horizontal,
+            true,
+        ),
+        (
+            [390., 70.],
+            rect(300., 20., 100., 100.),
+            Axis::Horizontal,
+            false,
+        ),
+        (
+            [300., 25.],
+            rect(200., 20., 200., 50.),
+            Axis::Vertical,
+            true,
+        ),
+        (
+            [300., 115.],
+            rect(200., 70., 200., 50.),
+            Axis::Vertical,
+            false,
+        ),
+    ] {
+        for (index, x, source, other) in [(0, 225., id(4), id(5)), (1, 275., id(5), id(4))] {
+            let mut ws = workspace(win(1));
+            let mut p = projection(&ws, win(1), 1, None);
+            let f = frame(&p);
+            let mut drag = TabDrag::begin(&f, f[1].key(), index, [x, 10.]).unwrap();
+            assert!(drag.advance(&f, at));
+            assert_eq!(drag.preview(), Some(preview));
+            let command = release(&p, &f, drag, at).unwrap();
+            assert_eq!(
+                p.apply_tab_drop(&mut ws, win(1), &command).unwrap(),
+                Some(source)
+            );
+            let DockNode::Split { children, .. } = ws.tree(win(1)).unwrap().root() else {
+                panic!()
+            };
+            let order = if before {
+                [source, other]
+            } else {
+                [other, source]
+            };
+            let leaves = order.map(|view| DockNode::tabs(vec![view], 0).unwrap());
+            assert_eq!(
+                children[1],
+                DockNode::split(axis, 0.5, leaves.into()).unwrap()
+            );
+            for view in order {
+                assert_eq!(ws.owner_of(view), Some(win(1)));
+            }
+        }
+    }
+}
+
+#[test]
+fn same_pane_center_and_lone_tab_edge_never_dispatch() {
+    for (lone, at) in [(false, [300., 70.]), (true, [210., 70.])] {
+        let mut ws = workspace(win(1));
+        if lone {
+            ws.remove_view(id(5)).unwrap();
+        }
+        let p = projection(&ws, win(1), 1, None);
+        let f = frame(&p);
+        let mut drag = TabDrag::begin(&f, f[1].key(), 0, [225., 10.]).unwrap();
+        assert!(drag.advance(&f, at));
+        assert!(drag.preview().is_none());
+        assert!(release(&p, &f, drag, at).is_none());
+    }
+}
+
+#[test]
 fn reorder_uses_midpoints_after_removal_and_noop_never_dispatches() {
     for (x, index) in [
         (1., Some(0)),

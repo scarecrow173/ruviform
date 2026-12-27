@@ -508,6 +508,25 @@ fn scaled_themed_preview_is_painted_on_the_eventual_drop_target() {
 }
 
 #[test]
+fn splitting_a_two_tab_pane_keeps_both_views_in_the_workbench() {
+    let mut s = Session::start(GpuiObserver::new());
+    let main = s.main;
+    let initial = s.frame(main);
+    s.drag(header(&initial, 6), center(leaf(&initial, 3).body()), false);
+    let grouped = s.frame(main);
+    assert_eq!(leaf(&grouped, 4).views(), [id(4), id(5)]);
+    let body = leaf(&grouped, 4).body();
+    let right = (body.x + body.width - 5., center(body).1);
+    s.drag(header(&grouped, 4), right, true);
+    s.drag(header(&grouped, 4), right, false);
+    let split = s.frame(main);
+    assert_eq!(leaf(&split, 4).views(), [id(4)]);
+    assert_eq!(leaf(&split, 5).views(), [id(5)]);
+    assert!(leaf(&split, 4).body().x > leaf(&split, 5).body().x);
+    assert_eq!(s.owner(), main);
+}
+
+#[test]
 fn dropping_at_each_edge_creates_the_expected_painted_neighbor() {
     for (dx, dy) in [(-1., 0.), (1., 0.), (0., -1.), (0., 1.)] {
         let mut s = Session::start(GpuiObserver::new());
