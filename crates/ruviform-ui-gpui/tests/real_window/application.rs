@@ -19,6 +19,7 @@ use ruviform_ui_test::{SemanticGuiTest, TargetQuery, settle_until};
 #[test]
 fn setup_failure_is_typed_and_never_enters_the_body() {
     type Handler = fn(DriverEvent, &mut dyn WindowDriver);
+    let _session = super::session::begin();
     let caller = thread::current().id();
     let outcome = RealOsGuiTest::run_with_app(
         RealWindowOptions::default(),
@@ -50,6 +51,7 @@ enum Ack {
 
 #[test]
 fn non_send_application_dispatches_in_one_real_session_and_owns_close() {
+    let _session = super::session::begin();
     let (reserved_tx, reserved_rx) = mpsc::channel();
     let (ack_tx, ack_rx) = mpsc::channel();
     let view = ViewInstanceId::new(426).unwrap();
@@ -189,6 +191,7 @@ fn assert_app_dispatch(
 // content-bearing window after startup and replace its spec before Ready.
 #[test]
 fn application_can_mount_and_update_a_second_window_through_the_driver_port() {
+    let _session = super::session::begin();
     let (created_tx, created_rx) = mpsc::channel();
     let view = ViewInstanceId::new(1907).unwrap();
     RealOsGuiTest::run_with_app(

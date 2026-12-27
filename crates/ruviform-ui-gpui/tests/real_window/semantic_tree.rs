@@ -15,6 +15,7 @@ use ruviform_ui_test::{
 
 #[test]
 fn real_os_visible_semantic_tree_agrees_with_fake_on_tab_switch() {
+    let _session = super::session::begin();
     let view = ViewInstanceId::new(1).unwrap();
     let mut fake = FakeGuiTest::new();
     let fake_window = fake.open_window();

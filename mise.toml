@@ -1344,8 +1344,8 @@ run = "cargo run -p ruviform-ui-gpui --features gpui --example real_os_multiwind
 # records observed="environment_blocked" in the evidence JSONL —
 # distinct from a GUI fail (cargo test has no exit-3 verdict, so the
 # classification lives in the JSONL `observed` field + panic tag).
-# This lane injects no OS input (semantic dispatch only), so the
-# Issue #552 os_input::preflight does not apply.
+# The story matrix uses semantic dispatch. The same binary also runs
+# Windows real_os_input_* tests with foreground and input preflight.
 [tasks.test-ui-real-scenario]
 description = "Run the Issue #314 real-window scenario matrix on the interactive session (manual verification — writes evidence/issue-314-real-scenario/; environment_blocked is recorded in driver-lab JSONL when no desktop session is available)"
 env = { RUVIFORM_DRIVER_LAB_EVIDENCE = "evidence/issue-314-real-scenario/driver-lab-evidence.jsonl", RUVIFORM_GOLDEN_EVIDENCE = "evidence/issue-314-real-scenario/golden-evidence.jsonl", RUVIFORM_REAL_WINDOW_PNG_DIR = "evidence/issue-314-real-scenario/png" }
