@@ -23,16 +23,18 @@ Rust action ingress)。
 
 ## 窓をまたぐタブ操作
 
-`DockRelocator::with_interaction` で投影した通常 View に対し、全 Ready 窓の
-現在のクライアント実座標と縮尺を `GpuiDriver::set_dock_desktop` に渡す。
-移動・サイズ・DPI・窓構成の変更時は再測定する。取得不能・遮蔽・最小化は
-`None`。X11 の PID だけでは複数窓を識別できない。空白への切離しは
-`DockWorkArea` に正確な物理範囲と論理原点を渡せるときだけ有効にする。
+`DockRelocator::with_interaction` で通常 View を投影する。Windows と対応する EWMH X11 では、
+ウィンドウが1つの時点から毎 Tick、`GpuiDriver::refresh_dock_desktop` に独立ウィンドウの
+雛形を渡す。操作中の候補は `dock_preview` で確認できる。計測に成功したら、同じ driver と
+coordinator で `begin_dock_drop` → `mount` → Ready → `queue_dock_commit` と進む。
+外部でワークスペースを所有する場合も同じ計測を使い、`begin_external_dock_drop` と
+`queue_external_dock_commit` で移動を処理する。空窓の扱いはアプリが決める。
 
-操作中は `dock_preview`、次のターンに同じ driver と coordinator で
-`begin_dock_drop` → `mount` → Ready → `queue_dock_commit`。空窓の扱いは
-アプリが決める。[実行例](tests/dock_relocation.rs) は GPUI 模擬入力で、
-OS のキャプチャ継続や実画面の判定ではない。
+アプリが計測する場合は、全 Ready 窓のクライアント実座標と縮尺を
+`GpuiDriver::set_dock_desktop` に渡す。移動・サイズ・DPI・窓構成の変更時は再測定し、
+取得不能・遮蔽・最小化の際は `None` を渡す。X11 の PID だけでは複数窓を識別できない。
+空白への切り離しは `DockWorkArea` に正確な物理範囲と論理原点を渡せるときだけ有効にする。
+[実行例](tests/dock_relocation.rs) の GPUI 模擬入力では OS のキャプチャ継続や実画面を検証できない。
 
 ## feature
 
@@ -89,7 +91,21 @@ mise run example-ui-gpui-minimal
 実 OS Window 表示/入力は `example-ui-gpui-minimal` による manual
 検証であり、headless の green を実機受入 Pass とは区別する。
 
-実機 lifecycle（manual・CI 対象外。Issue #431）:
+### Dock Workbench
+
+```sh
+mise run build -- ruviform-ui-gpui --features gpui --example dock_workbench
+target/debug/examples/dock_workbench
+```
+
+Windows では起動直後に Analyzer などのタブを全 Dock ウィンドウの外へドラッグし、
+作業領域で離すと独立ウィンドウが開く。`Esc` でキャンセルできる。ウィンドウが
+重なっている場合は離してから、タブをメインのペインへドラッグして戻す。
+独立ウィンドウを閉じると残ったビューもメインに戻る。Mixer の
+`Raise gain` で移動前後の値を確認できる。EWMH X11 は `--cross-window` を指定する。
+[対応する画面構成と操作例](examples/dock_workbench.rs)を参照。
+
+### 実機 lifecycle（manual・CI 対象外。Issue #431）
 
 2 window の生成・Dock 2-phase move（commit/abort）・detach/reattach・inspector の defer→approve・
 main の approve を実行し、trace 照合で exit 0 を返す。OS close の送り方は次のどちらか。

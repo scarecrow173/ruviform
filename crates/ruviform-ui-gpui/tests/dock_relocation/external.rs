@@ -5,7 +5,7 @@ use ruviform_ui::{
     UiError,
 };
 use ruviform_ui_gpui::{
-    DockDesktop, DockPublishedPair, DockPublishedSource, OsWindowGeometry, SimulatedFrame,
+    DockPublishedPair, DockPublishedSource, OsWindowGeometry, SimulatedFrame,
     SimulatedInput as Input, ViewMountPin,
 };
 use ruviform_ui_test::ScenarioTarget;
@@ -604,13 +604,11 @@ fn captured_release_uses_external_model_and_exact_target_once() {
             (window, g)
         })
         .collect();
+    let template = WindowSpec::default();
+    app.observer.set_simulated_dock_geometry(clients, vec![]);
     app.observer
         .driver()
-        .set_dock_desktop(Some(DockDesktop {
-            clients,
-            work_areas: vec![],
-            floating: None,
-        }))
+        .refresh_dock_desktop(&template)
         .unwrap();
     let leaf = &dock_frame(&mut app, source).leaves[0];
     let press = leaf.headers()[leaf.views().iter().position(|v| *v == id(2)).unwrap()];
@@ -636,6 +634,10 @@ fn captured_release_uses_external_model_and_exact_target_once() {
         Some(DockDestination::Redock(expected))
     );
     simulate_dock_input(&mut app, source, Input::CapturedUp { x, y });
+    app.observer
+        .driver()
+        .refresh_dock_desktop(&template)
+        .unwrap();
     let endpoints = [app.stamp(source), app.stamp(destination)];
     let mount = {
         let Authority { workspace, dock } = &mut *app.authority.borrow_mut();

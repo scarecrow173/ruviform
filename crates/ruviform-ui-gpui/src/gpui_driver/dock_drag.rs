@@ -58,6 +58,8 @@ struct Frame {
 #[derive(Default)]
 pub(crate) struct Router {
     desktop: RefCell<Option<Rc<DockDesktop>>>,
+    #[cfg(feature = "gpui-test")]
+    simulated: RefCell<Option<DockDesktop>>,
     measured_x11: Cell<bool>,
     frames: RefCell<BTreeMap<WindowId, Frame>>,
     active: RefCell<Weak<Capture>>,
@@ -233,6 +235,10 @@ impl Capture {
             self.origin,
             at,
             self.router.measured_x11.get(),
+            #[cfg(windows)]
+            &self.router.native.frames.borrow(),
+            #[cfg(not(windows))]
+            &geometry::WindowFrames::new(),
         )?;
         match location {
             Location::Outside { area, spec } => Some(Candidate {
@@ -321,12 +327,30 @@ fn within_x11_root(rect: OsWindowGeometry, extent: [u32; 2]) -> bool {
             .is_some_and(|bottom| bottom <= extent[1])
 }
 
-fn separate_x11_clients(first: OsWindowGeometry, second: OsWindowGeometry) -> bool {
+fn separate_clients(first: OsWindowGeometry, second: OsWindowGeometry) -> bool {
     let ends_before = |a: i32, len: u32, b: i32| i64::from(a) + i64::from(len) <= i64::from(b);
     ends_before(first.origin_x, first.width, second.origin_x)
         || ends_before(second.origin_x, second.width, first.origin_x)
         || ends_before(first.origin_y, first.height, second.origin_y)
         || ends_before(second.origin_y, second.height, first.origin_y)
+}
+
+#[cfg(feature = "gpui-test")]
+impl super::observe::GpuiObserver {
+    /// Supply physical measurements for the next and subsequent calls to
+    /// [`GpuiDriver::refresh_dock_desktop`] on the simulated platform.
+    /// Does not enable routing, supply a floating template or imply OS input.
+    pub fn set_simulated_dock_geometry(
+        &mut self,
+        clients: BTreeMap<WindowId, OsWindowGeometry>,
+        work_areas: Vec<DockWorkArea>,
+    ) {
+        *self.driver().inner.borrow().dock.simulated.borrow_mut() = Some(DockDesktop {
+            clients,
+            work_areas,
+            floating: None,
+        });
+    }
 }
 
 impl GpuiDriver {
@@ -351,6 +375,71 @@ impl GpuiDriver {
             }
             *inner.dock.desktop.borrow_mut() = Some(Rc::new(desktop));
         }
+        Ok(())
+    }
+
+    /// Measure exposed Dock clients before consuming a release with
+    /// [`Self::begin_dock_drop`] or [`Self::begin_external_dock_drop`].
+    /// Call each tick, including while there is only one window. Unchanged
+    /// measurements preserve capture. A floating release uses the template's
+    /// size and the measured work area, never a fallback screen position.
+    ///
+    /// Windows rechecks the display and provisional placement at publication.
+    /// On Linux this uses the single-monitor EWMH X11 route. Neither detects
+    /// occlusion by other applications.
+    ///
+    /// # Errors
+    /// Missing, overlapping or unready clients disable the snapshot. An
+    /// unsupported backend cannot route desktop drops.
+    pub fn refresh_dock_desktop(&self, floating: &WindowSpec) -> Result<(), UiError> {
+        #[cfg(feature = "gpui-test")]
+        if let Some(mut next) = self.inner.borrow().dock.simulated.borrow().clone() {
+            next.floating = Some(floating.clone());
+            return self.refresh_measured_desktop(next, false);
+        }
+        #[cfg(windows)]
+        {
+            self.refresh_windows_dock_desktop(floating)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.refresh_x11_dock_desktop(Some(floating.clone()))
+                .map(|_| ())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = floating;
+            self.set_dock_desktop(None)?;
+            Err(UiError::unsupported("dock_desktop", "no measured desktop"))
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux", feature = "gpui-test"))]
+    fn refresh_measured_desktop(&self, next: DockDesktop, x11: bool) -> Result<(), UiError> {
+        if next.clients.is_empty()
+            || next.clients.values().enumerate().any(|(index, &client)| {
+                next.clients
+                    .values()
+                    .take(index)
+                    .any(|&other| !separate_clients(client, other))
+            })
+        {
+            self.set_dock_desktop(None)?;
+            return Err(UiError::host(
+                "Dock requires non-overlapping exposed clients",
+            ));
+        }
+        let unchanged = {
+            let inner = self.inner.borrow();
+            inner.dock.measured_x11.get() == x11
+                && matches(&inner, &next)
+                && inner.dock.desktop.borrow().as_deref() == Some(&next)
+        };
+        if unchanged {
+            return Ok(());
+        }
+        self.set_dock_desktop(Some(next))?;
+        self.inner.borrow().dock.measured_x11.set(x11);
         Ok(())
     }
 
@@ -383,16 +472,7 @@ impl GpuiDriver {
                 return Err(error);
             }
         };
-        let unchanged = {
-            let inner = self.inner.borrow();
-            inner.dock.measured_x11.get()
-                && matches(&inner, &next)
-                && inner.dock.desktop.borrow().as_deref() == Some(&next)
-        };
-        if !unchanged {
-            self.set_dock_desktop(Some(next.clone()))?;
-            self.inner.borrow().dock.measured_x11.set(true);
-        }
+        self.refresh_measured_desktop(next.clone(), true)?;
         Ok(next)
     }
 
@@ -419,19 +499,10 @@ impl GpuiDriver {
         let mut clients = BTreeMap::new();
         for window in ruviform_ui::WindowDriver::windows(self) {
             let geometry = self.window_geometry(window)?;
-            if !within_x11_root(geometry, extent)
-                || clients
-                    .values()
-                    .any(|&other| !separate_x11_clients(geometry, other))
-            {
-                return Err(UiError::host(
-                    "X11 client rectangles overlap or fall outside the measured root",
-                ));
+            if !within_x11_root(geometry, extent) {
+                return Err(UiError::host("X11 client outside the measured root"));
             }
             clients.insert(window, geometry);
-        }
-        if clients.is_empty() {
-            return Err(UiError::host("no measured X11 clients"));
         }
         Ok(DockDesktop {
             clients,

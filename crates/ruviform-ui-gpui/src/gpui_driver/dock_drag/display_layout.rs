@@ -192,28 +192,28 @@ mod tests {
     }
 }
 
-// Windows GPUI's calculate_window_rect splits the live non-client extent
-// across both edges (the odd pixel goes to the far edge). Remove just that
-// measured decoration and allow one physical pixel per edge for rounding.
+// open_window_with_client_size positions the visible frame and sizes the
+// client independently. The whole visible frame must fit. Allow one
+// physical pixel of DPI rounding per requested edge, never for overflow.
 pub(super) fn measured_axis(
-    outer: [i32; 2],
+    frame: [i32; 2],
     client: [i32; 2],
     (origin, length): (i32, u32),
     work: [i32; 2],
     dpi: u32,
 ) -> bool {
     let span = i64::from(client[1]) - i64::from(client[0]);
-    let border = i64::from(outer[1]) - i64::from(outer[0]) - span;
-    if dpi == 0 || length == 0 || span <= 0 || border < 0 {
+    let left = i64::from(frame[0]);
+    if dpi == 0 || length == 0 || span <= 0 || i64::from(frame[1]) - left < span {
         return false;
     }
-    let left = i64::from(outer[0]) + border / 2;
     let right = left + span;
     let within_pixel = |actual: i64, logical: i128| {
         (i128::from(actual) * 96).abs_diff(logical * i128::from(dpi)) <= 96
     };
     left >= i64::from(work[0])
-        && right <= i64::from(work[1])
+        && frame[1] <= work[1]
+        && within_pixel(span, i128::from(length))
         && within_pixel(left, i128::from(origin))
         && within_pixel(right, i128::from(origin) + i128::from(length))
 }
@@ -223,15 +223,26 @@ mod placement_tests {
     use super::measured_axis;
 
     #[test]
+    fn visible_frame_origin_and_client_size_are_independent() {
+        // Windows, 96 DPI. An ordinary title bar adds 32 visible pixels
+        // vertically. Centering the client inside the frame shifts the drop.
+        let fits = |frame, height| measured_axis(frame, [0, height], (396, 320), [0, 1032], 96);
+        assert!(fits([396, 748], 320));
+        assert!(!fits([380, 732], 320));
+        assert!(!fits([396, 748], 318));
+    }
+
+    #[test]
     fn measured_primary_dock_accepts_decoration_not_default_or_clipped_placement() {
         // At 150%: logical 20..100 => physical 30..150. Odd frame = 15px.
-        let fits = |outer, work_end| measured_axis(outer, [0, 120], (20, 80), [0, work_end], 144);
-        assert!(fits([23, 158], 150));
-        assert!(fits([22, 157], 150)); // one pixel of quantization
-        assert!(!fits([25, 160], 200));
-        assert!(!fits([23, 158], 149)); // work area shrank
+        let fits = |frame, work_end| measured_axis(frame, [0, 120], (20, 80), [0, work_end], 144);
+        assert!(fits([30, 165], 165));
+        assert!(fits([29, 164], 164)); // one pixel of quantization
+        assert!(!fits([32, 167], 200));
+        assert!(!fits([30, 165], 164)); // client fits but the frame would be clipped
+        assert!(!fits([30, 165], 149)); // work area shrank
         assert!(!fits([40, 100], 200)); // impossible negative frame size
-        assert!(!measured_axis([23, 158], [0, 120], (20, 80), [0, 200], 96));
+        assert!(!measured_axis([30, 165], [0, 120], (20, 80), [0, 200], 96));
         assert!(!measured_axis(
             [0, 1],
             [0, 1],
@@ -245,8 +256,8 @@ mod placement_tests {
 #[cfg(test)]
 #[test]
 fn negative_work_origin_accepts_measured_edges_not_a_primary_fallback() {
-    let fits = |outer| measured_axis(outer, [0, 720], (-1280, 480), [-1920, 0], 144);
-    assert!(fits([-1927, -1192])); // 15px decoration, logical left -1280 at 150%
-    assert!(!fits([-1928, -1193])); // normalized left is outside rcWork
-    assert!(!fits([-7, 728])); // defaulted to primary
+    let fits = |frame| measured_axis(frame, [0, 720], (-1280, 480), [-1920, 0], 144);
+    assert!(fits([-1920, -1185])); // 15px decoration, logical left -1280 at 150%
+    assert!(!fits([-1921, -1186])); // frame origin is outside rcWork
+    assert!(!fits([0, 735])); // defaulted to primary
 }

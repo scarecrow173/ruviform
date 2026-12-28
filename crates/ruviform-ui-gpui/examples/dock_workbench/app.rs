@@ -11,9 +11,8 @@ use ruviform_ui::{
     DropZone, ErrorBody, Event, Intent, LogicalSize, ViewInstanceId, WindowCloseDisposition,
     WindowDriver, WindowId, WindowLifecycle, WindowSpec,
 };
-use ruviform_ui_gpui::{COMMAND_INTENT_OP, DockDesktop, GpuiDriver, OsWindowGeometry, ViewMount};
+use ruviform_ui_gpui::{COMMAND_INTENT_OP, GpuiDriver, ViewMount};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -103,105 +102,6 @@ impl Project {
     }
 }
 
-type ClientProbe = dyn Fn(&GpuiDriver, WindowId) -> Option<OsWindowGeometry>;
-
-struct Clients {
-    measure: Option<Box<ClientProbe>>,
-    published: Option<BTreeMap<WindowId, OsWindowGeometry>>,
-}
-
-impl Clients {
-    // No z-order or third-party occlusion info: require two fully
-    // exposed clients and reject even partially overlapping rectangles.
-    fn separate(first: OsWindowGeometry, second: OsWindowGeometry) -> bool {
-        let ends_before = |a: i32, len: u32, b: i32| i64::from(a) + i64::from(len) <= i64::from(b);
-        ends_before(first.origin_x, first.width, second.origin_x)
-            || ends_before(second.origin_x, second.width, first.origin_x)
-            || ends_before(first.origin_y, first.height, second.origin_y)
-            || ends_before(second.origin_y, second.height, first.origin_y)
-    }
-
-    fn sync(&mut self, driver: &GpuiDriver) -> Result<bool, DockRelocationError> {
-        // Linux can now use exact per-window XIDs and the active EWMH
-        // work area. The SDK retains capture when the measurement is
-        // unchanged; missing/ambiguous geometry disables the route.
-        #[cfg(target_os = "linux")]
-        if self.measure.is_none() {
-            match driver.refresh_x11_dock_desktop(Some(WindowSpec {
-                title: "Ruviform / Floating".into(),
-                logical_size: LogicalSize::new(480, 320),
-                ..WindowSpec::default()
-            })) {
-                Ok(desktop) => {
-                    if self.published.as_ref() != Some(&desktop.clients) {
-                        eprintln!("Measured all exposed X11 clients and EWMH work area");
-                    }
-                    self.published = Some(desktop.clients);
-                    return Ok(true);
-                }
-                Err(error) => {
-                    if self.published.take().is_some() {
-                        eprintln!("Cross-window routing disabled: {error}");
-                    }
-                    return Ok(false);
-                }
-            }
-        }
-        let Some(measure) = self.measure.as_ref() else {
-            return Err(DockRelocationError::Driver(
-                ruviform_ui::UiError::unsupported(
-                    "dock_desktop",
-                    "no measured client provider for this platform",
-                ),
-            ));
-        };
-        let windows = driver.windows();
-        // A successful desktop drop can create a third window. Briefly
-        // losing a client or seeing any overlap disables the entire snapshot.
-        let next = (windows.len() >= 2)
-            .then(|| {
-                let mut clients = BTreeMap::new();
-                for window in windows {
-                    let measured = measure(driver, window)?;
-                    if !clients
-                        .values()
-                        .all(|&known| Self::separate(known, measured))
-                    {
-                        return None;
-                    }
-                    clients.insert(window, measured);
-                }
-                Some(clients)
-            })
-            .flatten();
-        // Republish only changed measurements. Even setting an identical
-        // desktop explicitly cancels an active capture and any pending drop.
-        if self.published != next {
-            self.published = None;
-            driver
-                .set_dock_desktop(next.clone().map(|clients| DockDesktop {
-                    clients,
-                    work_areas: vec![],
-                    floating: None,
-                }))
-                .map_err(DockRelocationError::Driver)?;
-            if next.is_some() {
-                #[cfg(windows)]
-                driver.enable_measured_dock_floating(WindowSpec {
-                    title: "Ruviform / Floating".into(),
-                    logical_size: LogicalSize::new(480, 320),
-                    ..WindowSpec::default()
-                });
-                eprintln!("Measured all exposed clients");
-            } else {
-                eprintln!("Cross-window routing disabled");
-            }
-            self.published = next;
-        }
-        Ok(self.published.is_some())
-    }
-}
-
 pub struct Workbench {
     pub main: WindowId,
     pub dock: Rc<RefCell<DockRelocator>>,
@@ -209,7 +109,7 @@ pub struct Workbench {
     epochs: AttachEpochAllocator,
     project: Project,
     waiting: Option<DockMountReceipt>,
-    clients: Option<Clients>,
+    floating: Option<WindowSpec>,
     now: Rc<dyn Fn() -> Duration>,
 }
 
@@ -244,16 +144,19 @@ impl Workbench {
         workspace.attach_tree(main, layout()).unwrap();
         let coordinator =
             DockRelocator::new(workspace, "bench").with_interaction(|_, _| Some([96., 96.]));
-        let app = Self {
+        let mut app = Self {
             main,
             dock: Rc::new(RefCell::new(coordinator)),
             driver: driver.clone(),
             epochs,
             project: Project::default(),
             waiting: None,
-            clients: None,
+            floating: None,
             now: Rc::new(now),
         };
+        if cfg!(windows) {
+            app.enable_cross_window();
+        }
         app.refresh(main).unwrap();
         Rc::new(RefCell::new(app))
     }
@@ -286,13 +189,11 @@ impl Workbench {
         matches!(tree.node(&loc.leaf), Some(DockNode::Tabs {active,..}) if *active == loc.tab)
     }
 
-    pub fn enable_cross_window(
-        &mut self,
-        measure: Option<impl Fn(&GpuiDriver, WindowId) -> Option<OsWindowGeometry> + 'static>,
-    ) {
-        self.clients = Some(Clients {
-            measure: measure.map(|probe| Box::new(probe) as Box<ClientProbe>),
-            published: None,
+    pub fn enable_cross_window(&mut self) {
+        self.floating = Some(WindowSpec {
+            title: "Ruviform / Floating".into(),
+            logical_size: LogicalSize::new(480, 320),
+            ..WindowSpec::default()
         });
     }
 
@@ -306,22 +207,20 @@ impl Workbench {
     }
 
     fn pointer_turn(&mut self) -> Result<(), DockRelocationError> {
-        if self.clients.is_none() || self.busy() {
-            return Ok(());
-        }
-        let Some(clients) = self.clients.as_mut() else {
+        let Some(floating) = &self.floating else {
             return Ok(());
         };
-        if clients.sync(&self.driver)? {
-            let now = (self.now)();
-            let op = self.driver.begin_dock_drop(
-                &mut self.dock.borrow_mut(),
-                now + Duration::from_secs(5),
-                |v| self.project.view(v),
-            )?;
-            if let Some(op) = op {
-                self.stage(op, now)?;
-            }
+        if self.busy() || self.driver.refresh_dock_desktop(floating).is_err() {
+            return Ok(());
+        }
+        let now = (self.now)();
+        let op = self.driver.begin_dock_drop(
+            &mut self.dock.borrow_mut(),
+            now + Duration::from_secs(5),
+            |v| self.project.view(v),
+        )?;
+        if let Some(op) = op {
+            self.stage(op, now)?;
         }
         Ok(())
     }
@@ -343,12 +242,10 @@ impl Workbench {
             DockDestination::Redock(DockTarget::Window(other))
         } else {
             DockDestination::Detach(WindowSpec {
-                title: if self.clients.is_some() {
-                    "Ruviform / Floating"
-                } else {
-                    "Ruviform / Mixer"
-                }
-                .into(),
+                title: self
+                    .floating
+                    .as_ref()
+                    .map_or_else(|| "Ruviform / Mixer".into(), |spec| spec.title.clone()),
                 ..WindowSpec::default()
             })
         };
@@ -428,23 +325,6 @@ impl Workbench {
     fn event(&mut self, ev: DriverEvent) -> Result<(), DockRelocationError> {
         if matches!(ev, DriverEvent::Tick) {
             self.pointer_turn()?;
-        } else if matches!(
-            ev,
-            DriverEvent::Windowed {
-                event: WindowLifecycle::Created
-                    | WindowLifecycle::Moved { .. }
-                    | WindowLifecycle::Resized { .. }
-                    | WindowLifecycle::ScaleFactorChanged { .. }
-                    | WindowLifecycle::Destroyed
-                    | WindowLifecycle::CloseRequested,
-                ..
-            }
-        ) && let Some(clients) = self.clients.as_mut()
-        {
-            clients.published = None;
-            self.driver
-                .set_dock_desktop(None)
-                .map_err(DockRelocationError::Driver)?;
         }
         let observed = self.dock.borrow_mut().observe(&mut self.driver, &ev);
         if observed.is_err() {
@@ -470,9 +350,9 @@ impl Workbench {
                 }
                 WindowLifecycle::CloseRequested => {
                     let busy = self.busy();
-                    // In opt-in mode a secondary may contain several views
+                    // A cross-window secondary may contain several views
                     // or no Mixer. Recover all on Destroyed, not just Mixer.
-                    let approve = !busy && (window == self.main || self.clients.is_some());
+                    let approve = !busy && (window == self.main || self.floating.is_some());
                     self.driver
                         .respond_close(
                             window,
