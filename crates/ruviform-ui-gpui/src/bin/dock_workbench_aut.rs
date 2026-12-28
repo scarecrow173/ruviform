@@ -1,10 +1,6 @@
 //! Test-only AUT. The wire selects fixed Rust cases, never coordinates.
 //! This process uses a GPUI `TestAppContext`, not a real desktop window.
 #[path = "../../examples/dock_workbench/app.rs"]
-#[expect(
-    dead_code,
-    reason = "test-only process does not opt into real client measurements"
-)]
 mod app;
 use app::{Workbench, id};
 use ruviform_ui::behavior::CommandPhase;

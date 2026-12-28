@@ -1,7 +1,10 @@
 //! Client origins and desktop work areas are physical. A monitor's
 //! logical origin is independent of its local scale.
-use super::{DockDesktop, DockWorkArea, OsWindowGeometry, separate_x11_clients, within_x11_root};
+use super::{DockDesktop, DockWorkArea, OsWindowGeometry, separate_clients, within_x11_root};
 use ruviform_ui::{LogicalPosition, LogicalSize, WindowId, WindowSpec};
+use std::collections::BTreeMap;
+
+pub(super) type WindowFrames = BTreeMap<WindowId, [i32; 4]>;
 
 pub(super) enum Location {
     Client(WindowId, [f64; 2]),
@@ -28,10 +31,15 @@ impl OsWindowGeometry {
 }
 
 impl DockWorkArea {
-    fn place(&self, at: [f64; 2], mut spec: WindowSpec) -> Option<WindowSpec> {
+    fn place(
+        &self,
+        at: [f64; 2],
+        decoration: [f64; 2],
+        mut spec: WindowSpec,
+    ) -> Option<WindowSpec> {
         let g = self.physical;
-        let fit = |start: i32, requested: u32, span: u32, offset: f64| {
-            let available = (f64::from(span) / g.scale_factor).floor();
+        let fit = |start: i32, requested: u32, span: u32, offset: f64, extra: f64| {
+            let available = (f64::from(span) / g.scale_factor - extra).floor();
             if requested == 0 || !(1.0..=f64::from(u32::MAX)).contains(&available) {
                 return None;
             }
@@ -52,12 +60,14 @@ impl DockWorkArea {
             spec.logical_size.width,
             g.width,
             at[0],
+            decoration[0],
         )?;
         let (y, height) = fit(
             self.logical_origin.y,
             spec.logical_size.height,
             g.height,
             at[1],
+            decoration[1],
         )?;
         spec.position = Some(LogicalPosition::new(x, y));
         spec.logical_size = LogicalSize::new(width, height);
@@ -72,7 +82,7 @@ impl DockDesktop {
     #[cfg(any(target_os = "linux", test))]
     #[must_use]
     pub fn x11_floating_spec(&self, origin: WindowId, at: [f64; 2]) -> Option<WindowSpec> {
-        match self.locate(origin, at, true)? {
+        match self.locate(origin, at, true, &WindowFrames::new())? {
             Location::Outside { spec, .. } => Some(spec),
             Location::Client(..) => None,
         }
@@ -97,7 +107,7 @@ impl DockDesktop {
             && area.logical_origin == LogicalPosition::new(work.origin_x, work.origin_y)
             && within_x11_root(footprint, extent)
             && self.clients.values().all(|&client| {
-                within_x11_root(client, extent) && separate_x11_clients(footprint, client)
+                within_x11_root(client, extent) && separate_clients(footprint, client)
             })
     }
 
@@ -106,6 +116,7 @@ impl DockDesktop {
         origin: WindowId,
         [x, y]: [f64; 2],
         measured_x11: bool,
+        window_frames: &WindowFrames,
     ) -> Option<Location> {
         let source = self.clients.get(&origin)?;
         let point = [
@@ -116,7 +127,16 @@ impl DockDesktop {
             .clients
             .iter()
             .filter_map(|(&w, g)| Some((w, g.local(point)?)));
-        if let Some((window, local)) = clients.next() {
+        let hit = clients.next();
+        // A title bar or border can cover empty desktop or another client.
+        if window_frames.iter().any(|(&window, &[l, t, r, b])| {
+            hit.is_none_or(|(id, _)| id != window)
+                && (f64::from(l)..f64::from(r)).contains(&point[0])
+                && (f64::from(t)..f64::from(b)).contains(&point[1])
+        }) {
+            return None;
+        }
+        if let Some((window, local)) = hit {
             // Never reinterpret an ambiguous or unusable client as empty desktop.
             return (origin != window && clients.next().is_none())
                 .then_some(Location::Client(window, local));
@@ -131,7 +151,15 @@ impl DockDesktop {
         if areas.next().is_some() {
             return None;
         }
-        let spec = area.place(local, spec.clone())?;
+        // Reserve the source's measured decoration in logical units. Check
+        // the actual target frame again before publishing the move.
+        let decoration = window_frames.get(&origin).map_or([0.; 2], |&[l, t, r, b]| {
+            let extra = |lo: i32, hi: i32, client: u32| {
+                (f64::from(hi) - f64::from(lo) - f64::from(client)).max(0.) / source.scale_factor
+            };
+            [extra(l, r, source.width), extra(t, b, source.height)]
+        });
+        let spec = area.place(local, decoration, spec.clone())?;
         if measured_x11 && !self.clear_x11_footprint(&spec) {
             return None;
         }
@@ -142,7 +170,6 @@ impl DockDesktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     #[test]
     fn x11_rejects_post_clamp_intersection_on_either_axis() {
@@ -175,7 +202,7 @@ mod tests {
                 "{point:?}"
             );
             assert!(matches!(
-                desktop.locate(source, point, false),
+                desktop.locate(source, point, false, &WindowFrames::new()),
                 Some(Location::Outside { .. })
             ));
         }
@@ -199,7 +226,71 @@ mod tests {
     }
 
     #[test]
-    fn x11_measured_client_and_reserved_work_area_use_existing_routing() {
+    fn desktop_corner_reserves_the_visible_frame_without_shrinking_the_hit_area() {
+        let origin = WindowId::new(1).unwrap();
+        let source = OsWindowGeometry {
+            origin_x: 481,
+            origin_y: 227,
+            width: 960,
+            height: 640,
+            scale_factor: 1.,
+        };
+        let frames = WindowFrames::from([(origin, [480, 196, 1442, 868])]);
+        let mut desktop = DockDesktop {
+            clients: BTreeMap::from([(origin, source)]),
+            work_areas: vec![DockWorkArea {
+                physical: OsWindowGeometry {
+                    origin_x: 1920,
+                    origin_y: 0,
+                    width: 1920,
+                    height: 1032,
+                    scale_factor: 1.,
+                },
+                logical_origin: LogicalPosition::new(1920, 0),
+            }],
+            floating: Some(WindowSpec {
+                logical_size: LogicalSize::new(480, 320),
+                ..WindowSpec::default()
+            }),
+        };
+        let release = |desktop: &DockDesktop, at| {
+            let Some(Location::Outside { spec, .. }) = desktop.locate(origin, at, false, &frames)
+            else {
+                panic!("expected a desktop drop")
+            };
+            assert_eq!(spec.logical_size, LogicalSize::new(480, 320));
+            spec.position.unwrap()
+        };
+        assert_eq!(
+            release(&desktop, [1695., 169.]),
+            LogicalPosition::new(2176, 396)
+        );
+        // Last pixel inside rcWork, with 2 x 32 physical pixels of decoration.
+        assert_eq!(
+            release(&desktop, [3358., 804.]),
+            LogicalPosition::new(3358, 680)
+        );
+        assert!(
+            desktop
+                .locate(origin, [3359., 804.], false, &frames)
+                .is_none()
+        );
+        assert!(
+            desktop
+                .locate(origin, [3358., 805.], false, &frames)
+                .is_none()
+        );
+
+        desktop.work_areas[0].physical.scale_factor = 1.5;
+        desktop.work_areas[0].logical_origin = LogicalPosition::new(1280, 0);
+        assert_eq!(
+            release(&desktop, [3358., 804.]),
+            LogicalPosition::new(2078, 336)
+        );
+    }
+
+    #[test]
+    fn measured_clients_frames_and_reserved_work_area_use_existing_routing() {
         let source = WindowId::new(1).unwrap();
         let target = WindowId::new(2).unwrap();
         let rect = |x, y, width, height| OsWindowGeometry {
@@ -223,13 +314,43 @@ mod tests {
                 ..WindowSpec::default()
             }),
         };
+        let frames =
+            WindowFrames::from([(source, [63, 49, 485, 321]), (target, [959, 49, 1381, 321])]);
+        for point in [[30., -15.], [916., -15.], [895., 20.]] {
+            assert!(desktop.locate(source, point, false, &frames).is_none());
+        }
+        assert!(matches!(
+            desktop.locate(source, [916., -32.], false, &frames),
+            Some(Location::Outside { .. })
+        ));
         // Source-local pointer coordinate -> physical desktop -> target local.
+        let no_frames = WindowFrames::new();
+        for (x11, bounds) in [(false, &frames), (true, &no_frames)] {
+            assert!(matches!(
+                desktop.locate(source, [916., 20.], x11, bounds),
+                Some(Location::Client(w, [20., 20.])) if w == target
+            ));
+        }
+        // A third window's title bar covers the bottom of the target,
+        // even though their clients do not overlap.
+        let third = WindowId::new(3).unwrap();
+        let mut covered = desktop.clone();
+        covered.clients.insert(third, rect(960, 320, 420, 240));
+        let mut covering_frames = frames;
+        covering_frames.insert(third, [959, 289, 1381, 561]);
         assert!(
-            matches!(desktop.locate(source,[916.,20.],true),Some(Location::Client(w,[20.,20.])) if w==target)
+            covered
+                .locate(source, [916., 220.], false, &covering_frames)
+                .is_none()
         );
         // Reserved top 32px is not an available floating destination.
-        assert!(desktop.locate(source, [500., -60.], true).is_none());
-        let Some(Location::Outside { area, spec }) = desktop.locate(source, [700., 420.], true)
+        assert!(
+            desktop
+                .locate(source, [500., -60.], true, &no_frames)
+                .is_none()
+        );
+        let Some(Location::Outside { area, spec }) =
+            desktop.locate(source, [700., 420.], true, &no_frames)
         else {
             panic!("usable measured desktop")
         };
@@ -245,6 +366,10 @@ mod tests {
         desktop
             .clients
             .insert(WindowId::new(3).unwrap(), rect(960, 80, 420, 240));
-        assert!(desktop.locate(source, [916., 20.], true).is_none());
+        assert!(
+            desktop
+                .locate(source, [916., 20.], true, &no_frames)
+                .is_none()
+        );
     }
 }

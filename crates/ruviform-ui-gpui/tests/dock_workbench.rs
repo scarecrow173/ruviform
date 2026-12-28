@@ -554,49 +554,161 @@ fn dropping_at_each_edge_creates_the_expected_painted_neighbor() {
     }
 }
 
-// The test backend has no OS client positions. Supply two non-overlapping
-// virtual displays, measured client dimensions, and explicit event turns.
+// Supply physical positions for the in-memory platform. The Workbench
+// still decides whether to measure and what to do with a release.
 mod clients {
-    use super::{
-        Cell, GpuiObserver, Input, Rc, Session, WindowId, Workbench, center, header, id, leaf,
-    };
-    use ruviform_ui::{DriverEvent, WindowDriver};
-    use ruviform_ui_gpui::OsWindowGeometry;
+    use super::{GpuiObserver, Input, Session, WindowId, Workbench, center, header, id, leaf};
+    use ruviform_ui::{DockDestination, DriverEvent, LogicalPosition, LogicalSize, WindowDriver};
+    use ruviform_ui_gpui::{DockWorkArea, OsWindowGeometry};
 
     const OFFSET: i32 = -4096;
 
+    fn start() -> Session {
+        let s = Session::start(GpuiObserver::new());
+        // Windows uses the same defaults as the no-argument example.
+        #[cfg(not(windows))]
+        s.app.borrow_mut().enable_cross_window();
+        s
+    }
+
     fn tick(s: &mut Session) {
+        tick_at(s, Some(OFFSET), vec![work_area()]);
+    }
+
+    fn tick_at(s: &mut Session, other: Option<i32>, areas: Vec<DockWorkArea>) {
+        let clients =
+            s.ui.driver()
+                .windows()
+                .into_iter()
+                .filter_map(|w| {
+                    let x = if w == s.main { 0 } else { other? };
+                    Some((w, geometry(s, w, x)))
+                })
+                .collect();
+        s.ui.set_simulated_dock_geometry(clients, areas);
         Workbench::handler(&s.app)(DriverEvent::Tick, s.ui.driver_mut());
         s.settle();
     }
 
-    fn open() -> (Session, WindowId, Rc<Cell<Option<i32>>>) {
-        let mut s = Session::start(GpuiObserver::new());
+    fn geometry(s: &mut Session, w: WindowId, origin_x: i32) -> OsWindowGeometry {
+        let [width, height] = s.frame(w).viewport;
+        // TestPlatform clients are small, positive and finite.
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let geometry = OsWindowGeometry {
+            origin_x,
+            origin_y: 0,
+            width: width.round() as u32,
+            height: height.round() as u32,
+            scale_factor: 1.,
+        };
+        geometry
+    }
+
+    fn work_area() -> DockWorkArea {
+        DockWorkArea {
+            physical: OsWindowGeometry {
+                origin_x: OFFSET,
+                origin_y: 0,
+                width: 1920,
+                height: 1040,
+                scale_factor: 1.,
+            },
+            logical_origin: LogicalPosition::new(OFFSET, 0),
+        }
+    }
+
+    fn drag_outside(s: &mut Session, view: u64, x: f64, y: f64) {
+        let main = s.main;
+        let (sx, sy) = center(header(&s.frame(main), view));
+        s.send(main, Input::MouseDown { x: sx, y: sy });
+        s.send(main, Input::CapturedMove { x, y });
+    }
+
+    #[test]
+    fn first_desktop_release_detaches_analyzer_without_a_button_or_second_window() {
+        let mut s = start();
+        let main = s.main;
+        let original = s.tree(main);
+        tick(&mut s);
+        let (x, y) = (-3800., 240.);
+        drag_outside(&mut s, 5, x, y);
+        tick(&mut s);
+        let Some(DockDestination::Detach(spec)) = s.ui.driver().dock_preview() else {
+            panic!("Analyzer should have a floating preview");
+        };
+        assert_eq!(spec.position, Some(LogicalPosition::new(-3800, 240)));
+        assert_eq!(spec.logical_size, LogicalSize::new(480, 320));
+        assert_eq!(s.ui.driver().windows(), [main]);
+        assert_eq!(s.tree(main), original);
+        s.send(main, Input::CapturedUp { x, y });
+        tick(&mut s);
+        let windows = s.ui.driver().windows();
+        assert_eq!(windows.len(), 2);
+        let other = windows.into_iter().find(|w| *w != main).unwrap();
+        assert!(s.tree(main).locate(id(5)).is_none());
+        assert_eq!(leaf(&s.frame(main), 4).views(), [id(4), id(6)]);
+        assert_eq!(leaf(&s.frame(other), 5).views(), [id(5)]);
+        assert_eq!(
+            s.app.borrow().dock.borrow().workspace().owner_of(id(5)),
+            Some(other)
+        );
+        tick(&mut s);
+        release(&mut s, other, 5, main, 4);
+        tick(&mut s);
+        assert_eq!(s.ui.driver().windows(), [main]);
+        assert_eq!(leaf(&s.frame(main), 5).views(), [id(4), id(6), id(5)]);
+    }
+
+    #[test]
+    fn cancelled_ambiguous_or_stale_first_drop_keeps_the_original_view() {
+        let mut s = start();
+        let main = s.main;
+        let original = s.tree(main);
+        let (x, y) = (-3800., 240.);
+        let mut rescaled = work_area();
+        rescaled.physical.scale_factor = 1.5;
+        let mut resized = work_area();
+        resized.physical.height -= 50;
+
+        tick(&mut s);
+        drag_outside(&mut s, 4, x, y);
+        assert!(s.ui.driver().dock_preview().is_some());
+        s.send(main, Input::Key("escape".into()));
+        assert!(!s.frame(main).captured);
+        tick(&mut s);
+        assert_eq!(s.ui.driver().windows(), [main]);
+        assert_eq!(s.tree(main), original);
+
+        tick_at(&mut s, None, vec![work_area(), work_area()]);
+        drag_outside(&mut s, 4, x, y);
+        assert!(s.ui.driver().dock_preview().is_none());
+        s.send(main, Input::CapturedUp { x, y });
+        tick_at(&mut s, None, vec![work_area(), work_area()]);
+        assert_eq!(s.ui.driver().windows(), [main]);
+        assert_eq!(s.tree(main), original);
+
+        for areas in [vec![], vec![rescaled], vec![resized]] {
+            tick(&mut s);
+            drag_outside(&mut s, 4, x, y);
+            assert!(s.ui.driver().dock_preview().is_some());
+            s.send(main, Input::CapturedUp { x, y });
+            tick_at(&mut s, None, areas);
+            assert_eq!(s.ui.driver().windows(), [main]);
+            assert_eq!(s.tree(main), original);
+        }
+        s.click(main, "raise");
+        s.gain(main, 1);
+    }
+
+    fn open() -> (Session, WindowId) {
+        let mut s = start();
         let main = s.main;
         s.click(main, "raise");
         s.click(main, "move");
         let other = s.owner();
         assert_ne!(other, main);
-        let sizes = [main, other].map(|w| s.frame(w).viewport);
-        let position = Rc::new(Cell::new(Some(OFFSET)));
-        let measured = position.clone();
-        s.app.borrow_mut().enable_cross_window(Some(
-            move |_: &ruviform_ui_gpui::GpuiDriver, w: WindowId| {
-                let [width, height] = sizes[usize::from(w != main)];
-                // TestPlatform clients are small, positive and finite.
-                #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let geometry = OsWindowGeometry {
-                    origin_x: if w == main { 0 } else { measured.get()? },
-                    origin_y: 0,
-                    width: width.round() as u32,
-                    height: height.round() as u32,
-                    scale_factor: 1.,
-                };
-                Some(geometry)
-            },
-        ));
         tick(&mut s);
-        (s, other, position)
+        (s, other)
     }
 
     fn release(s: &mut Session, from: WindowId, view: u64, to: WindowId, anchor: u64) {
@@ -618,7 +730,7 @@ mod clients {
 
     #[test]
     fn two_way_tab_drop_retains_state_and_closes_the_empty_secondary() {
-        let (mut s, other, _) = open();
+        let (mut s, other) = open();
         let main = s.main;
         release(&mut s, main, 6, other, 4);
         tick(&mut s);
@@ -638,7 +750,7 @@ mod clients {
 
     #[test]
     fn final_main_view_rolls_back_and_can_still_accept_a_returning_tab() {
-        let (mut s, other, _) = open();
+        let (mut s, other) = open();
         let main = s.main;
         for view in [6, 5, 3, 2] {
             release(&mut s, main, view, other, 4);
@@ -651,6 +763,17 @@ mod clients {
         tick(&mut s);
         assert_eq!(s.tree(main), last);
         assert_eq!(leaf(&s.frame(main), 1).views(), [id(1)]);
+        let (x, y) = (-2300., 240.);
+        drag_outside(&mut s, 1, x, y);
+        assert!(matches!(
+            s.ui.driver().dock_preview(),
+            Some(DockDestination::Detach(_))
+        ));
+        s.send(main, Input::CapturedUp { x, y });
+        tick(&mut s);
+        assert_eq!(s.ui.driver().windows(), [main, other]);
+        assert_eq!(s.tree(main), last);
+        tick(&mut s);
         release(&mut s, other, 6, main, 1);
         tick(&mut s);
         assert_eq!(leaf(&s.frame(main), 1).views(), [id(1), id(6)]);
@@ -659,15 +782,13 @@ mod clients {
     #[test]
     fn unmeasurable_or_moved_target_discards_the_pending_release() {
         for stale in [None, Some(OFFSET + 24), Some(10)] {
-            let (mut s, other, position) = open();
+            let (mut s, other) = open();
             let main = s.main;
             let before = s.tree(main);
             release(&mut s, main, 6, other, 4);
-            position.set(stale);
-            tick(&mut s);
+            tick_at(&mut s, stale, vec![work_area()]);
             assert_eq!(s.tree(main), before);
             s.gain(other, 1);
-            position.set(Some(OFFSET));
             tick(&mut s);
             release(&mut s, main, 6, other, 4);
             tick(&mut s);

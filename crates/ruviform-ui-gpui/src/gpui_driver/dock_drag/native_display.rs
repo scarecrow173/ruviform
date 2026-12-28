@@ -2,18 +2,23 @@
 //! fresh display identity and its Win32 work rectangle; never infer
 //! a target from a client's coordinates or use primary as a fallback.
 use super::display_layout::{Layout, Screen, measured_axis, selected, supported};
-use super::{Candidate, DockWorkArea, GpuiDriver, Router};
+use super::geometry::WindowFrames;
+use super::{Candidate, DockDesktop, DockWorkArea, GpuiDriver, Inner, Router, matches};
 use gpui::{App, DisplayId, PlatformDisplay};
-use ruviform_ui::{DockDestination, DockRelocationError, LogicalPosition, WindowId, WindowSpec};
+use ruviform_ui::{
+    DockDestination, DockRelocationError, LogicalPosition, UiError, WindowDriver, WindowId,
+    WindowSpec,
+};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::mem::size_of;
 use std::rc::Rc;
 use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindowVisible};
 
 use crate::OsWindowGeometry;
 
@@ -39,6 +44,40 @@ impl Scope {
 
 fn edges(r: RECT) -> [i32; 4] {
     [r.left, r.top, r.right, r.bottom]
+}
+
+// GetWindowRect includes invisible resize borders. GPUI positions the
+// visible frame, which also bounds the title bar above a Dock client.
+#[expect(unsafe_code, reason = "read the visible bounds of a live GPUI window")]
+fn visible_frame(hwnd: HWND) -> Option<RECT> {
+    let mut frame = RECT::default();
+    let size = u32::try_from(size_of::<RECT>()).ok()?;
+    // SAFETY: The APIs validate the slot's HWND and the only out parameter
+    // is our writable RECT, with the size required by the DWM attribute.
+    if unsafe { IsWindowVisible(hwnd) } == 0
+        || unsafe { IsIconic(hwnd) } != 0
+        || unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS.cast_unsigned(),
+                (&raw mut frame).cast(),
+                size,
+            )
+        } != 0
+        || frame.left >= frame.right
+        || frame.top >= frame.bottom
+    {
+        return None;
+    }
+    Some(frame)
+}
+
+fn window_frames(inner: &Inner) -> Option<WindowFrames> {
+    inner
+        .windows
+        .iter()
+        .map(|(&id, slot)| Some((id, edges(visible_frame(slot.raw_parent? as HWND)?))))
+        .collect()
 }
 
 impl Screen {
@@ -121,34 +160,31 @@ impl Pin {
             return false;
         };
         let hwnd = raw as HWND;
-        let mut outer = RECT::default();
+        let Some(frame) = visible_frame(hwnd) else {
+            return false;
+        };
         let mut client = RECT::default();
         // SAFETY: HWND comes from this driver's live provisional GPUI slot.
         // The APIs check it; only caller-owned RECT buffers are written.
         let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
         if monitor.is_null()
             || u64::try_from(monitor as usize).ok() != Some(u64::from(id))
-            || unsafe { GetWindowRect(hwnd, &raw mut outer) } == 0
             || unsafe { GetClientRect(hwnd, &raw mut client) } == 0
         {
             return false;
         }
-        // The pinned backend's calculate_window_rect expands the requested
-        // bounds by half of the measured non-client decoration on each side
-        // (odd extra pixel on right/bottom). Invert that mapping; don't use a
-        // guessed titlebar size or mistake client origin for outer origin.
         let screen = &self.screens[self.index];
         let Some(layout) = &screen.layout else {
             return false;
         };
         measured_axis(
-            [outer.left, outer.right],
+            [frame.left, frame.right],
             [client.left, client.right],
             (at.x, self.spec.logical_size.width),
             [screen.work[0], screen.work[2]],
             layout.dpi,
         ) && measured_axis(
-            [outer.top, outer.bottom],
+            [frame.top, frame.bottom],
             [client.top, client.bottom],
             (at.y, self.spec.logical_size.height),
             [screen.work[1], screen.work[3]],
@@ -160,13 +196,20 @@ impl Pin {
 #[derive(Default)]
 pub(super) struct PlacementState {
     template: RefCell<Option<(Scope, WindowSpec)>>,
+    pub(super) frames: RefCell<WindowFrames>,
     current: RefCell<Rc<[Screen]>>,
     pending: RefCell<BTreeMap<WindowId, Pin>>,
 }
 
 impl PlacementState {
+    fn enable(&self, scope: Scope, template: WindowSpec, frames: WindowFrames) {
+        *self.template.borrow_mut() = Some((scope, template));
+        *self.frames.borrow_mut() = frames;
+    }
+
     pub(super) fn reset_capture(&self) {
         self.template.borrow_mut().take();
+        self.frames.borrow_mut().clear();
         *self.current.borrow_mut() = Rc::default();
     }
 
@@ -231,6 +274,47 @@ impl Router {
 }
 
 impl GpuiDriver {
+    pub(super) fn refresh_windows_dock_desktop(
+        &self,
+        floating: &WindowSpec,
+    ) -> Result<(), UiError> {
+        let mut clients = BTreeMap::new();
+        for window in self.windows() {
+            let geometry = self
+                .window_geometry(window)
+                .inspect_err(|_| self.inner.borrow().dock.reset())?;
+            clients.insert(window, geometry);
+        }
+        let inner = self.inner.borrow();
+        let router = &inner.dock;
+        let Some(frames) = window_frames(&inner) else {
+            router.reset();
+            return Err(UiError::host("Dock requires visible window frames"));
+        };
+        // Work areas belong to the display snapshot updated during drain.
+        // Republishing a client-only snapshot each tick would cancel capture.
+        if matches!(&*router.native.template.borrow(), Some((Scope::All, spec)) if spec == floating)
+            && *router.native.frames.borrow() == frames
+            && router
+                .desktop
+                .borrow()
+                .as_ref()
+                .is_some_and(|desktop| desktop.clients == clients && matches(&inner, desktop))
+        {
+            return Ok(());
+        }
+        self.refresh_measured_desktop(
+            DockDesktop {
+                clients,
+                work_areas: vec![],
+                floating: None,
+            },
+            false,
+        )?;
+        router.native.enable(Scope::All, floating.clone(), frames);
+        Ok(())
+    }
+
     /// Opt the current client-only dock snapshot into floating drops on the
     /// Windows primary display. Requires a live OS display and exact work-area
     /// correspondence. No simulated desktop, secondary monitor or native
@@ -260,17 +344,15 @@ impl GpuiDriver {
         });
         if matches_clients
             && !inner.windows.is_empty()
-            && inner
-                .windows
-                .values()
-                .all(|slot| slot.ready && slot.raw_parent.is_some())
+            && inner.windows.values().all(|slot| slot.ready)
             && router
                 .desktop
                 .borrow()
                 .as_ref()
                 .is_some_and(|d| d.work_areas.is_empty() && d.floating.is_none())
+            && let Some(frames) = window_frames(&inner)
         {
-            *router.native.template.borrow_mut() = Some((scope, template));
+            router.native.enable(scope, template, frames);
         }
     }
 }

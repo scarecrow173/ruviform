@@ -2,25 +2,23 @@
 //!
 //! Run: `cargo run --locked -p ruviform-ui-gpui --features gpui --example dock_workbench`
 //!
-//! Drag a splitter, reorder the tabs, or drop one on another pane. On Mixer,
-//! press "Raise gain", then "Float / dock Mixer". Change the gain in the new
-//! window; press that button again to return to Analyzer's group. Closing the
-//! floating window also returns Mixer; closing the main window exits the demo.
-//! This button is an explicit command, not a desktop drag or a native editor.
+//! On Windows, start with no arguments. Drag any tab, for example Analyzer,
+//! outside every Dock window and release it on a measured work area. Only
+//! the release opens a floating window. Escape cancels. You can still reorder
+//! tabs, drop on a pane's center to join it or on an edge to split it.
 //!
-//! Windows or EWMH X11: append `-- --cross-window` to the run command.
-//! On Windows first float Mixer with its button. On X11 the measured
-//! path supports one scale-1 monitor with a zero desktop viewport.
-//! Arrange windows fully visible and
-//! non-overlapping; this fixture cannot infer other apps covering them.
-//! Wait for the exposed-client measurement message in the terminal,
-//! then drag a tab to the other window. Secondary close returns all
-//! remaining views to the main window. The last main view cannot leave.
-//! Outside all clients, a release can float onto a uniquely measured work area.
-//! If the display, DPI, work area or actual position changed, the provisional
-//! window is discarded without moving the original tab. On Windows only,
-//! top/left work-area insets and fractional GPUI logical origins are not
-//! enabled for desktop drops. X11 uses the measured EWMH work area.
+//! Drag back into a main pane to re-dock, or close the floating window to
+//! return all its views. Try "Raise gain" before moving Mixer and check the
+//! value after returning it. "Float / dock Mixer" is an optional shortcut.
+//! The last main view stays in place. Closing the main window exits.
+//!
+//! On EWMH X11, append `-- --cross-window` (also accepted on Windows).
+//! X11 supports one scale-1 monitor with a zero desktop viewport. Keep all
+//! clients exposed and non-overlapping for cross-window drags. Move windows
+//! apart if needed. Other applications' occlusion cannot be detected.
+//! A changed display, DPI, work area or unexpected Windows placement aborts
+//! the move. Windows work areas with top/left insets or fractional logical
+//! origins are unsupported.
 //!
 //! ## Windows placement check (#1683)
 //!
@@ -28,32 +26,28 @@
 //! production feature only. Record revision, OS build, monitor/work rectangles
 //! (physical screen pixels), scale, pointer release and observed outer/client
 //! rectangles for the workbench HWNDs only. No synthesized input is required.
-//! Float Mixer with the button, give it +1 dB and leave both clients exposed
-//! and separated. Drag a tab from the main window **outside every client** to
+//! Start with just the main window. Drag a tab outside every window to
 //! the work-area center and just inside each corner; re-dock between trials.
 //! Check the actual monitor, single owner, retained state and close/re-dock.
 //!
-//! Example (not a measurement): a left screen at 150% with physical work
-//! rectangle `(-1920,0)..(0,1020)` and GPUI logical origin `(-1280,0)`.
-//! Releasing at `(-960,510)` requests `(-640,340)`, size `480×320` logical,
-//! hence physical edges `(-960,510)..(-240,990)`. Near the lower right the
-//! origin clamps to `(-480,360)` logical. At 100% on a primary screen with
-//! work rectangle `(0,0)..(1920,1040)`, the same lower-right trial clamps
-//! to `(1440,720)`. Right/bottom edges themselves are outside the work area.
+//! Example at 100%: a `960×640` client in a visible `962×672` frame needs
+//! `2×32` extra pixels. On a work area `(1920,0)..(3840,1032)`, a drop at
+//! `(2176,396)` requests that origin and a `480×320` client. Near the bottom
+//! right the origin clamps to `(3358,680)` to fit the `482×352` frame.
+//! Right/bottom edges themselves are outside the work area.
 //!
-//! Compare placement, not title-bar pixels: on each axis subtract the client
-//! length from the outer length. Add half that decoration (rounded down) to
-//! the outer start, then add the client length for the other edge. These
-//! normalized edges must be within the physical work area, each at most one
-//! physical pixel from the requested edge scaled by that display's DPI.
-//! The tolerance covers GPUI rounding, not fallback to a different monitor.
+//! Read the visible frame origin with `DWMWA_EXTENDED_FRAME_BOUNDS` and the
+//! client size with `GetClientRect`. The entire visible frame must fit in
+//! the work area. On each axis the origin, client length and their sum
+//! must each be within one physical pixel of the corresponding request
+//! scaled by the target display's DPI. If the target's actual decoration
+//! exceeds the space reserved from the source, a clipped move is rejected.
 //!
 //! Repeat with the left monitor removed or its scale/work area changed during
 //! a gesture. A stale release must not move/duplicate the tab; a provisional
 //! window must not survive a failed commit. Avoid other apps' windows and
 //! taskbars. Record unavailable configurations or unobserved races as `NotRun`;
 //! top/left taskbar offsets or fractional logical origins as `Unsupported`.
-//! Without `--cross-window`, outside releases must not create any window.
 //!
 //! Replay: `cargo test --locked -p ruviform-ui-gpui --features gpui-test --test dock_workbench`
 //! Pixels (Linux Vulkan, no OS window):
@@ -77,10 +71,8 @@ fn main() {
     let mut driver = GpuiDriver::new();
     let start = Instant::now();
     let app = Workbench::open(&mut driver, move || start.elapsed());
-    if cross {
-        let probe = (!cfg!(target_os = "linux"))
-            .then_some(|drv: &GpuiDriver, w| drv.window_geometry(w).ok());
-        app.borrow_mut().enable_cross_window(probe);
+    if cross && !cfg!(windows) {
+        app.borrow_mut().enable_cross_window();
     }
     driver.run(None, Workbench::handler(&app)).expect("GPUI");
 }
