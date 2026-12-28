@@ -241,7 +241,8 @@ git の履歴では、generic タスク群は `c96d9c18`（issue #2 の mise 初
 | `real_closed_endpoint_control`・c2_poc 2 件 | Windows で VST3 の cdylib と専用 L1 runner をビルド後に `cargo test -p ruviform-plugin-dock-test --features c2-poc --lib -- --ignored`（visible ウィンドウ系は対話デスクトップ） |
 | webview2 real-abi 2 件・owner affinity 系（手動実行する場合） | `cargo build -p ruviform-plugin-test-vst3 -p ruviform-plugin-test-clap --features l1-runner` の後 `cargo test -p ruviform-plugin-export --test l1_runner_e2e -- --ignored --test-threads=1`（対話 Windows デスクトップと WebView2 Runtime が必要。個別選択を推奨） |
 | `owner_sta_real_abi` | real Windows GUI セッションで `cargo build -p ruviform-plugin-test-clap --features c5-fixture`（vst3 は c3-fixture）の後、`cargo test -p ruviform-plugin-test-clap --features c5-fixture --test l1_real_test_plugin_e2e owner_sta -- --ignored` |
-| held_parent 7 件（Linux） | Linux ホストで `cargo test -p ruviform-io-file --test os_publish -- --ignored --skip child_create_new_once`。openat2・descriptor link・TMPDIR 上の admitted filesystem が前提 |
+| held_parent 7 件（Linux） | `mise run test -- ruviform-io-file --test os_publish held_parent:: -- --ignored`。openat2・descriptor link・TMPDIR 上の admitted filesystem が前提 |
+| 匿名 FD のリンク拒否（Linux） | `mise run test -- ruviform-io-file --test os_publish denied_descriptor_link_is_refused_before_sync -- --ignored --exact`。`O_TMPFILE` が使え、`linkat(AT_EMPTY_PATH)` が `ENOENT` で拒否される環境で別途実行する |
 | offscreen 4 件 / dock_workbench 2 件（手動実行する場合） | offscreen は `cargo test -p ruviform-ui-gpui --features gpui-offscreen-test --test offscreen -- --ignored`、dock_workbench は Linux で `cargo test -p ruviform-ui-gpui --features gpui-offscreen-test --test dock_workbench -- --ignored`。GPU/vulkan デバイスが要る |
 | `reads_real_git_sha1_and_sha256_tree_output` | git 2.29 以降の環境で `cargo test -p ruviform-vcs --test git_tree -- --ignored` |
 

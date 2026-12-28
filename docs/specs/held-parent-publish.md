@@ -32,6 +32,18 @@
 - [Linux の公開処理](../../crates/ruviform-io-file/src/anchored.rs)は `fstatfs` で対象を絞り、`openat(O_TMPFILE)` で作った匿名ファイルを同期する。[`linkat(AT_EMPTY_PATH)`](https://man7.org/linux/man-pages/man2/linkat.2.html) でその FD から保持親の単一名へリンクし、成功後に[同じ親を同期する](https://man7.org/linux/man-pages/man2/fsync.2.html)。匿名ステージの後片付けは FD を閉じるだけで済む。
 - tmpfs でも同期呼出しの完了を観測できる。`FileAndDirectorySynced` はこれらの同期操作が完了したという証拠であり、再起動や物理的な電源断の後もデータが残ることまでは保証しない。
 
+### Linux の匿名 FD からリンクできない環境
+
+[Issue #2097](https://github.com/scarecrow173/ruviform/issues/2097) の WSL2 6.6.87.2 では、通常ユーザーが `O_TMPFILE` を作成できても、空の公開元を指定した `linkat` は `ENOENT` で拒否された。この条件では厳密版の公開をサポートしない。[Linux 6.6](https://github.com/torvalds/linux/blob/v6.6/fs/namei.c) の `do_linkat` は `CAP_DAC_READ_SEARCH` を検査する。[Linux 6.12](https://github.com/torvalds/linux/blob/v6.12/fs/namei.c) では FD を開いた時点と現在の資格情報が一致する場合も認める。WSL2 かどうかや capability の有無だけでは判定できない。
+
+`publish` の `Validate` で、オプションを確認した後、ファイル同期の前に `linkat(stage_fd, "", stage_fd, "probe", AT_EMPTY_PATH)` を一度試す。公開元は本番と同じ匿名 FD である。宛先の基準にもこの通常ファイルを指定するので、相対名を作成できず、保持親の削除も結果に影響しない。
+
+- 空の公開元を解決し、宛先で `ENOTDIR` になった場合だけ同期へ進む。リンクの成功を保証するものではない。
+- この検査の `ENOENT`、`EPERM`、`EACCES`、`EINVAL`、`ENOSYS`、`EOPNOTSUPP` は現在の実行条件での `Unsupported` とする。特定の権限不足までは断定しない。その他のエラーは `Io` とする。いずれも `NotPublished` で同期の証拠はない。
+- 検査後に資格情報が変わることも、保持親が削除されることもある。実際の公開先へのリンクが返した `ENOENT` は権限不足と断定できず、他のリンクエラーと同じく `Indeterminate` とする。
+
+名前付きステージからの rename では匿名性と検証済みの公開元を保証できない。最終名へのコピーは未完成の内容を見せる。`/proc/self/fd` をたどるリンクも、公開元のパス解決が増え、FD から直接リンクする条件を満たさない。いずれにも自動で切り替えない。
+
 ## Windows で成立する範囲
 
 [Windows 向けの要件](https://github.com/scarecrow173/ruviform/issues/2020)を[ファイル同期専用の型](https://github.com/scarecrow173/ruviform/pull/2022)に分けた。`PublishParent` の同期要求を緩める必要はない。
@@ -76,9 +88,10 @@ WDK は `FILE_LINK_INFORMATION` で同じディレクトリを指定する場合
 | 保持親での事象 | 公開結果 | 同期の証拠 |
 |---|---|---|
 | `Replace`、`BestEffort`、型に合わない同期要求 | `Validate` で `Unsupported`、`NotPublished` | `None` |
+| Linux の匿名 FD の事前検査で拒否 | `Validate` で `Unsupported` または `Io`、`NotPublished` | `None` |
 | ファイル同期に失敗 | `NotPublished` | `None` |
 | 同期後、公開前の準備に失敗 | `NotPublished` | `FileSynced` |
-| ネイティブのリンク操作がエラー。既存名との衝突を含む | `Indeterminate`。自動再試行も最終名の削除もしない | ステージの `FileSynced` のみ |
+| 最終名へのリンク操作がエラー。既存名との衝突を含む | `Indeterminate`。自動再試行も最終名の削除もしない | ステージの `FileSynced` のみ |
 | リンク成功後に厳密版の親同期が失敗 | `DirectorySync` で失敗し、`Published` | `FileSynced` のみ |
 | 要求した同期まで完了 | `PublishReceipt` を返す | 厳密版は `FileAndDirectorySynced`、ファイル同期専用は `FileSynced` |
 

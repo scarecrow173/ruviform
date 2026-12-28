@@ -528,6 +528,38 @@ fn create_new_contention_multi_process() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires O_TMPFILE and linkat(AT_EMPTY_PATH) denied with ENOENT"]
+fn denied_descriptor_link_is_refused_before_sync() {
+    use ruviform_io_file::PublishParent;
+    use std::ffi::OsStr;
+    use std::num::NonZeroU64;
+
+    let dir = workdir("held-denied");
+    let _guard = DirGuard::new(dir.clone());
+    let parent = PublishParent::open_selected(&dir).unwrap();
+    let mut staged = parent
+        .stage_create_new(OsStr::new("clip.wav"), NonZeroU64::new(4).unwrap())
+        .unwrap();
+    staged.write_all(b"wave").unwrap();
+    let mut failure = staged
+        .seal()
+        .publish(opts(
+            PublishMode::CreateNew,
+            Durability::FileAndDirectorySync,
+        ))
+        .unwrap_err();
+    assert_eq!(failure.kind(), PublishFailureKind::Unsupported);
+    assert_eq!(failure.phase(), PublishPhase::Validate);
+    assert_eq!(failure.effect(), PublishEffect::NotPublished);
+    assert_eq!(failure.durability(), DurabilityEvidence::None);
+    assert_eq!(failure.info().temp_state(), TempState::Retained);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    failure.take_recovery_handle().unwrap().cleanup().unwrap();
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+}
+
 // The named tests do not silently count Unsupported as a successful real
 // test on a host without an admitted filesystem and native descriptor link.
 #[cfg(target_os = "linux")]
@@ -711,7 +743,7 @@ mod held_parent {
         let collision = make_stage(&publish, "clip.bin", b"different")
             .publish(STRICT)
             .unwrap_err();
-        assert_unconfirmed_collision(&collision);
+        assert_unconfirmed_link(&collision, libc::EEXIST);
         drop(collision);
 
         let (mut reader, len) = read.open_regular_leaf(leaf).unwrap();
@@ -824,13 +856,18 @@ mod held_parent {
             fs::read(moved.join("clip.wav")).unwrap(),
             b"selected directory data"
         );
+        let sealed = make_stage(&parent, "clip.wav", b"after removal");
+        fs::remove_file(moved.join("clip.wav")).unwrap();
+        fs::remove_dir(&moved).unwrap();
+        let error = sealed.publish(STRICT).unwrap_err();
+        assert_unconfirmed_link(&error, libc::ENOENT);
         assert_eq!(
             fs::read(initial.join("clip.wav")).unwrap(),
             b"new directory sentinel"
         );
     }
 
-    fn assert_unconfirmed_collision(error: &PublishFailure) {
+    fn assert_unconfirmed_link(error: &PublishFailure, errno: i32) {
         assert_eq!(error.kind(), PublishFailureKind::Io);
         assert_eq!(error.effect(), PublishEffect::Indeterminate);
         assert_eq!(error.phase(), PublishPhase::Publish);
@@ -842,7 +879,7 @@ mod held_parent {
                 .source()
                 .and_then(|source| source.downcast_ref::<io::Error>())
                 .and_then(io::Error::raw_os_error),
-            Some(libc::EEXIST)
+            Some(errno)
         );
     }
 
@@ -856,7 +893,7 @@ mod held_parent {
         let err = make_stage(&parent, "existing.wav", b"different")
             .publish(STRICT)
             .unwrap_err();
-        assert_unconfirmed_collision(&err);
+        assert_unconfirmed_link(&err, libc::EEXIST);
         drop(err);
         assert_eq!(fs::read(dir.join("existing.wav")).unwrap(), b"existing");
 
@@ -884,7 +921,7 @@ mod held_parent {
             winner.durability(),
             DurabilityEvidence::FileAndDirectorySynced
         );
-        assert_unconfirmed_collision(&loser);
+        assert_unconfirmed_link(&loser, libc::EEXIST);
         drop(loser);
         assert_eq!(fs::read(dir.join("new.wav")).unwrap(), expected);
         assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
