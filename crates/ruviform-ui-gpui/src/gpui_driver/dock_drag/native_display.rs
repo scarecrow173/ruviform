@@ -2,7 +2,7 @@
 //! fresh display identity and its Win32 work rectangle; never infer
 //! a target from a client's coordinates or use primary as a fallback.
 use super::display_layout::{Layout, Screen, measured_axis, selected, supported};
-use super::geometry::WindowFrames;
+use super::geometry::{WindowFrame, WindowFrames};
 use super::{Candidate, DockDesktop, DockWorkArea, GpuiDriver, Inner, Router, matches};
 use gpui::{App, DisplayId, PlatformDisplay};
 use ruviform_ui::{
@@ -18,7 +18,9 @@ use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindo
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindowVisible};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
+};
 
 use crate::OsWindowGeometry;
 
@@ -72,11 +74,36 @@ fn visible_frame(hwnd: HWND) -> Option<RECT> {
     Some(frame)
 }
 
+#[expect(
+    unsafe_code,
+    reason = "measure the maximized window's full non-client area"
+)]
 fn window_frames(inner: &Inner) -> Option<WindowFrames> {
     inner
         .windows
         .iter()
-        .map(|(&id, slot)| Some((id, edges(visible_frame(slot.raw_parent? as HWND)?))))
+        .map(|(&id, slot)| {
+            let hwnd = slot.raw_parent? as HWND;
+            let frame = visible_frame(hwnd)?;
+            // A maximized frame has no visible resize borders. Use its
+            // full non-client extent as a conservative allowance for the
+            // new, restored window. Only the visible frame blocks hits.
+            let mut sizing = frame;
+            // SAFETY: Both calls validate this slot's HWND. GetWindowRect
+            // writes to a caller-owned RECT that outlives the call.
+            if unsafe { IsZoomed(hwnd) } != 0
+                && unsafe { GetWindowRect(hwnd, &raw mut sizing) } == 0
+            {
+                return None;
+            }
+            Some((
+                id,
+                WindowFrame {
+                    visible: edges(frame),
+                    sizing: edges(sizing),
+                },
+            ))
+        })
         .collect()
 }
 

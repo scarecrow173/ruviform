@@ -35,6 +35,8 @@
 //! `(2176,396)` requests that origin and a `480×320` client. Near the bottom
 //! right the origin clamps to `(3358,680)` to fit the `482×352` frame.
 //! Right/bottom edges themselves are outside the work area.
+//! A maximized source hides its resize borders. The placement calculation
+//! reserves its full non-client extent for the new, restored window.
 //!
 //! Read the visible frame origin with `DWMWA_EXTENDED_FRAME_BOUNDS` and the
 //! client size with `GetClientRect`. The entire visible frame must fit in
