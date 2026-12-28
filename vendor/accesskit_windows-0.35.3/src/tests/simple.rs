@@ -68,6 +68,62 @@ where
 }
 
 #[test]
+fn provider_geometry_after_window_destruction() -> Result<()> {
+    use crate::context::{ActionHandlerWrapper, Context};
+    use accesskit::Rect;
+    use accesskit_consumer::Tree;
+    use std::sync::Arc;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    // Keep the context alive as an in-flight provider call would during teardown.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            None,
+            WS_POPUP,
+            100,
+            200,
+            300,
+            400,
+            None,
+            None,
+            None,
+            None,
+        )?
+    };
+    let mut update = get_initial_state();
+    update.nodes[0].1.set_bounds(Rect::new(1., 2., 31., 42.));
+    let context = Context::new(
+        hwnd.into(),
+        Tree::new(update, false),
+        Arc::new(ActionHandlerWrapper::new(NullActionHandler)),
+        false,
+    );
+    let root = context.read_tree().state().root_id();
+    let provider: IRawElementProviderFragment =
+        context.get_or_create_platform_node(root).into_interface();
+    let live = unsafe { provider.BoundingRectangle() };
+    unsafe { DestroyWindow(hwnd)? };
+    let live = live?;
+    assert_eq!((live.width, live.height), (30., 40.));
+
+    let unavailable = HRESULT(UIA_E_ELEMENTNOTAVAILABLE as _);
+    assert_eq!(
+        unsafe { provider.BoundingRectangle() }.unwrap_err().code(),
+        unavailable
+    );
+    let root: IRawElementProviderFragmentRoot = provider.cast()?;
+    assert_eq!(
+        unsafe { root.ElementProviderFromPoint(live.left, live.top) }
+            .unwrap_err()
+            .code(),
+        unavailable
+    );
+    Ok(())
+}
+
+#[test]
 fn has_native_uia() -> Result<()> {
     scope(|s| {
         let has_native_uia: bool = unsafe { UiaHasServerSideProvider(s.window.0) }.into();
