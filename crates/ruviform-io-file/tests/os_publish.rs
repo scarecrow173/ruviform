@@ -545,7 +545,10 @@ fn denied_descriptor_link_is_refused_before_sync() {
     staged.write_all(b"wave").unwrap();
     let mut failure = staged
         .seal()
-        .publish(opts(PublishMode::CreateNew, Durability::FileAndDirectorySync))
+        .publish(opts(
+            PublishMode::CreateNew,
+            Durability::FileAndDirectorySync,
+        ))
         .unwrap_err();
     assert_eq!(failure.kind(), PublishFailureKind::Unsupported);
     assert_eq!(failure.phase(), PublishPhase::Validate);

@@ -15,6 +15,11 @@ use std::path::Path;
 /// interpretation of the path. This is not a store lock or a guarantee
 /// about subsequent changes by other writers. No path-based fallback is used.
 ///
+/// Before file sync, validation probes descriptor linking without addressing
+/// the destination. A denied empty-path source yields
+/// [`PublishFailureKind::Unsupported`](crate::PublishFailureKind::Unsupported)
+/// with [`PublishEffect::NotPublished`](crate::PublishEffect::NotPublished).
+///
 /// After a native publication attempt, an error (including an OS collision)
 /// yields [`PublishEffect::Indeterminate`](crate::PublishEffect::Indeterminate).
 /// The raw error is diagnostic, not proof of the effect. This differs from
@@ -529,7 +534,14 @@ mod linux {
                 && options.visibility == VisibilityRequirement::RequireAtomic
                 && options.durability == Durability::FileAndDirectorySync
             {
-                Ok(())
+                let file = self
+                    .file
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("staged handle is closed"))?;
+                // Linux checks the empty source before resolving the target.
+                // A regular file as newdirfd cannot receive a relative link,
+                // and keeps a removed parent out of the probe.
+                check_link_probe(bind_leaf(file, file, c"probe"))
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -667,6 +679,19 @@ mod linux {
         }
     }
 
+    fn check_link_probe(result: io::Result<()>) -> io::Result<()> {
+        let Err(error) = result else {
+            return Err(io::Error::other("linkat accepted a non-directory target"));
+        };
+        match error.raw_os_error() {
+            Some(libc::ENOTDIR) => Ok(()),
+            Some(libc::ENOENT | libc::EPERM | libc::EACCES | libc::EINVAL) => {
+                Err(io::Error::new(io::ErrorKind::Unsupported, error))
+            }
+            _ => Err(classify_unavailable(error)),
+        }
+    }
+
     #[expect(
         unsafe_code,
         reason = "Linux descriptor-only linkat syscall; see SAFETY"
@@ -708,6 +733,26 @@ mod linux {
                 let error = child_resolution_error(io::Error::from_raw_os_error(errno));
                 assert_eq!(error.kind(), kind, "errno {errno}");
             }
+        }
+
+        #[test]
+        fn link_probe_only_admits_the_expected_target_rejection() {
+            let probe = |errno| check_link_probe(Err(io::Error::from_raw_os_error(errno)));
+            probe(libc::ENOTDIR).unwrap();
+            for errno in [
+                libc::ENOENT,
+                libc::EACCES,
+                libc::EPERM,
+                libc::EINVAL,
+                libc::ENOSYS,
+                libc::EOPNOTSUPP,
+            ] {
+                assert_eq!(probe(errno).unwrap_err().kind(), io::ErrorKind::Unsupported);
+            }
+            for errno in [libc::EAGAIN, libc::EIO, libc::ENOSPC] {
+                assert_eq!(probe(errno).unwrap_err().raw_os_error(), Some(errno));
+            }
+            assert!(check_link_probe(Ok(())).is_err());
         }
 
         #[test]
