@@ -34,8 +34,9 @@ pub struct DockWorkArea {
     pub logical_origin: LogicalPosition,
 }
 
-/// One synchronous measurement covering **all** this driver's visible
-/// windows. Do not use for occluded, minimized or unmeasurable clients.
+/// One synchronous measurement of all windows returned by
+/// [`WindowDriver::windows`](ruviform_ui::WindowDriver::windows). Host popups
+/// are excluded. Do not use for occluded, minimized or unmeasurable clients.
 /// Without reliable work area data leave `floating` unset. No OS-global
 /// pointer hooks or automatic cross-process drop targets are installed.
 #[derive(Debug, Clone, PartialEq)]
@@ -299,8 +300,11 @@ impl Drop for Capture {
 }
 
 fn matches(inner: &Inner, desktop: &DockDesktop) -> bool {
-    desktop.clients.keys().eq(inner.windows.keys())
-        && inner.windows.iter().all(|(&w, slot)| {
+    desktop
+        .clients
+        .keys()
+        .eq(inner.consumer_windows().map(|(id, _)| id))
+        && inner.consumer_windows().all(|(&w, slot)| {
             slot.ready && !slot.close.pending && !slot.close.approved && !cancelled(inner, w)
         })
         && !inner.ops.iter().any(|op| {

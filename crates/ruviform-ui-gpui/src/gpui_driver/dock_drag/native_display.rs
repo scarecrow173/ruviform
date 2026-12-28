@@ -82,6 +82,9 @@ fn window_frames(inner: &Inner) -> Option<WindowFrames> {
     inner
         .windows
         .iter()
+        // Open host popups block hits through their frames. Reserved
+        // windows have no frame yet, and client readiness is checked separately.
+        .filter(|(_, slot)| slot.handle.is_some())
         .map(|(&id, slot)| {
             let hwnd = slot.raw_parent? as HWND;
             let frame = visible_frame(hwnd)?;
@@ -363,20 +366,15 @@ impl GpuiDriver {
         let router = &inner.dock;
         // Real geometry only; enabling this path on a manually constructed
         // desktop must not turn a synthetic client origin into OS evidence.
-        let matches_clients = router.desktop.borrow().as_ref().is_some_and(|desktop| {
-            desktop.clients.iter().all(|(&window, &measured)| {
+        if let Some(desktop) = router.desktop.borrow().as_ref()
+            && !desktop.clients.is_empty()
+            && desktop.work_areas.is_empty()
+            && desktop.floating.is_none()
+            && matches(&inner, desktop)
+            && desktop.clients.iter().all(|(&window, &measured)| {
                 self.window_geometry(window)
                     .is_ok_and(|actual| actual == measured)
             })
-        });
-        if matches_clients
-            && !inner.windows.is_empty()
-            && inner.windows.values().all(|slot| slot.ready)
-            && router
-                .desktop
-                .borrow()
-                .as_ref()
-                .is_some_and(|d| d.work_areas.is_empty() && d.floating.is_none())
             && let Some(frames) = window_frames(&inner)
         {
             router.native.enable(scope, template, frames);
