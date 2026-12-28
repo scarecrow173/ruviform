@@ -390,6 +390,12 @@ mod gpui_driver {
         ui_jobs: Option<std::sync::mpsc::Receiver<UiJob>>,
     }
 
+    impl Inner {
+        fn consumer_windows(&self) -> impl Iterator<Item = (&WindowId, &Slot)> {
+            self.windows.iter().filter(|(_, slot)| slot.popup.is_none())
+        }
+    }
+
     /// GPUI-backed implementation of [`WindowDriver`] — cloneable
     /// handle over shared driver state so `App`-context callbacks
     /// can hand `&mut dyn WindowDriver` to the consumer.
@@ -1184,12 +1190,10 @@ mod gpui_driver {
         }
 
         fn windows(&self) -> Vec<WindowId> {
-            let inner = self.inner.borrow();
-            inner
-                .windows
-                .iter()
-                .filter(|(_, slot)| slot.popup.is_none())
-                .map(|(id, _)| *id)
+            self.inner
+                .borrow()
+                .consumer_windows()
+                .map(|(&id, _)| id)
                 .collect()
         }
 
@@ -2765,6 +2769,42 @@ mod gpui_driver {
                 clip: PopupClipPolicy::CloseWhenAnchorHidden,
                 lifecycle: PopupTransientLifecycle::menu(),
             }
+        }
+
+        #[test]
+        fn dock_desktop_accepts_the_owner_but_not_its_host_popup_as_a_client() {
+            let mut cx = TestAppContext::single();
+            let mut driver = GpuiDriver::new();
+            let owner = open_owner(&mut driver, &mut cx);
+            let popup = driver
+                .open_host_popup(popup_spec(owner), empty_mount(901))
+                .unwrap();
+            let geometry = driver.inner.borrow().popup_geometry_override[&owner];
+            let mut desktop = crate::DockDesktop {
+                clients: BTreeMap::from([(owner, geometry)]),
+                work_areas: vec![],
+                floating: None,
+            };
+            driver
+                .set_dock_desktop(Some(desktop.clone()))
+                .expect("popup reservation must not block a ready owner");
+
+            driver.settle_turn(&mut cx, |_, _| {});
+            assert!(driver.host_popup_placement(popup).is_some());
+            assert_eq!(driver.windows(), [owner]);
+            driver
+                .set_dock_desktop(Some(desktop.clone()))
+                .expect("open popup must not block the owner");
+
+            let backing = driver.inner.borrow().popups[&popup].window;
+            desktop.clients.insert(
+                backing,
+                capture::OsWindowGeometry {
+                    origin_x: 800,
+                    ..geometry
+                },
+            );
+            assert!(driver.set_dock_desktop(Some(desktop)).is_err());
         }
 
         #[test]
