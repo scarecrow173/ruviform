@@ -1,0 +1,55 @@
+name: RF-2025 native APFS capability observation
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+permissions:
+  contents: read
+concurrency:
+  group: rf2025-native-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  qualify:
+    if: ${{ github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot-qa/rf2025-apfs-capabilities' }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      MISE_ENV: ci
+      CARGO_INCREMENTAL: "0"
+      PRODUCT_BASE: fa388ea5db00306fc97602996885d41d4b5fc259
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reject changed implementation or verification inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code "$PRODUCT_BASE" HEAD -- . ':!.github/workflows/rf2025-apfs.yml' ':!crates/ruviform-io-file/tests/rf2025_apfs_probe.rs' ':!ci/qa/rf2025_apfs.c'
+          uname -a
+          sw_vers
+          xcrun --show-sdk-version
+      - name: Native APFS clone and synchronization observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d "$RUNNER_TEMP/rf2025-native.XXXXXX")"
+          clang -Wall -Wextra -std=c11 ci/qa/rf2025_apfs.c -o "$RUNNER_TEMP/rf2025-apfs-probe"
+          "$RUNNER_TEMP/rf2025-apfs-probe" "$scratch"
+      - uses: scarecrow173/actions/actions/setup-ci-toolchain@d6d1f54d19dac43678409b2626738dc922953ee1
+        with:
+          tools: rust
+          cache_save: "false"
+      - name: Actual public API refuses before mutation; separate portable controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RF2025_EMPTY_DIR="$(mktemp -d "$RUNNER_TEMP/rf2025-product.XXXXXX")"
+          cargo test --locked --profile ci -p ruviform-io-file --test rf2025_apfs_probe -- --nocapture | tee "$RUNNER_TEMP/rf2025-product.log"
+          grep -F 'existing_apfs_directory_is_not_a_publish_capability ... ok' "$RUNNER_TEMP/rf2025-product.log"
+          for name in publish_create_new_file_and_directory_sync publish_file_sync_reports_file_evidence; do
+            cargo test --locked --profile ci -p ruviform-io-file --test os_publish "$name" -- --exact | tee "$RUNNER_TEMP/rf2025-portable.log"
+            grep -F "$name ... ok" "$RUNNER_TEMP/rf2025-portable.log"
+          done
