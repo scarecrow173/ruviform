@@ -2768,6 +2768,31 @@ mod gpui_driver {
         }
 
         #[test]
+        fn dock_desktop_accepts_the_owner_but_not_its_host_popup_as_a_client() {
+            let mut cx = TestAppContext::single();
+            let mut driver = GpuiDriver::new();
+            let owner = open_owner(&mut driver, &mut cx);
+            let popup = driver
+                .open_host_popup(popup_spec(owner), empty_mount(901))
+                .unwrap();
+            driver.settle_turn(&mut cx, |_, _| {});
+            assert!(driver.host_popup_placement(popup).is_some());
+            assert_eq!(driver.windows(), [owner]);
+
+            let geometry = driver.inner.borrow().popup_geometry_override[&owner];
+            let mut desktop = crate::DockDesktop {
+                clients: BTreeMap::from([(owner, geometry)]),
+                work_areas: vec![],
+                floating: None,
+            };
+            driver.set_dock_desktop(Some(desktop.clone())).unwrap();
+
+            let backing = driver.inner.borrow().popups[&popup].window;
+            desktop.clients.insert(backing, geometry);
+            assert!(driver.set_dock_desktop(Some(desktop)).is_err());
+        }
+
+        #[test]
         fn host_popup_opens_and_closes_with_owner_scoped_events() {
             let mut cx = TestAppContext::single();
             let mut driver = GpuiDriver::new();
