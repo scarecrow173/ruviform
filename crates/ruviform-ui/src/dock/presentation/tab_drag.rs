@@ -201,29 +201,30 @@ impl DockProjection {
         if from.key.0 != *control_id || !from.views.contains(&source) {
             return Err(INVALID);
         }
-        let operation = if from.key == to.key {
-            let index = params
-                .get("index")
-                .and_then(serde_json::Value::as_u64)
+        let same_leaf = from.key == to.key;
+        let operation = if let Some(index) = params.get("index") {
+            let index = index
+                .as_u64()
                 .and_then(|i| usize::try_from(i).ok())
                 .ok_or(INVALID)?;
-            if index >= from.views.len() || from.views[index] == source {
+            if !same_leaf || index >= from.views.len() || from.views[index] == source {
                 return Err(INVALID);
             }
             workspace.move_tab(source, index)
         } else {
             let zone = match string("zone")? {
-                "tab" => DropZone::Tab,
+                "tab" if !same_leaf => DropZone::Tab,
                 "left" => DropZone::Left,
                 "right" => DropZone::Right,
                 "top" => DropZone::Top,
                 "bottom" => DropZone::Bottom,
                 _ => return Err(INVALID),
             };
-            let anchor = *to
+            let anchor = to
                 .views
-                .first()
-                .filter(|&&id| id != source)
+                .iter()
+                .copied()
+                .find(|id| *id != source)
                 .ok_or(INVALID)?;
             workspace
                 .move_view(
@@ -471,10 +472,11 @@ impl TabDrag {
         {
             return None;
         }
-        let (op, preview) = if self.source.key == leaf.key {
+        let same_leaf = self.source.key == leaf.key;
+        let (op, preview) = if same_leaf && contains(leaf.strip, at) {
             // A clipped-away header has no midpoint. Keep clicks on the
             // remaining visible headers, but never infer a hidden slot.
-            if !contains(leaf.strip, at) || leaf.headers.iter().any(|&h| !valid(h)) {
+            if leaf.headers.iter().any(|&h| !valid(h)) {
                 return None;
             }
             let slot = leaf.headers.partition_point(|&r| midpoint(r) <= at[0]);
@@ -507,6 +509,9 @@ impl TabDrag {
             } else {
                 return None;
             };
+            if same_leaf && (b.views.len() < 2 || side == DropZone::Tab) {
+                return None;
+            }
             (Operation::Dock(side), highlight(leaf.body, side))
         };
         Some(Hit {
