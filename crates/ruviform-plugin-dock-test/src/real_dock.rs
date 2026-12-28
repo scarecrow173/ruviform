@@ -3601,20 +3601,99 @@ fn outside_owner_click_point(
     occluded_fallback
 }
 
+/// A different process can cover the editor with the popup's own color.
+/// Only lift the fixture owner for that case. A wrong in-process hit must
+/// remain visible to the oracle.
+fn popup_pixel_baseline(
+    editor: u64,
+    owner: u64,
+    format: PluginFormat,
+    center: (i32, i32),
+    rect: ospix::ScreenRect,
+    restore: &mut Option<osmut::RootSnapshot>,
+    steps: &mut Vec<Value>,
+) -> Result<ospix::PixelCapture, String> {
+    let hit = || osoccl::window_from_point(center.0, center.1);
+    let initial = hit().map(oschild::inventory);
+    let pid = initial.as_ref().and_then(|window| window.process_id);
+    let foreign = pid.is_some_and(|id| id != 0 && id != std::process::id());
+    let baseline = osmut::observe(editor);
+    steps.push(json!({
+        "step": "host_popup_before_open_hit_test",
+        "verdict": "note",
+        "point": center,
+        "owner_hwnd": owner,
+        "editor_hwnd": editor,
+        "editor_root": baseline.root,
+        "hwnd": initial.as_ref().map(|window| window.hwnd),
+        "class": initial.as_ref().and_then(|window| window.class_name.as_ref().ok()),
+        "process_id": pid,
+        "scenario_process_id": std::process::id(),
+        "foreign": foreign,
+    }));
+    if baseline.root != Some(owner) {
+        return Err(format!(
+            "editor {editor} root {:?} differs from owner {owner}",
+            baseline.root
+        ));
+    }
+    if foreign && !idle::enabled() {
+        *restore = Some(baseline);
+        raise_root_for_capture(owner, steps);
+    }
+    let before_hit = hit();
+    let capture = ospix::capture_screen_rect(rect)
+        .map_err(|error| format!("pre-popup screen capture failed: {error}"))?;
+    let after_hit = hit();
+    let (matched, total) =
+        editor_color_stats(&capture.rgba, |r, g, b| format.is_editor_color(r, g, b));
+    let editor_hit = before_hit == Some(editor) && after_hit == Some(editor);
+    let editor_visible = matched == total && total > 0;
+    steps.push(json!({
+        "step": "host_popup_pixel_baseline",
+        "verdict": if editor_hit && editor_visible { "pass" } else { "fail" },
+        "point": center,
+        "editor_hwnd": editor,
+        "hit_before": before_hit,
+        "hit_after": after_hit,
+        "mean_rgb": rgba_mean(&capture),
+        "editor_color": format.editor_color_key(),
+        "editor_pixels": matched,
+        "total_pixels": total,
+    }));
+    if !editor_hit {
+        return Err(format!(
+            "pre-popup sample obscured or misaligned at {center:?}: expected editor {editor}, hits {before_hit:?} and {after_hit:?}"
+        ));
+    }
+    if !editor_visible {
+        return Err(format!(
+            "pre-popup editor pixels missing at {center:?}: {matched}/{total} {}",
+            format.editor_color_key()
+        ));
+    }
+    Ok(capture)
+}
+
 /// Opens one host popup over the docked plugin editor and verifies measured
 /// placement, screen pixels, `WindowFromPoint`, activation, and one real-input
 /// dismissal path. `close_with_escape=true` uses Escape; `false` uses an OS
 /// click in owner chrome outside the popup.
 #[expect(clippy::too_many_lines)]
 fn verify_host_popup_round(
-    gui: &RealOsGuiTest,
-    target: &ScenarioTarget,
-    owner: WindowId,
+    context: HostPopupObserveContext<'_>,
     sequence: u64,
     close_with_escape: bool,
-    verify_pixels: bool,
+    pixel_source: Option<&ChildWindowObservation>,
+    restore: &mut Option<osmut::RootSnapshot>,
     steps: &mut Vec<Value>,
 ) -> PopupRoundOutcome {
+    let HostPopupObserveContext {
+        gui,
+        target,
+        owner,
+        format,
+    } = context;
     macro_rules! fail {
         ($message:expr) => {{
             return PopupRoundOutcome::Fail($message);
@@ -3672,10 +3751,28 @@ fn verify_host_popup_round(
         width: 12,
         height: 12,
     };
-    let before = if verify_pixels {
-        match ospix::capture_screen_rect(capture_rect) {
+    let owner_raw_before_open = gui
+        .os_foreground_state(owner)
+        .ok()
+        .and_then(|state| state.target_os_handle);
+    let before = if let Some(source) = pixel_source {
+        let Some(editor) = editor_child_hwnd(source) else {
+            fail!("pre-popup editor HWND missing".to_string());
+        };
+        let Some(owner_hwnd) = owner_raw_before_open else {
+            fail!("pre-popup owner HWND missing".to_string());
+        };
+        match popup_pixel_baseline(
+            editor,
+            owner_hwnd,
+            format,
+            (anchor_center_x, anchor_center_y),
+            capture_rect,
+            restore,
+            steps,
+        ) {
             Ok(capture) => Some(capture),
-            Err(error) => fail!(format!("pre-popup screen capture failed: {error}")),
+            Err(error) => fail!(error),
         }
     } else {
         None
@@ -3690,17 +3787,7 @@ fn verify_host_popup_round(
     );
     spec.anchor_point = PopupAnchorPoint::Center;
     spec.gravity = PopupGravity::Center;
-    let owner_before_open = match gui.os_foreground_state(owner) {
-        Ok(state) => state.target_os_handle.map_or(
-            osoccl::gui_thread_input_state(0),
-            osoccl::gui_thread_input_state,
-        ),
-        Err(_) => osoccl::gui_thread_input_state(0),
-    };
-    let owner_raw_before_open = gui
-        .os_foreground_state(owner)
-        .ok()
-        .and_then(|state| state.target_os_handle);
+    let owner_before_open = osoccl::gui_thread_input_state(owner_raw_before_open.unwrap_or(0));
     steps.push(json!({
         "step": "host_popup_owner_input_before_open",
         "verdict": "note",
@@ -3779,34 +3866,32 @@ fn verify_host_popup_round(
     }));
 
     let hit = osoccl::window_from_point(popup_center.0, popup_center.1);
+    steps.push(json!({
+        "step": "host_popup_hit_test",
+        "verdict": if hit == Some(raw) { "pass" } else { "fail" },
+        "point": [popup_center.0, popup_center.1],
+        "hwnd": hit,
+        "expected_hwnd": raw,
+    }));
     if hit != Some(raw) {
         cleanup_fail!(
             popup,
             format!("WindowFromPoint at popup center returned {hit:?}, expected popup hwnd {raw}")
         );
     }
-    steps.push(json!({
-        "step": "host_popup_hit_test",
-        "verdict": "pass",
-        "point": [popup_center.0, popup_center.1],
-        "hwnd": raw,
-    }));
 
     let mut pixel_record = Value::Null;
     if let Some(before) = before {
+        let before_hit = osoccl::window_from_point(anchor_center_x, anchor_center_y);
         let after = match ospix::capture_screen_rect(capture_rect) {
             Ok(capture) => capture,
             Err(error) => {
                 cleanup_fail!(popup, format!("post-popup screen capture failed: {error}"))
             }
         };
-        if after.rgba == before.rgba {
-            cleanup_fail!(
-                popup,
-                "screen pixels at the native-slot center did not change after the popup opened"
-                    .to_string()
-            );
-        }
+        let after_hit = osoccl::window_from_point(anchor_center_x, anchor_center_y);
+        let popup_hit = before_hit == Some(raw) && after_hit == Some(raw);
+        let changed = after.rgba != before.rgba;
         pixel_record = json!({
             "backend": after.backend,
             "rect": {
@@ -3817,13 +3902,31 @@ fn verify_host_popup_round(
             },
             "before_mean_rgb": rgba_mean(&before),
             "after_mean_rgb": rgba_mean(&after),
-            "changed": true,
+            "changed": changed,
         });
         steps.push(json!({
             "step": "host_popup_screen_pixels",
-            "verdict": "pass",
+            "verdict": if changed && popup_hit { "pass" } else { "fail" },
             "backend": after.backend,
+            "hit_before": before_hit,
+            "hit_after": after_hit,
+            "pixels": pixel_record,
         }));
+        if !popup_hit {
+            cleanup_fail!(
+                popup,
+                format!(
+                    "post-popup sample expected popup {raw}, hits {before_hit:?} and {after_hit:?}"
+                )
+            );
+        }
+        if !changed {
+            cleanup_fail!(
+                popup,
+                "screen pixels at the native-slot center did not change after the popup opened"
+                    .to_string()
+            );
+        }
     }
 
     let input_state_ready = wait_real_condition(
@@ -4072,6 +4175,7 @@ fn verify_host_popup_round(
 /// borrowed rather than copied.
 #[derive(Copy, Clone)]
 struct HostPopupObserveContext<'a> {
+    format: PluginFormat,
     /// Live real-window driver.
     gui: &'a RealOsGuiTest,
     /// Owner host window.
@@ -4113,16 +4217,19 @@ fn observe_host_popup_lifecycle(
     let mut input_not_run = None;
     let mut popup_contract_ok = true;
     if attach_ok {
-        for (sequence, escape, pixels) in [(1, true, true), (2, false, false)] {
-            match verify_host_popup_round(
-                popup.gui,
-                popup.target,
-                popup.owner,
-                sequence,
-                escape,
-                pixels,
-                steps,
-            ) {
+        for (sequence, escape, source) in [(1, true, Some(&observation)), (2, false, None)] {
+            let mut restore = None;
+            let result =
+                verify_host_popup_round(popup, sequence, escape, source, &mut restore, steps);
+            if let Some(baseline) = restore
+                && !deocclusion_restore(&baseline, steps)
+                && !matches!(result, PopupRoundOutcome::Fail(_))
+            {
+                failure = Some("host popup owner z-order restoration failed".to_string());
+                popup_contract_ok = false;
+                break;
+            }
+            match result {
                 PopupRoundOutcome::Pass(round) => rounds.push(round),
                 PopupRoundOutcome::InputNotRun(reason) => {
                     input_not_run = Some(reason);
@@ -4171,6 +4278,7 @@ fn host_popup_body(
     view: ViewInstanceId,
     plugin: Option<&PluginPair>,
     plugin_error: Option<&PluginUnavailable>,
+    format: PluginFormat,
 ) -> ScenarioOutcome {
     static CASE: ChildCaseIdentity<'static> = ChildCaseIdentity {
         pass_detail: "host-owned GPUI popup overlapped the real docked editor \
@@ -4210,6 +4318,7 @@ fn host_popup_body(
                            steps: &mut Vec<Value>| {
                 observe_host_popup_lifecycle(
                     HostPopupObserveContext {
+                        format,
                         gui,
                         owner: window,
                         target: &target,
@@ -4249,7 +4358,14 @@ fn real_host_popup_case(ctx: &mut RealDockContext<'_>, spec: &ScenarioSpec) -> S
     let plugin_error = ctx.plugin_error;
     let artifact = ctx.artifact;
     let report = run_scenario(&mut *ctx.gui, spec, |gui| {
-        Ok(host_popup_body(gui, window, view, plugin, plugin_error))
+        Ok(host_popup_body(
+            gui,
+            window,
+            view,
+            plugin,
+            plugin_error,
+            ctx.format,
+        ))
     });
     finalize_case(
         report,
@@ -5302,28 +5418,7 @@ fn deocclusion_promote(
         }));
         return None;
     }
-    let raise = osmut::raise_to_top(root);
-    steps.push(json!({
-        "step": "deocclusion_apply_raise",
-        "verdict": if raise.applied { "pass" } else { "fail" },
-        "mutation": mutation_json(&raise),
-        "note": "in-band raise first — same order as the foreground \
-                 probe's proven pair (Issue #857); a refused \
-                 SetWindowPos is recorded and the hit-test gate \
-                 reports the occlusion honestly",
-    }));
-    let topmost = osmut::set_topmost(root);
-    steps.push(json!({
-        "step": "deocclusion_apply_topmost",
-        "verdict": if topmost.applied { "pass" } else { "fail" },
-        "mutation": mutation_json(&topmost),
-        "note": "promote the measured root to the head of the \
-                 topmost band for the sampling duration \
-                 (Issue #857) — a refused SetWindowPos leaves the \
-                 arrangement unchanged and the hit-test gate \
-                 reports the occlusion honestly",
-    }));
-    if !topmost.after.topmost {
+    if !raise_root_for_capture(root, steps) {
         // The API returned success but the band did not take
         // (observed on a live host — the after-snapshot still
         // showed the baseline z-order). Give GPUI's app thread a
@@ -5354,12 +5449,36 @@ fn deocclusion_promote(
     Some(baseline)
 }
 
+fn raise_root_for_capture(root: u64, steps: &mut Vec<Value>) -> bool {
+    let raise = osmut::raise_to_top(root);
+    steps.push(json!({
+        "step": "deocclusion_apply_raise",
+        "verdict": if raise.applied { "pass" } else { "fail" },
+        "mutation": mutation_json(&raise),
+        "note": "in-band raise first — same order as the foreground \
+                 probe's proven pair (Issue #857); a refused \
+                 SetWindowPos is recorded and the hit-test gate \
+                 reports the occlusion honestly",
+    }));
+    let topmost = osmut::set_topmost(root);
+    steps.push(json!({
+        "step": "deocclusion_apply_topmost",
+        "verdict": if topmost.applied { "pass" } else { "fail" },
+        "mutation": mutation_json(&topmost),
+        "note": "promote the measured root to the head of the \
+                 topmost band for the sampling duration \
+                 (Issue #857) — a refused SetWindowPos leaves the \
+                 arrangement unchanged and the hit-test gate \
+                 reports the occlusion honestly",
+    }));
+    topmost.after.topmost
+}
+
 /// The paired restore — `osmut::restore` against the pre-raise
 /// baseline, always attempted once the baseline was taken (same
-/// bounded contract as the foreground probe). Restore verification
-/// is recorded honestly on the step row; it is cleanup evidence,
-/// not a verdict input — the captures already happened.
-fn deocclusion_restore(baseline: &osmut::RootSnapshot, steps: &mut Vec<Value>) {
+/// bounded contract as the foreground probe). The popup case requires
+/// successful cleanup before it can start the outside-click round.
+fn deocclusion_restore(baseline: &osmut::RootSnapshot, steps: &mut Vec<Value>) -> bool {
     let restore = osmut::restore(baseline);
     let restore_ops_ok = restore
         .ops
@@ -5375,6 +5494,7 @@ fn deocclusion_restore(baseline: &osmut::RootSnapshot, steps: &mut Vec<Value>) {
                  foreground_before/final record what could and could \
                  not be restored, never claimed",
     }));
+    restored
 }
 
 /// Records the opt-in PNG artifact for one capture into its step

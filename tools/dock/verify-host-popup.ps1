@@ -36,7 +36,27 @@ foreach ($run in 1..3) {
         $rounds[0].close_reason -ne 'Escape' -or $rounds[1].close_reason -ne 'OutsideClick') {
         throw "Expected Escape and OutsideClick rounds in $file"
     }
-    if ($rounds[0].pixels.changed -ne $true) { throw "Missing first-round pixel change in $file" }
+    $first = $rounds[0]
+    $initial = $observed.steps | Where-Object step -eq 'host_popup_before_open_hit_test'
+    $baseline = $observed.steps | Where-Object step -eq 'host_popup_pixel_baseline'
+    $screen = $observed.steps | Where-Object step -eq 'host_popup_screen_pixels'
+    $children = ($observed.steps | Where-Object step -eq 'child_enumerated').children
+    if (-not $initial.owner_hwnd -or $initial.editor_root -ne $initial.owner_hwnd -or
+        $children.hwnd -notcontains $initial.editor_hwnd -or $baseline.verdict -ne 'pass' -or
+        $baseline.hit_before -ne $initial.editor_hwnd -or $baseline.hit_after -ne $initial.editor_hwnd -or
+        $baseline.editor_color -ne 'green' -or $baseline.editor_pixels -ne 144 -or
+        $baseline.total_pixels -ne 144) {
+        throw "Missing visible VST3 editor at the first-round sample in $file"
+    }
+    if ($first.pixels.changed -ne $true -or $screen.hit_before -ne $first.hwnd -or
+        $screen.hit_after -ne $first.hwnd -or
+        $screen.verdict -ne 'pass' -or $screen.pixels.changed -ne $true) {
+        throw "Missing first-round popup pixel change in $file"
+    }
+    if ($observed.steps.step -contains 'deocclusion_apply_topmost') {
+        $restore = $observed.steps | Where-Object step -eq 'deocclusion_restore'
+        if ($restore.verdict -ne 'pass') { throw "Missing owner restoration in $file" }
+    }
     foreach ($i in 0, 1) {
         $hwnd = $rounds[$i].hwnd
         if (-not $hwnd -or $rounds[$i].hit_test.hwnd -ne $hwnd -or
