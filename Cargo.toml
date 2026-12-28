@@ -175,6 +175,8 @@ exhaustive_enums = "warn"
 # on windows-sys 0.61/windows-link instead. It is a containment patch for
 # that leaf dependency, not a GPUI or adapter API change.
 [patch.crates-io]
+# rf#2088: return UIA_E_ELEMENTNOTAVAILABLE when HWND teardown races a geometry query.
+accesskit_windows = { path = "vendor/accesskit_windows-0.35.3" }
 cpal = { path = "vendor/cpal-0.18.2" }
 win-sys = { path = "vendor/win-sys-0.3.1" }
 
