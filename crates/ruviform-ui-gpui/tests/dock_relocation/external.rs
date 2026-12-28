@@ -349,15 +349,15 @@ fn detach_then_redock_publishes_the_empty_host_before_retirement() {
     let mut authority = app.authority.borrow_mut();
     assert_eq!(authority.workspace.owner_of(id(2)), Some(main));
     assert!(authority.dock.projection(floating).is_none());
-    assert!(
+    assert_eq!(
         authority
             .workspace
             .remove_window(
                 floating,
                 ruviform_ui::dock::WindowCloseDisposition::ReleaseViews
             )
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     drop(authority);
     app.observer.driver_mut().destroy_window(floating).unwrap();
