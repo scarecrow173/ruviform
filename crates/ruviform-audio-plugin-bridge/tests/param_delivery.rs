@@ -918,6 +918,25 @@ fn rf1225_loop_boundary_repeats_rounded_frame_grid() {
     );
 }
 
+fn playing_span(base: TimeBase, generation: PlanGeneration) -> TransportSpan {
+    TransportSpan {
+        start: EngineFrame::new(ClockEpochId::new(0), 0),
+        end: EngineFrame::new(ClockEpochId::new(0), 256),
+        ctx: SpanContext {
+            status: TransportStatus::Playing,
+            position_ticks: 0,
+            position_base: base,
+            loop_ticks: None,
+            occurrence: LoopOccurrence::new(0),
+            clock_epoch: ClockEpochId::new(0),
+            transport_generation: TransportGeneration::new(0),
+            plan_generation: generation,
+            tempo_revision: TempoMapRevision::new(0),
+        },
+        deliverable: true,
+    }
+}
+
 /// AC-7 — the dispatch ledger distinguishes `Scheduled → Dispatched →`
 /// `Dropped` / `Reported` / `Unavailable` with position + revision.
 #[test]
@@ -944,22 +963,7 @@ fn ledger_tracks_stage_distinction() {
     assert_eq!(obs.position, MediaTime::new(64, base));
 
     // Deterministic projection: span [0,256) → call [0,128).
-    let span = TransportSpan {
-        start: EngineFrame::new(ClockEpochId::new(0), 0),
-        end: EngineFrame::new(ClockEpochId::new(0), 256),
-        ctx: SpanContext {
-            status: TransportStatus::Playing,
-            position_ticks: 0,
-            position_base: base,
-            loop_ticks: None,
-            occurrence: LoopOccurrence::new(0),
-            clock_epoch: ClockEpochId::new(0),
-            transport_generation: TransportGeneration::new(0),
-            plan_generation: plan.generation,
-            tempo_revision: TempoMapRevision::new(0),
-        },
-        deliverable: true,
-    };
+    let span = playing_span(base, plan.generation);
     assert_eq!(
         ledger.project_call(&plan, &span, EngineFrame::new(ClockEpochId::new(0), 0), 128),
         1,
@@ -1149,6 +1153,68 @@ fn observe_block(rig: &mut Rig) -> Vec<(u32, u32, f64)> {
 }
 
 #[test]
+fn static_target_cannot_claim_an_observed_parameter() {
+    let rig = build_rig(64, 128);
+    let mut table = ParamTargetTable::new();
+    let param = ParamId(1);
+    table.bind(TargetId(1), rig.node, param, &PARAMS).unwrap();
+    assert_eq!(table.target_for(rig.node, param), Some(TargetId(1)));
+
+    let mut tracker = ParameterGenerationTracker::new();
+    publish_layout(&rig, &mut table, &mut tracker, &[1]);
+    assert_eq!(table.target_for(rig.node, param), None);
+    table
+        .bind_with_capability(TargetId(2), rig.node, param)
+        .unwrap();
+    assert_eq!(table.target_for(rig.node, param), Some(TargetId(2)));
+}
+
+#[test]
+fn ledger_attributes_readded_param_to_current_target() {
+    let mut rig = build_rig(64, 128);
+    let mut tracker = ParameterGenerationTracker::new();
+    let mut table = ParamTargetTable::new();
+    let param = ParamId(1);
+    publish_layout(&rig, &mut table, &mut tracker, &[1]);
+    let old = table
+        .bind_with_capability(TargetId(20), rig.node, param)
+        .unwrap();
+    publish_layout(&rig, &mut table, &mut tracker, &[2]);
+    publish_layout(&rig, &mut table, &mut tracker, &[1, 2]);
+    let current = table
+        .bind_with_capability(TargetId(30), rig.node, param)
+        .unwrap();
+    assert_eq!(
+        table.validate_token_write(old, ParamWriteMeans::TimedEvent),
+        Err(ParamWriteValidationError::Write(
+            ParamWriteRejection::CapabilityGenerationMismatch
+        ))
+    );
+
+    let (base, plan) = stamped_plan();
+    table
+        .install_validated_plan(&mut rig.control, rig.node, Arc::clone(&plan), 0, &[current])
+        .unwrap();
+    let mut ledger = ParamDispatchLedger::new();
+    assert_eq!(ledger.record_plan(&plan, &table, rig.node), 1);
+    rig.control.request(TransportCommand::Play, 0).unwrap();
+    assert_eq!(observe_block(&mut rig), [(64, 1, 0.5)]);
+    let span = playing_span(base, plan.generation);
+    assert_eq!(ledger.project_call(&plan, &span, span.start, 128), 1);
+    assert_eq!(ledger.query(old.target()), None);
+    let observation = ledger.query(current.target()).unwrap();
+    assert_eq!(observation.value, Some(ParamValue::new(0.5).unwrap()));
+    assert!(matches!(
+        observation.stage,
+        DispatchStage::Dispatched {
+            call_start: 0,
+            frame_offset: 64
+        }
+    ));
+    assert_eq!(table.target_for(rig.node, param), Some(current.target()));
+}
+
+#[test]
 fn validated_writes_distinguish_removal_from_same_id_readd() {
     let mut rig = build_rig(64, 128);
     let mut tracker = ParameterGenerationTracker::new();
@@ -1186,6 +1252,7 @@ fn validated_writes_distinguish_removal_from_same_id_readd() {
             ))
         );
         assert_eq!(observe_block(&mut rig), []);
+        assert_eq!(table.target_for(rig.node, param), None);
     }
 
     let unknown = ParamId(99);

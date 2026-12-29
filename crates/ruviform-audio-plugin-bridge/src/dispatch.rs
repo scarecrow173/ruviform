@@ -182,10 +182,9 @@ impl ParamDispatchLedger {
     }
 
     /// Records every `ParamValue` event in `plan` whose `ParamId`
-    /// resolves to a live binding for `node` in `table` — entries
-    /// start as [`DispatchStage::Scheduled`]. Events for unbound
-    /// parameters are *not* tracked (they were never addressable
-    /// through this table).
+    /// resolves to a unique target via [`ParamTargetTable::target_for`].
+    /// Entries start as [`DispatchStage::Scheduled`]. Events with stale
+    /// bindings only, no binding, or ambiguous targets are skipped.
     ///
     /// Returns the number of recorded entries.
     ///

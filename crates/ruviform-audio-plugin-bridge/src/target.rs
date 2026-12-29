@@ -306,14 +306,16 @@ impl ObservedParameterState {
         }
     }
 
-    fn classify(&self, id: ParamId) -> ParameterIdLineage {
-        let current = match &self.status {
-            ParameterEnumerationStatus::Current(snapshot) => {
-                snapshot.params().iter().any(|row| row.id == id)
-            }
-            _ => false,
+    fn current_generation_for(&self, id: ParamId) -> Option<CapabilityGeneration> {
+        let ParameterEnumerationStatus::Current(snapshot) = &self.status else {
+            return None;
         };
-        if current {
+        (!self.lineage_fault && snapshot.params().iter().any(|row| row.id == id))
+            .then_some(snapshot.generation())
+    }
+
+    fn classify(&self, id: ParamId) -> ParameterIdLineage {
+        if self.current_generation_for(id).is_some() {
             ParameterIdLineage::Current
         } else if self.enumerated.contains(&id) {
             ParameterIdLineage::Removed
@@ -656,21 +658,10 @@ impl ParamTargetTable {
         let Some(binding) = self.bindings.get(&target).copied() else {
             return false;
         };
-        let valid = self
-            .capabilities
-            .get(&target)
-            .copied()
-            .zip(self.observed.get(&binding.node))
-            .is_some_and(|(generation, state)| {
-                !state.lineage_fault
-                    && matches!(
-                        &state.status,
-                        ParameterEnumerationStatus::Current(snapshot)
-                            if snapshot.generation() == generation
-                                && snapshot.params().iter().any(|row| row.id == binding.param)
-                    )
-            });
-        if valid {
+        if let Some(state) = self.observed.get(&binding.node)
+            && let Some(generation) = state.current_generation_for(binding.param)
+            && self.capabilities.get(&target) == Some(&generation)
+        {
             return true;
         }
         self.bindings.remove(&target);
@@ -833,19 +824,29 @@ impl ParamTargetTable {
         }
     }
 
-    /// Finds the target bound to `(node, param)`, if any — used when
-    /// translating delivered [`ParamEvent`]s back into application
-    /// targets for observability.
+    /// Returns the unique target for `(node, param)`. Once the node has
+    /// reported parameter status, only bindings pinned to its current
+    /// snapshot qualify. Unobserved nodes use static bindings.
+    ///
+    /// Returns `None` for missing or ambiguous bindings because a
+    /// [`ParamEvent`] carries no target identity.
     ///
     /// [`ParamEvent`]: ruviform_plugin_core::ParamEvent
     ///
-    /// **RT contract:** non-RT — bounded `O(n)` scan.
+    /// **RT contract:** non-RT — scans the snapshot and bindings.
     #[must_use]
     pub fn target_for(&self, node: NodeId, param: ParamId) -> Option<TargetId> {
-        self.bindings
-            .values()
-            .find(|binding| binding.node == node && binding.param == param)
-            .map(|binding| binding.target)
+        let generation = match self.observed.get(&node) {
+            Some(state) => Some(state.current_generation_for(param)?),
+            None => None,
+        };
+        let mut matches = self.bindings.values().filter(|binding| {
+            binding.node == node
+                && binding.param == param
+                && self.capabilities.get(&binding.target).copied() == generation
+        });
+        let target = matches.next()?.target;
+        matches.next().is_none().then_some(target)
     }
 }
 
@@ -1017,6 +1018,21 @@ mod tests {
     }
 
     #[test]
+    fn reverse_lookup_requires_one_current_target() {
+        let (_, mut table, node) = baseline();
+        let param = ParamId(1);
+        table
+            .bind_with_capability(TargetId(30), node, param)
+            .unwrap();
+        table
+            .bind_with_capability(TargetId(20), node, param)
+            .unwrap();
+        assert_eq!(table.target_for(node, param), None);
+        assert!(table.unbind(TargetId(20)));
+        assert_eq!(table.target_for(node, param), Some(TargetId(30)));
+    }
+
+    #[test]
     fn invalidated_failed_scan_unknown_and_unsupported_are_fail_closed() {
         let (mut tracker, mut table, node) = baseline();
         let token = table
@@ -1031,6 +1047,7 @@ mod tests {
             table.parameter_status(node),
             Some(ParameterEnumerationStatus::Invalidated { .. })
         ));
+        assert_eq!(table.target_for(node, ParamId(1)), None);
         assert_eq!(
             write_err(&table, token),
             ParamWriteValidationError::Write(ParamWriteRejection::CapabilityGenerationMismatch)
