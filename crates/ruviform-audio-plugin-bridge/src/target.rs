@@ -1017,6 +1017,21 @@ mod tests {
     }
 
     #[test]
+    fn reverse_lookup_requires_one_current_target() {
+        let (_, mut table, node) = baseline();
+        let param = ParamId(1);
+        table
+            .bind_with_capability(TargetId(30), node, param)
+            .unwrap();
+        table
+            .bind_with_capability(TargetId(20), node, param)
+            .unwrap();
+        assert_eq!(table.target_for(node, param), None);
+        assert!(table.unbind(TargetId(20)));
+        assert_eq!(table.target_for(node, param), Some(TargetId(30)));
+    }
+
+    #[test]
     fn invalidated_failed_scan_unknown_and_unsupported_are_fail_closed() {
         let (mut tracker, mut table, node) = baseline();
         let token = table
@@ -1031,6 +1046,7 @@ mod tests {
             table.parameter_status(node),
             Some(ParameterEnumerationStatus::Invalidated { .. })
         ));
+        assert_eq!(table.target_for(node, ParamId(1)), None);
         assert_eq!(
             write_err(&table, token),
             ParamWriteValidationError::Write(ParamWriteRejection::CapabilityGenerationMismatch)
