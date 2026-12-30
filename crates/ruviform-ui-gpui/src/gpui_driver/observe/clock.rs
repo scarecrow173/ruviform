@@ -165,7 +165,7 @@ impl GpuiObserver {
                 // Move the same clock directly; tick wakes expired timers.
                 test.clock().advance(step);
             }
-            self.pump(|| test.tick(), &mut ticks)?;
+            self.pump(|| self.cx.context().tick(), &mut ticks)?;
             if probe(self, index).map_err(ObserverClockError::Observation)? {
                 return Ok(index);
             }
@@ -173,7 +173,7 @@ impl GpuiObserver {
         Err(ObserverClockError::TimedOut)
     }
 
-    fn pump(&mut self, tick: impl Fn() -> bool, ticks: &mut u32) -> Result<(), ObserverClockError> {
+    fn pump(&self, tick: impl Fn() -> bool, ticks: &mut u32) -> Result<(), ObserverClockError> {
         let driver = &self.driver;
         loop {
             *ticks = ticks.checked_sub(1).ok_or(ObserverClockError::QueueLimit)?;

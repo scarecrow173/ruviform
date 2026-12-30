@@ -397,7 +397,7 @@ fn splitter_accesskit_ranges_are_measured_and_unavailable_handle_is_absent(
         f.cx.simulate_accessibility_activation();
         f.cx.update(|w, app| {
             w.refresh();
-            w.draw(app).clear(app);
+            w.draw(app);
         });
         let tree = f.cx.update(|w, _| {
             w.debug_a11y_tree_json()

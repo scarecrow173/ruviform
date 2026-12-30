@@ -177,7 +177,7 @@ impl GpuiObserver {
                     return Err(invalid("a frame requires a whole-view target"));
                 }
                 win.refresh();
-                win.draw(app).clear(app);
+                win.draw(app);
                 let v = view.read(app);
                 let size = win.viewport_size();
                 Ok(SimulatedFrame {
