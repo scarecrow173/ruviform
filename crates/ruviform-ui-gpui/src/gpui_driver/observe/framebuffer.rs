@@ -166,7 +166,7 @@ impl GpuiObserver {
                 return Err(error("test platform did not apply requested viewport"));
             }
             win.refresh();
-            win.draw(app).clear(app);
+            win.draw(app);
             Ok(())
         })
         .map_err(error)?
@@ -221,7 +221,7 @@ impl GpuiObserver {
                 let (viewport, scale) = dimensions(win)?;
                 let old = ledger.borrow().frame();
                 win.refresh();
-                win.draw(app).clear(app);
+                win.draw(app);
                 let serial = ledger.borrow().frame();
                 if serial == old {
                     return Err(OffscreenError::Pending);

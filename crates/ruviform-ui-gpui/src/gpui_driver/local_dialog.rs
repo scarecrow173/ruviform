@@ -57,6 +57,7 @@ impl GpuiDriver {
                     directories: request == PathDialogRequest::Directory,
                     multiple: request == PathDialogRequest::Files,
                     prompt: None,
+                    starting_directory: None,
                 });
                 Ok(async move {
                     let response = chooser
