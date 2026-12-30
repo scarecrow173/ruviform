@@ -151,16 +151,14 @@ impl GpuiObserver {
         let ObserverContext::Framebuffer(cx) = &mut self.cx else {
             return Err(OffscreenError::Unsupported);
         };
-        cx.update_window(handle, |_, win, _| {
-            win.resize(size(px(f32_u(viewport.width)), px(f32_u(viewport.height))));
-        })
-        .map_err(error)?;
-        // The pinned test platform applies both the new bounds and scale
-        // through the resize callback. It never touches an OS display.
-        cx.platform()
+        // Window::resize queues a request. Deliver both platform changes
+        // synchronously so this draw sees the new viewport without running unrelated tasks.
+        let window = cx
+            .platform()
             .window(handle)
-            .ok_or(OffscreenError::Unmounted)?
-            .simulate_scale_factor_change(scale);
+            .ok_or(OffscreenError::Unmounted)?;
+        window.simulate_resize(size(px(f32_u(viewport.width)), px(f32_u(viewport.height))));
+        window.simulate_scale_factor_change(scale);
         cx.update_window(handle, |_, win, app| {
             if dimensions(win)? != (viewport, scale) {
                 return Err(error("test platform did not apply requested viewport"));
